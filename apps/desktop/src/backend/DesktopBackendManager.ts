@@ -524,6 +524,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
   );
   StartupBoundaryJournal.mark("SPAWN_HANDLE");
+  StartupBoundaryJournal.bindBackendChild(Number(handle.pid), options.httpBaseUrl);
   const outputFibers: Array<Fiber.Fiber<void, never>> = [];
 
   StartupBoundaryJournal.mark("ON_STARTED_ENTER");

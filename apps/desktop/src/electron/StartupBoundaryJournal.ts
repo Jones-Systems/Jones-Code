@@ -36,3 +36,38 @@ export const observe = <T>(
     throw error;
   }
 };
+
+export const bindBackendChild = (pid: number, httpBaseUrl: string): void => {
+  try {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    const url = new URL(httpBaseUrl);
+    if (
+      url.protocol !== "http:" ||
+      url.hostname !== "127.0.0.1" ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      url.pathname !== "/"
+    )
+      return;
+    const port = Number(url.port);
+    if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return;
+    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    if (stat.length > 4096) return;
+    const fields = stat
+      .slice(stat.lastIndexOf(")") + 2)
+      .trim()
+      .split(/\s+/);
+    const ppid = Number(fields[1]);
+    const startTicks = fields[19];
+    if (ppid !== process.pid || !/^\d+$/.test(startTicks ?? "")) return;
+    NodeFS.writeFileSync(
+      "/artifacts/backend-child-identity.json",
+      JSON.stringify({ schema: "jcue-owned-backend/v1", pid, ppid, startTicks, port }) + "\n",
+      { flag: "wx", mode: 0o600 },
+    );
+  } catch {
+    // Missing identity invalidates the child probe; no raw diagnostic error is retained.
+  }
+};
