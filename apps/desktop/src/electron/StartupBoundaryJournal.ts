@@ -1,6 +1,7 @@
 // Diagnostic derivative only: fixed tokens survive late stream attachment.
 // This task-owned journal is capped and contains no arguments, values, or errors.
 import * as NodeFS from "node:fs";
+import * as NodeTimers from "node:timers";
 
 const path = "/artifacts/native-boundary-markers.txt";
 let enabled = false;
@@ -70,4 +71,9 @@ export const bindBackendChild = (pid: number, httpBaseUrl: string): void => {
   } catch {
     // Missing identity invalidates the child probe; no raw diagnostic error is retained.
   }
+};
+
+export const armRawNodeTimer = (): void => {
+  NodeTimers.setTimeout(() => mark("RAW_NODE_TIMER_FIRED"), 5000).unref();
+  mark("RAW_NODE_TIMER_ARMED");
 };
