@@ -1,6 +1,7 @@
 import {
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -68,7 +69,8 @@ describe("saved accounting RPC", () => {
       );
       expect(yield* client[method]({}).pipe(Effect.flip)).toMatchObject({
         _tag: "EnvironmentAuthorizationError",
-        requiredScope: AuthDiagnosticsReadScope,
+        requiredPermission: AuthDiagnosticsReadScope,
+        requiredScope: AuthOrchestrationReadScope,
       });
       expect(reads).toBe(0);
     }).pipe(Effect.scoped),

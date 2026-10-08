@@ -22,7 +22,10 @@ const testState = vi.hoisted(() => ({
 vi.mock("@effect/atom-react", async () => {
   const { AtomRegistry } = await import("effect/reactivity");
   const registry = AtomRegistry.make();
-  return { useAtomValue: registry.get.bind(registry) };
+  return {
+    useAtomValue: (atom: Parameters<typeof registry.get>[0]) =>
+      atom === (testState.sessionAtom as unknown) ? testState.session : registry.get(atom),
+  };
 });
 vi.mock("~/jones/updates/jonesUpdates", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -58,7 +61,6 @@ vi.mock("~/hooks/useSettings", () => ({
     selector: (settings: { continueThreadsAfterServerUpdate: boolean }) => unknown,
   ) => selector({ continueThreadsAfterServerUpdate: testState.continueThreadsAfterServerUpdate }),
 }));
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => testState.session }));
 vi.mock("~/rpc/atomRegistry", () => ({
   appAtomRegistry: { get: () => testState.session },
 }));
@@ -409,6 +411,7 @@ describe("ServerUpdatesAction", () => {
     testState.jonesEnvironmentIds.clear();
     testState.updateServer.mockReset();
     testState.toast.mockReset();
+    testState.session = AsyncResult.success(currentSession);
     resetConfirmDialogForTests();
   });
   afterEach(async () => {

@@ -519,7 +519,7 @@ it.effect(
                   type: "output",
                   threadId: input.threadId,
                   terminalId: input.terminalId,
-                  data: `__T3_SETUP_DONE___${token}:0\r\n`,
+                  data: `__T3_SETUP_DONE___${token}:0\r\nfixture> `,
                 });
               }).pipe(
                 Effect.mapError(

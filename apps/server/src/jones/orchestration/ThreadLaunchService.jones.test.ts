@@ -627,81 +627,97 @@ it.effect("keeps lookup failures visible without creating a worktree or starting
 
 it.effect(
   "an automatic-base retry reuses the recorded worktree without selecting another base",
-  () => {
-    let setupFailures = 1;
-    let lookups = 0;
-    const harness = makeHarness({
-      listRefs: () =>
-        Effect.sync(() => {
-          lookups += 1;
-          return {
-            refs: [worktreeBaseRef("main", { isDefault: true })],
-            isRepo: true,
-            hasPrimaryRemote: false,
-            nextCursor: null,
-            totalCount: 1,
-          };
-        }),
-      runSetup: () =>
-        setupFailures-- > 0
-          ? Effect.fail(new Error("setup failed") as never)
-          : Effect.succeed({ status: "no-script" as const }),
-    });
-    return Effect.gen(function* () {
-      const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-      const launched = yield* launches.launch(
-        launchInput({
-          command: "command:launch:reuse",
-          thread: "thread:launch:reuse",
-          message: "Reuse the worktree",
-          workspace: { type: "worktree" },
-        }),
-      );
-      yield* waitUntil(() =>
-        threads
-          .getThreadProjection(launched.threadId)
-          .pipe(
-            Effect.map(
-              (projection) =>
-                projection.runs[0]?.status === "failed" &&
-                projection.thread.branch === "generated-branch",
-            ),
-          ),
-      );
-      const failed = yield* threads.getThreadProjection(launched.threadId);
-      assert.equal(failed.thread.worktreePath, "/repo-worktrees/feature");
-
-      yield* launches.retryPreparation({
-        commandId: CommandId.make("command:launch:reuse:retry"),
-        threadId: launched.threadId,
-        runId: failed.runs[0]!.id,
+  () =>
+    Effect.gen(function* () {
+      const renamedWorkspaceRecorded = yield* Deferred.make<void>();
+      let setupFailures = 1;
+      let lookups = 0;
+      const harness = makeHarness({
+        listRefs: () =>
+          Effect.sync(() => {
+            lookups += 1;
+            return {
+              refs: [worktreeBaseRef("main", { isDefault: true })],
+              isRepo: true,
+              hasPrimaryRemote: false,
+              nextCursor: null,
+              totalCount: 1,
+            };
+          }),
+        runSetup: () =>
+          setupFailures-- > 0
+            ? Deferred.await(renamedWorkspaceRecorded).pipe(
+                Effect.andThen(Effect.fail(new Error("setup failed") as never)),
+              )
+            : Effect.succeed({ status: "no-script" as const }),
       });
-      yield* waitUntil(() =>
-        outbox
-          .listByCommandId(CommandId.make("command:launch:reuse:retry:release"))
-          .pipe(Effect.map((effects) => effects.length === 1)),
-      );
-      const retried = yield* threads.getThreadProjection(launched.threadId);
-      assert.equal(retried.runs[0]?.status, "starting");
-      // The retry neither checks out again nor puts back the temporary branch.
-      assert.equal(harness.createWorktree.mock.calls.length, 1);
-      assert.equal(harness.renameBranch.mock.calls.length, 1);
-      assert.equal(retried.thread.branch, "generated-branch");
-      assert.equal(retried.thread.worktreePath, "/repo-worktrees/feature");
-      // Clients see the retry's setup, not the failed one it replaced.
-      const snapshot = yield* tracker.get(launched.threadId);
-      assert.equal(snapshot?.phase, "done");
-      assert.isNull(snapshot?.baseRef);
-      assert.equal(lookups, 1);
-      assert.deepEqual(
-        snapshot?.stages.map((stage) => stage.id),
-        ["setup-script", "agent"],
-      );
-    }).pipe(Effect.provide(harness.layer));
-  },
+      return yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        yield* threads
+          .streamStoredEventsFrom({ threadId: ThreadId.make("thread:launch:reuse") })
+          .pipe(
+            Stream.filter(
+              (stored) =>
+                stored.event.type === "thread.metadata-updated" &&
+                stored.event.payload.branch === "generated-branch",
+            ),
+            Stream.runHead,
+            Effect.andThen(Deferred.succeed(renamedWorkspaceRecorded, undefined)),
+            Effect.forkChild,
+          );
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "command:launch:reuse",
+            thread: "thread:launch:reuse",
+            message: "Reuse the worktree",
+            workspace: { type: "worktree" },
+          }),
+        );
+        yield* waitUntil(() =>
+          threads
+            .getThreadProjection(launched.threadId)
+            .pipe(
+              Effect.map(
+                (projection) =>
+                  projection.runs[0]?.status === "failed" &&
+                  projection.thread.branch === "generated-branch",
+              ),
+            ),
+        );
+        const failed = yield* threads.getThreadProjection(launched.threadId);
+        assert.equal(failed.thread.worktreePath, "/repo-worktrees/feature");
+
+        yield* launches.retryPreparation({
+          commandId: CommandId.make("command:launch:reuse:retry"),
+          threadId: launched.threadId,
+          runId: failed.runs[0]!.id,
+        });
+        yield* waitUntil(() =>
+          outbox
+            .listByCommandId(CommandId.make("command:launch:reuse:retry:release"))
+            .pipe(Effect.map((effects) => effects.length === 1)),
+        );
+        const retried = yield* threads.getThreadProjection(launched.threadId);
+        assert.equal(retried.runs[0]?.status, "starting");
+        // The retry neither checks out again nor puts back the temporary branch.
+        assert.equal(harness.createWorktree.mock.calls.length, 1);
+        assert.equal(harness.renameBranch.mock.calls.length, 1);
+        assert.equal(retried.thread.branch, "generated-branch");
+        assert.equal(retried.thread.worktreePath, "/repo-worktrees/feature");
+        // Clients see the retry's setup, not the failed one it replaced.
+        const snapshot = yield* tracker.get(launched.threadId);
+        assert.equal(snapshot?.phase, "done");
+        assert.isNull(snapshot?.baseRef);
+        assert.equal(lookups, 1);
+        assert.deepEqual(
+          snapshot?.stages.map((stage) => stage.id),
+          ["setup-script", "agent"],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
 );
 
 it.effect.each([
