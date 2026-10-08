@@ -50,6 +50,8 @@ import {
 } from "@t3tools/contracts";
 import { waitForHttpReady as waitForHttpReadyShared } from "@t3tools/shared/httpReadiness";
 
+import * as StartupBoundaryJournal from "../electron/StartupBoundaryJournal.ts";
+
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
@@ -507,7 +509,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ...(options.bootstrapDelivery === "fd3" ? { additionalFds } : {}),
   });
 
+  StartupBoundaryJournal.mark("SPAWN_AWAIT");
   const handle = yield* spawner.spawn(command).pipe(
+    Effect.tapError(() => Effect.sync(() => StartupBoundaryJournal.mark("SPAWN_FAIL"))),
     Effect.mapError(
       (cause) =>
         new BackendProcessSpawnError({
@@ -519,6 +523,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         }),
     ),
   );
+  StartupBoundaryJournal.mark("SPAWN_HANDLE");
   const outputFibers: Array<Fiber.Fiber<void, never>> = [];
 
   yield* options.onStarted?.(handle.pid) ?? Effect.void;

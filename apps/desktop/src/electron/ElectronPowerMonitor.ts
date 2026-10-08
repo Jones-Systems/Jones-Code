@@ -5,6 +5,8 @@ import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
+import * as StartupBoundaryJournal from "./StartupBoundaryJournal.ts";
+
 export type ElectronThermalState = ReturnType<Electron.PowerMonitor["getCurrentThermalState"]>;
 export type ElectronIdleState = ReturnType<Electron.PowerMonitor["getSystemIdleState"]>;
 
@@ -77,10 +79,18 @@ const onSpeedLimitChange: ElectronPowerMonitor["Service"]["onSpeedLimitChange"] 
 
 /** @public Service construction is part of the canonical Effect module API. */
 export const make = ElectronPowerMonitor.of({
-  isOnBatteryPower: Effect.sync(() => Electron.powerMonitor.isOnBatteryPower()),
-  getSystemIdleTime: Effect.sync(() => Electron.powerMonitor.getSystemIdleTime()),
+  isOnBatteryPower: Effect.sync(() =>
+    StartupBoundaryJournal.observe("BATTERY", () => Electron.powerMonitor.isOnBatteryPower()),
+  ),
+  getSystemIdleTime: Effect.sync(() =>
+    StartupBoundaryJournal.observe("IDLE_TIME", () => Electron.powerMonitor.getSystemIdleTime()),
+  ),
   getSystemIdleState: (idleThresholdSeconds) =>
-    Effect.sync(() => Electron.powerMonitor.getSystemIdleState(idleThresholdSeconds)),
+    Effect.sync(() =>
+      StartupBoundaryJournal.observe("IDLE_STATE", () =>
+        Electron.powerMonitor.getSystemIdleState(idleThresholdSeconds),
+      ),
+    ),
   getCurrentThermalState: Effect.sync(() => Electron.powerMonitor.getCurrentThermalState()),
   onSimpleEvent,
   onThermalStateChange,

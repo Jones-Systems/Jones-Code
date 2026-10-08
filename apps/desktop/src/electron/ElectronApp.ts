@@ -6,6 +6,8 @@ import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
+import * as StartupBoundaryJournal from "./StartupBoundaryJournal.ts";
+
 export interface ElectronAppMetadata {
   readonly appVersion: string;
   readonly appPath: string;
@@ -164,18 +166,9 @@ export const make = ElectronApp.of({
     Effect.sync(() => {
       Electron.app.setAppUserModelId(id);
     }),
-  getAppMetrics: Effect.sync(() => {
-    // Task-only fixed markers preserve the native call and carry no metrics or error data.
-    console.error("JCUE_METRICS_ENTER");
-    try {
-      const metrics = Electron.app.getAppMetrics();
-      console.error("JCUE_METRICS_RETURN");
-      return metrics;
-    } catch (error) {
-      console.error("JCUE_METRICS_THROW");
-      throw error;
-    }
-  }),
+  getAppMetrics: Effect.sync(() =>
+    StartupBoundaryJournal.observe("METRICS", () => Electron.app.getAppMetrics()),
+  ),
   setAsDefaultProtocolClient: (protocol, path, args) =>
     Effect.sync(() => {
       if (path === undefined) {
