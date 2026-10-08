@@ -1,3 +1,5 @@
+import * as StartupBoundaryJournal from "../electron/StartupBoundaryJournal.ts";
+
 import type * as Electron from "electron";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -242,27 +244,34 @@ const make = Effect.fn("DesktopRendererHistory.make")(function* () {
   let lastSampledAtUnixMs = -Infinity;
   const recordMetrics = (metrics: ReadonlyArray<Electron.ProcessMetric>) =>
     Effect.sync(() => {
-      if (!accepting) return;
-      const sampledAtUnixMs = clock.currentTimeMillisUnsafe();
-      if (sampledAtUnixMs - lastSampledAtUnixMs < 30_000) return;
-      lastSampledAtUnixMs = sampledAtUnixMs;
-      const byPid = new Map(metrics.map((metric) => [metric.pid, metric]));
-      for (const renderer of active.values()) {
-        const pidSource = readPid(renderer);
-        // A last-known PID may already have been reused by another process.
-        const metric =
-          pidSource !== "current" || renderer.pid === null ? undefined : byPid.get(renderer.pid);
-        if (metric !== undefined) {
-          renderer.creationTimeMs = nonnegative(metric.creationTime);
-          renderer.memory = {
-            sampledAtUnixMs,
-            kind: "electron-process-working-set",
-            workingSetBytes: nonnegative(metric.memory.workingSetSize * 1024) ?? 0,
-            peakWorkingSetBytes: nonnegative(metric.memory.peakWorkingSetSize * 1024) ?? 0,
-          };
+      StartupBoundaryJournal.mark(
+        active.size === 0 ? "HISTORY_ENTER_EMPTY" : "HISTORY_ENTER_ACTIVE",
+      );
+      try {
+        if (!accepting) return;
+        const sampledAtUnixMs = clock.currentTimeMillisUnsafe();
+        if (sampledAtUnixMs - lastSampledAtUnixMs < 30_000) return;
+        lastSampledAtUnixMs = sampledAtUnixMs;
+        const byPid = new Map(metrics.map((metric) => [metric.pid, metric]));
+        for (const renderer of active.values()) {
+          const pidSource = readPid(renderer);
+          // A last-known PID may already have been reused by another process.
+          const metric =
+            pidSource !== "current" || renderer.pid === null ? undefined : byPid.get(renderer.pid);
+          if (metric !== undefined) {
+            renderer.creationTimeMs = nonnegative(metric.creationTime);
+            renderer.memory = {
+              sampledAtUnixMs,
+              kind: "electron-process-working-set",
+              workingSetBytes: nonnegative(metric.memory.workingSetSize * 1024) ?? 0,
+              peakWorkingSetBytes: nonnegative(metric.memory.peakWorkingSetSize * 1024) ?? 0,
+            };
+          }
+          // A process can host multiple contents; these rows must not be summed.
+          record(renderer, "sample");
         }
-        // A process can host multiple contents; these rows must not be summed.
-        record(renderer, "sample");
+      } finally {
+        StartupBoundaryJournal.mark("HISTORY_RETURN");
       }
     }).pipe(
       Effect.catchCauseIf(

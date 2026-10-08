@@ -526,7 +526,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   StartupBoundaryJournal.mark("SPAWN_HANDLE");
   const outputFibers: Array<Fiber.Fiber<void, never>> = [];
 
+  StartupBoundaryJournal.mark("ON_STARTED_ENTER");
   yield* options.onStarted?.(handle.pid) ?? Effect.void;
+  StartupBoundaryJournal.mark("ON_STARTED_RETURN");
   if (
     options.bootstrap.desktopTelemetryControlFd !== undefined &&
     options.onDesktopTelemetryControl !== undefined
@@ -610,6 +612,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       ).pipe(Effect.forkScoped),
     );
   }
+  StartupBoundaryJournal.mark("STREAMS_FORKED");
   // Probe readiness in a loop while the backend process is still alive
   // instead of giving up after the first budget. A slow cold boot (the
   // WSL bundle loading across /mnt/c, or a first launch right after an
@@ -626,7 +629,13 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       httpBaseUrl: options.httpBaseUrl,
       timeout: options.readinessTimeout ?? DEFAULT_BACKEND_READINESS_TIMEOUT,
     }).pipe(
-      Effect.flatMap(() => options.onReady?.() ?? Effect.void),
+      Effect.flatMap(() =>
+        Effect.gen(function* () {
+          StartupBoundaryJournal.mark("ON_READY_ENTER");
+          yield* options.onReady?.() ?? Effect.void;
+          StartupBoundaryJournal.mark("ON_READY_RETURN");
+        }),
+      ),
       Effect.as(true),
       Effect.catchTags({
         BackendReadinessTimeoutError: (error) =>
@@ -637,6 +646,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
 
   yield* probeReadiness().pipe(Effect.repeat({ while: (ready) => !ready }), Effect.forkScoped);
 
+  StartupBoundaryJournal.mark("READINESS_FORKED");
   const exit = yield* handle.exitCode.pipe(
     Effect.mapError(
       (cause) =>
@@ -651,6 +661,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     ),
     Effect.exit,
   );
+  StartupBoundaryJournal.mark("EXIT_OBSERVED");
   yield* options.onExitObserved?.() ?? Effect.void;
   yield* Effect.forEach(outputFibers, Fiber.await, {
     concurrency: "unbounded",
