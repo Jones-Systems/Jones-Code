@@ -1,3 +1,4 @@
+import type { PhysicalProcessLease } from "../jones/runtime/PhysicalProcessEvidence.ts";
 import type { NativeProviderExecutionGuard } from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
 import type * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import type { ProviderGoalReadResult } from "../provider/providerGoal.ts";
@@ -442,6 +443,7 @@ export interface ProviderRuntimeLifecycle {
     readonly requested: RequestedRuntimeIdentity;
     readonly observed: ObservedRuntimeIdentity;
     readonly producerOrigin?: ProviderEventProducerOrigin;
+    readonly physicalProcess?: PhysicalProcessLease | undefined;
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
   readonly abandon: (runtimeGeneration: string) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly invalidate: (

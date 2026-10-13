@@ -263,7 +263,7 @@ it.effect("migration 105 preserves released rows, rowids, triggers and Jones ref
 
     assert.deepStrictEqual(
       (yield* runJonesMigrations(jonesMigrationEntries)).map(([id]) => id),
-      [105],
+      jonesMigrationEntries.filter(([id]) => id >= 105).map(([id]) => id),
     );
     const after = yield* Effect.forEach([...rebuiltTables, ...rebuiltChildren], readTable);
     for (const [index, table] of [...rebuiltTables, ...rebuiltChildren].entries()) {
