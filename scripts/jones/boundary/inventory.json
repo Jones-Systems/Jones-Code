@@ -4502,6 +4502,14 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/orchestration/WorkspacePreparationRead.ts"
+    },
+    {
+      "from": "apps/server/src/auth/SessionStore.ts",
+      "to": "apps/server/src/jones/auth/SessionPresentation.ts"
+    },
+    {
+      "from": "apps/server/src/provider/AgentContextBudget.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts"
     }
   ]
 }

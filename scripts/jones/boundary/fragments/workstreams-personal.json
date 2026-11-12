@@ -80,7 +80,6 @@
     "apps/server/src/orchestration-v2/Adapters/CursorAdapterV2.testkit.ts",
     "apps/server/src/orchestration-v2/runtimeLayer.ts",
     "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
-    "apps/server/src/serverOwnership.ts",
     "apps/server/src/serverRuntimeState.test.ts",
     "apps/server/src/serverRuntimeState.ts",
     "apps/server/src/serviceLauncher.test.ts",
@@ -869,6 +868,14 @@
     {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/workstreamsPersonalRpc.ts"
+    },
+    {
+      "from": "apps/server/src/provider/AgentContextBudget.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "packages/client-runtime/src/jones/workstreams/personal/index.ts"
     }
   ]
 }
