@@ -26,6 +26,7 @@ import * as Threads from "./ThreadManagementService.ts";
 import * as Launch from "./ThreadLaunchService.ts";
 import * as Sink from "./EventSink.ts";
 import * as Bridge from "./QueueCompatibility.ts";
+import * as AutoRoute from "../jones/workstreams/autoRoute/WorkstreamAutoRoute.ts";
 import {
   OrchestratorCommandPreviouslyRejectedError,
   OrchestratorDispatchError,
@@ -44,9 +45,10 @@ const configLayer = Config.layerTest(process.cwd(), { prefix: "queue-compatibili
   Layer.provideMerge(NodeServices.layer),
 );
 const fixture = (
-  failure?: "rejected" | "unknown",
+  failure?: "rejected" | "unknown" | "replayed",
   cloning = false,
   launch?: Launch.ThreadLaunchService["Service"]["launch"],
+  observed?: AutoRoute.Observation[],
 ) =>
   Effect.gen(function* () {
     const received: OrchestrationV2ServerCommand[] = [];
@@ -74,7 +76,11 @@ const fixture = (
                 cause: "unknown commit outcome",
               }),
             );
-          return Effect.succeed({ sequence: 42, storedEvents: [] });
+          return Effect.succeed({
+            sequence: 42,
+            storedEvents: [],
+            ...(failure === "replayed" ? { replayed: true } : {}),
+          });
         },
       }),
       Layer.mock(Launch.ThreadLaunchService)(launch === undefined ? {} : { launch }),
@@ -87,6 +93,12 @@ const fixture = (
         awaitCompletion: () => Effect.void,
       }),
       Layer.mock(Sink.EventSinkV2)({ latestSequence: () => Effect.succeed(42) }),
+      // Jones: present only when a case observes Workstream auto-routing.
+      observed === undefined
+        ? Layer.empty
+        : Layer.mock(AutoRoute.WorkstreamAutoRoute)({
+            observe: (observation) => Effect.sync(() => void observed.push(observation)),
+          }),
     );
     const bridge = yield* Bridge.QueueCompatibility.pipe(
       Effect.provide(Bridge.layer.pipe(Layer.provide(services))),
@@ -422,5 +434,44 @@ it.layer(configLayer)("V2 compatibility command intake", (it) => {
         const files = yield* fs.readDirectory(config.attachmentsDir);
         assert.equal(files.length, failure === "unknown" ? 1 : 0);
       }),
+  );
+  // Jones: Workstream auto-routing observes accepted HTTP turn starts only.
+  it.effect("offers only accepted HTTP turn starts to Workstream auto-routing", () =>
+    Effect.gen(function* () {
+      const observed: AutoRoute.Observation[] = [];
+      const f = yield* fixture(undefined, false, undefined, observed);
+      yield* f.bridge.dispatch(command);
+      yield* f.bridge.dispatch({ ...command, commandId: "queue-websocket" }, "legacy_websocket");
+      yield* f.bridge
+        .dispatch({
+          type: "thread.turn.interrupt",
+          commandId: "queue-interrupt",
+          threadId: "queue-thread",
+          createdAt: "2000-01-01T00:00:00.000Z",
+        })
+        .pipe(Effect.ignore);
+      assert.deepEqual(observed, [
+        {
+          threadId: ThreadId.make("queue-thread"),
+          commandId: CommandId.make("queue-test"),
+          messageId: MessageId.make("queue-message"),
+          text: "Resume",
+        },
+      ]);
+      const rejectedObserved: AutoRoute.Observation[] = [];
+      const rejected = yield* fixture("rejected", false, undefined, rejectedObserved);
+      yield* rejected.bridge.dispatch(command).pipe(Effect.flip);
+      assert.lengthOf(rejectedObserved, 0);
+
+      const replay = yield* fixture("replayed", false, undefined, observed);
+      assert.deepEqual(
+        yield* replay.bridge.dispatch({
+          ...command,
+          message: { ...command.message, text: "changed retry" },
+        }),
+        { sequence: 42 },
+      );
+      assert.lengthOf(observed, 1);
+    }),
   );
 });
