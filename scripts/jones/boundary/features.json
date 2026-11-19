@@ -1019,7 +1019,7 @@
     {
       "id": "recovery-start-parent-stop",
       "tests": ["apps/server/src/jones/provider/RecoveryStartParentStop.integration.test.ts"],
-      "scope": "The outbox checks durable delegated Stop authority before leasing a recovered start and native admission checks again before dispatch. Recovery replacements have one claim. The race tests park the delegated Stop effect and cover matching ownership, old ambiguous sends, and independent and newer admissions."
+      "scope": "The outbox checks durable delegated Stop authority before leasing a recovered start and native admission checks again before dispatch. A denial of an exactly proven unclaimed start commits the run, attempt and root failure with the outbox failure. The race tests cover unavailable Stop fan-out, later input, matching ownership, old ambiguous sends, and independent and newer admissions."
     },
     {
       "id": "deletion-worktree-removal",
