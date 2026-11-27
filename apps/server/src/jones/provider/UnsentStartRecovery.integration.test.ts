@@ -66,6 +66,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as AdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -219,6 +220,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     Layer.mock(CloneTracker.ProjectCloneTracker)({}),
     Layer.mock(Terminal.TerminalManager)({}),
     Layer.mock(CheckpointStore.CheckpointStore)({}),
+    layerNoTaskFolders,
     Layer.mock(TextGeneration.TextGeneration)({}),
     SetupTracker.layer,
     Layer.mock(SetupScripts.ProjectSetupScriptRunner)({
@@ -777,9 +779,17 @@ it.effect.each([
         });
         assert.equal(sent?.runtimePolicy.cwd, prepared.cwd);
         const { context, ...nativeMessage } = input;
+        const provenance = {
+          scheduled:
+            '[T3 Code: scheduled task "schedule:prepared" sent this prompt, not the user typing in this chat.]',
+          mcp: "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]",
+          delegated:
+            '[T3 Code: the agent in T3 thread "prepared-release-parent" sent this message, not the user.]',
+        } as const;
         assert.deepEqual(sent?.message, {
           ...nativeMessage,
           ...actor,
+          text: `${provenance[source]}\n\n${input.text}`,
           ...(source === "delegated"
             ? { senderThreadId: ThreadId.make("prepared-release-parent") }
             : {}),
@@ -802,6 +812,7 @@ it.effect.each([
           records.messages.map((row) => row.id),
           [input.messageId],
         );
+        assert.equal(records.messages[0]?.text, input.text);
         assert.deepEqual(records.messages[0]?.attachments, input.attachments);
         assert.deepEqual(records.messages[0]?.context, context);
       }).pipe(Effect.provide(prepared.context));

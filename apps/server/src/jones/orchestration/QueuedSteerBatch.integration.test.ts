@@ -30,6 +30,7 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -47,6 +48,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBoundary.ts";
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
+import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 
 const makeQueuedProviderFixture = ({
   cwd,
@@ -59,7 +61,14 @@ const makeQueuedProviderFixture = ({
 }) =>
   Effect.gen(function* () {
     const instanceId = modelSelection.instanceId;
-    const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+    const eventsByThread = new Map<ThreadId, Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>>();
+    const emitForThread = (threadId: ThreadId, event: ProviderAdapter.ProviderAdapterV2Event) =>
+      Effect.suspend(() => {
+        const events = eventsByThread.get(threadId);
+        return events === undefined
+          ? Effect.die(new Error(`No synthetic provider session for ${threadId}`))
+          : Queue.offer(events, event);
+      });
     const started: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
     const steered: ProviderAdapter.ProviderAdapterV2TurnMessage[] = [];
     const interrupted: ProviderAdapter.ProviderAdapterV2InterruptInput[] = [];
@@ -77,6 +86,7 @@ const makeQueuedProviderFixture = ({
             return yield* Effect.die("Synthetic adapter requires the manager's actual lifecycle");
           const runtimeGeneration = yield* lifecycle.reserve(input.threadId);
           yield* lifecycle.admit({ runtimeGeneration, threadId: input.threadId });
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
           const bindThread = (providerThread: OrchestrationV2ProviderThread) =>
             lifecycle.bind({
               providerThread,
@@ -130,6 +140,7 @@ const makeQueuedProviderFixture = ({
               Effect.gen(function* () {
                 assert.isDefined(turn.revalidateStartAdmission);
                 yield* turn.revalidateStartAdmission!;
+                eventsByThread.set(turn.threadId, events);
                 started.push(turn);
                 const now = yield* DateTime.now;
                 yield* Queue.offer(events, {
@@ -181,7 +192,7 @@ const makeQueuedProviderFixture = ({
           };
         }),
     };
-    return { adapter, events, started, steered, interrupted };
+    return { adapter, emitForThread, started, steered, interrupted };
   });
 
 it.effect("replay start requires the original worker claim and accepted command receipt", () =>
@@ -597,10 +608,19 @@ it.effect.each([
         const pending = yield* orchestrator
           .dispatch(command)
           .pipe(Effect.result, Effect.forkScoped);
-        const queuedCommit = yield* Deferred.await(planned);
+        // A Stop recorded before planning can reject without building a commit.
+        // Wait for either outcome while keeping the later Stop cases at the commit barrier.
+        const earlyResult = stopFirst
+          ? yield* Effect.raceFirst(
+              Deferred.await(planned).pipe(Effect.as(null)),
+              Fiber.join(pending),
+            )
+          : null;
+        const queuedCommit = earlyResult === null ? yield* Deferred.await(planned) : null;
         if (intervening === "receipt") {
           // The same receipt is accepted by another writer after dispatch checked for replay.
-          const accepted = yield* commit(queuedCommit);
+          assert.isNotNull(queuedCommit);
+          const accepted = yield* commit(queuedCommit!);
           assert.isTrue(accepted.committed);
           yield* openRequest;
           const acceptedState = yield* read;
@@ -655,7 +675,7 @@ it.effect.each([
           WHERE thread_id = ${threadId} ORDER BY run_id`;
         const heldBefore = yield* readHolds;
         yield* Deferred.succeed(release, undefined);
-        const result = yield* Fiber.join(pending);
+        const result = earlyResult ?? (yield* Fiber.join(pending));
         const after = yield* read;
         if (intervening === "unrelated edit") {
           assert.equal(result._tag, "Success");
@@ -718,12 +738,24 @@ it.effect.each([
     }).pipe(Effect.scoped),
 );
 
-it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as const)(
+const batchScenarios = [
+  "manual",
+  "automatic",
+  "completed",
+  "switched",
+  "bounded",
+  "saved-speed",
+  "automatic-goal-with-saved-speed",
+] as const;
+
+it.effect.each(batchScenarios)(
   "originals use one batch effect and preserve delivery on %s",
   (mode) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const count = mode === "switched" ? 4 : 22;
+        const automaticGoal = mode === "automatic-goal-with-saved-speed";
+        const automatic = mode === "automatic" || automaticGoal;
+        const count = automaticGoal ? 19 : mode === "switched" || mode === "saved-speed" ? 4 : 22;
         const promotedCount = mode === "bounded" ? 2 : count;
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -769,7 +801,7 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
             commandId: CommandId.make("first"),
             threadId,
             messageId: MessageId.make("message:first"),
-            text: "first",
+            text: automaticGoal ? "/goal Verify queue delivery" : "first",
             attachments: [],
             dispatchMode: { type: "start_immediately" },
             createdBy: "user",
@@ -787,6 +819,20 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
             WHERE thread_id = ${threadId}`;
           assert.lengthOf(started, 1, JSON.stringify(initialEffects));
           yield* Fiber.join(running);
+          const savedSelection = {
+            ...modelSelection,
+            options: [{ id: "serviceTier", value: "ultrafast" }],
+          };
+          const saveSpeed = () =>
+            orchestrator
+              .dispatch({
+                type: "thread.model-selection.set",
+                commandId: CommandId.make("save-speed"),
+                threadId,
+                modelSelection: savedSelection,
+              })
+              .pipe(withOwnerSelectionIngress);
+          if (mode === "saved-speed") yield* saveSpeed();
           const threads = yield* ThreadManagementService.ThreadManagementService.pipe(
             Effect.provide(
               ThreadManagementService.layer.pipe(
@@ -796,6 +842,15 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
             ),
           );
           for (let i = 0; i < count; i++) {
+            if (automaticGoal && i === 1) {
+              const beforeSave = yield* orchestrator.getThreadProjection(threadId);
+              assert.deepEqual(
+                beforeSave.runs.find((run) => run.status === "queued")?.modelSelection,
+                modelSelection,
+              );
+              yield* TestClock.adjust("1 millis");
+              yield* saveSpeed();
+            }
             const input = {
               commandId: CommandId.make(`queue:${i}`),
               projectId: ProjectId.make("project:batch"),
@@ -818,7 +873,7 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
               creationSource: "mcp" as const,
               senderThreadId: ThreadId.make(`sender:${i}`),
             };
-            if (mode === "automatic") yield* threads.sendToThread({ ...input, mode: "queue" });
+            if (automatic) yield* threads.sendToThread({ ...input, mode: "queue" });
             else
               yield* orchestrator.dispatch({
                 ...input,
@@ -872,6 +927,23 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
                 ),
               })),
           };
+          if (mode === "saved-speed") {
+            assert.deepEqual(before.thread.modelSelection, savedSelection);
+            assert.deepEqual(
+              before.runs.find((run) => run.id === command.targetRunId)?.modelSelection,
+              modelSelection,
+            );
+            assert.isTrue("error" in validateQueuedSteerBatch(before, command, true));
+          }
+          if (automaticGoal) {
+            assert.deepEqual(before.thread.modelSelection, savedSelection);
+            const queued = before.runs.filter((run) => run.status === "queued");
+            for (const run of queued) {
+              assert.deepEqual(run.modelSelection, savedSelection);
+              assert.equal(run.queuedToolBoundaryFollowUpOfRunId, command.targetRunId);
+            }
+            assert.isFalse("error" in validateQueuedSteerBatch(before, command, true));
+          }
           for (const index of [0, 1]) {
             for (const field of ["instance", "thread", "model", "options"] as const) {
               const changed = {
@@ -881,6 +953,7 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
                     ? run
                     : {
                         ...run,
+                        queuedToolBoundaryFollowUpOfRunId: undefined,
                         ...(field === "instance"
                           ? { providerInstanceId: ProviderInstanceId.make("old-account") }
                           : {}),
@@ -916,6 +989,18 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
               ),
             };
             assert.isTrue("error" in validateQueuedSteerBatch(freshSession, command));
+            const structured = {
+              ...before,
+              runs: before.runs.map((run) =>
+                run.id === command.items[index]!.queuedRunId
+                  ? { ...run, outputSchema: { type: "object" } }
+                  : run,
+              ),
+            };
+            assert.isTrue("error" in validateQueuedSteerBatch(structured, command));
+            assert.isFalse(
+              queuedSteerBatchCandidates(structured, command.targetRunId, true)[index]!.eligible,
+            );
           }
           assert.isTrue("error" in validateQueuedSteerBatch(before, { ...command, items: [] }));
           assert.isTrue(
@@ -978,7 +1063,10 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
                   ...before,
                   thread: {
                     ...before.thread,
-                    modelSelection: { ...modelSelection, model: "changed-model" },
+                    modelSelection: {
+                      ...modelSelection,
+                      instanceId: ProviderInstanceId.make("changed-account"),
+                    },
                   },
                 },
                 command,
@@ -1033,7 +1121,22 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
             count,
           );
           const sink = yield* EventSink.EventSinkV2;
-          if (mode === "automatic") {
+          if (automatic) {
+            if (automaticGoal) {
+              yield* threads.sendToThread({
+                commandId: CommandId.make("explicit-pick"),
+                projectId: ProjectId.make("project:batch"),
+                threadId,
+                messageId: MessageId.make("explicit-pick"),
+                text: "Keep the explicit speed for a separate turn",
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "mcp",
+                senderThreadId: ThreadId.make("peer"),
+                modelSelection: savedSelection,
+                mode: "queue",
+              });
+            }
             yield* threads.sendToThread({
               commandId: CommandId.make("separate"),
               projectId: ProjectId.make("project:batch"),
@@ -1149,19 +1252,28 @@ it.effect.each(["manual", "automatic", "completed", "switched", "bounded"] as co
           }
           yield* worker.drain();
           assert.equal(steered.length, 1);
+          assert.equal(started.length, 1);
           assert.deepEqual(steered[0]!.attachments, firstMessage.attachments);
           for (let i = 0; i < promotedCount; i++)
             assert.include(steered[0]!.text, `sender: thread sender:${i}`);
           const after = yield* orchestrator.getThreadProjection(threadId);
+          if (mode === "saved-speed" || automaticGoal)
+            assert.deepEqual(after.thread.modelSelection, savedSelection);
           assert.equal(
             after.runs.filter((run) => run.status === "queued").length,
-            count - promotedCount + (mode === "automatic" ? 1 : 0),
+            count - promotedCount + (automatic ? 1 : 0) + (automaticGoal ? 1 : 0),
           );
-          if (mode === "automatic")
+          if (automatic)
             assert.isUndefined(
               after.runs.find((run) => run.userMessageId === "separate")
                 ?.queuedToolBoundaryEligible,
             );
+          if (automaticGoal) {
+            const explicit = after.runs.find((run) => run.userMessageId === "explicit-pick");
+            assert.equal(explicit?.status, "queued");
+            assert.deepEqual(explicit?.modelSelection, savedSelection);
+            assert.isUndefined(explicit?.queuedToolBoundaryFollowUpOfRunId);
+          }
           const promoted = after.turnItems.filter(
             (item) =>
               item.type === "user_message" && item.inputIntent === "promoted_queued_to_steer",
@@ -1207,9 +1319,8 @@ it.effect.each(["codex", "cursor"] as const)(
         const instanceId = ProviderInstanceId.make(driverName);
         const modelSelection = { instanceId, model: "test-model" };
         const cwd = yield* checkpointWorkspace(`monitor-queue-optout-${driverName}`);
-        const { adapter, events, started, steered, interrupted } = yield* makeQueuedProviderFixture(
-          { cwd, driver, modelSelection },
-        );
+        const { adapter, emitForThread, started, steered, interrupted } =
+          yield* makeQueuedProviderFixture({ cwd, driver, modelSelection });
         const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1343,7 +1454,7 @@ it.effect.each(["codex", "cursor"] as const)(
                   Stream.runDrain,
                   Effect.forkScoped,
                 );
-                yield* Queue.offer(events, {
+                yield* emitForThread(id, {
                   type: "node.updated",
                   driver,
                   node: { ...tool, status, completedAt: status === "completed" ? now : null },
@@ -1436,13 +1547,13 @@ it.effect.each(["codex", "cursor"] as const)(
           assert.equal(started.filter((turn) => turn.threadId === threadId).length, 1);
           assert.equal((yield* orchestrator.dispatch(monitorCommand)).sequence, accepted.sequence);
 
-          const waiting = yield* orchestrator.streamDomainEvents.pipe(
+          const completed = yield* orchestrator.streamDomainEvents.pipe(
             Stream.filter(
               (event) =>
                 event.threadId === threadId &&
                 event.type === "run.updated" &&
                 event.payload.id === activeRun.id &&
-                event.payload.status === "waiting",
+                event.payload.status === "completed",
             ),
             Stream.take(1),
             Stream.runDrain,
@@ -1473,7 +1584,7 @@ it.effect.each(["codex", "cursor"] as const)(
             Effect.forkScoped,
           );
           const now = yield* DateTime.now;
-          yield* Queue.offer(events, {
+          yield* emitForThread(threadId, {
             type: "turn.terminal",
             driver,
             providerThreadId: originalTurn.providerThreadId,
@@ -1484,7 +1595,7 @@ it.effect.each(["codex", "cursor"] as const)(
             failure: null,
             threadDisposition: "reusable",
           });
-          yield* Fiber.join(waiting);
+          yield* Fiber.join(completed);
           yield* worker.drain();
           yield* Fiber.join(queuedStarting);
           yield* worker.drain();
