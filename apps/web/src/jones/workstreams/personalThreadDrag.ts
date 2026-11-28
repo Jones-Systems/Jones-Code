@@ -7,12 +7,17 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 
+export function readThreadDragKeys(grabbedKey: string): readonly string[] {
+  const { selectedThreadKeys } = useThreadSelectionStore.getState();
+  return selectedThreadKeys.has(grabbedKey) ? [...selectedThreadKeys] : [grabbedKey];
+}
+
+export function personalThreadDragKeys(thread: EnvironmentThreadShell): readonly string[] {
+  return readThreadDragKeys(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)));
+}
+
 export function personalThreadContextRefs(thread: EnvironmentThreadShell) {
-  const ref = scopeThreadRef(thread.environmentId, thread.id);
-  const key = scopedThreadKey(ref);
-  const selected = useThreadSelectionStore.getState().selectedThreadKeys;
-  const keys = selected.has(key) ? [...selected] : [key];
-  return keys.flatMap((candidate) => {
+  return personalThreadDragKeys(thread).flatMap((candidate) => {
     const selectedRef = parseScopedThreadKey(candidate);
     return selectedRef ? [selectedRef] : [];
   });

@@ -1003,6 +1003,10 @@
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/personalThreadDrag.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/WorkstreamPicker.tsx"
     },
     {
