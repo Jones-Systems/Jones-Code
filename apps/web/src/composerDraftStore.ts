@@ -6,19 +6,24 @@ import {
 } from "@t3tools/client-runtime/jones/imported-history/continuation";
 import { DraftId } from "./draftId";
 import {
+  AutoLaunchImageRecovery,
   forgetSavedAutoLaunch,
   normalizePendingAutoLaunch,
   PendingAutoLaunch,
+  readSavedAutoLaunch,
   saveAutoLaunch,
   type AutoLaunchRecoveryRecord,
   type CapturedAutoLaunch,
+  type SavedAutoLaunchDraft,
 } from "./jones/accountRouting/autoLaunchRecovery";
 import {
   composerFileAttachmentMimeType,
   composerImageDedupKey,
   rememberComposerImageBytes,
 } from "./components/chat/composerAttachmentFiles";
+import { serializeComposerImages } from "./components/chat/composerImagePersistence";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
+import { newDraftId, newThreadId } from "./lib/utils";
 import {
   AccountRouting,
   ResponseContextRecord,
@@ -153,6 +158,7 @@ interface ComposerDraftWrite {
   /** This tab's own state as of the write; entries it still matches were not edited here. */
   readonly local: PersistedComposerDraftStoreState;
   readonly merged: PersistedComposerDraftStoreState;
+  readonly previous: PersistedComposerDraftStoreState | null;
 }
 let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
 let composerDraftLastWrite: ComposerDraftWrite | null = null;
@@ -239,13 +245,29 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   const stored = baseline ? readStoredComposerDraftState() : null;
   const merged = stored && baseline ? mergeComposerDraftStates(stored, local, baseline) : local;
   const text = JSON.stringify({ state: merged, version: value.version });
-  composerDraftPendingWrite = { text, local, merged };
+  composerDraftPendingWrite = { text, local, merged, previous: stored };
   return text;
 }
 
 function writeComposerDraftState(name: string, text: string) {
   composerDraftBaseStorage.setItem(name, text);
-  if (composerDraftPendingWrite?.text === text) composerDraftLastWrite = composerDraftPendingWrite;
+  if (composerDraftPendingWrite?.text !== text) return;
+  composerDraftLastWrite = composerDraftPendingWrite;
+  const { previous, merged } = composerDraftLastWrite;
+  const previousReferences = recoveredImageReferences(
+    Object.values(previous?.draftsByThreadKey ?? {}).map((draft) => draft?.attachments),
+  );
+  if (previousReferences.size === 0) return;
+  const retained = recoveredImageReferences(
+    Object.values(merged.draftsByThreadKey).map((draft) => draft.attachments),
+  );
+  for (const [key, { draftId, record }] of previousReferences) {
+    if (
+      !retained.has(key) &&
+      !Equal.equals(merged.draftThreadsByThreadKey?.[draftId]?.pendingAutoLaunch, record)
+    )
+      forgetSavedAutoLaunch(draftId, record);
+  }
 }
 
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
@@ -287,8 +309,29 @@ export const PersistedComposerImageAttachment = Schema.Struct({
   sizeBytes: Schema.Number,
   source: Schema.optional(SnapShotSource),
   dataUrl: Schema.String,
+  autoLaunchRecovery: Schema.optionalKey(AutoLaunchImageRecovery),
 });
 export type PersistedComposerImageAttachment = typeof PersistedComposerImageAttachment.Type;
+const isAutoLaunchImageRecovery = Schema.is(AutoLaunchImageRecovery);
+
+function imageRecoveryKey({ draftId, record }: AutoLaunchImageRecovery): string {
+  return JSON.stringify([draftId, record.environmentId, record.digest]);
+}
+
+function recoveredImageReferences(
+  drafts: ReadonlyArray<ReadonlyArray<PersistedComposerImageAttachment>>,
+) {
+  const references = new Map<string, AutoLaunchImageRecovery>();
+  for (const attachments of drafts) {
+    if (!Array.isArray(attachments)) continue;
+    for (const image of attachments) {
+      const source = image?.autoLaunchRecovery;
+      if (source && isAutoLaunchImageRecovery(source))
+        references.set(imageRecoveryKey(source), source);
+    }
+  }
+  return references;
+}
 
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
   previewUrl: string;
@@ -1541,6 +1584,9 @@ function normalizePersistedAttachment(value: unknown): PersistedComposerImageAtt
   const mimeType = candidate.mimeType;
   const sizeBytes = candidate.sizeBytes;
   const dataUrl = candidate.dataUrl;
+  const autoLaunchRecovery = isAutoLaunchImageRecovery(candidate.autoLaunchRecovery)
+    ? candidate.autoLaunchRecovery
+    : undefined;
   if (
     typeof id !== "string" ||
     typeof name !== "string" ||
@@ -1549,7 +1595,7 @@ function normalizePersistedAttachment(value: unknown): PersistedComposerImageAtt
     !Number.isFinite(sizeBytes) ||
     typeof dataUrl !== "string" ||
     id.length === 0 ||
-    dataUrl.length === 0
+    (dataUrl.length === 0 && !autoLaunchRecovery)
   ) {
     return null;
   }
@@ -1559,6 +1605,7 @@ function normalizePersistedAttachment(value: unknown): PersistedComposerImageAtt
     mimeType,
     sizeBytes,
     dataUrl,
+    ...(autoLaunchRecovery ? { autoLaunchRecovery } : {}),
     ...(isSnapShotSource(candidate.source) ? { source: candidate.source } : {}),
   };
 }
@@ -2505,7 +2552,9 @@ function serializeComposerThreadDraft(draft: ComposerThreadDraftState) {
   }
   const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
     prompt: draft.prompt,
-    attachments: draft.persistedAttachments,
+    attachments: draft.persistedAttachments.map((attachment) =>
+      attachment.autoLaunchRecovery ? { ...attachment, dataUrl: "" } : attachment,
+    ),
     ...(draft.files.length > 0
       ? {
           files: draft.files.map((file) => ({
@@ -2747,8 +2796,13 @@ function verifyPersistedAttachments(
     }
     const imageIdSet = new Set(current.images.map((image) => image.id));
     const persistedAttachments = current.persistedAttachments.filter(
-      (attachment) => imageIdSet.has(attachment.id) && persistedIdSet.has(attachment.id),
+      (attachment) =>
+        attachment.autoLaunchRecovery ||
+        (imageIdSet.has(attachment.id) && persistedIdSet.has(attachment.id)),
     );
+    for (const { id, autoLaunchRecovery } of persistedAttachments) {
+      if (autoLaunchRecovery) persistedIdSet.add(id);
+    }
     const nonPersistedImageIds: string[] = [];
     for (const image of current.images) {
       if (!persistedIdSet.has(image.id)) {
@@ -4517,7 +4571,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             }
             const nextDraft: ComposerThreadDraftState = {
               ...current,
-              persistedAttachments: [],
+              persistedAttachments: current.persistedAttachments.filter(
+                (attachment) => attachment.autoLaunchRecovery,
+              ),
               nonPersistedImageIds: [],
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
@@ -4540,9 +4596,21 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             if (!current) {
               return state;
             }
+            const nextAttachments = new Map(
+              attachments.map((attachment) => [attachment.id, attachment]),
+            );
+            for (const attachment of current.persistedAttachments) {
+              const { id, autoLaunchRecovery } = attachment;
+              if (!autoLaunchRecovery) continue;
+              const serialized = nextAttachments.get(id);
+              nextAttachments.set(
+                id,
+                serialized ? { ...serialized, autoLaunchRecovery } : attachment,
+              );
+            }
             const nextDraft: ComposerThreadDraftState = {
               ...current,
-              persistedAttachments: attachments,
+              persistedAttachments: [...nextAttachments.values()],
               nonPersistedImageIds: current.nonPersistedImageIds.filter(
                 (id) => !attachmentIdSet.has(id),
               ),
@@ -4670,6 +4738,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
       storage: composerPersistStorage,
       migrate: migratePersistedComposerDraftStoreState,
       partialize: (state): ComposerPersistState => ({ capturedState: state }),
+      onRehydrateStorage: () => (state) => {
+        if (state) hydrateRecoveredAutoLaunchImages(state);
+      },
       merge: (persistedState, currentState) => {
         const normalizedPersisted =
           normalizeCurrentPersistedComposerDraftStoreState(persistedState);
@@ -4712,11 +4783,18 @@ export function hasUnresolvedAutoDraftLaunch(draftId: DraftId): boolean {
   }
 }
 
+type RejectedAutoDraft = {
+  readonly editableDraft?: string | undefined;
+  readonly draftText?: string | undefined;
+  readonly localFiles?: ReadonlyArray<ComposerFileAttachment>;
+};
+
 export async function reserveAutoDraftLaunch(
   draftId: DraftId,
   captured: CapturedAutoLaunch,
+  submittedImages: ReadonlyArray<ComposerImageAttachment>,
   checkSubmittedDraft: () => void,
-): Promise<{ draft: ComposerThreadDraftState | null }> {
+): Promise<{ draft: ComposerThreadDraftState | null; rejectedDraft: RejectedAutoDraft }> {
   const { record } = captured;
   const cannotSave = () =>
     new Error("Could not save Auto launch recovery. The message was not sent.");
@@ -4735,10 +4813,37 @@ export async function reserveAutoDraftLaunch(
     checkSubmittedDraft();
 
     const draft = before.getComposerDraft(draftId);
+    if (!draft) throw cannotSave();
+    const checkReservation = () => {
+      const state = composerDraftStore.getState();
+      if (state.getDraftSession(draftId) !== session || hasUnresolvedAutoDraftLaunch(draftId))
+        throw new Error("This draft already has an unresolved Auto launch or has moved.");
+      checkSubmittedDraft();
+      return state;
+    };
+    const images = new Map(draft.images.map((image) => [image.id, image]));
+    for (const image of submittedImages) images.set(image.id, image);
+    let persistedAttachments = draft.persistedAttachments;
+    if (images.size > 0) {
+      persistedAttachments = await serializeComposerImages(
+        [...images.values()],
+        persistedAttachments,
+      );
+      checkReservation();
+      if (
+        persistedAttachments.length !== images.size ||
+        persistedAttachments.some((attachment) => !attachment.dataUrl)
+      )
+        throw cannotSave();
+    }
+    let savedDraft: SavedAutoLaunchDraft;
     try {
-      await saveAutoLaunch(draftId, captured, {
-        editableDraft: draft ? JSON.stringify(serializeComposerThreadDraft(draft)) : undefined,
-        draftText: draft?.prompt,
+      savedDraft = await saveAutoLaunch(draftId, captured, {
+        editableDraft: JSON.stringify(
+          serializeComposerThreadDraft({ ...draft, persistedAttachments }),
+        ),
+        draftText: draft.prompt,
+        requireEditableDraft: images.size > 0,
       });
     } catch {
       throw cannotSave();
@@ -4746,10 +4851,7 @@ export async function reserveAutoDraftLaunch(
 
     let markerWritten = false;
     try {
-      const state = composerDraftStore.getState();
-      if (state.getDraftSession(draftId) !== session || hasUnresolvedAutoDraftLaunch(draftId))
-        throw new Error("This draft already has an unresolved Auto launch or has moved.");
-      checkSubmittedDraft();
+      const state = checkReservation();
       const patch = {
         draftsByThreadKey: clearedComposerDrafts(state, draftId),
         draftThreadsByThreadKey: {
@@ -4783,7 +4885,10 @@ export async function reserveAutoDraftLaunch(
         throw cannotSave();
       }
       composerDraftStore.setState(patch);
-      return { draft: patch.draftsByThreadKey[draftId] ?? null };
+      return {
+        draft: patch.draftsByThreadKey[draftId] ?? null,
+        rejectedDraft: { ...savedDraft, localFiles: draft.files },
+      };
     } finally {
       if (!markerWritten) forgetSavedAutoLaunch(draftId, record);
     }
@@ -4796,14 +4901,52 @@ export async function reserveAutoDraftLaunch(
 
 const decodeEditableAutoDraft = Schema.decodeUnknownSync(PersistedComposerThreadDraftState);
 
+function hydrateRecoveredAutoLaunchImages(state: ComposerDraftStoreState): void {
+  const sources = recoveredImageReferences(
+    Object.values(state.draftsByThreadKey).map((draft) => draft.persistedAttachments),
+  );
+  for (const [key, { draftId, record }] of sources) {
+    void readSavedAutoLaunch(draftId, record).then((saved) => {
+      if (!saved?.editableDraft) return;
+      let savedImages: ReadonlyArray<PersistedComposerImageAttachment>;
+      try {
+        savedImages = decodeEditableAutoDraft(JSON.parse(saved.editableDraft)).attachments;
+      } catch {
+        return;
+      }
+      const urls = new Map(savedImages.map(({ id, dataUrl }) => [id, dataUrl]));
+      composerDraftStore.setState((current) => {
+        const draftsByThreadKey = { ...current.draftsByThreadKey };
+        for (const [threadKey, draft] of Object.entries(current.draftsByThreadKey)) {
+          const recovered: PersistedComposerImageAttachment[] = [];
+          const persistedAttachments = draft.persistedAttachments.map((attachment) => {
+            const source = attachment.autoLaunchRecovery;
+            if (!source || imageRecoveryKey(source) !== key || attachment.dataUrl)
+              return attachment;
+            const dataUrl = urls.get(attachment.id);
+            if (!dataUrl) return attachment;
+            const hydrated = { ...attachment, dataUrl };
+            recovered.push(hydrated);
+            return hydrated;
+          });
+          if (recovered.length === 0) continue;
+          draftsByThreadKey[threadKey] = {
+            ...draft,
+            images: [...hydrateImagesFromPersisted(recovered), ...draft.images],
+            persistedAttachments,
+          };
+        }
+        return { draftsByThreadKey };
+      });
+    });
+  }
+}
+
 export function settleAutoDraftLaunch(
   draftId: DraftId,
   record: AutoLaunchRecoveryRecord,
   creationAccepted: boolean,
-  rejectedDraft?: {
-    readonly editableDraft?: string | undefined;
-    readonly draftText?: string | undefined;
-  },
+  rejectedDraft?: RejectedAutoDraft,
 ): void {
   const state = composerDraftStore.getState();
   const session = state.getDraftSession(draftId);
@@ -4811,29 +4954,85 @@ export function settleAutoDraftLaunch(
   const { pendingAutoLaunch: _pending, ...rest } = session;
   const draft = state.getComposerDraft(draftId);
   let restored: ComposerThreadDraftState | undefined;
-  if (rejectedDraft && !composerDraftHasUserContent(draft)) {
-    const { editableDraft, draftText } = rejectedDraft;
+  if (rejectedDraft) {
+    const { editableDraft, draftText, localFiles } = rejectedDraft;
     if (editableDraft !== undefined) {
       try {
-        const snapshot = toHydratedThreadDraft(decodeEditableAutoDraft(JSON.parse(editableDraft)));
-        restored = { ...(draft ?? createEmptyThreadDraft()), ...composerDraftContent(snapshot) };
+        restored = toHydratedThreadDraft(decodeEditableAutoDraft(JSON.parse(editableDraft)));
+        if (localFiles?.length) {
+          const byId = new Map(localFiles.map(({ id, file }) => [id, file]));
+          restored.files = restored.files.map((file) => ({
+            ...file,
+            file: byId.get(file.id) ?? null,
+          }));
+        }
       } catch {
         // A damaged editable snapshot must not undo authoritative delivery evidence.
       }
     }
     if (!restored && draftText)
-      restored = { ...(draft ?? createEmptyThreadDraft()), prompt: draftText };
+      restored = {
+        ...(draft ?? createEmptyThreadDraft()),
+        ...composerDraftContent(createEmptyThreadDraft()),
+        prompt: draftText,
+      };
   }
-  composerDraftStore.setState({
-    ...(restored ? { draftsByThreadKey: { ...state.draftsByThreadKey, [draftId]: restored } } : {}),
+  // Leave new edits in the original editor and show the refused message as another sidebar draft.
+  const keepNewerDraft = restored !== undefined && composerDraftHasUserContent(draft);
+  const restoredDraftId = keepNewerDraft ? newDraftId() : draftId;
+  if (restored && !keepNewerDraft && draft)
+    restored = { ...draft, ...composerDraftContent(restored) };
+  const retainedImageSource =
+    record.version === 2 && restored?.persistedAttachments.length ? { draftId, record } : null;
+  if (restored && retainedImageSource) {
+    restored = {
+      ...restored,
+      persistedAttachments: restored.persistedAttachments.map((attachment) => ({
+        ...attachment,
+        autoLaunchRecovery: retainedImageSource,
+      })),
+    };
+  }
+  const patch = {
+    ...(restored
+      ? { draftsByThreadKey: { ...state.draftsByThreadKey, [restoredDraftId]: restored } }
+      : {}),
     draftThreadsByThreadKey: {
       ...state.draftThreadsByThreadKey,
       [draftId]: { ...rest, promotedTo: creationAccepted ? (session.promotedTo ?? null) : null },
+      ...(keepNewerDraft
+        ? {
+            [restoredDraftId]: {
+              ...rest,
+              threadId: newThreadId(),
+              createdAt: new Date().toISOString(),
+              promotedTo: null,
+            },
+          }
+        : {}),
     },
-  });
+  };
+  if (restored) {
+    try {
+      const stored = readStoredComposerDraftState();
+      if (!Equal.equals(stored?.draftThreadsByThreadKey[draftId]?.pendingAutoLaunch, record))
+        return;
+      const text = serializeComposerDraftState({
+        state: { capturedState: { ...state, ...patch } },
+        version: COMPOSER_DRAFT_STORAGE_VERSION,
+      });
+      if (composerDraftPendingWrite?.merged.draftThreadsByThreadKey[draftId]?.pendingAutoLaunch)
+        return;
+      writeComposerDraftState(COMPOSER_DRAFT_STORAGE_KEY, text);
+    } catch {
+      // Restore the editor now. The durable marker and IndexedDB snapshot survive a failed flush.
+    }
+  }
+  composerDraftStore.setState(patch);
   try {
     composerDebouncedStorage.flush();
     if (
+      !retainedImageSource &&
       !Equal.equals(
         readStoredComposerDraftState()?.draftThreadsByThreadKey?.[draftId]?.pendingAutoLaunch,
         record,

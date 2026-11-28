@@ -15,7 +15,7 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Schema from "effect/Schema";
-import type { DraftId } from "../../draftId";
+import { DraftId } from "../../draftId";
 
 const correlationFields = {
   environmentId: EnvironmentId,
@@ -44,18 +44,40 @@ export const PendingAutoLaunch = Schema.Union([
 export type PendingAutoLaunch = typeof PendingAutoLaunch.Type;
 export type AutoLaunchRecoveryRecord = typeof AutoLaunchRecoveryRecord.Type;
 type StoredAutoLaunchRecord = typeof StoredAutoLaunchRecord.Type;
+export const AutoLaunchImageRecovery = Schema.Struct({
+  draftId: DraftId,
+  record: StoredAutoLaunchRecord,
+});
+export type AutoLaunchImageRecovery = typeof AutoLaunchImageRecovery.Type;
 type DraftScope = Pick<AutoLaunchRecoveryRecord, "environmentId" | "projectId" | "threadId">;
-const legacyInlineAsset = /\b(?:blob:|data:[^\s]*;base64,)/i;
+const legacyInlineAsset = /\bdata:[^\s]*;base64,/i;
 const maxLegacySavedTextLength = 256 * 1024;
+const transientAssetPath = /\/api\/(?:assets|attachments\/upload)\/[\w-]+\.[\w-]+/i;
+const signedAssetPath = /\/api\/(?:assets|attachments\/upload)\/[\w-]+\.[\w-]{43}(?![\w-])/i;
+const transientAssetUrl = new RegExp(
+  String.raw`//[^\s"\\/]+${transientAssetPath.source}|${transientAssetPath.source}\?`,
+  "i",
+);
 
 function containsTransientReference(value: string): boolean {
-  // Rich context can include page URLs and even URLs embedded in legacy message text.
+  // Complete transient URLs can appear even in an excerpt or in plain message text.
   return (
-    /\bblob:/i.test(value) ||
-    /\/api\/(?:assets|attachments\/upload)\/[\w-]+\.[\w-]+/i.test(value) ||
+    /\bblob:(?:[a-z][a-z\d+.-]*:\/\/|null\/)/i.test(value) ||
+    signedAssetPath.test(value) ||
+    transientAssetUrl.test(value) ||
     /\b(?:https?|wss?):\/\/(?:[^/\s"@]+:[^/\s"@]+@|[^\s"\\]*[?&#](?:wsTicket|dpop|access_token|token)=)/i.test(
       value,
     )
+  );
+}
+
+function containsTransientResource(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, field]) =>
+    typeof field === "string"
+      ? /(?:url|href|src|htmlPreview|styles)$/i.test(key) &&
+        (/\bblob:/i.test(field) || transientAssetPath.test(field))
+      : containsTransientResource(field),
   );
 }
 
@@ -122,8 +144,7 @@ export function captureAutoLaunch(
     plainDraftText !== undefined &&
     launch.initialMessage.attachments.length === 0 &&
     launch.initialMessage.context === undefined &&
-    legacyTextFits(wire, plainDraftText) &&
-    !containsTransientReference(plainDraftText)
+    legacyTextFits(wire, plainDraftText)
   ) {
     return { record: { ...correlation, version: 1, wire, draftText: plainDraftText }, wire };
   }
@@ -136,7 +157,9 @@ function decodeWire(
 ) {
   if (containsTransientReference(wire)) return null;
   try {
-    const prepared = decodePreparedThreadTurn(JSON.parse(wire));
+    const value: unknown = JSON.parse(wire);
+    if (containsTransientResource(value)) return null;
+    const prepared = decodePreparedThreadTurn(value);
     const launch = freshAutoLaunch(prepared);
     return launch &&
       launch.commandId === record.commandId &&
@@ -155,7 +178,8 @@ function legacyTextFits(wire: string, draftText: string): boolean {
   return (
     wire.length + draftText.length <= maxLegacySavedTextLength &&
     !legacyInlineAsset.test(wire) &&
-    !legacyInlineAsset.test(draftText)
+    !legacyInlineAsset.test(draftText) &&
+    !containsTransientReference(draftText)
   );
 }
 
@@ -244,28 +268,46 @@ const SavedAutoLaunchValue = Schema.Struct({
   draftText: Schema.optionalKey(Schema.String),
 });
 const decodeSavedAutoLaunchValue = Schema.decodeUnknownSync(SavedAutoLaunchValue);
+export type SavedAutoLaunchDraft = Omit<typeof SavedAutoLaunchValue.Type, "wire">;
 
 function safeDraftText(value: string | undefined) {
   return value !== undefined && !containsTransientReference(value) ? value : undefined;
 }
 
+function safeEditableDraft(value: string | undefined) {
+  if (value === undefined || containsTransientReference(value)) return undefined;
+  try {
+    return containsTransientResource(JSON.parse(value)) ? undefined : value;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function saveAutoLaunch(
   draftId: DraftId,
   { record, wire }: CapturedAutoLaunch,
-  draft: { readonly editableDraft: string | undefined; readonly draftText: string | undefined },
-): Promise<void> {
-  if (record.version === 1) return;
-  // Keep the text if the editable snapshot contains a transient reference outside the wire.
-  const editableDraft = safeDraftText(draft.editableDraft);
+  draft: {
+    readonly editableDraft: string | undefined;
+    readonly draftText: string;
+    readonly requireEditableDraft: boolean;
+  },
+): Promise<SavedAutoLaunchDraft> {
+  const editableDraft = safeEditableDraft(draft.editableDraft);
+  if (draft.requireEditableDraft && editableDraft === undefined)
+    throw new Error("Auto launch recovery cannot save the editable attachments.");
+  if (record.version === 1) {
+    if (draft.requireEditableDraft)
+      throw new Error("Auto launch recovery cannot save the editable attachments.");
+    const draftText = safeDraftText(record.draftText);
+    return draftText === undefined ? {} : { draftText };
+  }
+  // Text can still recover when the snapshot has an unsafe resource outside the wire.
   const draftText = editableDraft === undefined ? safeDraftText(draft.draftText) : undefined;
-  const value = editableDraft
-    ? { wire, editableDraft }
-    : draftText
-      ? { wire, draftText }
-      : { wire };
+  const saved = editableDraft ? { editableDraft } : draftText ? { draftText } : {};
   await withLaunchStore("readwrite", (store) =>
-    store.add(value, launchStorageKey(draftId, record)),
+    store.add({ wire, ...saved }, launchStorageKey(draftId, record)),
   );
+  return saved;
 }
 
 export async function readSavedAutoLaunch(draftId: DraftId, record: AutoLaunchRecoveryRecord) {
@@ -284,7 +326,7 @@ export async function readSavedAutoLaunch(draftId: DraftId, record: AutoLaunchRe
     return decoded
       ? {
           ...decoded,
-          editableDraft: safeDraftText(saved.editableDraft),
+          editableDraft: safeEditableDraft(saved.editableDraft),
           draftText: safeDraftText(saved.draftText),
         }
       : null;

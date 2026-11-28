@@ -289,9 +289,28 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
   await expect.element(claudeAuto).not.toBeInTheDocument();
 });
 
-const recoveryOutcomes = ["accepted", "refused", "storage failure"] as const;
+const recoveryOutcomes = [
+  "accepted",
+  "accepted with literal route syntax",
+  "refused",
+  "refused without local image persistence",
+  "refused with ongoing image quota",
+  "refused while the original draft has new text",
+  "refused after reloading the original draft with new text",
+  "storage failure",
+] as const;
+const recoveryImageBase64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
 it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (outcome) => {
+  const ongoingImageQuota = outcome === "refused with ongoing image quota";
+  const denyLocalImagePersistence =
+    outcome === "refused without local image persistence" || ongoingImageQuota;
+  const sameWindowRefusal = outcome === "refused while the original draft has new text";
+  const hasNewerDraftText =
+    sameWindowRefusal || outcome === "refused after reloading the original draft with new text";
+  const isRefused = outcome === "refused" || denyLocalImagePersistence || hasNewerDraftText;
+  const png = Uint8Array.from(atob(recoveryImageBase64), (byte) => byte.charCodeAt(0));
   const initialDrafts = useComposerDraftStore.getState();
   const initialStorage = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
   using _cleanup = {
@@ -337,8 +356,12 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   const draftId = DraftId.make("account-routing-reload-draft");
   const threadId = ThreadId.make("account-routing-reload-thread");
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, threadId);
-  const prompt = "Resume this background Auto launch";
+  const prompt =
+    outcome === "accepted with literal route syntax"
+      ? "Explain how a blob: URL is created. Rename the /api/assets/example.png route."
+      : "Resume this background Auto launch";
   const nextPrompt = "Independent next draft";
+  const newerPrompt = "New edits in the original pending draft";
   const terminalContext = {
     id: "auto-reload-terminal",
     threadId,
@@ -386,16 +409,33 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
   await editor.click();
   await userEvent.type(editor, prompt);
-  if (outcome !== "accepted") {
+  if (isRefused || outcome === "storage failure") {
     await act(() => initialDrafts.setTerminalContexts(draftId, [terminalContext]));
   }
-  using _verifyUpload =
-    outcome === "refused"
-      ? answerRpc(WS_METHODS.assetsCreateUrl, () =>
-          Effect.succeed({ relativeUrl: "/upload", expiresAt: 0 }),
-        )
-      : undefined;
-  if (outcome === "refused") {
+  using _verifyUpload = isRefused
+    ? answerRpc(WS_METHODS.assetsCreateUrl, () =>
+        Effect.succeed({ relativeUrl: "/upload", expiresAt: 0 }),
+      )
+    : undefined;
+  let denyImageBytes = denyLocalImagePersistence;
+  const setItem = Storage.prototype.setItem;
+  using denyImageWrite = denyLocalImagePersistence
+    ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+        value: string,
+      ) {
+        if (
+          denyImageBytes &&
+          key === COMPOSER_DRAFT_STORAGE_KEY &&
+          value.includes(recoveryImageBase64)
+        ) {
+          throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+        }
+        setItem.call(this, key, value);
+      })
+    : undefined;
+  if (isRefused) {
     using _uploadUrl = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
       Effect.succeed({ attachmentId: "auto-reload-upload", relativeUrl: "/upload", expiresAt: 0 }),
     );
@@ -406,12 +446,6 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
     });
     try {
-      const png = Uint8Array.from(
-        atob(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
-        ),
-        (byte) => byte.charCodeAt(0),
-      );
       const clipboardData = new DataTransfer();
       clipboardData.items.add(new File([png], "auto-reload.png", { type: "image/png" }));
       editor
@@ -423,15 +457,24 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
         .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
         .toBeEnabled();
       await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
-      await vi.waitFor(() =>
-        expect(
-          useComposerDraftStore.getState().getComposerDraft(draftId)?.persistedAttachments,
-        ).toMatchObject([{ name: "auto-reload.png" }]),
-      );
+      await vi.waitFor(() => {
+        const draft = useComposerDraftStore.getState().getComposerDraft(draftId);
+        if (denyLocalImagePersistence) {
+          expect(draft?.nonPersistedImageIds).toHaveLength(1);
+          expect(draft?.persistedAttachments).toEqual([]);
+          expect(denyImageWrite?.mock.calls).toContainEqual([
+            COMPOSER_DRAFT_STORAGE_KEY,
+            expect.stringContaining(recoveryImageBase64),
+          ]);
+        } else {
+          expect(draft?.persistedAttachments).toMatchObject([{ name: "auto-reload.png" }]);
+        }
+      });
     } finally {
       upload.mockRestore();
       status.mockRestore();
     }
+    denyImageBytes = ongoingImageQuota;
   }
 
   const mod = isMacPlatform(navigator.platform) ? "Meta" : "Control";
@@ -486,8 +529,11 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   const first = delivery.requests[0]!;
   expect(first.method).toBe(ORCHESTRATION_V2_WS_METHODS.launchThread);
   expect(first.payload).toMatchObject({ accountRouting: { mode: "auto" }, threadId });
+  if (outcome === "accepted with literal route syntax") {
+    expect(first.payload).toMatchObject({ initialMessage: { text: prompt } });
+  }
   let refusal: OrchestrationV2ThreadLaunchError | undefined;
-  if (outcome === "refused") {
+  if (isRefused) {
     expect(first.payload).toMatchObject({
       initialMessage: {
         attachments: [expect.objectContaining({ type: "image", id: "auto-reload-upload" })],
@@ -535,16 +581,26 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await recoveryRow.click();
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/draft/${draftId}`));
   await expect.element(retry).toBeVisible();
+  if (hasNewerDraftText) {
+    await editor.click();
+    await userEvent.type(editor, newerPrompt);
+    await expect.element(editor).toHaveTextContent(newerPrompt);
+  }
 
-  await screen.unmount();
-  window.dispatchEvent(new Event("beforeunload"));
-  for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
-  await useComposerDraftStore.persist.rehydrate();
-  const reloadedRouter = getRouter(createMemoryHistory({ initialEntries: [nextPath] }));
-  await reloadedRouter.load();
-  await using _reloaded = await render(<AppRoot router={reloadedRouter} />, { router: false });
-  await expect.element(editor).toHaveTextContent(nextPrompt);
-  await recoveryRow.click();
+  const reloadFrom = async (path: string) => {
+    window.dispatchEvent(new Event("beforeunload"));
+    for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
+    await useComposerDraftStore.persist.rehydrate();
+    const reloadedRouter = getRouter(createMemoryHistory({ initialEntries: [path] }));
+    await reloadedRouter.load();
+    return render(<AppRoot router={reloadedRouter} />, { router: false });
+  };
+  if (!sameWindowRefusal) await screen.unmount();
+  await using reloaded = sameWindowRefusal ? undefined : await reloadFrom(nextPath);
+  if (reloaded) {
+    await expect.element(editor).toHaveTextContent(nextPrompt);
+    await recoveryRow.click();
+  }
   await expect.element(page.getByText("Waiting for confirmation", { exact: true })).toBeVisible();
   await expect.element(retry).toBeVisible();
   expect(delivery.requests).toHaveLength(1);
@@ -556,8 +612,13 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   expect(retried.payload).toEqual(first.payload);
   if (refusal) {
     await act(() => retried.reject(refusal));
+    const recoveredDraft = () => {
+      const state = useComposerDraftStore.getState();
+      if (!hasNewerDraftText) return state.getComposerDraft(draftId);
+      return Object.values(state.draftsByThreadKey).find((draft) => draft.prompt.includes(prompt));
+    };
     await vi.waitFor(() => {
-      expect(useComposerDraftStore.getState().getComposerDraft(draftId)).toMatchObject({
+      expect(recoveredDraft()).toMatchObject({
         prompt: expect.stringContaining(prompt),
         terminalContexts: [terminalContext],
         images: [expect.objectContaining({ name: "auto-reload.png" })],
@@ -566,7 +627,34 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
         undefined,
       );
     });
+    const restoredImage = recoveredDraft()?.images[0];
+    expect(await restoredImage?.file.arrayBuffer()).toEqual(png.buffer);
     expect(readThreadShell(threadRef)).toBeNull();
+    if (ongoingImageQuota) {
+      const editedPrompt = `${prompt} and keep this edit`;
+      await act(() => useComposerDraftStore.getState().setPrompt(draftId, editedPrompt));
+      await (reloaded ?? screen).unmount();
+      await using _settled = await reloadFrom(`/draft/${draftId}`);
+      await vi.waitFor(() => expect(editor.element().textContent).toContain(editedPrompt));
+      await expect.element(recoveryRow).not.toBeInTheDocument();
+      await expect.element(retry).not.toBeInTheDocument();
+      await vi.waitFor(() => expect(recoveredDraft()?.images).toHaveLength(1));
+      await expect
+        .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
+        .toBeEnabled();
+      expect(await recoveredDraft()?.images[0]?.file.arrayBuffer()).toEqual(png.buffer);
+      expect(delivery.requests).toHaveLength(2);
+    } else if (hasNewerDraftText) {
+      expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt).toBe(newerPrompt);
+      await (reloaded ?? screen).unmount();
+      await using _settled = await reloadFrom(`/draft/${draftId}`);
+      await expect.element(editor).toHaveTextContent(newerPrompt);
+      await page.getByRole("button", { name: new RegExp(prompt) }).click();
+      await vi.waitFor(() => expect(editor.element().textContent).toContain(prompt));
+      await expect
+        .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
+        .toBeEnabled();
+    }
   } else {
     const acceptedModel = { instanceId: secondCodex, model: "gpt-5.5" };
     await act(async () => {
@@ -580,5 +668,13 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   }
   await expect.element(recoveryRow).not.toBeInTheDocument();
   expect(useComposerDraftStore.getState().getComposerDraft(nextDraftId)?.prompt).toBe(nextPrompt);
-  expect(localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)).not.toContain(first.payload.commandId);
+  const storedDrafts = localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
+  if (ongoingImageQuota) expect(storedDrafts).not.toContain(recoveryImageBase64);
+  if (isRefused) {
+    expect(
+      JSON.parse(storedDrafts ?? "null")?.state.draftThreadsByThreadKey[draftId]?.pendingAutoLaunch,
+    ).toBeUndefined();
+  } else {
+    expect(storedDrafts).not.toContain(first.payload.commandId);
+  }
 });

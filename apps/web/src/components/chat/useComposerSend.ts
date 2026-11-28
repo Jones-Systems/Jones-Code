@@ -483,6 +483,17 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    const liveDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+    if (
+      activeThread &&
+      liveDraft?.persistedAttachments.some(
+        ({ id, autoLaunchRecovery }) =>
+          autoLaunchRecovery && !liveDraft.images.some((image) => image.id === id),
+      )
+    ) {
+      setThreadError(activeThread.id, m(msg("Wait for recovered images to load before sending.")));
+      return;
+    }
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
     let promptAtSend = detachedOverride ? detachedOverride.prompt : promptRef.current;
@@ -1739,6 +1750,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (sentDraftThreadRef && !accountRouting) markPromotedDraftThreadByRef(sentDraftThreadRef);
     let clearedComposer = accountRouting ? null : clearSendingComposer();
     let savedAutoLaunch: AutoLaunchRecoveryRecord | undefined;
+    let savedEditableAutoDraft: Parameters<typeof settleAutoDraftLaunch>[3];
     let backgroundDraftOpened = false;
     const recoveryTarget = () =>
       draftId && !useComposerDraftStore.getState().draftThreadsByThreadKey[draftId]
@@ -1790,9 +1802,9 @@ export function useComposerSend(input: ComposerSendInput) {
       const draftInForeground =
         !backgroundDraftOpened && currentRouteThreadKeyRef.current === routeThreadKey;
       const recoverInForeground = draftInForeground && isCurrentComposerSend();
-      const restored = composerRecovery.rejected();
+      const restored = savedAutoLaunch ? false : composerRecovery.rejected();
       if (draftId && savedAutoLaunch)
-        settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted);
+        settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted, savedEditableAutoDraft);
       if (
         !restored &&
         recoverInForeground &&
@@ -2082,29 +2094,38 @@ export function useComposerSend(input: ComposerSendInput) {
                   messageCreatedAt,
                   outgoingMessageContext === undefined ? sendSnapshot.draftText : undefined,
                 );
-                clearedComposer = await reserveAutoDraftLaunch(draftId, captured, () => {
-                  if (!serverSupportsAccountAutoRouting())
-                    throw new Error(accountRoutingUnavailable());
-                  const drafts = useComposerDraftStore.getState();
-                  const current = drafts.getDraftSession(draftId);
-                  if (
-                    !isCurrentComposerSend() ||
-                    !current ||
-                    !draftThread ||
-                    current.envMode !== draftThread.envMode ||
-                    current.branch !== draftThread.branch ||
-                    current.worktreePath !== draftThread.worktreePath ||
-                    drafts.getComposerDraft(draftId)?.accountRouting?.mode !== "auto" ||
-                    draftChangedDuringPreparation()
-                  )
-                    throw new Error(
-                      m(
-                        msg(
-                          "Draft changed while preparing this message. Review it and send again.",
+                const reserved = await reserveAutoDraftLaunch(
+                  draftId,
+                  captured,
+                  sendSnapshot.images,
+                  () => {
+                    if (!serverSupportsAccountAutoRouting())
+                      throw new Error(accountRoutingUnavailable());
+                    const drafts = useComposerDraftStore.getState();
+                    const current = drafts.getDraftSession(draftId);
+                    const currentDraft = drafts.getComposerDraft(draftId);
+                    if (
+                      !isCurrentComposerSend() ||
+                      !current ||
+                      !draftThread ||
+                      current.envMode !== draftThread.envMode ||
+                      current.branch !== draftThread.branch ||
+                      current.worktreePath !== draftThread.worktreePath ||
+                      currentDraft?.accountRouting?.mode !== "auto" ||
+                      currentDraft.images !== draftBeforePreparation?.images ||
+                      draftChangedDuringPreparation()
+                    )
+                      throw new Error(
+                        m(
+                          msg(
+                            "Draft changed while preparing this message. Review it and send again.",
+                          ),
                         ),
-                      ),
-                    );
-                });
+                      );
+                  },
+                );
+                clearedComposer = reserved;
+                savedEditableAutoDraft = reserved.rejectedDraft;
                 savedAutoLaunch = captured.record;
                 if (isCurrentRouteThread()) {
                   promptRef.current = "";
@@ -2235,7 +2256,7 @@ export function useComposerSend(input: ComposerSendInput) {
         );
         clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
       }
-      if (definitelyUnsent) composerRecovery.rejected();
+      if (definitelyUnsent && !savedAutoLaunch) composerRecovery.rejected();
       if (pending?.delivery === "uncertain") {
         if (
           isCurrentComposerSend() &&
