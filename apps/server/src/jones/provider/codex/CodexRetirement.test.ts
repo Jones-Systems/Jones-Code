@@ -195,6 +195,11 @@ describe("captured native thread retirement", () => {
           yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void),
         );
         if (closedBeforeRetirement) yield* state.observeClosed(producer, nativeThreadId);
+        assert.isTrue(state.hasIdleWriterRetirement(producer, binding));
+        assert.isFalse(state.hasIdleWriterRetirement({}, binding));
+        assert.isFalse(
+          state.hasIdleWriterRetirement(producer, { ...binding, runtimeGeneration: "stale" }),
+        );
         const request = yield* state.begin({
           producer,
           binding,
@@ -314,6 +319,7 @@ describe("captured native thread retirement", () => {
         },
         Effect.void,
       );
+      assert.isFalse(state.hasIdleWriterRetirement(producer, binding));
       const request = yield* state.begin({
         producer,
         binding,
@@ -337,6 +343,7 @@ describe("captured native thread retirement", () => {
       yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void);
       yield* state.observeClosed(producer, nativeThreadId);
       yield* state.trackReload(producer, nativeThreadId, Effect.void);
+      assert.isFalse(state.hasIdleWriterRetirement(producer, binding));
       const request = yield* state.begin({
         producer,
         binding,

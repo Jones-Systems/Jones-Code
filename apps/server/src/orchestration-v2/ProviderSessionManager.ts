@@ -463,6 +463,7 @@ type TransferRetirementUpdate = readonly [
         readonly record: RetirementLedger.Retirement;
         readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
       }
+    | "ordinary"
     | undefined,
   sessions: Map<string, LiveSessionEntry>,
 ];
@@ -5452,19 +5453,25 @@ export const layerWithOptions = (
         function* (
           input: Parameters<ProviderSessionManagerV2Shape["detach"]>[0],
           options?: {
-            readonly expectedLoadedKey?: string;
-            readonly conversationKey?: string;
-            readonly awaitCompletion?: boolean;
+            readonly source: Pick<LiveSessionEntry, "runtime" | "scope">;
+            readonly expectedLoadedKey: string | undefined;
+            readonly expectedIdleBinding: ProviderRuntimeBinding | undefined;
+            readonly conversationKey: string;
           },
         ) {
           const prior = retirements.find(input.providerSessionId, input.threadId);
           if (prior !== undefined) {
-            if (options?.awaitCompletion !== false)
+            if (options === undefined)
               yield* RetirementAdmission.awaitWriterRetirement(prior, UNLOAD_THREAD_TIMEOUT_MS);
-            return;
+            return true;
           }
           const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-          if (entry === undefined) return;
+          if (
+            options !== undefined &&
+            (entry?.runtime !== options.source.runtime || entry.scope !== options.source.scope)
+          )
+            return yield* Effect.fail("The source runtime changed before retirement was captured.");
+          if (entry === undefined) return true;
           const reused = yield* threadAttachment.withLock(
             threadAttachmentKey(input),
             Effect.gen(function* () {
@@ -5510,7 +5517,7 @@ export const layerWithOptions = (
               );
             }),
           );
-          if (reused) return;
+          if (reused) return true;
           const projection = yield* projectionStore.getThreadRecords(input.threadId, [
             "providerThreads",
             "providerTurns",
@@ -5521,19 +5528,23 @@ export const layerWithOptions = (
             projection.providerThreads,
           );
           const loadedKey =
-            options?.expectedLoadedKey ?? entry.loadedProviderThreadKeyByThread.get(input.threadId);
+            options === undefined
+              ? entry.loadedProviderThreadKeyByThread.get(input.threadId)
+              : options.expectedLoadedKey;
           const providerThreadsById = new Map(providerThreads.map((thread) => [thread.id, thread]));
-          yield* Effect.forEach(
-            projection.providerTurns.filter(
-              (turn) => turn.status === "running" && providerThreadsById.has(turn.providerThreadId),
-            ),
-            (turn) =>
-              entry.exposedRuntime.interruptTurn({
-                providerThread: providerThreadsById.get(turn.providerThreadId)!,
-                providerTurnId: turn.id,
-              }),
-            { concurrency: 1, discard: true },
-          );
+          if (options === undefined || loadedKey !== undefined)
+            yield* Effect.forEach(
+              projection.providerTurns.filter(
+                (turn) =>
+                  turn.status === "running" && providerThreadsById.has(turn.providerThreadId),
+              ),
+              (turn) =>
+                entry.exposedRuntime.interruptTurn({
+                  providerThread: providerThreadsById.get(turn.providerThreadId)!,
+                  providerTurnId: turn.id,
+                }),
+              { concurrency: 1, discard: true },
+            );
           // Capture exclusivity and publish its attachment fence in the same synchronous transition.
           const captured = yield* threadAttachment.withLock(
             threadAttachmentKey(input),
@@ -5544,10 +5555,22 @@ export const layerWithOptions = (
               if (
                 latest?.runtime !== entry.runtime ||
                 latest.scope !== entry.scope ||
-                !latest.attachedThreadIds.has(input.threadId) ||
-                latest.loadedProviderThreadKeyByThread.get(input.threadId) !== loadedKey
+                !latest.attachedThreadIds.has(input.threadId)
               )
                 return [undefined, current];
+              const currentLoadedKey = latest.loadedProviderThreadKeyByThread.get(input.threadId);
+              if (options !== undefined && currentLoadedKey === undefined) {
+                // Idle unload holds this lock while clearing the key and registering its observer.
+                if (
+                  !complete ||
+                  !AccountTransfer.matchesIdleWriterRetirement(
+                    latest.runtime,
+                    options.expectedIdleBinding,
+                    bindings,
+                  )
+                )
+                  return [loadedKey === undefined ? "ordinary" : undefined, current];
+              } else if (currentLoadedKey !== loadedKey) return [undefined, current];
               const attachedThreadIds = new Set(latest.attachedThreadIds);
               attachedThreadIds.delete(input.threadId);
               originalThreadLoads.get(entry.runtime)?.delete(input.threadId);
@@ -5582,6 +5605,7 @@ export const layerWithOptions = (
               ];
             }),
           );
+          if (captured === "ordinary") return false;
           if (captured === undefined || "pending" in captured) {
             const pending =
               captured?.pending ?? retirements.find(input.providerSessionId, input.threadId);
@@ -5589,9 +5613,9 @@ export const layerWithOptions = (
               return yield* Effect.fail(
                 "The source runtime changed before retirement was captured.",
               );
-            if (options?.awaitCompletion !== false)
+            if (options === undefined)
               yield* RetirementAdmission.awaitWriterRetirement(pending, UNLOAD_THREAD_TIMEOUT_MS);
-            return;
+            return true;
           }
           const { record, idleUnloadFibers } = captured;
           const nativeRetired = Deferred.makeUnsafe<void>();
@@ -5702,8 +5726,9 @@ export const layerWithOptions = (
               );
             }),
           );
-          if (options?.awaitCompletion !== false)
+          if (options === undefined)
             yield* RetirementAdmission.awaitWriterRetirement(record, UNLOAD_THREAD_TIMEOUT_MS);
+          return true;
         },
         (effect) =>
           effect.pipe(Effect.forkDetach({ startImmediately: true }), Effect.flatMap(Fiber.join)),
@@ -6567,6 +6592,20 @@ export const layerWithOptions = (
               const destinationMetadata = Option.isNone(projection)
                 ? undefined
                 : yield* readMetadata(AccountTransfer.accountTransferDestination(projection.value));
+              const selected = Option.isNone(projection)
+                ? undefined
+                : selectTransferBindings(
+                    input,
+                    currentEntry.runtime,
+                    projection.value.providerThreads,
+                  );
+              const loadedKey = currentEntry.loadedProviderThreadKeyByThread.get(input.threadId);
+              const idleBinding =
+                selected?.complete === true &&
+                selected.bindings.length === 1 &&
+                isLoadKeyFor(loadedKey, selected.providerThreads[0]!)
+                  ? selected.bindings[0]
+                  : undefined;
               const decision = AccountTransfer.decideAccountTransfer({
                 optedIn: input.retireOnAccountTransfer === true,
                 revokeMcpCredential: input.revokeMcpCredential === true,
@@ -6575,25 +6614,22 @@ export const layerWithOptions = (
                 sourceDriver: currentEntry.runtime.driver,
                 supportsRetirement: currentEntry.runtime.retireThreadForTransfer !== undefined,
                 attached: currentEntry.attachedThreadIds.has(input.threadId),
-                loadedKey: currentEntry.loadedProviderThreadKeyByThread.get(input.threadId),
-                complete:
-                  Option.isSome(projection) &&
-                  selectTransferBindings(
-                    input,
-                    currentEntry.runtime,
-                    projection.value.providerThreads,
-                  ).complete,
+                loadedKey,
+                idleBinding,
+                complete: selected?.complete === true,
                 sourceMetadata,
                 destinationMetadata,
               });
-              if (decision.type === "prove") {
-                yield* detachForTransfer(input, {
+              if (
+                decision.type === "prove" &&
+                (yield* detachForTransfer(input, {
+                  source: currentEntry,
                   expectedLoadedKey: decision.loadedKey,
+                  expectedIdleBinding: idleBinding,
                   conversationKey: decision.conversationKey,
-                  awaitCompletion: false,
-                });
+                }))
+              )
                 return;
-              }
             }
             let detachedProviderThreads: ReadonlyArray<OrchestrationV2ProviderThread> = [];
             if (currentEntry?.supportsMultipleProviderThreads === true) {

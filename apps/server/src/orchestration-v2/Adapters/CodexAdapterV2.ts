@@ -28,6 +28,10 @@ import {
   makeCodexThreadRetirements,
 } from "../../jones/provider/codex/CodexRetirement.ts";
 import {
+  HasIdleWriterRetirement,
+  type IdleWriterRetirementRuntime,
+} from "../../jones/providerRetirement/accountTransferRetirement.ts";
+import {
   makeCodexHandoffCompaction,
   HandoffCompactionError,
 } from "../../jones/provider/codex/CodexHandoffCompaction.ts";
@@ -14076,10 +14080,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           string,
           Map<ProviderThreadId, ProviderAdapter.CapturedRuntimeStop>
         >();
-        const guardedRuntime: ManagedHandoffRuntime = {
+        const guardedRuntime: ManagedHandoffRuntime & IdleWriterRetirementRuntime = {
           ...runtime,
           [AuthorManagedHandoff]: sourceHandoffs.author,
           [RetainManagedHandoffSource]: sourceHandoffs.retains,
+          [HasIdleWriterRetirement]: (binding) => {
+            const producer = currentProducer;
+            const bound = producer.bindings.get(binding.nativeThreadId);
+            return (
+              producer.active &&
+              producer.generation === binding.runtimeGeneration &&
+              bound?.id === binding.providerThreadId &&
+              bound.appThreadId === binding.threadId &&
+              threadRetirements.hasIdleWriterRetirement(producer, binding)
+            );
+          },
           resumeTurn: (value) => guardedRuntime.startTurn(ProviderAdapter.resumeTurnInput(value)),
           reconcileBindingPublication: Effect.fn("CodexAdapterV2.reconcileBindingPublication")(
             function* (value) {

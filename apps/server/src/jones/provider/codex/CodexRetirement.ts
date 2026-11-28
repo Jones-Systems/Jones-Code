@@ -244,8 +244,21 @@ export function makeCodexThreadRetirements<Producer extends object>() {
       ? archive.proven
       : undefined;
   };
+  const idleClosureFor = (load: ThreadLoad, binding: ProviderRuntimeBinding) => {
+    const idle = load.idleClosure;
+    return idle?.binding !== undefined && sameBinding(idle.binding, binding) ? idle : undefined;
+  };
   return {
     find,
+    hasIdleWriterRetirement: (producer: Producer, binding: ProviderRuntimeBinding) => {
+      const load = findLoad(producer, binding.nativeThreadId);
+      if (load === undefined || load.reloading > 0) return false;
+      const archiveProof = archiveProofFor(load, binding);
+      return (
+        (!load.closureAmbiguous && idleClosureFor(load, binding) !== undefined) ||
+        (archiveProof !== undefined && Deferred.isDoneUnsafe(archiveProof))
+      );
+    },
     // A committed transfer permanently fences this producer/thread incarnation.
     // Codex thread/closed carries no incarnation ID with which to distinguish a rejoin.
     owns: (producer: Producer, nativeThreadId: string) =>
@@ -403,9 +416,7 @@ export function makeCodexThreadRetirements<Producer extends object>() {
       if (existing !== undefined)
         return sameBinding(existing.binding, input.binding) ? existing : undefined;
       if (load.reloading > 0) return undefined;
-      const idle = load.idleClosure;
-      const closure =
-        idle?.binding !== undefined && sameBinding(idle.binding, input.binding) ? idle : undefined;
+      const closure = idleClosureFor(load, input.binding);
       const archiveProof = archiveProofFor(load, input.binding);
       const awaitArchive = archiveProof === undefined ? Effect.never : Deferred.await(archiveProof);
       const closed = Deferred.makeUnsafe<void>();

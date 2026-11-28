@@ -1,12 +1,37 @@
-import type { OrchestrationV2ThreadProjection, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  type OrchestrationV2ThreadProjection,
+  type ProviderInstanceId,
+  ProviderRuntimeBinding,
+} from "@t3tools/contracts";
+import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import type * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import type * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import type * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 
 export const SELECTION_CHANGED = "Provider or model selection changed.";
 export const ACCOUNT_CONTINUED = "Provider account changed; continuing the native thread.";
+
+export const HasIdleWriterRetirement = Symbol("Jones/HasIdleWriterRetirement");
+export type IdleWriterRetirementRuntime = {
+  readonly [HasIdleWriterRetirement]: (binding: ProviderRuntimeBinding) => boolean;
+};
+const sameBinding = Schema.toEquivalence(ProviderRuntimeBinding);
+
+export function matchesIdleWriterRetirement(
+  runtime: ProviderAdapterV2SessionRuntime & Partial<IdleWriterRetirementRuntime>,
+  expected: ProviderRuntimeBinding | undefined,
+  selected: ReadonlyArray<ProviderRuntimeBinding>,
+): boolean {
+  return (
+    expected !== undefined &&
+    selected.length === 1 &&
+    sameBinding(expected, selected[0]!) &&
+    runtime[HasIdleWriterRetirement]?.(expected) === true
+  );
+}
 
 export const isAccountTransferDetach = Effect.fn("jones.isAccountTransferDetach")(function* (
   effect: Outbox.OrchestrationEffectV2,
@@ -65,12 +90,17 @@ export function decideAccountTransfer(facts: {
   readonly supportsRetirement: boolean;
   readonly attached: boolean;
   readonly loadedKey: string | undefined;
+  readonly idleBinding: ProviderRuntimeBinding | undefined;
   readonly complete: boolean;
   readonly sourceMetadata: Metadata | undefined;
   readonly destinationMetadata: Metadata | undefined;
 }):
   | { readonly type: "ordinary" }
-  | { readonly type: "prove"; readonly loadedKey: string; readonly conversationKey: string } {
+  | {
+      readonly type: "prove";
+      readonly loadedKey: string | undefined;
+      readonly conversationKey: string;
+    } {
   const { projection } = facts;
   if (
     !facts.optedIn ||
@@ -85,7 +115,7 @@ export function decideAccountTransfer(facts: {
     facts.sourceDriver !== "codex" ||
     !facts.supportsRetirement ||
     !facts.attached ||
-    facts.loadedKey === undefined ||
+    (facts.loadedKey === undefined && facts.idleBinding === undefined) ||
     !facts.complete ||
     accountTransferDestination(projection) === facts.sourceInstanceId ||
     facts.sourceMetadata?.driver !== "codex" ||

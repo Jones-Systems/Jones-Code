@@ -402,6 +402,10 @@ const handle = ({ id, method, params = {} }) => {
     return respond({ thread });
   }
   if (method === "thread/resume") {
+    trace("synthetic/resume-request", {
+      nativeThreadId: params.threadId,
+      historyOverride: params.history != null,
+    });
     if (active) throw new Error("Turn already active");
     const resumed = load(params.threadId);
     if (resumed.syntheticArchived) {
@@ -457,6 +461,7 @@ const handle = ({ id, method, params = {} }) => {
       serviceTier: selection(params.serviceTier),
       inputMarker: currentInputMarker(input[0].text),
       recoveredContext: input[0].text.startsWith("Context handoff ("),
+      textLength: input[0].text.length,
     });
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
@@ -500,6 +505,7 @@ const handle = ({ id, method, params = {} }) => {
     }
   }
   if (method === "thread/unsubscribe") {
+    trace(method, { nativeThreadId: params.threadId });
     if (rejectUnsubscribe) {
       rejectUnsubscribe = false;
       return write({ id, error: { code: -32600, message: "Synthetic pre-application rejection" } });

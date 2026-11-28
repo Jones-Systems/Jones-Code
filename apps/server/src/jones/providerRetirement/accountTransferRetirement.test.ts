@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
@@ -44,6 +45,7 @@ const facts = {
   supportsRetirement: true,
   attached: true,
   loadedKey: "captured-loaded-key",
+  idleBinding: undefined,
   complete: true,
   sourceMetadata: metadata,
   destinationMetadata: metadata,
@@ -127,7 +129,7 @@ it.effect(
     }),
 );
 
-it("only a loaded complete source with a compatible different next Codex account requires proof", () => {
+it("requires a complete live source selection and a compatible different next Codex account", () => {
   assert.deepEqual(decideAccountTransfer(facts), {
     type: "prove",
     loadedKey: facts.loadedKey,
@@ -174,6 +176,29 @@ it("only a loaded complete source with a compatible different next Codex account
     decideAccountTransfer({ ...facts, destinationMetadata: undefined }).type,
     "ordinary",
   );
+});
+
+it("carries an expected empty load slot only with an exact source candidate", () => {
+  const unloaded = {
+    ...facts,
+    loadedKey: undefined,
+    idleBinding: {
+      driver: metadata.driver,
+      providerInstanceId: source,
+      providerSessionId: ProviderSessionId.make("session-A"),
+      providerThreadId: ProviderThreadId.make("provider-thread-A"),
+      threadId,
+      nativeThreadId: "native-thread-A",
+      runtimeGeneration: "generation-A",
+    },
+  };
+  assert.deepEqual(decideAccountTransfer(unloaded), {
+    type: "prove",
+    loadedKey: undefined,
+    conversationKey: JSON.stringify(["codex", "shared"]),
+  });
+  assert.equal(decideAccountTransfer({ ...unloaded, complete: false }).type, "ordinary");
+  assert.equal(decideAccountTransfer({ ...unloaded, attached: false }).type, "ordinary");
 });
 
 it("next admission uses an unstarted starting run, then saved defaults; queued, preparing and auth-started runs do not name the writer", () => {
