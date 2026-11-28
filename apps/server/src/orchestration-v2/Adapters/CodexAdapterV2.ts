@@ -32,6 +32,12 @@ import {
 import { controlCodexGoal } from "../../jones/goals/CodexGoalControl.ts";
 import { makeCodexRecovery } from "../../jones/goals/continuity/CodexRecovery.ts";
 import { ServerEnvironmentIdentity } from "../../environment/ServerEnvironment.ts";
+import {
+  AuthorManagedHandoff,
+  makeManagedSourceHandoffs,
+  type ManagedHandoffAccess,
+  type ManagedHandoffRuntime,
+} from "../../jones/provider/codex/ManagedSourceHandoffs.ts";
 import { GoalContinuityError } from "@t3tools/contracts";
 import { retainScopedCommand } from "../../jones/processPlacement/scopedCommand.ts";
 import * as CodexCapturedLifetime from "../../jones/provider/codex/CodexCapturedLifetime.ts";
@@ -236,7 +242,6 @@ import {
   ProviderAdapterTurnStartError,
   type ProviderAdapterV2Event,
   type ProviderAdapterV2RuntimePolicy,
-  type ProviderAdapterV2SessionRuntime,
   type ProviderAdapterV2InterruptInput,
   type ProviderAdapterV2TurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1532,6 +1537,7 @@ function failureResetAt(
 }
 
 interface ActiveCodexTurnContext {
+  sourceHandoffTerminal?: (completed: boolean) => void;
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;
@@ -2246,7 +2252,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
   hooks: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
+    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models" | "managedHandoffAccess"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2310,6 +2316,7 @@ export interface CodexAdapterV2Options {
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
+  readonly managedHandoffAccess?: ManagedHandoffAccess;
   readonly compatibility?: (
     version: string,
   ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
@@ -2437,6 +2444,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
         const scope = yield* Scope.Scope;
+        const sourceHandoffs = makeManagedSourceHandoffs(
+          adapterOptions.managedHandoffAccess,
+          adapterOptions.managedHandoffAccess !== undefined && Option.isSome(continuityEnvironment)
+            ? yield* continuityEnvironment.value.getEnvironmentId
+            : undefined,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(sourceHandoffs.clear));
         const runtimeUseLifetime = yield* Effect.serviceOption(RuntimeUseLifetime);
         const assertRuntimeUseActive = Option.isSome(runtimeUseLifetime)
           ? runtimeUseLifetime.value.assertActive.pipe(
@@ -4365,31 +4379,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return updated;
           });
 
+        const hasRetainedBackgroundWorkNow = (nativeTurnId: string) => {
+          const commands = Ref.getUnsafe(runningCommandItemsByTurn).get(nativeTurnId);
+          const images = imageTurns.get(nativeTurnId);
+          const tools = Ref.getUnsafe(runningDynamicToolsByTurn).get(nativeTurnId);
+          return (
+            (commands?.size ?? 0) > 0 ||
+            Ref.getUnsafe(pendingMcpAppCaptures).has(nativeTurnId) ||
+            (images !== undefined && (images.running.size > 0 || images.saved.size > 0)) ||
+            (tools !== undefined && Array.from(tools.values()).some(isPersistentCodexDynamicTool))
+          );
+        };
         const turnHasRetainedBackgroundWork =
           /* Provider events include streaming deltas; avoid a span for each update. */
-          Effect.fnUntraced(function* (nativeTurnId: string) {
-            const commands = (yield* Ref.get(runningCommandItemsByTurn)).get(nativeTurnId);
-            if (commands !== undefined && commands.size > 0) {
-              return true;
-            }
-            if ((yield* Ref.get(pendingMcpAppCaptures)).has(nativeTurnId)) {
-              return true;
-            }
-            const images = imageTurns.get(nativeTurnId);
-            if (images !== undefined && (images.running.size > 0 || images.saved.size > 0)) {
-              return true;
-            }
-            const tools = (yield* Ref.get(runningDynamicToolsByTurn)).get(nativeTurnId);
-            if (tools === undefined) {
-              return false;
-            }
-            for (const item of tools.values()) {
-              if (isPersistentCodexDynamicTool(item)) {
-                return true;
-              }
-            }
-            return false;
-          });
+          (nativeTurnId: string) => Effect.sync(() => hasRetainedBackgroundWorkNow(nativeTurnId));
+
+        const sourceHandoffIsIdle = () =>
+          Ref.getUnsafe(activeTurns).size === 0 &&
+          Array.from(Ref.getUnsafe(settledTurns).keys()).every(
+            (nativeTurnId) => !hasRetainedBackgroundWorkNow(nativeTurnId),
+          );
 
         const releaseSettledTurnIfIdle =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -9090,6 +9099,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           };
           readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure";
           readonly failureErrorInfo?: CodexErrorInfo;
+          readonly nativeTerminal?: true;
         }) =>
           // Capacity continuation already holds the permit across finalization and restart.
           (input.continueRun ? Function.identity : turnTerminalizationPermit.withPermits(1))(
@@ -9183,6 +9193,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 nativeThreadId != null &&
                 (goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
                   (activation !== undefined && !activation.stopped));
+              input.context.sourceHandoffTerminal?.(
+                input.nativeTerminal === true &&
+                  input.status === "completed" &&
+                  !input.continueRun &&
+                  !holdsForGoal,
+              );
               const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
@@ -9786,6 +9802,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               context,
               nativeTurnId: payload.turn.id,
               status,
+              ...(context.providerThread.nativeThreadRef?.nativeId === payload.threadId
+                ? { nativeTerminal: true as const }
+                : {}),
               completedAt: codexTimestamp(payload.turn.completedAt),
               ...(promptDropped ? { promptDropped: true as const } : {}),
               ...(payload.turn.error?.message === undefined
@@ -9987,8 +10006,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             request.state.retryOrdinal !== retryOrdinal
           )
             return;
-          request.startDispatched = true;
-          request.startSent = true;
           const producer = currentProducer;
           // Completion can retire the old context while the start is in flight.
           // Keep its ownership across the reply, as in upstream's start path.
@@ -10007,6 +10024,40 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           // times out. A replacement producer cannot acknowledge this dispatch.
           const startCancelled = yield* Deferred.make<void>();
           request.pendingStartCancelled = startCancelled;
+          const sourceBinding = request.state.binding;
+          const acknowledgeSource = yield* sourceHandoffs.send(
+            {
+              instanceId: adapterOptions.instanceId,
+              sessionId: input.providerSessionId,
+              generation: producer.generation,
+              threadId: request.input.threadId,
+              providerThreadId: request.input.providerThread.id,
+              nativeThreadId: sourceBinding.nativeThreadId,
+              runId: request.input.runId,
+              attemptId: request.input.attemptId,
+              rootNodeId: request.input.rootNodeId,
+            },
+            producer.resolvedRuntime?.managedHandoffProfileKey,
+            retryOrdinal === 0 && params.input.length > 0 ? params.model : undefined,
+            () =>
+              producer.active &&
+              producer === currentProducer &&
+              !capacityScopeClosed &&
+              !Deferred.isDoneUnsafe(producer.termination) &&
+              !producer.unloadedThreads.has(sourceBinding.nativeThreadId) &&
+              !threadRetirements.owns(producer, sourceBinding.nativeThreadId) &&
+              producer.bindings.get(sourceBinding.nativeThreadId)?.id ===
+                sourceBinding.providerThreadId,
+            () =>
+              !hasUnknownNativeStart() &&
+              !startup.isUncertain(producer) &&
+              capacityByThread.size === 0 &&
+              sourceHandoffIsIdle(),
+          );
+          if (!currentCapacityBinding(request) || producer !== currentProducer)
+            return yield* toProtocolError("Native physical binding changed before dispatch.");
+          request.startDispatched = true;
+          request.startSent = true;
           const pendingStart = yield* producer.client
             .request("turn/start", retryOrdinal === 0 ? params : { ...params, input: [] })
             .pipe(
@@ -10094,6 +10145,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             startedAt: codexTimestamp(started.turn.startedAt),
             waitForNativeStart: started.turn.startedAt === null,
           });
+          if (acknowledgeSource !== undefined && context.input === request.input)
+            context.sourceHandoffTerminal = acknowledgeSource(context);
           // A replay overflow or cancellation after this ACK must still close the registered root.
           request.acknowledgedContext ??= context;
           capacityByTurn.set(started.turn.id, request);
@@ -11565,6 +11618,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 });
               }
               producer.unloadedThreads.add(nativeThreadId);
+              sourceHandoffs.forget(nativeThreadId);
             },
             (effect, unloadInput) =>
               effect.pipe(
@@ -13247,8 +13301,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           string,
           Map<ProviderThreadId, ProviderAdapter.CapturedRuntimeStop>
         >();
-        const guardedRuntime: ProviderAdapterV2SessionRuntime = {
+        const guardedRuntime: ManagedHandoffRuntime = {
           ...runtime,
+          [AuthorManagedHandoff]: sourceHandoffs.author,
           resumeTurn: (value) => guardedRuntime.startTurn(ProviderAdapter.resumeTurnInput(value)),
           reconcileBindingPublication: Effect.fn("CodexAdapterV2.reconcileBindingPublication")(
             function* (value) {
@@ -13800,11 +13855,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ? toProtocolError("Codex has an unconfirmed native effect; rollback is not safe.")
                   : assertControlAdmission(providerThreadTarget(value.providerThread)).pipe(
                       Effect.andThen(assertThreadNotRetiring(value.providerThread)),
-                      Effect.andThen(withProducer(runtime.rollbackThread(value))),
+                      Effect.andThen(() => {
+                        const nativeId = value.providerThread.nativeThreadRef?.nativeId;
+                        if (nativeId != null) sourceHandoffs.forget(nativeId);
+                        return withProducer(runtime.rollbackThread(value));
+                      }),
                     ),
               ),
             ),
-        } satisfies ProviderAdapterV2SessionRuntime;
+        };
         return guardedRuntime;
       },
       (effect, input) =>

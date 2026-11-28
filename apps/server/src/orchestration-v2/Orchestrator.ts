@@ -1,3 +1,4 @@
+import { keepsManagedSourceForPortableHandoff } from "../jones/provider/codex/AuthorPortableHandoff.ts";
 import {
   type RecordedServerCommand,
   type LegacyGuardRejectionDeleteCommand,
@@ -6715,6 +6716,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession
             )
               return;
+            if (
+              providerSwitchPlan?.transition.type === "create_with_handoff" &&
+              providerContext?.providerThreads.some(
+                (provider) =>
+                  provider.id === thread.activeProviderThreadId &&
+                  provider.providerSessionId === session.id,
+              ) &&
+              (yield* keepsManagedSourceForPortableHandoff(providerSessions, session))
+            )
+              return;
             yield* emit(
               events,
               command,
@@ -11258,6 +11269,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ? "Provider account changed; continuing the native thread."
       : "Provider or model selection changed.";
     for (const session of sessionsToDetach) {
+      if (
+        providerSwitchHandoff?.strategy === "full_thread_summary" &&
+        activeProviderThread?.providerSessionId === session.id &&
+        (yield* keepsManagedSourceForPortableHandoff(providerSessions, session))
+      )
+        continue;
       yield* emitEvent({
         type: "provider-session.detached",
         threadId: command.threadId,

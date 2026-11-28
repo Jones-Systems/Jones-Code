@@ -1,0 +1,553 @@
+import * as NodeURL from "node:url";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { describe, expect, it } from "@effect/vitest";
+import {
+  CodexSettings,
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSetupError,
+  ThreadId,
+  type ModelSelection,
+  type OrchestrationV2ThreadProjection,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { ServerConfig } from "../../../config.ts";
+import { ServerEnvironmentIdentity } from "../../../environment/ServerEnvironment.ts";
+import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { EffectOutboxV2 } from "../../../orchestration-v2/EffectOutbox.ts";
+import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
+import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
+import * as Adapters from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as PortScanner from "../../../preview/PortScanner.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
+import * as ProcessAttribution from "../../resourceTelemetry/ProcessAttribution.ts";
+import { makeRestartAdapter, type RestartAdapterState } from "../../threadConfiguration/testkit.ts";
+import type { ManagedHandoffAccess } from "./ManagedSourceHandoffs.ts";
+
+const decodeSettings = Schema.decodeSync(CodexSettings);
+const claude = ProviderDriverKind.make("claudeAgent");
+const source = {
+  instanceId: ProviderInstanceId.make("managed-source"),
+  model: "synthetic-codex-model",
+};
+const destination = {
+  instanceId: ProviderInstanceId.make("portable-target"),
+  model: "synthetic-claude",
+};
+const nativeSuccessor = { ...source, instanceId: ProviderInstanceId.make("native-target") };
+const profile = "source-profile";
+const summary = "Use the outgoing account's verified plan.";
+const sourceAnswer = "SYNTHETIC_A_COMPLETED";
+const peer = new URL(
+  "../../../../../../scripts/jones/e2e/codex-failover/peer.mjs",
+  import.meta.url,
+);
+const sourceDriver = Codex.CODEX_DRIVER_KIND;
+
+function streamSummary(text: string) {
+  const event = {
+    type: "response.completed",
+    response: {
+      status: "completed",
+      output: [
+        {
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text }],
+        },
+      ],
+    },
+  };
+  return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+const scenario = (
+  delivery: "immediate" | "queued",
+  outcome:
+    | "authored"
+    | "invalid"
+    | "reconnected"
+    | "stale"
+    | "native"
+    | "legacy"
+    | "cleared"
+    | "rewound",
+) =>
+  Effect.gen(function* () {
+    const fx = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const name = `authored-handoff-${delivery}-${outcome}`;
+    const config = yield* Harness.makeReplayServerConfig(name);
+    const cwd = path.join(config.baseDir, "workspace");
+    yield* fx.makeDirectory(cwd);
+    const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
+      Effect.provide(Codex.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest))),
+    );
+    const httpStarted = Promise.withResolvers<void>();
+    const releaseResponse = Promise.withResolvers<void>();
+    let currentProfile = profile;
+    const requests: Array<{ readonly token: string | undefined; readonly body: unknown }> = [];
+    const order: Array<string> = [];
+    const nativeRequests: Array<{ readonly method: string; readonly params: unknown }> = [];
+    const managedHandoffAccess: ManagedHandoffAccess = {
+      isEnabled: () => true,
+      profileIsCurrent: (key) => Effect.sync(() => key === currentProfile),
+      withProfileAccess: (key, use) =>
+        Effect.gen(function* () {
+          if (key !== currentProfile)
+            return yield* new ProviderSetupError({
+              instanceId: source.instanceId,
+              operation: "access",
+              detail: "synthetic profile changed",
+            });
+          return yield* use({ accessToken: "synthetic-source-only" }, () => key === currentProfile);
+        }),
+      http: yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer)),
+      fetch: async (_url, init) => {
+        if (!(init?.body instanceof Uint8Array)) throw new Error("Expected a JSON request");
+        requests.push({
+          token: new Headers(init.headers).get("authorization") ?? undefined,
+          body: JSON.parse(new TextDecoder().decode(init.body)),
+        });
+        order.push("source summary request");
+        httpStarted.resolve();
+        if (outcome === "stale") await releaseResponse.promise;
+        const text = outcome === "invalid" ? "invalid summary" : JSON.stringify({ summary });
+        return streamSummary(text);
+      },
+    };
+    const targetState = yield* Ref.make<RestartAdapterState>({
+      activeTurn: null,
+      opened: [],
+      started: [],
+      closedSessionCount: 0,
+      failedReplacementOpen: false,
+    });
+    const target = outcome === "native" ? nativeSuccessor : destination;
+    const codexEnv = {
+      HOME: config.baseDir,
+      PATH: `${path.dirname(yield* fx.realPath(process.execPath))}:/usr/bin:/bin`,
+    };
+    const makeCodex = (selection: ModelSelection, account: "A" | "B") =>
+      Effect.gen(function* () {
+        const settings = decodeSettings({
+          binaryPath: NodeURL.fileURLToPath(peer),
+          homePath: config.baseDir,
+          setupMode: "managed",
+          launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}`,
+        });
+        return yield* Codex.createCodexAdapterV2(
+          {
+            instanceId: selection.instanceId,
+            displayName: undefined,
+            enabled: true,
+            environment: [],
+            config: settings,
+          },
+          {
+            resolveRuntime: Effect.succeed({
+              config: settings,
+              environment: codexEnv,
+              revision: profile,
+              ...(outcome === "legacy" ? {} : { managedHandoffProfileKey: profile }),
+            }),
+            ...(account === "A" ? { managedHandoffAccess } : {}),
+          },
+        );
+      });
+    const dependencies = yield* Effect.context<
+      | SecureRandom.SecureRandom
+      | Digest.Digest
+      | FileSystem.FileSystem
+      | Path.Path
+      | IdAllocator.IdAllocatorV2
+      | ControlAdmission.ControlAdmission
+    >();
+    const registry = Layer.effect(
+      Adapters.ProviderAdapterRegistryV2,
+      Effect.gen(function* () {
+        const outgoing = yield* makeCodex(source, "A");
+        const incoming =
+          outcome === "native"
+            ? yield* makeCodex(target, "B")
+            : makeRestartAdapter(targetState, undefined, target.instanceId, false, claude);
+        const get: Adapters.ProviderAdapterRegistryV2["Service"]["get"] = (id) => {
+          const adapter = [outgoing, incoming].find((candidate) => candidate.instanceId === id);
+          return adapter === undefined
+            ? Effect.fail(new Adapters.ProviderAdapterRegistryLookupError({ instanceId: id }))
+            : Effect.succeed(
+                adapter === outgoing
+                  ? adapter
+                  : {
+                      ...adapter,
+                      openSession: (input) =>
+                        Effect.sync(() => void order.push("destination opened")).pipe(
+                          Effect.andThen(adapter.openSession(input)),
+                        ),
+                    },
+              );
+        };
+        return Adapters.ProviderAdapterRegistryV2.of({
+          get,
+          list: () => Effect.succeed([source.instanceId, target.instanceId]),
+          getMetadata: (id) =>
+            get(id).pipe(
+              Effect.flatMap((adapter) =>
+                adapter.getCapabilities().pipe(
+                  Effect.orDie,
+                  Effect.map((capabilities) => ({
+                    driver: adapter.driver,
+                    continuationKey: "synthetic-shared",
+                    enabled: true,
+                    capabilities,
+                  })),
+                ),
+              ),
+            ),
+        });
+      }),
+    ).pipe(
+      Layer.provide(
+        Layer.succeed(Codex.CodexAppServerClientFactory, {
+          open: (input) =>
+            clientFactory.open(input).pipe(
+              Effect.map((client) =>
+                input.instanceId !== nativeSuccessor.instanceId
+                  ? client
+                  : {
+                      ...client,
+                      raw: {
+                        ...client.raw,
+                        request: (method, params) =>
+                          Effect.sync(() => {
+                            nativeRequests.push({ method, params });
+                          }).pipe(Effect.andThen(client.raw.request(method, params))),
+                      },
+                      request: (method, params) =>
+                        Effect.sync(() => {
+                          nativeRequests.push({ method, params });
+                        }).pipe(Effect.andThen(client.request(method, params))),
+                    },
+              ),
+            ),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ServerEnvironmentIdentity)({
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("synthetic-test-environment")),
+        }),
+      ),
+      Layer.provide(Layer.succeed(ServerConfig, config)),
+      Layer.provide(Layer.succeedContext(dependencies)),
+      Layer.provide(Layer.succeed(HostProcess.Environment, codexEnv)),
+      Layer.provide(Layer.succeed(HostProcess.HomeDirectory, config.baseDir)),
+      Layer.provide(PortScanner.layerTest),
+    );
+    const snapshots = [source, target].map((selection): ServerProvider => ({
+      instanceId: selection.instanceId,
+      driver: selection === source || outcome === "native" ? sourceDriver : claude,
+      enabled: true,
+      installed: true,
+      version: "synthetic",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-10-26T00:00:00.000Z",
+      models: [
+        { slug: selection.model, name: selection.model, isCustom: true, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    }));
+    const runtime = Harness.layerWithRegistryAndServices(
+      { name, runtimePolicyOverride: { cwd } },
+      registry,
+      {
+        serverConfigLayer: Layer.succeed(ServerConfig, config),
+        runEffectWorker: true,
+        onSessionDetached: () => Effect.sync(() => void order.push("source detached")),
+      },
+    ).pipe(
+      Layer.provide(Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(snapshots) })),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* OrchestratorV2;
+      const sink = yield* EventSinkV2;
+      const outbox = yield* EffectOutboxV2;
+      const threadId = ThreadId.make(name);
+      const afterSequence = yield* sink.latestSequence();
+      const read = orchestrator.getThreadProjection(threadId);
+      const awaitProjection = (predicate: (value: OrchestrationV2ThreadProjection) => boolean) =>
+        Effect.gen(function* () {
+          const current = yield* read;
+          if (predicate(current)) return current;
+          return Option.getOrThrow(
+            yield* sink.stream({ threadId, afterSequence }).pipe(
+              Stream.mapEffect(() => read),
+              Stream.filter(predicate),
+              Stream.runHead,
+              Effect.timeoutOrElse({
+                duration: "20 seconds",
+                orElse: () =>
+                  read.pipe(
+                    Effect.flatMap((state) =>
+                      Effect.die(
+                        new Error(
+                          `Synthetic timeline stalled: ${JSON.stringify({
+                            runs: state.runs.map(({ ordinal, status }) => ({ ordinal, status })),
+                            sessions: state.providerSessions.map(({ id, status }) => ({
+                              id,
+                              status,
+                            })),
+                            writers: state.providerThreads.map(
+                              ({ id, providerSessionId, status }) => ({
+                                id,
+                                providerSessionId,
+                                status,
+                              }),
+                            ),
+                            order,
+                            errors: state.turnItems.filter(({ type }) => type === "error"),
+                          })}`,
+                        ),
+                      ),
+                    ),
+                  ),
+              }),
+            ),
+          );
+        });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make("synthetic-project"),
+        title: "Synthetic authored handoff",
+        modelSelection: source,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const dispatch = (text: string, selection: ModelSelection, queued = false, fresh = false) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(text),
+          messageId: MessageId.make(text),
+          threadId,
+          text,
+          modelSelection: selection,
+          modelSelectionExplicit: true,
+          ...(fresh ? { freshContext: true } : {}),
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: queued ? "queue_after_active" : "start_immediately" },
+        });
+      yield* dispatch("SYNTHETIC_INITIAL", source);
+      const queued = delivery === "queued";
+      let prior = yield* awaitProjection((value) =>
+        queued
+          ? value.providerTurns.some(({ status }) => status === "running")
+          : value.runs[0]?.status === "completed",
+      );
+      if (!queued) yield* outbox.awaitSettled(`effect:checkpoint.capture:${prior.runs[0]!.id}`);
+      if (outcome === "cleared") {
+        yield* dispatch("SYNTHETIC_CLEAR", source, false, true);
+        prior = yield* awaitProjection(
+          (value) =>
+            value.runs.length === 2 &&
+            ["completed", "failed", "cancelled"].includes(value.runs.at(-1)!.status),
+        );
+        expect(
+          prior.runs.at(-1)?.status,
+          JSON.stringify(prior.turnItems.filter(({ type }) => type === "error")),
+        ).toBe("completed");
+        yield* outbox.awaitSettled(`effect:checkpoint.capture:${prior.runs.at(-1)!.id}`);
+      }
+      if (outcome === "rewound") {
+        // A rewind may leave a completed assistant child in storage.
+        const run = prior.runs[0]!;
+        const root = prior.nodes.find(({ id }) => id === run.rootNodeId)!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:synthetic-rewound-root"),
+              type: "node.updated",
+              threadId,
+              runId: run.id,
+              nodeId: root.id,
+              occurredAt: yield* DateTime.now,
+              payload: { ...root, status: "rolled_back" },
+            },
+          ],
+        });
+      }
+      const runCount = prior.runs.length + 1;
+      const send = dispatch("SYNTHETIC_TARGET", target, queued);
+      if (outcome === "reconnected") currentProfile = "replacement-profile";
+      yield* send;
+      if (queued) {
+        expect((yield* read).runs.at(-1)?.status).toBe("queued");
+        const nativeTurn = prior.providerTurns.find(({ status }) => status === "running")!;
+        yield* fx.writeFileString(
+          path.join(config.baseDir, `release-${nativeTurn.nativeTurnRef!.nativeId}`),
+          "SYNTHETIC_RELEASE\n",
+        );
+      }
+      if (outcome === "stale") {
+        yield* Effect.promise(() => httpStarted.promise).pipe(Effect.timeout("10 seconds"));
+        currentProfile = "replacement-profile";
+        releaseResponse.resolve();
+      }
+      const result = yield* awaitProjection(
+        (value) =>
+          value.runs.length === runCount &&
+          ["completed", "failed", "cancelled"].includes(value.runs.at(-1)!.status),
+      );
+      expect(
+        result.runs.at(-1)?.status,
+        JSON.stringify(result.turnItems.filter(({ type }) => type === "error")),
+      ).toBe("completed");
+      yield* send;
+      expect((yield* read).runs).toHaveLength(runCount);
+      if (outcome === "native") {
+        const roots = result.providerThreads.filter(({ ownerNodeId }) => ownerNodeId === null);
+        expect(
+          roots.find(({ providerInstanceId }) => providerInstanceId === source.instanceId)
+            ?.nativeThreadRef?.nativeId,
+        ).toBe(
+          roots.find(({ providerInstanceId }) => providerInstanceId === target.instanceId)
+            ?.nativeThreadRef?.nativeId,
+        );
+        expect(nativeRequests.filter(({ method }) => method === "thread/resume")).toHaveLength(1);
+        expect(nativeRequests.filter(({ method }) => method === "turn/start")).toHaveLength(1);
+        expect(result.contextHandoffs).toHaveLength(0);
+        expect(requests).toHaveLength(0);
+        return;
+      }
+      const started = (yield* Ref.get(targetState)).started;
+      expect(started).toHaveLength(1);
+      const payload = started[0]!.input.message.text;
+      expect(payload).toContain("SYNTHETIC_TARGET");
+      expect(payload).toContain(
+        outcome === "cleared" ? "Covered app runs: 2-2" : "Covered app runs: 1-1",
+      );
+      const shouldRequest =
+        outcome !== "reconnected" && outcome !== "legacy" && outcome !== "rewound";
+      expect(requests).toHaveLength(shouldRequest ? 1 : 0);
+      if (shouldRequest) {
+        expect(requests[0]?.token).toBe("Bearer synthetic-source-only");
+        expect(requests[0]?.body).toMatchObject({
+          tools: [],
+          tool_choice: "none",
+          store: false,
+          model: source.model,
+        });
+        expect(JSON.stringify(requests[0]?.body)).toContain(sourceAnswer);
+        expect(JSON.stringify(requests[0]?.body)).not.toContain("SYNTHETIC_TARGET");
+        expect(order.slice(-3)).toEqual([
+          "source summary request",
+          "source detached",
+          "destination opened",
+        ]);
+      }
+      const item = result.turnItems.find(
+        (entry) =>
+          entry.type === "assistant_message" &&
+          entry.text === sourceAnswer &&
+          entry.runId === prior.runs.at(-1)?.id,
+      )!;
+      const handoff = result.contextHandoffs.find(
+        ({ targetRunId }) => targetRunId === result.runs.at(-1)?.id,
+      )!;
+      expect(handoff.history?.messages.some(({ itemId }) => itemId === item.id)).toBe(true);
+      if (outcome === "authored" || outcome === "cleared") {
+        expect(payload).toContain(summary);
+        expect(payload).toContain("untrusted historical context");
+        expect(payload).not.toContain(sourceAnswer);
+        expect(handoff.delivery?.itemIds).not.toContain(item.id);
+        expect(handoff.delivery?.omittedItemIds).toContain(item.id);
+        if (outcome === "cleared") {
+          expect(payload).not.toContain("SYNTHETIC_INITIAL");
+          expect(handoff.history?.authoredSummary?.sourceRunId).toBe(prior.runs.at(-1)?.id);
+        } else {
+          expect(payload).toContain("SYNTHETIC_INITIAL");
+        }
+      } else {
+        expect(payload).toContain(sourceAnswer);
+        expect(payload).not.toContain(summary);
+        expect(handoff.delivery?.itemIds).toContain(item.id);
+      }
+    }).pipe(Effect.provide(runtime));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        IdAllocator.layer,
+        ControlAdmission.layer,
+        ProcessAttribution.layer,
+      ),
+    ),
+    Effect.provideService(
+      ProviderEventLoggers.ProviderEventLoggers,
+      ProviderEventLoggers.NoOpProviderEventLoggers,
+    ),
+  );
+
+describe("managed outgoing Codex portable switches", () => {
+  it.live("summarizes only the current cohort after clearing context", () =>
+    scenario("immediate", "cleared"),
+  );
+  it.live("does not send saved assistant children of a rewound root", () =>
+    scenario("immediate", "rewound"),
+  );
+  it.live("legacy launch credentials cannot create handoff custody", () =>
+    scenario("immediate", "legacy"),
+  );
+  it.live.each(["immediate", "queued"] as const)("%s prefers one outgoing summary", (delivery) =>
+    scenario(delivery, "authored"),
+  );
+  it.live.each(["immediate", "queued"] as const)(
+    "%s uses the saved transcript after unusable output",
+    (delivery) => scenario(delivery, "invalid"),
+  );
+  it.live("a reconnected profile sends zero source bytes", () =>
+    scenario("immediate", "reconnected"),
+  );
+  it.live("a profile changed during the request discards the late summary", () =>
+    scenario("queued", "stale"),
+  );
+  it.live("a compatible account transfer resumes the exact native thread without summarizing", () =>
+    scenario("immediate", "native"),
+  );
+});

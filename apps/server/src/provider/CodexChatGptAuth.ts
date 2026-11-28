@@ -63,10 +63,16 @@ const Sessions = Schema.Struct({
   activeClientId: Schema.NullOr(Schema.String),
   sessions: Schema.Array(Record),
 });
+interface CredentialLock {
+  readonly lock: Semaphore.Semaphore;
+  revision: number;
+}
 const sessionLocks = new WeakMap<
   typeof ServerSecretStore.ServerSecretStore.Service,
-  Map<string, Semaphore.Semaphore>
+  Map<string, CredentialLock>
 >();
+const hasVerifiedHandoffIdentity = (record: CodexChatGptCredentials) =>
+  !!record.idToken?.trim() && !!record.issuer?.trim();
 const Registration = Schema.Struct({
   clientId: Schema.String.check(Schema.isPattern(/^oaiapp_/u)),
   subject: Schema.optionalKey(Schema.String),
@@ -174,12 +180,21 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const signature = yield* Signature.Signature;
-  const environmentLocks = sessionLocks.get(secrets) ?? new Map<string, Semaphore.Semaphore>();
+  const environmentLocks = sessionLocks.get(secrets) ?? new Map<string, CredentialLock>();
   sessionLocks.set(secrets, environmentLocks);
-  const lock = environmentLocks.get(store.binding.key) ?? (yield* Semaphore.make(1));
-  environmentLocks.set(store.binding.key, lock);
+  const credentialState = environmentLocks.get(store.binding.key) ?? {
+    lock: yield* Semaphore.make(1),
+    revision: 0,
+  };
+  environmentLocks.set(store.binding.key, credentialState);
+  const { lock } = credentialState;
   const withSessionLock = <A, E, R>(task: Effect.Effect<A, E, R>) =>
     withChatGptSessionLock(secrets.directory, store.binding.key, options.instanceId, task);
+  const changeCredentials = <A, E, R>(task: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      credentialState.revision++;
+      return lock.withPermit(task);
+    });
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hostId = `urn:uuid:${yield* environment.getEnvironmentId}`;
   const resource = options.resource ?? RESOURCE;
@@ -804,11 +819,13 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         ),
       )
       .pipe(Effect.map(Hex.encode), Effect.orDie);
-  function* readAccess(expectedProfileKey: string | undefined) {
+  function* readAccess(expectedProfileKey: string | undefined, requireVerifiedHandoff = false) {
     const saved = yield* read;
     if (Option.isNone(saved))
       return yield* failure("access", "Sign in with ChatGPT to use managed Codex.");
     let record = saved.value;
+    if (requireVerifiedHandoff && !hasVerifiedHandoffIdentity(record))
+      return yield* failure("access", "Reconnect ChatGPT to verify the handoff account.");
     if (expectedProfileKey !== undefined && (yield* profileKey(record)) !== expectedProfileKey)
       return yield* failure("access", "The ChatGPT connection changed. Start a new session.");
     if (!record.scopes.includes(REQUIRED_SCOPE))
@@ -871,10 +888,59 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     lock.withPermit,
   );
   const access = acquireAccess(options.expectedProfileKey);
-  const accessForProfile = (expectedProfileKey: string) =>
+  const withVerifiedHandoffAccess = <A, E, R>(
+    expectedProfileKey: string,
+    use: (record: CodexChatGptCredentials, authorized: () => boolean) => Effect.Effect<A, E, R>,
+  ) =>
     options.expectedProfileKey !== undefined && options.expectedProfileKey !== expectedProfileKey
       ? Effect.fail(failure("access", "The ChatGPT connection changed. Start a new session."))
-      : acquireAccess(expectedProfileKey);
+      : Effect.suspend(() => {
+          const revision = credentialState.revision;
+          let held = true;
+          const authorized = () => held && revision === credentialState.revision;
+          return lock
+            .withPermit(
+              withChatGptSessionLock(
+                secrets.directory,
+                store.binding.key,
+                options.instanceId,
+                Effect.gen(function* () {
+                  // A rotating refresh may need to finish saving after interruption. The
+                  // caller still guards the transport against deadline and producer loss.
+                  const record = yield* Effect.uninterruptible(
+                    Effect.gen(() => readAccess(expectedProfileKey, true)),
+                  );
+                  if (authorized()) {
+                    const value = yield* use(record, authorized);
+                    if (authorized()) return value;
+                  }
+                  return yield* failure(
+                    "access",
+                    "The ChatGPT connection changed. Start a new session.",
+                  );
+                }),
+                () => {
+                  held = false;
+                },
+              ),
+            )
+            .pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  held = false;
+                }),
+              ),
+            );
+        });
+  const verifiedHandoffProfileKey = (record: CodexChatGptCredentials) =>
+    hasVerifiedHandoffIdentity(record) && record.scopes.includes(REQUIRED_SCOPE)
+      ? profileKey(record)
+      : Effect.undefined;
+  const currentHandoffProfileKey = read.pipe(
+    Effect.flatMap((record) =>
+      Option.isSome(record) ? verifiedHandoffProfileKey(record.value) : Effect.undefined,
+    ),
+  );
   const logout = Effect.gen(function* () {
     const credentials = Option.getOrUndefined(yield* read);
     let confirmed = !credentials?.refreshToken;
@@ -955,7 +1021,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       ];
     }),
     authenticate: (method, context) =>
-      lock.withPermit(
+      changeCredentials(
         track(
           "auth",
           {
@@ -1015,7 +1081,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         ),
       );
     }),
-    logout: lock.withPermit(withSessionLock(logout)),
+    logout: changeCredentials(withSessionLock(logout)),
   });
   const reconnectProfile = Effect.fnUntraced(function* (methodId: string) {
     if (methodId === "chatgpt-change-account") return null;
@@ -1097,7 +1163,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       yield* saveRegistration(registration);
       yield* save(profile.credentials, true);
     });
-    return lock.withPermit(
+    return changeCredentials(
       track(
         "transfer",
         { flow: "primary_handoff" },
@@ -1111,9 +1177,11 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     controller: { ...controller, reconnectProfile, importProfile },
     read,
     access,
-    accessForProfile,
+    withVerifiedHandoffAccess,
+    currentHandoffProfileKey,
+    verifiedHandoffProfileKey,
     profileKey,
     exportProfile,
-    revoke: lock.withPermit(withSessionLock(remove)),
+    revoke: changeCredentials(withSessionLock(remove)),
   };
 });

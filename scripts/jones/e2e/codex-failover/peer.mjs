@@ -450,10 +450,10 @@ const handle = ({ id, method, params = {} }) => {
     });
   if (method === "thread/backgroundTerminals/list") return respond({ data: [], nextCursor: null });
   if (method === "thread/unsubscribe") {
-    if (!thread || params.threadId !== thread.id) throw new Error("Unknown synthetic thread");
-    trace("synthetic/unsubscribe");
+    if (!ownedLocks.has(params.threadId)) throw new Error("Unknown synthetic thread");
+    trace("synthetic/unsubscribe", { nativeThreadId: params.threadId });
     respond({ status: "unsubscribed" });
-    closing = thread.id;
+    closing = params.threadId;
     if (options["--defer-close"]) closeTimer = setTimeout(fail, 60000);
     closeThread();
     return;

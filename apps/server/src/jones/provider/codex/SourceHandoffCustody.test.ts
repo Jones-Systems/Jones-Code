@@ -21,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 
 import { makeSourceHandoffCustody } from "./SourceHandoffCustody.ts";
 
@@ -92,43 +92,44 @@ const summary = "Keep the existing storage layout.";
 
 const makeHarness = Effect.fnUntraced(function* (options?: {
   readonly accessBarrier?: Effect.Effect<void>;
-  readonly responseBarrier?: Effect.Effect<void>;
+  readonly transportBarrier?: Effect.Effect<void>;
+  readonly responseBarrier?: () => Promise<void>;
   readonly responseText?: string;
   readonly launchProfileKey?: string;
 }) {
   const requests: Array<{ readonly token: string | undefined; readonly body: string }> = [];
-  const http = HttpClient.make((request) =>
-    Effect.gen(function* () {
-      expect(request.url).toBe("https://api.openai.com/v1/responses");
-      if (request.body._tag !== "Uint8Array") throw new Error("Expected a JSON request");
-      requests.push({
-        token: request.headers.authorization,
-        body: new TextDecoder().decode(request.body.body),
-      });
-      yield* options?.responseBarrier ?? Effect.void;
-      const response = {
-        type: "response.completed",
-        response: {
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              status: "completed",
-              content: [
-                { type: "output_text", text: options?.responseText ?? JSON.stringify({ summary }) },
-              ],
-            },
-          ],
-        },
-      };
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response(`data: ${JSON.stringify(response)}\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        }),
-      );
-    }),
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    expect(String(url)).toBe("https://api.openai.com/v1/responses");
+    if (!(init?.body instanceof Uint8Array)) throw new Error("Expected a JSON request");
+    requests.push({
+      token: new Headers(init.headers).get("authorization") ?? undefined,
+      body: new TextDecoder().decode(init.body),
+    });
+    await options?.responseBarrier?.();
+    const response = {
+      type: "response.completed",
+      response: {
+        status: "completed",
+        output: [
+          {
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [
+              { type: "output_text", text: options?.responseText ?? JSON.stringify({ summary }) },
+            ],
+          },
+        ],
+      },
+    };
+    return new Response(`data: ${JSON.stringify(response)}\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  const http = (yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))).pipe(
+    HttpClient.mapRequestEffect((request) =>
+      (options?.transportBarrier ?? Effect.void).pipe(Effect.as(request)),
+    ),
   );
   const accessKeys: Array<string> = [];
   let selected = profile;
@@ -138,14 +139,18 @@ const makeHarness = Effect.fnUntraced(function* (options?: {
     launchProfileKey: options?.launchProfileKey ?? profile,
     sentModel: model,
     isCurrent: () => current,
-    accessForProfile: (key) =>
+    isIdle: () => true,
+    withProfileAccess: (key, use) =>
       Effect.gen(function* () {
         accessKeys.push(key);
         yield* options?.accessBarrier ?? Effect.void;
         if (key !== selected) return yield* Effect.fail("profile changed");
-        return { accessToken: "renewed-synthetic-token" };
+        return yield* use({ accessToken: "renewed-synthetic-token" }, () => key === selected);
       }),
-  }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+  }).pipe(
+    Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
+  );
   return {
     custody,
     completed: () => {
@@ -196,7 +201,10 @@ it.effect("requires exact source acknowledgement, native terminal and accepted i
       expect(yield* h.custody.author({ ...turn, [key]: value }, recorded), key).toBeNull();
     }
     expect(h.requests).toEqual([]);
-    expect(yield* h.custody.author(turn, recorded)).toBe(summary);
+    expect(yield* h.custody.author(turn, recorded)).toEqual({
+      text: summary,
+      sourceItemIds: [answer.id],
+    });
   }),
 );
 
@@ -225,7 +233,7 @@ it.effect(
         [h.custody.author(turn, material), h.custody.author(turn, material)],
         { concurrency: "unbounded" },
       );
-      expect(outcomes).toEqual([summary, null]);
+      expect(outcomes).toEqual([{ text: summary, sourceItemIds: [answer.id] }, null]);
       expect(h.accessKeys).toEqual([profile]);
       expect(h.requests).toHaveLength(1);
       expect(h.requests[0]?.token).toBe("Bearer renewed-synthetic-token");
@@ -293,29 +301,71 @@ it.effect("rechecks producer custody after profile access and before transcript 
   }),
 );
 
+it.effect("strong references without native IDs cannot authorize a POST", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness();
+    h.completed();
+    const missingId = { ...nativeItemRef, nativeId: null };
+    expect(
+      yield* h.custody.author(turn, {
+        items: [{ ...answer, nativeItemRef: missingId }],
+        nodes: [{ ...node, nativeItemRef: missingId }],
+      }),
+    ).toBeNull();
+    expect(h.requests).toEqual([]);
+  }),
+);
+
+it.effect.each(["deadline", "revocation", "replacement"] as const)(
+  "sends zero bytes when transport is paused after credential validation and loses %s",
+  (loss) =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const h = yield* makeHarness({
+        transportBarrier: Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.uninterruptible,
+        ),
+      });
+      h.completed();
+      const author = yield* h.custody.author(turn, recorded).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      expect(h.accessKeys).toEqual([profile]);
+      if (loss === "deadline") yield* TestClock.adjust("4 seconds");
+      else if (loss === "revocation") h.reconnect();
+      else h.replaceProducer();
+      yield* Deferred.succeed(release, undefined);
+      expect(yield* Fiber.join(author)).toBeNull();
+      expect(h.requests).toEqual([]);
+      expect(yield* h.custody.author(turn, recorded)).toBeNull();
+    }),
+);
+
 it.effect.each(["access", "response"] as const)(
   "falls back at the deadline during late %s",
   (phase) =>
     Effect.gen(function* () {
-      const entered = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const finished = yield* Deferred.make<void>();
-      const late = Deferred.succeed(entered, undefined).pipe(
-        Effect.andThen(Deferred.await(release)),
-        Effect.andThen(Deferred.succeed(finished, undefined)),
-        Effect.asVoid,
-        Effect.uninterruptible,
-      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      const late = async () => {
+        entered.resolve();
+        await release.promise;
+        finished.resolve();
+      };
       const h = yield* makeHarness(
-        phase === "access" ? { accessBarrier: late } : { responseBarrier: late },
+        phase === "access"
+          ? { accessBarrier: Effect.promise(late).pipe(Effect.uninterruptible) }
+          : { responseBarrier: late },
       );
       h.completed();
       const author = yield* h.custody.author(turn, recorded).pipe(Effect.forkChild);
-      yield* Deferred.await(entered);
+      yield* Effect.promise(() => entered.promise);
       yield* TestClock.adjust("4 seconds");
       expect(yield* Fiber.join(author)).toBeNull();
-      yield* Deferred.succeed(release, undefined);
-      yield* Deferred.await(finished);
+      release.resolve();
+      yield* Effect.promise(() => finished.promise);
       expect(yield* h.custody.author(turn, recorded)).toBeNull();
       expect(h.requests).toHaveLength(phase === "access" ? 0 : 1);
     }),

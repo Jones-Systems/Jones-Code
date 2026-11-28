@@ -1,0 +1,103 @@
+import type { EnvironmentId, ProviderSetupError } from "@t3tools/contracts";
+import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Effect from "effect/Effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import {
+  makeSourceHandoffCustody,
+  type LocalSourceTurn,
+  type RecordedSource,
+  type SourceAttempt,
+  type SourceTurn,
+} from "./SourceHandoffCustody.ts";
+
+type Custody = Effect.Success<ReturnType<typeof makeSourceHandoffCustody>>;
+type AuthoredSummary = NonNullable<Effect.Success<ReturnType<Custody["author"]>>>;
+type Author = (
+  source: LocalSourceTurn,
+  recorded: RecordedSource,
+  revalidate: Effect.Effect<boolean>,
+) => Effect.Effect<{
+  readonly summary: AuthoredSummary;
+  readonly profileCurrent: Effect.Effect<boolean>;
+} | null>;
+
+export interface ManagedHandoffAccess {
+  readonly http: HttpClient.HttpClient;
+  readonly fetch: typeof globalThis.fetch;
+  readonly isEnabled: () => boolean;
+  readonly withProfileAccess: <A, E>(
+    profileKey: string,
+    use: (
+      credentials: { readonly accessToken: string },
+      authorized: () => boolean,
+    ) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | ProviderSetupError>;
+  readonly profileIsCurrent: (profileKey: string) => Effect.Effect<boolean>;
+}
+
+export const AuthorManagedHandoff = Symbol("Jones/AuthorManagedHandoff");
+export type ManagedHandoffRuntime = ProviderAdapterV2SessionRuntime & {
+  readonly [AuthorManagedHandoff]: Author | undefined;
+};
+
+export function managedHandoffAuthor(runtime: ProviderAdapterV2SessionRuntime) {
+  // The session manager decorates runtimes by spreading them. Keep this capability private
+  // to the owning server and retain it on that decorated runtime.
+  return (runtime as Partial<ManagedHandoffRuntime>)[AuthorManagedHandoff];
+}
+
+export const makeManagedSourceHandoffs = (
+  access: ManagedHandoffAccess | undefined,
+  environmentId: EnvironmentId | undefined,
+) => {
+  const latest = new Map<string, Custody>();
+  return {
+    send: Effect.fn("CodexManagedSourceHandoffs.send")(function* (
+      source: Omit<SourceAttempt, "environmentId">,
+      launchProfileKey: string | undefined,
+      sentModel: string | undefined | null,
+      isCurrent: () => boolean,
+      isIdle: () => boolean,
+    ) {
+      const { nativeThreadId } = source;
+      latest.delete(nativeThreadId);
+      if (!access || !environmentId || !launchProfileKey || !sentModel) return undefined;
+      const attempt = { ...source, environmentId };
+      const custody: Custody = yield* makeSourceHandoffCustody({
+        source: attempt,
+        launchProfileKey,
+        sentModel,
+        isCurrent: () =>
+          latest.get(nativeThreadId) === custody && access.isEnabled() && isCurrent(),
+        isIdle,
+        withProfileAccess: access.withProfileAccess,
+        profileIsCurrent: access.profileIsCurrent,
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, access.http),
+        Effect.provideService(FetchHttpClient.Fetch, access.fetch),
+      );
+      latest.set(nativeThreadId, custody);
+      return (turn: Pick<SourceTurn, "providerTurnId" | "nativeTurnId">) => {
+        const acknowledged = { ...attempt, ...turn };
+        custody.acknowledge(acknowledged);
+        return (completed: boolean) => custody.terminal(acknowledged, completed);
+      };
+    }),
+    forget: (nativeThreadId: string) => latest.delete(nativeThreadId),
+    clear: () => latest.clear(),
+    author:
+      !access || !environmentId
+        ? undefined
+        : (source: LocalSourceTurn, recorded: RecordedSource, revalidate: Effect.Effect<boolean>) =>
+            Effect.gen(function* () {
+              const custody = latest.get(source.nativeThreadId);
+              if (custody === undefined) return null;
+              const summary = yield* custody.author(
+                { ...source, environmentId },
+                recorded,
+                revalidate,
+              );
+              return summary === null ? null : { summary, profileCurrent: custody.profileCurrent };
+            }),
+  };
+};

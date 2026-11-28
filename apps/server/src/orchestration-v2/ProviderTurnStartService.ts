@@ -125,6 +125,10 @@ import {
   latestNativeContextUsage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { deliverContextHandoffs, isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
+import {
+  authorPortableHandoff,
+  revalidateAuthoredHandoffs,
+} from "../jones/provider/codex/AuthorPortableHandoff.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -900,7 +904,7 @@ export const layer: Layer.Layer<
       const isSideChatHandoff = (handoff: OrchestrationV2ContextHandoff) =>
         projection.thread.lineage.sideChat === true &&
         ContextHandoffService.isSideChatContextHandoff(handoff);
-      const handoffs = projection.contextHandoffs.filter(
+      let handoffs = projection.contextHandoffs.filter(
         (handoff) =>
           !isSideChatHandoff(handoff) &&
           (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
@@ -2099,6 +2103,45 @@ export const layer: Layer.Layer<
           runId,
           cause: "Provider session preparation is unavailable.",
         });
+      const authoredHandoff = yield* authorPortableHandoff({
+        projection,
+        run,
+        destination: providerThread,
+        projectionStore,
+        sessions: providerSessions,
+        revalidate: guardClaim(
+          revalidateReplacement.pipe(Effect.andThen(capturedAdmission.revalidate)),
+        ),
+        persist: Effect.fn("ProviderTurnStartService.persistAuthoredHandoff")(function* (handoff) {
+          const now = yield* DateTime.now;
+          const result = yield* writeWithStartClaim(
+            {
+              threadId: run.threadId,
+              runId,
+              activeAttemptId: attempt.id,
+              expectedStatus: "starting",
+              expectedProviderThreadId: providerThread.id,
+              events: [
+                {
+                  id: yield* idAllocator.allocate.event({ threadId: run.threadId }),
+                  type: "context-handoff.updated",
+                  threadId: run.threadId,
+                  runId,
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: { ...handoff, updatedAt: now },
+                },
+              ],
+            },
+            true,
+          );
+          return result.committed;
+        }),
+      });
+      if (authoredHandoff !== null)
+        handoffs = handoffs.map((handoff) =>
+          handoff.id === authoredHandoff.id ? authoredHandoff : handoff,
+        );
       const preparation = yield* prepareExecutionSession(
         run,
         providerThread,
@@ -4100,7 +4143,11 @@ export const layer: Layer.Layer<
           const { reclaimableBudget } = handoffContext;
           const delivery = yield* deliverWithHandoffRecovery(
             {
-              handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
+              handoffs: yield* revalidateAuthoredHandoffs(
+                [...effectiveHandoffs, ...retryHandoff.handoffs],
+                projectionStore,
+                run,
+              ),
               deferInline: compact || slashCommand,
               providerThread: runningProviderThread,
               budget,
