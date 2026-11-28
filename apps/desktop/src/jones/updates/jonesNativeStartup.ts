@@ -28,6 +28,9 @@ type StartupCommand = (
   options: NodeChildProcess.SpawnSyncOptionsWithStringEncoding,
 ) => Pick<NodeChildProcess.SpawnSyncReturns<string>, "status" | "signal" | "error" | "stdout">;
 
+// The signing policy runs three checks at up to 120 seconds each.
+const settlementTimeoutMs = 10_000 + 3 * 120_000;
+
 function materializeHelper(home: string): string {
   const root = NodePath.join(home, "runtime", "jones-updates");
   const owner = NodeFS.lstatSync(root);
@@ -102,7 +105,13 @@ export function settleInterruptedJonesActivation(
       "--settle-interrupted-activation",
       input.transactionId,
     ],
-    { env: input.env, encoding: "utf8", timeout: 10000, maxBuffer: 65536, windowsHide: true },
+    {
+      env: input.env,
+      encoding: "utf8",
+      timeout: settlementTimeoutMs,
+      maxBuffer: 65536,
+      windowsHide: true,
+    },
   );
   if (
     result.error !== undefined ||

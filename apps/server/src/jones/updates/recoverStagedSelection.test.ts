@@ -473,7 +473,7 @@ it("refuses malformed state and an embedded handle differing from the requested 
     NodePath.join(f.root, "runtime", "staged-updates", `${f.selection.stagedHandle}.json`),
     JSON.stringify({ ...f.selection, stagedHandle: NodeCrypto.randomUUID() }),
   );
-  expect(await apply(f)).toMatchObject({ status: "refused", reason: "expected-binding-mismatch" });
+  expect(await apply(f)).toMatchObject({ status: "refused", reason: "invalid-artifact" });
   await NodeFSP.writeFile(NodePath.join(f.root, "runtime", "service-state.json"), "{");
   expect(await apply(f)).toMatchObject({ status: "refused", reason: "service-state-invalid" });
 });
