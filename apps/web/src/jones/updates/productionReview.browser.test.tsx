@@ -593,18 +593,16 @@ describe("production web review authority", () => {
       await using _fixture = await fixture();
       const { a } = hosts();
       const updatedAt = "2026-10-27T04:00:00Z";
-      const operationIds = [
-        "10000001-1111-4111-8111-111111111111",
-        "10000002-1111-4111-8111-111111111111",
-      ];
-      const stopIds = [
-        "20000001-1111-4111-8111-111111111111",
-        "20000002-1111-4111-8111-111111111111",
-      ];
-      if (scenario === "unreadable") {
-        operationIds.push("10000003-1111-4111-8111-111111111111");
-        stopIds.push("20000003-1111-4111-8111-111111111111");
-      }
+      const count = scenario === "unreadable" ? 3 : 2;
+      const scenarioDigit = scenario === "unreadable" ? 2 : 1;
+      const operationIds = Array.from(
+        { length: count },
+        (_, index) => `1${scenarioDigit}00000${index + 1}-1111-4111-8111-111111111111`,
+      );
+      const stopIds = Array.from(
+        { length: count },
+        (_, index) => `2${scenarioDigit}00000${index + 1}-1111-4111-8111-111111111111`,
+      );
       const completed = new Map<string, JonesOperationReceipt>();
       await act(async () => {
         for (const [index, operationId] of operationIds.entries()) {
