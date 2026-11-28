@@ -7376,6 +7376,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (handoffCompaction.ownsTurn(binding, payload.turn.id)) return;
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
             if (context !== undefined) {
+              if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
               if (context.nativeStartReady !== undefined) {
                 yield* Deferred.succeed(context.nativeStartReady, undefined);
               }
@@ -10133,7 +10134,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ((yield* CodexProducerContext) ?? currentProducer).client,
               ).pipe(Effect.forkIn(scope, { startImmediately: true }));
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
-            if (context === undefined) {
+            if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) {
               return;
             }
             const producer = (yield* CodexProducerContext) ?? currentProducer;
@@ -10414,10 +10415,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (stoppedByApp !== undefined) {
               const stopClosed = Deferred.makeUnsafe<void>();
               dispatch.onStartOrTerminal = () => {
-                if (
-                  dispatch.nativeTurnId !== undefined &&
-                  dispatch.completions.has(dispatch.nativeTurnId)
-                )
+                if (dispatch.acknowledgedTurnCompleted)
                   Deferred.doneUnsafe(stopClosed, Effect.void);
                 Deferred.doneUnsafe(startOrTerminal, Effect.void);
               };
@@ -10437,7 +10435,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   !dispatch.overflow &&
                   !dispatch.conflictingTurnActivity &&
                   (dispatch.observedTurnId === undefined || dispatch.observedTurnId === turnId) &&
-                  !dispatch.completions.has(turnId) &&
+                  !dispatch.acknowledgedTurnCompleted &&
                   ownsStop() &&
                   replyTurnOwner(turnId) === undefined;
                 if (!stopScheduled && canEnqueue()) {
@@ -10562,7 +10560,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       dispatch.nativeTurnId === started.turn.id &&
                       (started.turn.startedAt !== null ||
                         dispatch.startedTurnIds.has(started.turn.id) ||
-                        dispatch.completions.has(started.turn.id))
+                        dispatch.acknowledgedTurnCompleted)
                     )
                       dispatch.onStartOrTerminal?.();
                     // The ordinary ACK must bind before subsequent native frames can

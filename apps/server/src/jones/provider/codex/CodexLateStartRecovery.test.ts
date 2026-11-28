@@ -2,7 +2,7 @@ import {
   CodexAppServerRequestError,
   CodexAppServerTransportError,
 } from "effect-codex-app-server/errors";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { makeCodexLateStartRecovery } from "./CodexLateStartRecovery.ts";
 
 const binding = { runtimeGeneration: "generation-1", nativeThreadId: "conversation-1" };
@@ -84,6 +84,24 @@ describe("Codex late start admission recovery", () => {
     ledger.complete(binding, "turn-1");
     expect(dispatch.completions.size).toBe(32);
     expect(ledger.blocked).toBe(true);
+  });
+
+  it("releases only Stop retention when the early completion buffer is full", () => {
+    const ledger = makeCodexLateStartRecovery();
+    const lateTerminal = vi.fn();
+    const dispatch = ledger.begin(binding, [], lateTerminal);
+    ledger.markUnknown(dispatch, { retainForStop: true });
+    for (let index = 0; index < 32; index++) ledger.complete(binding, `earlier-${index}`);
+    ledger.acknowledge(dispatch, binding.runtimeGeneration, "stopped-turn");
+    ledger.complete({ ...binding, nativeThreadId: "sibling" }, "stopped-turn");
+    expect(ledger.hasPendingStop(binding.runtimeGeneration)).toBe(true);
+
+    ledger.complete(binding, "stopped-turn");
+
+    expect(dispatch.completions.size).toBe(32);
+    expect(ledger.hasPendingStop(binding.runtimeGeneration)).toBe(false);
+    expect(ledger.blocked).toBe(true);
+    expect(lateTerminal).not.toHaveBeenCalled();
   });
 
   it("ends only the closed binding's live recovery and ignores its subsequent reply", () => {

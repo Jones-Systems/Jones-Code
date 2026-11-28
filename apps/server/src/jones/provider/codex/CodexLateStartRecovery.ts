@@ -66,6 +66,8 @@ export interface CodexStartDispatch extends NativeBinding {
   onStartOrTerminal?: () => void;
   onRetired?: () => void;
   nativeTurnId: string | undefined;
+  /** Exact closure can release Stop even when the early history evidence overflowed. */
+  acknowledgedTurnCompleted?: true;
   turnActivityObserved: boolean;
   observedTurnId?: string;
   observedInputTurnId?: string;
@@ -259,7 +261,7 @@ export function makeCodexLateStartRecovery<AdditionalContext = never>(
           dispatch.retainForStop &&
           dispatch.runtimeGeneration === runtimeGeneration &&
           (nativeThreadId === undefined || dispatch.nativeThreadId === nativeThreadId) &&
-          (dispatch.nativeTurnId === undefined || !dispatch.completions.has(dispatch.nativeTurnId))
+          !dispatch.acknowledgedTurnCompleted
         )
           return true;
       }
@@ -375,6 +377,7 @@ export function makeCodexLateStartRecovery<AdditionalContext = never>(
       }
       if (acknowledgedTurns.get(nativeTurnId)?.runtimeGeneration === runtimeGeneration) return;
       dispatch.nativeTurnId = nativeTurnId;
+      if (dispatch.completions.has(nativeTurnId)) dispatch.acknowledgedTurnCompleted = true;
       rememberTurn(
         {
           runtimeGeneration,
@@ -431,7 +434,8 @@ export function makeCodexLateStartRecovery<AdditionalContext = never>(
           (dispatch.nativeTurnId !== undefined && dispatch.nativeTurnId !== nativeTurnId)
         )
           continue;
-        if (dispatch.completions.has(nativeTurnId)) continue;
+        if (dispatch.acknowledgedTurnCompleted || dispatch.completions.has(nativeTurnId)) continue;
+        if (dispatch.nativeTurnId === nativeTurnId) dispatch.acknowledgedTurnCompleted = true;
         if (dispatch.completions.size >= 32) dispatch.overflow = true;
         else
           dispatch.completions.set(
