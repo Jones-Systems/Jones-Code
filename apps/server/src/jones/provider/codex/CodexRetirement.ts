@@ -259,8 +259,9 @@ export function makeCodexThreadRetirements<Producer extends object>() {
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const load = captureLoad(producer, nativeThreadId);
-          if (load.retirement !== undefined || load.reloading > 0 || load.idleClosure !== undefined)
-            return false;
+          // Existing bound controls remain usable during an observed resume. Transfer
+          // cannot capture during reload, and its completion invalidates crossing proof.
+          if (load.retirement !== undefined || load.idleClosure !== undefined) return false;
           const archiveProof = archiveProofFor(load, binding);
           if (archiveProof !== undefined && Deferred.isDoneUnsafe(archiveProof)) return false;
           const idle: IdleThreadClosure = { binding, outcome: Deferred.makeUnsafe() };
@@ -362,19 +363,24 @@ export function makeCodexThreadRetirements<Producer extends object>() {
           );
         }),
       ),
-    observeClosed: (producer: Producer, nativeThreadId: string, onClose?: () => void) =>
-      Effect.suspend(() => {
-        const load = findLoad(producer, nativeThreadId);
-        if (load?.closureAmbiguous) return Effect.succeed(false);
-        onClose?.();
-        const idle = load?.idleClosure;
-        if (idle !== undefined)
-          return Deferred.succeed(idle.outcome, "closed").pipe(Effect.as(true));
-        const closed = load?.retirement?.closed;
-        return closed === undefined
-          ? Effect.succeed(true)
-          : Deferred.succeed(closed, undefined).pipe(Effect.as(true));
-      }),
+    observeClosed: Effect.fn("CodexThreadRetirements.observeClosed")(function* (
+      producer: Producer,
+      nativeThreadId: string,
+      beforeClose?: (owned: boolean) => Effect.Effect<void>,
+    ) {
+      const load = findLoad(producer, nativeThreadId);
+      if (load?.closureAmbiguous) return false;
+      const idle = load?.idleClosure;
+      const closed = load?.retirement?.closed;
+      if (beforeClose !== undefined) yield* beforeClose(idle !== undefined || closed !== undefined);
+      // Cleanup may yield. Never let this frame settle a record created after it arrived.
+      if (load?.closureAmbiguous) return false;
+      if (idle !== undefined && load?.idleClosure === idle)
+        yield* Deferred.succeed(idle.outcome, "closed");
+      else if (idle === undefined && closed !== undefined)
+        yield* Deferred.succeed(closed, undefined);
+      return true;
+    }),
     observeArchived: (producer: Producer, nativeThreadId: string) =>
       Effect.sync(() => {
         const load = findLoad(producer, nativeThreadId);

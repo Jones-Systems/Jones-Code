@@ -152,6 +152,38 @@ describe("retained Codex producer retirement", () => {
 });
 
 describe("captured native thread retirement", () => {
+  it.effect("settles a transfer only after exact native closure cleanup", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      const cleanupStarted = yield* Deferred.make<void>();
+      const cleanupFinished = yield* Deferred.make<void>();
+      yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void);
+      const request = yield* state.begin({
+        producer,
+        binding,
+        processExit: undefined,
+        dispatch: Effect.die("transfer must join the original unsubscribe"),
+      });
+      const waiting = yield* request!.wait.pipe(Effect.forkChild);
+      const cleanup = yield* state
+        .observeClosed(producer, nativeThreadId, (owned) =>
+          owned
+            ? Deferred.succeed(cleanupStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(cleanupFinished)),
+              )
+            : Effect.die("the original close has a retained observer"),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(cleanupStarted);
+      assert.isUndefined(waiting.pollUnsafe());
+      yield* Deferred.succeed(cleanupFinished, undefined);
+      assert.isTrue(yield* Fiber.join(cleanup));
+      assert.deepEqual(yield* Fiber.join(waiting), { binding, evidence: "thread_closed" });
+    }),
+  );
+
   it.effect.each([false, true])(
     "joins the exact idle unsubscribe with closure already observed=%s",
     (closedBeforeRetirement) =>

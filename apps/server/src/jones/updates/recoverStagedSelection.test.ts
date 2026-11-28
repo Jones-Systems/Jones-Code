@@ -407,6 +407,34 @@ describe("orphan staged-selection recovery", () => {
     });
     expect((await apply(f)).status).toBe("already-retained");
   });
+
+  it("confirms the exact visible link after its first selection fsync reply fails", async () => {
+    const f = await fixture();
+    const requested = { ...f.input, apply: true };
+    const path = selectionPath(f.selection.binding);
+    expect(
+      await recoverStagedSelection(requested, {
+        retain: (stage) =>
+          retainStagedSelection(stage, async () => {
+            throw new Error("selection directory durability unavailable");
+          }),
+      }),
+    ).toMatchObject({ status: "unknown", reason: "retention-incomplete" });
+    const before = await NodeFSP.stat(path);
+    const result = await recoverStagedSelection(requested, {
+      retain: async () => {
+        throw new Error("a linked selection must be confirmed in place");
+      },
+    });
+    expect(result).toMatchObject({
+      status: "already-retained",
+      receipt: { stagedHandle: f.selection.stagedHandle },
+    });
+    expect((await NodeFSP.stat(path)).ino).toBe(before.ino);
+    expect(await NodeFSP.readdir(NodePath.join(f.root, "runtime", "staged-updates"))).toEqual([
+      `${f.selection.stagedHandle}.json`,
+    ]);
+  });
 });
 
 it("refuses an independently held SQLite transaction", async () => {

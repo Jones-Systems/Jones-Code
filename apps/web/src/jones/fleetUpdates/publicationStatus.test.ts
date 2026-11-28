@@ -143,4 +143,25 @@ describe("fleet publication copy", () => {
       }),
     ).toBe(receipt);
   });
+
+  it("keeps the laptop's plan hold visible after a newer successful host status read", () => {
+    const { enrollment } = receipt;
+    const held = selectPublicationReceipt(enrollment, [{ ...receipt, outcome: "plan-held" }], {
+      status: {
+        operationProtocol: 1,
+        environmentId: enrollment.environmentId,
+        enrollment,
+        operation: null,
+        update: null,
+        follower: receipt.follower!,
+      },
+      observedAt: "2026-11-12T12:00:00.000Z",
+      unavailable: false,
+    });
+    expect(held?.outcome).toBe("plan-held");
+    expect(describePublicationReceipt("VPS", held, source.sha)).toContain(
+      "publication waits for this host's plan",
+    );
+    expect(describePublicationReceipt("VPS", held, source.sha)).not.toContain("report is stale");
+  });
 });

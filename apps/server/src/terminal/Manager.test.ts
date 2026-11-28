@@ -1,7 +1,16 @@
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import type { TerminalRestartInput } from "./Manager.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import { makeFleetQuietSignals } from "../jones/fleetUpdates/quietSignals.ts";
 import { TerminalCwdObservation } from "../jones/workspaceRetirement/TerminalCwdObservation.ts";
+import {
+  automaticActivationDecision,
+  findActivationWithdrawal,
+  QUIET_INPUT_IDLE_MS,
+} from "../jones/updates/followerPolicy.ts";
+import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import {
   observeNativeOwner,
@@ -597,6 +606,156 @@ it.layer(
   ),
   { excludeTestServices: true },
 )("TerminalManager", (it) => {
+  it.effect.each(["write", "launch"] as const)(
+    "holds automatic handoff after a terminal %s completes before the fence rises",
+    (operation) =>
+      Effect.gen(function* () {
+        const fence = yield* UpdateAdmissionFence.make;
+        yield* fence.attach;
+        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
+          processKillGraceMs: 0,
+          processTable: Effect.succeed([]),
+          subprocessPollIntervalMs: 2 * QUIET_INPUT_IDLE_MS,
+        }).pipe(Effect.provideService(UpdateAdmissionFence.UpdateAdmissionFence, fence));
+        const idle = openInput({ cwd: baseDir });
+        yield* manager.open(idle);
+        const power = yield* HostPowerMonitor.make();
+        const background = yield* BackgroundPolicy.make().pipe(
+          Effect.provideService(HostPowerMonitor.HostPowerMonitor, power),
+        );
+        const quiet = yield* makeFleetQuietSignals.pipe(
+          Effect.provideService(TerminalManager.TerminalManager, manager),
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, background),
+        );
+        const decision = Effect.gen(function* () {
+          return automaticActivationDecision({
+            now: yield* Clock.currentTimeMillis,
+            lastInputAt: yield* quiet.lastInputAt,
+            runningTerminals: yield* quiet.runningTerminals,
+            lastAutomaticActivationAt: null,
+            work: yield* quiet.work,
+          });
+        });
+        yield* TestClock.adjust(QUIET_INPUT_IDLE_MS);
+        expect((yield* decision).ready).toBe(true);
+
+        if (operation === "write") {
+          yield* manager.write({
+            threadId: idle.threadId,
+            terminalId: idle.terminalId,
+            data: "work\n",
+          });
+          expect(ptyAdapter.processes[0]?.writes).toEqual(["work\n"]);
+        } else {
+          yield* manager.open(openInput({ cwd: baseDir, terminalId: "new" }));
+          expect(ptyAdapter.processes).toHaveLength(2);
+        }
+        expect(yield* quiet.runningTerminals).toBe(0);
+
+        let launcherCalled = false;
+        const result = yield* UpdateAdmissionFence.fencedInstall({
+          fence,
+          mode: "automatic",
+          finalCheck: decision.pipe(
+            Effect.map((result) => (result.ready ? undefined : result.reason)),
+          ),
+          handoffOutcome: () => Effect.succeed("rejected"),
+          install: (hooks) =>
+            hooks.onPrepared(Effect.void).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  launcherCalled = true;
+                }),
+              ),
+              Effect.andThen(hooks.onAccepted),
+            ),
+        }).pipe(Effect.result);
+        expect(launcherCalled).toBe(false);
+        expect(result._tag === "Failure" && findActivationWithdrawal(result.failure)).toBeTruthy();
+      }).pipe(
+        Effect.provide([
+          ServerSettings.layerTest(),
+          SqlitePersistence.layerMemory,
+          TestClock.layer(),
+        ]),
+      ),
+  );
+
+  it.effect.each([
+    { pausedAt: "the final work read", operation: "write" },
+    { pausedAt: "the final work read", operation: "open" },
+    { pausedAt: "continuity capture", operation: "attach" },
+    { pausedAt: "continuity capture", operation: "restart" },
+  ] as const)("withdraws automatic handoff on terminal $operation during $pausedAt", (test) =>
+    Effect.gen(function* () {
+      const fence = yield* UpdateAdmissionFence.make;
+      yield* fence.attach;
+      const { manager, ptyAdapter, baseDir } = yield* createManager().pipe(
+        Effect.provideService(UpdateAdmissionFence.UpdateAdmissionFence, fence),
+      );
+      const idle = openInput({ cwd: baseDir });
+      yield* manager.open(idle);
+      const late = openInput({ cwd: baseDir, terminalId: "late" });
+      const queried = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const pause = Deferred.succeed(queried, undefined).pipe(
+        Effect.andThen(Deferred.await(resume)),
+      );
+      let blockers = 0;
+      const unsubscribe = yield* manager.subscribeMetadata((event) =>
+        Effect.sync(() => {
+          if (event.type === "snapshot") {
+            blockers = event.terminals.filter((terminal) => terminal.hasRunningSubprocess).length;
+          }
+        }),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+      let launcherCalled = false;
+      const install = yield* UpdateAdmissionFence.fencedInstall({
+        fence,
+        mode: "automatic",
+        finalCheck: Effect.gen(function* () {
+          const running = blockers;
+          if (test.pausedAt === "the final work read") yield* pause;
+          return running > 0 ? "Terminal work is running." : undefined;
+        }),
+        handoffOutcome: () => Effect.succeed("rejected"),
+        install: (hooks) =>
+          hooks.onPrepared(test.pausedAt === "continuity capture" ? pause : Effect.void).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                launcherCalled = true;
+              }),
+            ),
+            Effect.andThen(hooks.onAccepted),
+          ),
+      }).pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(queried);
+      if (test.operation === "write") {
+        yield* manager.write({
+          threadId: idle.threadId,
+          terminalId: idle.terminalId,
+          data: "work\n",
+        });
+        expect(ptyAdapter.processes[0]?.writes).toEqual(["work\n"]);
+      } else {
+        if (test.operation === "open") yield* manager.open(late);
+        if (test.operation === "restart") yield* manager.restart(late);
+        if (test.operation === "attach") {
+          const stop = yield* manager.attachStream(late, () => Effect.void);
+          stop();
+        }
+        expect(ptyAdapter.processes).toHaveLength(2);
+      }
+      yield* Deferred.succeed(resume, undefined);
+      const result = yield* Fiber.join(install);
+      expect(result._tag === "Failure" && findActivationWithdrawal(result.failure)).toBeTruthy();
+      expect(launcherCalled).toBe(false);
+      expect(ptyAdapter.processes[0]?.killed).toBe(false);
+    }),
+  );
+
   it.effect.each([
     { method: "open", location: "managed" },
     { method: "attach", location: "managed" },

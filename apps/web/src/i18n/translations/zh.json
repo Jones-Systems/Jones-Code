@@ -13111,5 +13111,18 @@
   "18d6cbd59b2ef487": "原始跟随主机指令尚未确认。",
   "47387fc33eca675a": "主机已确认解除指令。保存此确认需要读取权限。",
   "c3a73b89ed249a98": "The exact Stop result was already recorded. Nothing will be resent.",
-  "fd4c7619ea984d74": "The transfer ended before Stop was confirmed. Nothing will be resent."
+  "fd4c7619ea984d74": "The transfer ended before Stop was confirmed. Nothing will be resent.",
+  "fdfbed80a22bcc8f": "The laptop could not confirm that it saved the shutoff. Refresh before retrying.",
+  "2b27e99341057d90": "Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.",
+  "37ad300f63c63c74": "Turning off",
+  "e39d87ba6412d82a": "Host on",
+  "dd4e899882597081": "Laptop dispatch is off. The host may still update until it confirms. Jones Code retries when it can reach this host.",
+  "f8e4487615e602e3": "The host is using a different automatic-update enrollment.",
+  "4cd5e5a4bd6748c7": "Turning it off stops dispatch from this laptop first. Wait for the host to confirm the shutoff. Host transactions already accepted still finish.",
+  "1e7c9b36915bb726": "Assign thread",
+  "f9ea2aef9d8c4a80": "Assign threads ({count})",
+  "1223cefb22cd28f2": "Move {count} threads to Workstream",
+  "553ecbb14a58179a": "Move to Workstream",
+  "f150890047973351": "Completed {completed} of {count} thread moves",
+  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads."
 }

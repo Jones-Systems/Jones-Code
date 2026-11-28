@@ -19,7 +19,11 @@ import { JonesUpdateBindingError } from "./updateBridge.ts";
 
 export type FleetHostRequest =
   | { readonly action: "status"; readonly operationId?: string }
-  | { readonly action: "enroll"; readonly input: FleetEnrollmentInput }
+  | {
+      readonly action: "enroll";
+      readonly input: FleetEnrollmentInput;
+      readonly beforeSend?: JonesOperationBeforeSend;
+    }
   | { readonly action: "stage"; readonly input: FleetStageInput }
   | { readonly action: "retire"; readonly input: FleetRetireInput }
   | { readonly action: "activate"; readonly input: FleetActivateInput }
@@ -90,7 +94,7 @@ export const requestFleetHost = Effect.fn("clientRuntime.fleetUpdates.requestFle
           Effect.orElseSucceed(() => false),
         );
         if (permit !== true)
-          return yield* Effect.fail("Fleet directive dispatch failed its local check.");
+          return yield* Effect.fail("Fleet update request failed its local check.");
       }
       switch (input.action) {
         case "status":

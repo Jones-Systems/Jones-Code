@@ -3946,6 +3946,7 @@ it.effect("interrupts a provider turn that starts after Stop settled its attempt
     const call = yield* Deferred.await(interrupted);
     assert.equal(call.providerTurnId, ids.rootProviderTurnId);
     assert.equal(call.providerThread.id, ids.providerThreadId);
+    assert.isTrue(call.retainStopAfterCallerTimeout);
   }),
 );
 

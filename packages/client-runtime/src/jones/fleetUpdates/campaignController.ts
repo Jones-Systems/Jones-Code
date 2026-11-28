@@ -446,7 +446,7 @@ async function observePublicationReceipt(
     // decides whether it can follow a later verified source.
     if (
       committed !== undefined &&
-      !acknowledges() &&
+      (!acknowledges() || follower.leaderReport?.ordered === false) &&
       follower.planDirective?.targetSource !== committed.sha
     ) {
       const current = await driver.desktop({ action: "read" });
@@ -472,6 +472,9 @@ async function observePublicationReceipt(
           repository: committed.repository,
           committedSource: committed.sha,
           committedTree: committed.tree,
+          ...(follower.leaderReport === undefined
+            ? {}
+            : { expectedLeaderRevision: follower.leaderReport?.revision ?? null }),
         },
       });
       if (driver.cancelled() || !boundStatus(status, enrollment) || status.follower?.protocol !== 1)
