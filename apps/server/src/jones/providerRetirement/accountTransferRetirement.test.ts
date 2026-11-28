@@ -8,7 +8,6 @@ import {
   ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -17,6 +16,7 @@ import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/Cod
 import {
   ACCOUNT_CONTINUED,
   CanCaptureWriterRetirement,
+  type WriterRetirementRuntime,
   SELECTION_CHANGED,
   accountTransferDestination,
   decideAccountTransfer,
@@ -210,7 +210,7 @@ it("requires every captured writer to retain its exact runtime binding", () => {
   const runtime = {
     [CanCaptureWriterRetirement]: (binding: typeof earlier) =>
       binding.providerThreadId === current.providerThreadId || earlierAttached,
-  } as ProviderAdapterV2SessionRuntime;
+  } satisfies WriterRetirementRuntime;
   assert.isTrue(matchesCapturedWriters(runtime, selected, selected));
   assert.isFalse(matchesCapturedWriters(runtime, selected, [current]));
   assert.isFalse(

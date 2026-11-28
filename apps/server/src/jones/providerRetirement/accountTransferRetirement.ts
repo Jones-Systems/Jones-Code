@@ -3,7 +3,6 @@ import {
   type ProviderInstanceId,
   ProviderRuntimeBinding,
 } from "@t3tools/contracts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -20,8 +19,8 @@ export type WriterRetirementRuntime = {
 };
 const sameBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 
-export function matchesCapturedWriters(
-  runtime: ProviderAdapterV2SessionRuntime & Partial<WriterRetirementRuntime>,
+export function matchesCapturedWriters<Runtime extends object>(
+  runtime: Runtime & Partial<WriterRetirementRuntime>,
   expected: ReadonlyArray<ProviderRuntimeBinding> | undefined,
   selected: ReadonlyArray<ProviderRuntimeBinding>,
 ): boolean {
