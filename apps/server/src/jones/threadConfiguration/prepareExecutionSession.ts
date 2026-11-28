@@ -357,17 +357,24 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     });
   }
   if (events.length === 0) return provider;
+  const replacingFreshReservation = activeReservation && unboundDestination && retiredSession;
   const result = yield* sink.writeIfRunCurrent({
     threadId: run.threadId,
     runId: run.id,
     activeAttemptId: run.activeAttemptId,
     expectedStatus: "starting",
+    ...(replacingFreshReservation ? { expectedProviderThreadId: provider.id } : {}),
     ...((stoppedRuntime && generation === undefined) ||
     (provider.providerSessionId !== replacement.providerSessionId && provider.id !== undefined)
       ? {
           runtimeIdentityBoundary: {
             expectedGeneration: generation ?? null,
-            expectedActiveProviderThreadId: projection.thread.activeProviderThreadId ?? provider.id,
+            ...(replacingFreshReservation
+              ? {}
+              : {
+                  expectedActiveProviderThreadId:
+                    projection.thread.activeProviderThreadId ?? provider.id,
+                }),
             expectedProviderThreadIdentity: {
               id: provider.id,
               appThreadId: provider.appThreadId,

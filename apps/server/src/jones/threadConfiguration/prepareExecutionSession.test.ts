@@ -462,6 +462,12 @@ it.effect.each(["active", "not_loaded"] as const)(
         ["provider-session.detached", "provider-thread.updated"],
       );
       assert.equal(fixture.writes[0]!.runtimeIdentityBoundary?.expectedGeneration, null);
+      if (status === "active") {
+        assert.equal(fixture.writes[0]!.expectedProviderThreadId, provider.id);
+        assert.isUndefined(
+          fixture.writes[0]!.runtimeIdentityBoundary?.expectedActiveProviderThreadId,
+        );
+      }
       assert.equal(
         fixture.writes[0]!.runtimeIdentityBoundary?.expectedProviderThreadIdentity
           ?.providerSessionId,
