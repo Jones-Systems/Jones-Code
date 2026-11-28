@@ -2710,6 +2710,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           >();
         const queuedRootStops = new Map<ActiveCodexTurnContext, QueuedCodexRootStop>();
         const observedNativeTerminals = new WeakSet<ActiveCodexTurnContext>();
+        const nativeStopsEnqueued = new WeakSet<ActiveCodexTurnContext>();
         const settleQueuedRootStop = (turn: ActiveCodexTurnContext) => {
           const stop = queuedRootStops.get(turn);
           if (stop === undefined) return;
@@ -3279,6 +3280,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     canEnqueue: ownsStop,
                     onEnqueued: () => {
                       stop.delivery = "dispatched";
+                      nativeStopsEnqueued.add(turn);
                     },
                   }),
                 ),
@@ -10167,6 +10169,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const status =
               nativeStatus === "completed" &&
+              nativeStopsEnqueued.has(context) &&
               (yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id)
                 ? "interrupted"
                 : nativeStatus;
@@ -12411,6 +12414,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
               let rootInterruptAcknowledged =
                 activeTurn === undefined || !registeredActiveTurns.has(activeTurn.nativeTurnId);
+              const requestTrackedInterrupt = (context: ActiveCodexTurnContext, threadId: string) =>
+                withRequestAdmission(
+                  client.request("turn/interrupt", { threadId, turnId: context.nativeTurnId }),
+                  {
+                    canEnqueue: () => true,
+                    onEnqueued: () => {
+                      // Stop bookkeeping starts before dispatch. Only a request enqueued
+                      // before native completion can affect terminal attribution.
+                      if (!observedNativeTerminals.has(context)) nativeStopsEnqueued.add(context);
+                    },
+                  },
+                );
               const cleanupInterruptState = Effect.gen(function* () {
                 yield* Ref.update(turnWaiters, (current) => {
                   const updated = new Map(current);
@@ -12468,25 +12483,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       newlyDiscovered,
                       (context) =>
                         Effect.flatMap(getNativeThreadId(context.providerThread), (threadId) =>
-                          client
-                            .request("turn/interrupt", {
-                              threadId,
-                              turnId: context.nativeTurnId,
-                            })
-                            .pipe(
-                              Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
-                              Effect.tap((result) =>
-                                Option.isNone(result)
-                                  ? Effect.logWarning(
-                                      "orchestration-v2.codex-child-interrupt-timeout",
-                                      {
-                                        nativeTurnId: context.nativeTurnId,
-                                      },
-                                    )
-                                  : Effect.void,
-                              ),
-                              Effect.asVoid,
+                          requestTrackedInterrupt(context, threadId).pipe(
+                            Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
+                            Effect.tap((result) =>
+                              Option.isNone(result)
+                                ? Effect.logWarning(
+                                    "orchestration-v2.codex-child-interrupt-timeout",
+                                    {
+                                      nativeTurnId: context.nativeTurnId,
+                                    },
+                                  )
+                                : Effect.void,
                             ),
+                            Effect.asVoid,
+                          ),
                         ).pipe(
                           Effect.catch((cause) =>
                             Effect.logWarning(
@@ -12543,25 +12553,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   activeLineage,
                   (context) =>
                     Effect.flatMap(getNativeThreadId(context.providerThread), (threadId) =>
-                      client
-                        .request("turn/interrupt", {
-                          threadId,
-                          turnId: context.nativeTurnId,
-                        })
-                        .pipe(
-                          Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
-                          Effect.tap((result) =>
-                            Option.isNone(result)
-                              ? Effect.logWarning(
-                                  "orchestration-v2.codex-child-interrupt-timeout",
-                                  {
-                                    nativeTurnId: context.nativeTurnId,
-                                  },
-                                )
-                              : Effect.void,
-                          ),
-                          Effect.asVoid,
+                      requestTrackedInterrupt(context, threadId).pipe(
+                        Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
+                        Effect.tap((result) =>
+                          Option.isNone(result)
+                            ? Effect.logWarning("orchestration-v2.codex-child-interrupt-timeout", {
+                                nativeTurnId: context.nativeTurnId,
+                              })
+                            : Effect.void,
                         ),
+                        Effect.asVoid,
+                      ),
                     ),
                   { concurrency: 8, discard: true },
                 ).pipe(Effect.timeoutOption(STOP_CHILD_BUDGET_MS));
@@ -12733,10 +12735,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         );
                     }
                     if ((yield* Ref.get(activeTurns)).get(context.nativeTurnId) !== context) return;
-                    yield* client.request("turn/interrupt", {
-                      threadId: yield* getNativeThreadId(context.providerThread),
-                      turnId: context.nativeTurnId,
-                    });
+                    yield* requestTrackedInterrupt(
+                      context,
+                      yield* getNativeThreadId(context.providerThread),
+                    );
                   },
                 );
                 let childInterruptFailure:
@@ -12824,10 +12826,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       terminalObserved
                         ? Effect.void
                         : stop === undefined
-                          ? client.request("turn/interrupt", {
-                              threadId: nativeThreadId,
-                              turnId: activeTurn.nativeTurnId,
-                            })
+                          ? requestTrackedInterrupt(activeTurn, nativeThreadId)
                           : sendQueuedRootStop(activeTurn, stop, nativeThreadId)
                     ).pipe(
                       Effect.timeoutOrElse({

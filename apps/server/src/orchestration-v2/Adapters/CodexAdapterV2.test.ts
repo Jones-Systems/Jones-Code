@@ -23555,27 +23555,40 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     (entry) => entry.type === "emit_inbound" && entry.label === "turn/interrupt/root",
   );
 
-  it.effect.each(["before ACK", "after registration"] as const)(
-    "does not retain a late Stop after the native terminal reaches the reader %s",
-    (terminalTiming) =>
+  it.effect.each([
+    { timing: "before ACK", status: "failed" },
+    { timing: "before ACK", status: "completed" },
+    { timing: "after registration", status: "failed" },
+    { timing: "after registration", status: "completed" },
+  ] as const)(
+    "preserves a $status terminal observed $timing without retaining a late Stop",
+    ({ timing, status }) =>
       Effect.gen(function* () {
         const writingTerminal = yield* Deferred.make<void>();
         const allowTerminalWrite = yield* Deferred.make<void>();
-        const firstItem = {
-          replaying: yield* Deferred.make<void>(),
-          release: yield* Deferred.make<void>(),
-        };
-        const secondItem = {
-          replaying: yield* Deferred.make<void>(),
-          release: yield* Deferred.make<void>(),
-        };
+        const makeReplayGate = Effect.gen(function* () {
+          return {
+            replaying: yield* Deferred.make<void>(),
+            release: yield* Deferred.make<void>(),
+          };
+        });
+        const [firstItem, secondItem, thirdItem] = yield* Effect.all([
+          makeReplayGate,
+          makeReplayGate,
+          makeReplayGate,
+        ] as const);
         const appId = `com.example.${"fixture".repeat(70)}`;
+        const replayGates = new Map([
+          [`native-app:${appId}1`, firstItem],
+          [`native-app:${appId}2`, secondItem],
+          [`native-app:${appId}3`, thirdItem],
+        ]);
         const digest = yield* Digest.Digest;
         const followUpTurn = "after-late-stop-terminal";
         const followUpPrompt = "Continue after the settled turn.";
         const entries = interruptSubagentCommandTranscript.entries;
-        const terminalBeforeAck = terminalTiming === "before ACK";
-        const preAckItem = (ordinal: 1 | 2) =>
+        const terminalBeforeAck = timing === "before ACK";
+        const preAckItem = (ordinal: number) =>
           ({
             type: "emit_inbound",
             frame: {
@@ -23612,7 +23625,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             method: "turn/completed",
             params: {
               threadId: INTERRUPT_NATIVE_THREAD,
-              turn: makeCodexReplayTurn({ id: INTERRUPT_NATIVE_TURN, status: "failed" }),
+              turn: makeCodexReplayTurn({ id: INTERRUPT_NATIVE_TURN, status }),
             },
           },
         } satisfies CodexReplay.CodexAppServerReplayEntry;
@@ -23627,7 +23640,14 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             scenario: "late-stop-with-terminal-write-pending",
             entries: [
               ...(terminalBeforeAck
-                ? [...entries.slice(0, 6), preAckItem(1), preAckItem(2), rootTerminal, entries[6]!]
+                ? [
+                    ...entries.slice(0, 6),
+                    preAckItem(1),
+                    preAckItem(2),
+                    preAckItem(3),
+                    rootTerminal,
+                    entries[6]!,
+                  ]
                 : [
                     // Exclude the child's command process, which has a separate cleanup exchange.
                     ...entries.slice(0, childInterruptResponseIndex - 2),
@@ -23667,13 +23687,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           Effect.provideService(Digest.Digest, {
             ...digest,
             digest: (algorithm, data) => {
-              const key = new TextDecoder().decode(data);
-              const gate =
-                key === `native-app:${appId}1`
-                  ? firstItem
-                  : key === `native-app:${appId}2`
-                    ? secondItem
-                    : undefined;
+              const gate = replayGates.get(new TextDecoder().decode(data));
               const hash = digest.digest(algorithm, data);
               return gate === undefined
                 ? hash
@@ -23728,16 +23742,20 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           yield* Deferred.await(secondItem.replaying);
           yield* TestClock.adjust(0);
           yield* Deferred.succeed(secondItem.release, undefined);
+          yield* Deferred.await(thirdItem.replaying);
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(thirdItem.release, undefined);
         }
-        yield* Deferred.await(writingTerminal);
+        if (status === "failed") yield* Deferred.await(writingTerminal);
         yield* TestClock.adjust("4 seconds");
         assert.equal(rootInterrupts, 0, "the native terminal disqualifies a new root interrupt");
         yield* Deferred.succeed(allowTerminalWrite, undefined);
         yield* Fiber.join(starting);
         yield* Fiber.join(stopping);
+        yield* harness.firstTerminal;
         assert.deepEqual(
-          harness.terminalEvents().map((event) => event.status),
-          ["failed"],
+          harness.terminalEvents().map(({ status, evidenceKind }) => ({ status, evidenceKind })),
+          [{ status, evidenceKind: "provider_result" }],
         );
         assert.isFalse(yield* harness.hasPendingBackgroundWork);
         assert.isFalse(
