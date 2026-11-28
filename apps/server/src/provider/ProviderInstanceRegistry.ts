@@ -264,6 +264,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly blockedReason: BlockedReason;
   readonly parentScope: Scope.Scope;
+  readonly entries: RegistryState["entries"];
   readonly instanceId: ProviderInstanceId;
   readonly rawInstanceId: string;
   readonly entry: ProviderInstanceConfig;
@@ -380,6 +381,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   const createResult = yield* driver
     .create({
       instanceId,
+      isRegistered: () => Ref.getUnsafe(input.entries).get(instanceId)?.scope === childScope,
       displayName: entry.displayName,
       accentColor: entry.accentColor,
       environment: secrets.environment,
@@ -526,6 +528,7 @@ const makeReconcile = <R>(input: {
         }
 
         const result = yield* buildEntry({
+          entries: state.entries,
           driversById,
           blockedReason,
           parentScope,

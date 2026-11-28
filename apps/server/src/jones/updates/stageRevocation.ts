@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import type { ServiceUpdateRecord, ServiceUpdateRetirement } from "../../cloud/serviceProtocol.ts";
 import {
+  readStagedQualifiedReceipt,
   verifyStagedQualifiedRuntime,
   type StagedQualifiedRuntime,
 } from "../cloud/qualifiedRuntime.ts";
@@ -229,13 +230,9 @@ export async function retireNativeStage(
   await settleAbandonedUpdateOperations(baseDir, current);
   await assertNoUnreconciledUpdateOperations(baseDir, current);
   if (current?.status === "pending") throw new Error("An update is pending; retirement held.");
-  const staged = await verifyStagedQualifiedRuntime(
-    baseDir,
-    activeVersion,
-    input.stagedHandle,
-    undefined,
-    { mode: "receipt", role: "revocation" },
-  );
+  const staged = await readStagedQualifiedReceipt(baseDir, input.stagedHandle);
+  if (staged.binding.baseDir !== baseDir || staged.binding.activeVersion !== activeVersion)
+    throw new Error("Retirement does not match the active native environment.");
   const binding = operationBinding(staged);
   if (
     [
@@ -251,9 +248,6 @@ export async function retireNativeStage(
     )
   )
     throw new Error("Retirement differs from the immutable staged binding.");
-  const selected = await restoreStagedSelection(baseDir, activeVersion);
-  if (selected !== undefined && !sameOperationBinding(operationBinding(selected), binding))
-    throw new Error("Another staged selection occupies the active binding; retirement held.");
   const { prior, conflictingHandle } = await readRevocations(
     baseDir,
     input.stagedHandle,
@@ -268,6 +262,18 @@ export async function retireNativeStage(
   if (prior !== undefined) {
     await confirm();
   } else {
+    const verified = await verifyStagedQualifiedRuntime(
+      baseDir,
+      activeVersion,
+      input.stagedHandle,
+      undefined,
+      { mode: "receipt", role: "revocation" },
+    );
+    if (JSON.stringify(verified) !== JSON.stringify(staged))
+      throw new Error("The staged receipt changed before retirement.");
+    const selected = await restoreStagedSelection(baseDir, activeVersion);
+    if (selected !== undefined && !sameOperationBinding(operationBinding(selected), binding))
+      throw new Error("Another staged selection occupies the active binding; retirement held.");
     try {
       await publishRevocation(directoryPath(baseDir), {
         schema: 1,

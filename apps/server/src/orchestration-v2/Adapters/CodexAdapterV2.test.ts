@@ -9529,20 +9529,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               arguments: { persistent: true, command: "tail -f" },
             },
           });
-        // Replies fence notification handling on the same protocol reader.
-        const unsubscribe = (id: number, notifications: ReturnType<typeof notification>[] = []) => [
-          {
-            type: "expect_outbound" as const,
-            label: `unsubscribe-${id}`,
-            frame: { id, method: "thread/unsubscribe", params: { threadId: BG_NATIVE_THREAD } },
-          },
-          ...notifications,
-          {
-            type: "emit_inbound" as const,
-            label: `unsubscribe-result-${id}`,
-            frame: { id, result: { status: "notSubscribed" } },
-          },
-        ];
+        const unrelatedClose = notification("thread/closed", { threadId: "unrelated-thread" });
         const closed = notification("thread/closed", { threadId: BG_NATIVE_THREAD });
         const transcript = makeCodexReplayTranscript({
           scenario: `codex-background-thread-closed-${retainContext}`,
@@ -9551,35 +9538,74 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ...(retainContext ? [monitor("inProgress")] : []),
             backgroundExecTranscript.entries.at(-2)!,
             ...replayBackgroundTerminalsList(4, BG_NATIVE_THREAD, ["4242"]),
-            ...unsubscribe(5),
-            ...unsubscribe(6, [notification("thread/closed", { threadId: "unrelated-thread" })]),
-            ...unsubscribe(7, [closed]),
-            ...unsubscribe(8, [
-              closed,
-              notification("item/completed", {
-                threadId: BG_NATIVE_THREAD,
-                turnId: BG_NATIVE_TURN,
-                item: backgroundCommandItem("completed"),
-              }),
-              ...(retainContext ? [monitor("completed")] : []),
-            ]),
+            {
+              type: "expect_outbound",
+              frame: {
+                id: 5,
+                method: "thread/unsubscribe",
+                params: { threadId: BG_NATIVE_THREAD },
+              },
+            },
+            { type: "emit_inbound", frame: { id: 5, result: { status: "notSubscribed" } } },
+            unrelatedClose,
+            closed,
+            closed,
+            notification("item/completed", {
+              threadId: BG_NATIVE_THREAD,
+              turnId: BG_NATIVE_TURN,
+              item: backgroundCommandItem("completed"),
+            }),
+            ...(retainContext ? [monitor("completed")] : []),
+            unrelatedClose,
           ],
         });
         const interrupted = yield* Deferred.make<void>();
         const monitorCompleted = yield* Deferred.make<void>();
-        const harness = yield* makeCodexReplayHarness(transcript, (event) => {
-          if (event.type !== "turn_item.updated") return Effect.void;
-          if (
-            event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM &&
-            event.turnItem.status === "interrupted"
-          ) {
-            return Deferred.succeed(interrupted, undefined);
-          }
-          return event.turnItem.nativeItemRef?.nativeId === "persistent-monitor" &&
-            event.turnItem.status === "completed"
-            ? Deferred.succeed(monitorCompleted, undefined)
-            : Effect.void;
-        });
+        const beforeExactClose = yield* Deferred.make<void>();
+        const allowExactClose = yield* Deferred.make<void>();
+        const afterExactClose = yield* Deferred.make<void>();
+        const allowDuplicateClose = yield* Deferred.make<void>();
+        const afterLateItems = yield* Deferred.make<void>();
+        let closeFrames = 0;
+        let unsubscribeRequests = 0;
+        const harness = yield* makeCodexReplayHarness(
+          transcript,
+          (event) => {
+            if (event.type !== "turn_item.updated") return Effect.void;
+            if (
+              event.turnItem.nativeItemRef?.nativeId === BG_COMMAND_ITEM &&
+              event.turnItem.status === "interrupted"
+            ) {
+              return Deferred.succeed(interrupted, undefined);
+            }
+            return event.turnItem.nativeItemRef?.nativeId === "persistent-monitor" &&
+              event.turnItem.status === "completed"
+              ? Deferred.succeed(monitorCompleted, undefined)
+              : Effect.void;
+          },
+          (method) =>
+            Effect.sync(() => {
+              if (method === "thread/unsubscribe") unsubscribeRequests++;
+            }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          Effect.fn("CodexAdapterV2.test.observeThreadClose")(function* (method) {
+            if (method !== "thread/closed") return;
+            // Handler entry fences the preceding frame on the serialized reader.
+            closeFrames++;
+            if (closeFrames === 2) {
+              yield* Deferred.succeed(beforeExactClose, undefined);
+              yield* Deferred.await(allowExactClose);
+            } else if (closeFrames === 3) {
+              yield* Deferred.succeed(afterExactClose, undefined);
+              yield* Deferred.await(allowDuplicateClose);
+            } else if (closeFrames === 4) {
+              yield* Deferred.succeed(afterLateItems, undefined);
+            }
+          }),
+        );
         yield* harness.runtime.startTurn(
           makeCodexTestTurnInput({
             threadId: harness.threadId,
@@ -9594,11 +9620,16 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         yield* unload;
         assert.isTrue(yield* harness.hasPendingBackgroundWork);
         yield* unload;
+        yield* Deferred.await(beforeExactClose);
         assert.isTrue(yield* harness.hasPendingBackgroundWork);
-        yield* unload;
+        yield* Deferred.succeed(allowExactClose, undefined);
+        yield* Deferred.await(afterExactClose);
         assert.equal(yield* harness.hasPendingBackgroundWork, retainContext);
         yield* Deferred.await(interrupted);
         yield* unload;
+        assert.equal(unsubscribeRequests, 1);
+        yield* Deferred.succeed(allowDuplicateClose, undefined);
+        yield* Deferred.await(afterLateItems);
         if (retainContext) yield* Deferred.await(monitorCompleted);
         assert.deepEqual(
           {
@@ -24470,6 +24501,63 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       childTurnCompleted(RESUME_CHILD_TURN_2),
     ],
   });
+
+  it.effect.each([false, true])(
+    "checks native admission after a model-less child metadata read (held=%s)",
+    (held) =>
+      Effect.gen(function* () {
+        const readStarted = yield* Deferred.make<void>();
+        const releaseRead = yield* Deferred.make<void>();
+        let resumes = 0;
+        const harness = yield* makeCodexReplayHarness(
+          resumeSubagentTranscript,
+          undefined,
+          undefined,
+          (threadId, method) =>
+            method === "thread/read"
+              ? Deferred.succeed(readStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseRead)),
+                  Effect.as({ thread: { id: threadId } }),
+                )
+              : Effect.sync(() => {
+                  resumes++;
+                  return { thread: { id: threadId }, model: "gpt-6-astra" };
+                }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-child-metadata-admission"),
+            text: RESUME_PROMPT,
+          }),
+        );
+        yield* Deferred.await(readStarted);
+        const startup = held
+          ? yield* harness.controlAdmission.holdStartup({
+              ...codexControlTarget(harness.providerThread),
+              threadId: ThreadId.make("unresolved-start-on-child-metadata-producer"),
+              nativeThreadId: null,
+            })
+          : undefined;
+        yield* Deferred.succeed(releaseRead, undefined);
+        yield* TestClock.adjust("100 millis");
+        yield* harness.awaitTerminal(1);
+        assert.equal(resumes, held ? 0 : 1);
+        if (startup !== undefined)
+          yield* harness.controlAdmission.resolveStartup(startup, { kind: "not_applied" });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            layerNodeServicesWithCrypto,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 
   const codexReplayThreadResult = (input: {
     readonly nativeThreadId: string;

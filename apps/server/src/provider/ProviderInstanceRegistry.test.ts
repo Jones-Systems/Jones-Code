@@ -65,6 +65,11 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import {
+  makeSourceHandoffFixture,
+  recorded,
+  turn,
+} from "../jones/provider/codex/SourceHandoffCustody.testkit.ts";
 
 const makeOpenCodeConfig = (overrides: Partial<OpenCodeSettings>): OpenCodeSettings => ({
   enabled: false,
@@ -412,6 +417,73 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(yield* registry.getInstance(instanceId)).toBe(instance);
         yield* PubSub.take(changes);
         expect(yield* instance!.snapshot.getSnapshot).toMatchObject(presentation);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["disabled", "removed"] as const)(
+    "revokes the exact %s source before an earlier instance's scope closes",
+    (outcome) =>
+      Effect.gen(function* () {
+        const slow = ProviderInstanceId.make("earlier-slow");
+        const source = ProviderInstanceId.make("later-source");
+        const closingEarlier = yield* Deferred.make<void>();
+        const releaseEarlier = yield* Deferred.make<void>();
+        const gates = new Map<ProviderInstanceId, () => boolean>();
+        const atTransport = yield* Deferred.make<void>();
+        const releaseTransport = yield* Deferred.make<void>();
+        let sourceClosed = false;
+        const driver: typeof CodexDriver = {
+          ...CodexDriver,
+          create: (input) =>
+            Effect.gen(function* () {
+              gates.set(input.instanceId, input.isRegistered!);
+              yield* Effect.addFinalizer(() =>
+                input.instanceId === slow
+                  ? Deferred.succeed(closingEarlier, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseEarlier)),
+                    )
+                  : Effect.sync(() => {
+                      sourceClosed = true;
+                    }),
+              );
+              return yield* CodexDriver.create(input);
+            }),
+        };
+        const entry = {
+          driver: CodexDriver.driverKind,
+          config: makeCodexConfig({ enabled: true }),
+        };
+        const { mutator, registry } = yield* makeProviderInstanceRegistry({
+          drivers: [driver],
+          configMap: { [slow]: entry, [source]: entry },
+        });
+        const current = gates.get(source)!;
+        const positive = yield* makeSourceHandoffFixture({ isCurrent: current });
+        positive.completed();
+        expect(yield* positive.custody.author(turn, recorded)).not.toBeNull();
+        expect(positive.requests).toHaveLength(1);
+        const pending = yield* makeSourceHandoffFixture({
+          isCurrent: current,
+          transportBarrier: Deferred.succeed(atTransport, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseTransport)),
+          ),
+        });
+        pending.completed();
+        const dispatch = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
+        yield* Deferred.await(atTransport);
+        const reconcile = yield* mutator
+          .reconcile(outcome === "disabled" ? { [source]: { ...entry, enabled: false } } : {})
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(closingEarlier);
+        expect(sourceClosed).toBe(false);
+        expect(yield* registry.getInstance(source)).toBeUndefined();
+        yield* Deferred.succeed(releaseTransport, undefined);
+        expect(yield* Fiber.join(dispatch)).toBeNull();
+        expect(pending.requests).toEqual([]);
+        yield* Deferred.succeed(releaseEarlier, undefined);
+        yield* Fiber.join(reconcile);
+        expect(current()).toBe(false);
+        if (outcome === "disabled") expect(gates.get(source)!()).toBe(true);
       }).pipe(Effect.provide(layerTest)),
   );
 

@@ -114,6 +114,7 @@ it.live.each(
         });
         yield* Effect.gen(function* () {
           const effective = yield* runtime.resolve;
+          assert.isUndefined(effective.managedHandoffProfileKey);
           assert.strictEqual(leases, 1);
           assert.strictEqual(effective.config.binaryPath, executable.executablePath);
           assert.notStrictEqual(effective.config.homePath, ambient.CODEX_HOME);

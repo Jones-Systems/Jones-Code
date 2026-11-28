@@ -5,8 +5,17 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
   QualifiedRuntimeBlockedError,
+  readStagedQualifiedReceipt,
   withQualifiedRuntimeLock,
 } from "../../cloud/qualifiedRuntime.ts";
+import { decodeServiceState, SERVICE_STATE_FILE } from "../../../cloud/serviceProtocol.ts";
+import {
+  listStageReservations,
+  privateStagePath,
+  releaseStageStorage,
+  stageOwnerLock,
+} from "../../cloud/stageStorage.ts";
+import { referencedStageHandles } from "../stagedSelection.ts";
 import { ownedScratchRemover } from "../../cloud/ownedScratch.ts";
 import {
   preparationLifecycle,
@@ -104,6 +113,92 @@ async function retireStaleCompletions(cacheRoot: string): Promise<number> {
   return failed;
 }
 
+/** A launcher can accept a private payload only while it is the retained selection. */
+async function sweepStageStorage(baseDir: string, keepJob: string) {
+  let removed = 0;
+  let retained = 0;
+  let failed = 0;
+  let reservations: Awaited<ReturnType<typeof listStageReservations>>;
+  try {
+    reservations = await withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", () =>
+      listStageReservations(baseDir),
+    );
+  } catch (cause) {
+    if (cause instanceof QualifiedRuntimeBlockedError && cause.reason === "busy")
+      return { removed, retained, failed };
+    return { removed, retained, failed: 1 };
+  }
+  const absent = (path: string) =>
+    NodeFSP.lstat(path).then(
+      () => false,
+      (cause: NodeJS.ErrnoException) => {
+        if (cause.code !== "ENOENT") throw cause;
+        return true;
+      },
+    );
+  for (const reservation of reservations) {
+    if (
+      reservation.handle === keepJob ||
+      !(await readTerminalRelease(baseDir, reservation.handle))
+    ) {
+      retained += 1;
+      continue;
+    }
+    try {
+      const released = await withQualifiedRuntimeLock(
+        baseDir,
+        stageOwnerLock(reservation.handle),
+        () =>
+          withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
+            const state = decodeServiceState(
+              await readBoundedJson(
+                NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE),
+                64 * 1024,
+              ),
+            );
+            if (state === undefined || state.update?.status === "pending") return false;
+            const update = state.update;
+            const committed =
+              update?.status === "committed" &&
+              update.targetVersion === reservation.version &&
+              state.activeVersion === reservation.version;
+            const published = NodePath.join(baseDir, "runtime", "versions", reservation.version);
+            if (reservation.mode === "legacy") {
+              // Older launchers still install from the shared cache. Keep abandoned
+              // publications charged without claiming ownership of their bytes.
+              if (!committed && !(await absent(published))) return false;
+            } else {
+              const privateAbsent = await absent(privateStagePath(baseDir, reservation.handle));
+              const acceptedCommit =
+                committed && update?.qualified?.stagedHandle === reservation.handle;
+              const referenced = (await referencedStageHandles(baseDir)).has(reservation.handle);
+              if (referenced && !(acceptedCommit && privateAbsent)) return false;
+              if (privateAbsent && !acceptedCommit && !(await absent(published))) {
+                const stage = await readStagedQualifiedReceipt(baseDir, reservation.handle).catch(
+                  (cause: NodeJS.ErrnoException) => {
+                    if (cause.code === "ENOENT") return undefined;
+                    throw cause;
+                  },
+                );
+                // The launcher can move a private stage to the shared cache before a trial
+                // fails. Keep that allocation charged until a commit is proved.
+                if (stage?.privateStage === true) return false;
+              }
+            }
+            await releaseStageStorage(baseDir, reservation);
+            return true;
+          }),
+      );
+      if (released) removed += 1;
+      else retained += 1;
+    } catch (cause) {
+      if (cause instanceof QualifiedRuntimeBlockedError && cause.reason === "busy") retained += 1;
+      else failed += 1;
+    }
+  }
+  return { removed, retained, failed };
+}
+
 /**
  * Remove dead-owner job directories under their owner lock, including extraction/worker scratch.
  * Retire older completed downloads, then remove Actions attempts unselected by any completion index.
@@ -179,6 +274,11 @@ export async function sweepPreparationLeftovers(input: {
   }
   // A descendant can outlive both locks and still write shared download/runtime scratch.
   if (unresolved) return { removed, retained, failed, removedJobIds, retainedJobIds };
+
+  const storage = await sweepStageStorage(baseDir, input.keepJob);
+  removed += storage.removed;
+  retained += storage.retained;
+  failed += storage.failed;
 
   const cacheRoot = await NodeFSP.realpath(input.cacheRoot).catch(() => undefined);
   if (cacheRoot !== undefined) {

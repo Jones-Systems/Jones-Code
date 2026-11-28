@@ -1,4 +1,5 @@
 import { makeHistoryDeliveryOutcome } from "../jones/provider/codex/HistoryDeliveryOutcome.ts";
+import { selectHandoffHistory } from "../jones/provider/codex/AuthoredHandoffHistory.ts";
 import type {
   OrchestrationV2ContextHandoff,
   OrchestrationV2ProviderThread,
@@ -7,11 +8,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import {
-  historyCost,
-  renderHistory,
-  selectHistory,
-} from "@t3tools/provider-core/server/handoffBudget";
+import { historyCost, renderHistory } from "@t3tools/provider-core/server/handoffBudget";
 
 // A first word with a second slash is a path, not a command.
 const SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
@@ -81,13 +78,20 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
       oldContext && historyCost([], `${coverage}\n${oldContext}`) + 512 <= budget
         ? `${coverage}\n${oldContext}`
         : coverage;
-    const selected = selectHistory({
-      messages,
-      coverage: fullCoverage,
-      omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
-      omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
-      budget,
-    });
+    const selected = selectHandoffHistory(
+      {
+        messages,
+        coverage: fullCoverage,
+        omittedItems: pending.reduce(
+          (sum, handoff) => sum + (handoff.history?.omittedItems ?? 0),
+          0,
+        ),
+        omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
+        budget,
+      },
+      pending,
+      input.alreadyDeliveredItemIds,
+    );
     if (historyCost(selected.messages, selected.context) > budget) {
       if (input.deferInline)
         return { context: "", delivered: Effect.void, unsent: Effect.void, inlineHandoffs: [] };

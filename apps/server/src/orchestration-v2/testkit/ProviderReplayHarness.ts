@@ -588,6 +588,7 @@ export function layerWithRegistryAndServices<Error>(
     readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
     readonly runEffectWorker?: boolean;
     readonly useProductionThreadManagement?: boolean;
+    readonly idleTimeoutMs?: number;
     readonly mcpSessionRegistryLayer?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
     readonly startRefusalProbeLayer?: Layer.Layer<StartRefusalProbe.Probe> | false;
     readonly isMcpCallerAttached?: ProviderSessionManager.ProviderSessionManagerV2["Service"]["isMcpCallerAttached"];
@@ -790,6 +791,7 @@ export function layerWithRegistryAndServices<Error>(
   );
   const layerProviderSessionManagerBase = ProviderSessionManager.layerWithOptions({
     configureMcp: options.configureMcp ?? false,
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(

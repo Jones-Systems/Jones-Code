@@ -478,6 +478,22 @@ A busy lock or a known live pre-lock server reports `state-dir-owned`: stop that
 server and retry Install. Exit 78 leaves the launcher idle without restoring over
 another owner. The ownership file is never unlinked, including after a crash.
 
+A compatible launcher lets Download keep its verified payload in private
+storage. Each service home can hold two private allocations, typically the
+ready build and its incoming replacement. Preparation reserves a slot and
+checks disk space before fetching an archive. A replacement keeps the ready
+build available while it verifies the incoming build. Cleanup releases a slot
+after the worker and its native effects have stopped, the exact allocation is
+unreferenced, and its removal is durable. Pending installs or unresolved
+cleanup can pause new downloads. A published candidate whose trial fails
+continues to count against the limit until the host can confirm it committed.
+
+Install publishes the selected private payload into the shared version cache
+after the launcher durably accepts the exact handle. An older launcher uses the
+shared cache and limits new staging allocations until it can account for earlier
+ones. Shared versions remain available to other installers, launchers, and
+rollback. The staging cleanup only removes private update allocations.
+
 Install still validates the exact staged source, candidate startup gate, database
 migration compatibility and snapshot capacity before accepting or stopping the
 active child. Clone is preferred; unsupported cloning falls back to a checked

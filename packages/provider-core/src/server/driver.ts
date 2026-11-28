@@ -121,6 +121,8 @@ export function defaultProviderContinuationIdentity(input: {
 
 export interface ProviderDriverCreateInput<Config> {
   readonly instanceId: ProviderInstanceId;
+  /** True only while this exact driver runtime is published by its registry. */
+  readonly isRegistered?: (() => boolean) | undefined;
   readonly displayName: string | undefined;
   readonly accentColor?: string | undefined;
   readonly environment: ResolvedProviderInstanceEnvironment;
