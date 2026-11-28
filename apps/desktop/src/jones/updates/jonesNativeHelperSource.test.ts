@@ -90,30 +90,35 @@ with sqlite3.connect(database) as db:
 (profile / 'opaque').write_text('same-host-profile')
 previous_app, candidate_app = root / 'previous.app', root / 'candidate.app'
 signing_fault = fault == 'installed-signing-refused'
+bootstrap_digest_fault = fault in ('bootstrap-digest-unreadable', 'bootstrap-directory-unreadable')
 for app in (previous_app, candidate_app):
     (app / 'Contents' / 'Resources').mkdir(parents=True)
     (app / 'Contents' / 'MacOS').mkdir()
     (app / 'Contents' / 'Resources' / 'app.asar').write_text('synthetic-asar')
     (app / 'Contents' / 'MacOS' / 'Jones').write_text('previous-executable' if app == previous_app else 'candidate-executable')
-    if signing_fault or fault == 'bootstrap-digest-unreadable':
+    if signing_fault or bootstrap_digest_fault:
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': PRODUCTION_BUNDLE_ID,
             'CFBundleExecutable': 'Jones',
             'CFBundleShortVersionString': 'same-preview-version',
         }))
-if fault == 'bootstrap-digest-unreadable':
+if bootstrap_digest_fault:
     metadata = json.dumps({'version': 'same-preview-version',
         'jonesSource': {'repository': 'Jones-Systems/Jones-Code', 'sha': 'a' * 40, 'tree': 'b' * 40}}).encode()
     header = json.dumps({'files': {'package.json': {'offset': '0', 'size': len(metadata)}}}).encode()
     (previous_app / 'Contents/Resources/app.asar').write_bytes(
         struct.pack('<IIII', 4, len(header) + 8, len(header) + 4, len(header)) + header + metadata)
+if fault == 'bootstrap-directory-unreadable':
+    unreadable_directory = previous_app / 'Contents/Resources/nested'
+    unreadable_directory.mkdir()
+    (unreadable_directory / 'payload').write_text('must be included in the bundle digest')
 expected = {'protocol': 1, 'owner': 'desktop', 'generation': 'previous', 'transactionId': 'bootstrap',
     'home': str(root), 'databasePath': str(database), 'profile': str(profile), 'environmentId': 'same-environment',
     'appPath': str(previous_app), 'executablePath': str(previous_app / 'Contents/MacOS/Jones'),
     'version': 'same-preview-version', 'sourceSha': 'a' * 40, 'sourceTree': 'b' * 40, 'appDigest': app_digest(previous_app)}
-if signing_fault or fault == 'bootstrap-digest-unreadable':
+if signing_fault or bootstrap_digest_fault:
     expected['bundleIdentifier'] = PRODUCTION_BUNDLE_ID
-if fault == 'bootstrap-digest-unreadable': expected.pop('appDigest')
+if bootstrap_digest_fault: expected.pop('appDigest')
 manifest_path = root / 'runtime' / 'jones-active-install.json'
 seed_record(manifest_path, expected, True)
 transaction_id = 'e' * 64
@@ -240,6 +245,17 @@ if fault == 'bootstrap-digest-unreadable':
             raise OSError('Synthetic installed executable read failure')
         return native_digest(path)
     digest = unreadable_executable
+if fault == 'bootstrap-directory-unreadable':
+    bundle_identity(expected)
+    def deny_listing(list_directory):
+        def list_readable_directory(path='.'):
+            if isinstance(path, (str, os.PathLike)) and pathlib.Path(path) == unreadable_directory:
+                events.append('installed-digest-refused')
+                raise PermissionError('Synthetic installed directory enumeration failure')
+            return list_directory(path)
+        return list_readable_directory
+    os.scandir = deny_listing(os.scandir)
+    os.listdir = deny_listing(os.listdir)
 if signing_fault:
     from types import SimpleNamespace
     native_run = subprocess.run
@@ -394,15 +410,15 @@ else:
             assert app_digest(incoming) == staged['appDigest']
         else:
             assert app_digest(previous_app) == staged['appDigest']
-    if fault in ('stable-digest-changed', 'bootstrap-digest-unreadable', 'installed-signing-refused'):
-        assert state == 'previous-state'
-        assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
+    if fault == 'stable-digest-changed' or bootstrap_digest_fault or signing_fault:
         assert 'restart-previous' not in events
         assert 'candidate-launch' not in events
+        assert state == 'previous-state'
+        assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
         assert 'authority-fence' not in events
         assert (tx / 'recovery-reserve.bin').exists()
         assert (tx / 'previous-pair/pair.json').exists() == signing_fault
-        if fault == 'bootstrap-digest-unreadable': assert 'installed-digest-refused' in events
+        if bootstrap_digest_fault: assert 'installed-digest-refused' in events
         if signing_fault: assert 'installed-signature-refused' in events
     if fault in ('storage-refused', 'reserve-denied'):
         assert events == ['storage-preflight', 'identity:123', 'restart-previous']
@@ -3215,6 +3231,7 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
     ["rollback-second-rename-denied", "blocked"],
     ["stable-digest-changed", "blocked"],
     ["bootstrap-digest-unreadable", "blocked"],
+    ["bootstrap-directory-unreadable", "blocked"],
     ["installed-signing-refused", "blocked"],
     ["legacy-receipt", "blocked"],
     ["gate-mismatch", "blocked"],

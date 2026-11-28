@@ -307,6 +307,8 @@ async function interruptedStartupFixture(
     await NodeFSP.mkdir(profile);
     await NodeFSP.mkdir(NodePath.dirname(databasePath));
     await NodeFSP.writeFile(databasePath, "opaque application state");
+    const appPath = NodePath.join(home, "Jones Code.app");
+    const executablePath = NodePath.join(appPath, "Contents", "MacOS", "Jones");
     const expected = {
       protocol: 1,
       owner: "desktop",
@@ -315,12 +317,45 @@ async function interruptedStartupFixture(
       home,
       databasePath,
       profile,
-      appPath: NodePath.join(home, "Jones Code.app"),
+      appPath,
+      executablePath,
       environmentId: "fixture",
       version: "fixture",
       sourceSha: "a".repeat(40),
       sourceTree: "b".repeat(40),
     };
+    const resources = NodePath.join(appPath, "Contents", "Resources");
+    await NodeFSP.mkdir(resources, { recursive: true });
+    await NodeFSP.mkdir(NodePath.dirname(executablePath), { recursive: true });
+    await NodeFSP.writeFile(executablePath, "fixture executable");
+    await NodeFSP.writeFile(
+      NodePath.join(appPath, "Contents", "Info.plist"),
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
+        "<key>CFBundleExecutable</key><string>Jones</string>" +
+        "<key>CFBundleShortVersionString</key><string>fixture</string>" +
+        "<key>CFBundleIdentifier</key><string>test.jones.bootstrap</string></dict></plist>",
+    );
+    const metadata = Buffer.from(
+      JSON.stringify({
+        version: expected.version,
+        jonesSource: {
+          repository: "Jones-Systems/Jones-Code",
+          sha: expected.sourceSha,
+          tree: expected.sourceTree,
+        },
+      }),
+    );
+    const header = Buffer.from(
+      JSON.stringify({ files: { "package.json": { offset: "0", size: metadata.length } } }),
+    );
+    const prefix = Buffer.alloc(16);
+    [4, header.length + 8, header.length + 4, header.length].forEach((value, index) =>
+      prefix.writeUInt32LE(value, index * 4),
+    );
+    await NodeFSP.writeFile(
+      NodePath.join(resources, "app.asar"),
+      Buffer.concat([prefix, header, metadata]),
+    );
     await NodeFSP.writeFile(
       NodePath.join(home, "runtime", "jones-active-install.json"),
       JSON.stringify(expected),

@@ -47,21 +47,30 @@ def digest(path):
 def app_digest(root, opaque_profile=False, original_directories=None):
     root = pathlib.Path(root).resolve()
     result = hashlib.sha256()
-    entries = sorted(root.rglob('*'), key=lambda value: value.relative_to(root).as_posix().encode('utf8'))
-    if len(entries) > 200000: raise RuntimeError('Native app exceeds its file-count bound.')
+    # A recovery digest must include every entry. Path.rglob can suppress listing errors.
+    entries = []
+    directories = [root]
+    while directories:
+        with os.scandir(directories.pop()) as children:
+            for child in children:
+                if len(entries) >= 200000: raise RuntimeError('Native app exceeds its file-count bound.')
+                entry = pathlib.Path(child.path)
+                info = entry.lstat()
+                entries.append((entry, info))
+                if stat.S_ISDIR(info.st_mode): directories.append(entry)
+    entries.sort(key=lambda item: item[0].relative_to(root).as_posix().encode('utf8'))
     total_bytes = 0
-    for entry in entries:
+    for entry, info in entries:
         relative = entry.relative_to(root).as_posix()
-        info = entry.lstat()
-        if entry.is_symlink():
+        if stat.S_ISLNK(info.st_mode):
             target = os.readlink(entry)
             if not opaque_profile and not entry.resolve().is_relative_to(root): raise RuntimeError('App symlink escapes the staged app.')
             record = ['link', relative, target]
-        elif entry.is_file():
+        elif stat.S_ISREG(info.st_mode):
             total_bytes += info.st_size
             if total_bytes > 8 * 1024 * 1024 * 1024: raise RuntimeError('Native app exceeds its payload-size bound.')
             record = ['file', relative, info.st_mode & 0o777, digest(entry)]
-        elif entry.is_dir():
+        elif stat.S_ISDIR(info.st_mode):
             mode = info.st_mode & 0o777
             if original_directories is not None:
                 original = (original_directories / relative).lstat()
