@@ -22,8 +22,10 @@ import {
 } from "./publicationStatus";
 import {
   fleetDesktopState,
+  fleetDisablements,
   fleetHost,
   fleetStatusError,
+  reconcileFleetDisablement,
   refreshFleetDesktopState,
 } from "./runtime";
 
@@ -41,6 +43,7 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
   const state = useAtomValue(fleetDesktopState);
   const storageError = useAtomValue(fleetStatusError);
   const publication = useAtomValue(fleetPublication);
+  const disablement = useAtomValue(fleetDisablements)?.get(environmentId);
   const laptop = publication?.laptop;
   const observedAt = Date.parse(laptop?.observedAt ?? "");
   const now = useNowAfter(
@@ -87,35 +90,51 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
   const latest = state?.campaigns
     .flatMap((campaign) => campaign.members.map((member) => ({ campaign, member })))
     .findLast((entry) => entry.member.enrollment.environmentId === environmentId);
+  const observedOff = enrollment?.enabled === false;
+  const offObservation =
+    observedOff && disablement?.enrollmentId === enrollment.enrollmentId ? disablement : undefined;
+  const hostStatus =
+    offObservation !== undefined &&
+    (statusUnavailable ||
+      statusObservedAt === undefined ||
+      offObservation.observedAt >= statusObservedAt)
+      ? offObservation.status
+      : status;
+  const hostEnrollment = hostStatus?.enrollment;
+  const disabling =
+    observedOff &&
+    (hostStatus === null ||
+      (hostEnrollment?.enabled === true &&
+        hostEnrollment.enrollmentId === enrollment.enrollmentId));
+  const differentEnrollment =
+    !enrollment?.enabled &&
+    hostEnrollment?.enabled === true &&
+    hostEnrollment.enrollmentId !== enrollment?.enrollmentId;
   const qualified =
-    status?.operationProtocol === 1 &&
-    status.update?.capability.install === true &&
-    status.update.capability.download &&
-    status.update.installedSource !== undefined;
+    hostStatus?.operationProtocol === 1 &&
+    hostStatus.update?.capability.install === true &&
+    hostStatus.update.capability.download &&
+    hostStatus.update.installedSource !== undefined;
   const toggle = async () => {
     const bridge = window.desktopBridge?.fleetUpdates;
     if (bridge === undefined) return;
     const request = ++statusRequest.current;
     setBusy(true);
+    setMessage(undefined);
+    let offSaved = false;
     await (async () => {
       if (enrollment?.enabled) {
         // Stop local automatic dispatch before contacting an offline host.
-        await bridge({ action: "enroll", enrollment: { ...enrollment, enabled: false } });
+        const disabled = { ...enrollment, enabled: false };
+        await bridge({ action: "enroll", enrollment: disabled });
+        offSaved = true;
         await refreshFleetDesktopState();
-        const next = await fleetHost(environmentId, {
-          action: "enroll",
-          input: {
-            enrollment: { ...enrollment, enabled: false },
-            expectedEnrollmentId: enrollment.enrollmentId,
-          },
-        });
-        if (request !== statusRequest.current) return;
+        const next = await reconcileFleetDisablement(disabled);
+        if (request !== statusRequest.current || next === undefined) return;
         setStatus(next);
         setStatusObservedAt(new Date().toISOString());
         setStatusUnavailable(false);
-        setMessage(
-          "Automatic updates turned off. Host transactions already accepted still finish.",
-        );
+        setMessage(undefined);
       } else {
         const fresh = await fleetHost(environmentId, { action: "status" });
         const selected = {
@@ -150,11 +169,16 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
     })()
       .catch(() => {
         if (request !== statusRequest.current) return;
-        setMessage(
-          enrollment?.enabled
-            ? "The host didn’t confirm. Automatic dispatch from this laptop is stopped if its local save succeeded; refresh before retrying."
-            : "Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.",
-        );
+        if (offSaved) {
+          setStatusUnavailable(true);
+          setStatusObservedAt(new Date().toISOString());
+        } else {
+          setMessage(
+            enrollment?.enabled
+              ? "The laptop could not confirm that it saved the shutoff. Refresh before retrying."
+              : "Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.",
+          );
+        }
       })
       .finally(() => {
         if (request === statusRequest.current) setBusy(false);
@@ -167,11 +191,13 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
   });
   const hostUnavailable =
     latestReceipt === undefined
-      ? statusUnavailable
+      ? statusUnavailable &&
+        (offObservation === undefined ||
+          (statusObservedAt !== undefined && statusObservedAt > offObservation.observedAt))
       : latestReceipt.outcome === "unknown" && latestReceipt.failure === "unreachable";
   const readiness: FleetHostReadiness = hostUnavailable
     ? "unavailable"
-    : status === null
+    : hostStatus === null
       ? "loading"
       : qualified
         ? "qualified"
@@ -187,6 +213,8 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
     <FleetEnrollmentStatus
       label={label}
       enrolled={enrollment?.enabled === true}
+      disabling={disabling}
+      differentEnrollment={differentEnrollment}
       readiness={readiness}
       follower={
         enrollment?.enabled === true && follower !== undefined
@@ -211,12 +239,13 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
         const request = ++statusRequest.current;
         setBusy(true);
         void (async () => {
+          if (enrollment?.enabled === false) return reconcileFleetDisablement(enrollment);
           if (enrollment?.enabled) await refreshFleetFollower(enrollment);
           else await refreshFleetDesktopState();
           return fleetHost(environmentId, { action: "status" });
         })()
           .then((next) => {
-            if (request !== statusRequest.current) return;
+            if (request !== statusRequest.current || next === undefined) return;
             setStatus(next);
             setStatusObservedAt(new Date().toISOString());
             setStatusUnavailable(false);

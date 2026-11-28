@@ -19,6 +19,7 @@ import type {
   JonesUpdateInstallInput,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsClient, type JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
+import type { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 import {
   findActivationWithdrawal,
   followerTargetRefusal,
@@ -164,6 +165,7 @@ export type JonesUpdaterInstallInput = JonesUpdateInstallInput & {
    * while it can still be refused, leaving the staged build ready.
    */
   readonly admit?: () => Promise<string | undefined>;
+  readonly followerAdmission?: FollowerLauncherAdmission;
 };
 
 export interface JonesPreparationOperation {

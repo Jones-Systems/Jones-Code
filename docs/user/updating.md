@@ -334,6 +334,11 @@ that host last recorded. When the laptop can publish a newer verified report,
 Refresh sends it and reads back the result. A retained manual-review directive
 keeps its own source and review requirement.
 
+Turning **Auto-update** off stops the laptop from sending updates first. **Turning off**
+means the host has yet to confirm and can still act on its previous report. Jones Code retries
+the shutoff when it can reach the same enrollment. An installation the host already accepted
+can finish.
+
 When a download is retained, **Check** in Connections or **Check for builds** on
 mobile can show a separate **Alternative**. **Replace download** asks you to
 confirm that exact pair, then retires the old download before downloading the

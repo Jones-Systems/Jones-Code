@@ -38,6 +38,7 @@ import {
   type HostWorkSnapshot,
 } from "../updates/followerPolicy.ts";
 import { fleetUpdatesHttpApiLayer } from "./http.ts";
+import { FollowerLauncherAdmission, guardFollowerLauncher } from "./launcherAdmission.ts";
 import type { FleetQuietSignals } from "./quietSignals.ts";
 import {
   FleetUpdates,
@@ -111,6 +112,8 @@ const fixture = (
   options: {
     readonly relation?: Parameters<typeof makeFleetUpdates>[0]["relation"];
     readonly store?: FleetHostStore;
+    readonly readWork?: FleetQuietSignals["work"];
+    readonly resolveDispatch?: Parameters<typeof makeFleetUpdates>[0]["resolveDispatch"];
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -130,7 +133,7 @@ const fixture = (
       readConfirmedFollower: async () => follower,
       withConfirmedOperationRoute: (admit) => admit(savedEnrollment, follower),
       editFollower: async (change) => (follower = change(follower)),
-      transactDirective: async (change) => {
+      transactFollower: async (change) => {
         const { record, result } = change(follower, savedEnrollment);
         follower = record;
         return result;
@@ -171,6 +174,30 @@ const fixture = (
       Effect.succeed({ retired: true }),
     );
     const refreshPolicy = vi.fn(() => undefined);
+    const replaceExact = vi.fn<FleetHostUpdater["downloadExact"]>(({ targetSource, replace }) =>
+      Effect.gen(function* () {
+        if (replace === undefined) throw new Error("Expected the exact old stage binding.");
+        const retired = yield* retireStaged({
+          operationId: replace.operationId,
+          environmentId: replace.environmentId,
+          currentVersion: replace.currentVersion,
+          expectedInstalledSource: replace.expectedInstalledSource,
+          targetSource: replace.sourceSha,
+          stagedHandle: replace.stagedHandle,
+        });
+        if (!retired.retired)
+          return {
+            ...update,
+            phase: "blocked" as const,
+            ...(retired.reason === undefined ? {} : { message: retired.reason }),
+          };
+        const staged = yield* updates.stageExact({
+          targetSource,
+          operationId: replace.operationId,
+        });
+        return (update = { ...staged, stagedHandle: "replacement-handle" });
+      }),
+    );
     const updates: FleetHostUpdater = {
       fleetOperationsSupported: true,
       state: () => Effect.succeed(update),
@@ -195,6 +222,7 @@ const fixture = (
               },
             }),
         ),
+      downloadExact: replaceExact,
       retireStagedOperation: retireStaged,
       installForOperation: install,
       reconcileOperation: () => Effect.sync(() => native),
@@ -207,7 +235,10 @@ const fixture = (
         serviceMode: true,
         store,
         updates,
-        quiet,
+        quiet: options.readWork === undefined ? quiet : { ...quiet, work: options.readWork },
+        ...(options.resolveDispatch === undefined
+          ? {}
+          : { resolveDispatch: options.resolveDispatch }),
         ...(options.relation === undefined ? {} : { relation: options.relation }),
         operationId: () => `33333333-3333-4333-8333-${String(++nextOperation).padStart(12, "0")}`,
       });
@@ -221,6 +252,7 @@ const fixture = (
       updates,
       quiet,
       retireStaged,
+      replaceExact,
       follower: () => follower,
       setFollower: (next: FleetFollowerRecord | null) => {
         follower = next;
@@ -345,7 +377,7 @@ describe("fleet host coordination", () => {
 });
 
 describe("fleet failure and retirement reconciliation", () => {
-  it.effect("recovers an unrecorded stage only while its installed source SHA still matches", () =>
+  it.effect("fences an unrecorded stage only while its installed source SHA still matches", () =>
     Effect.gen(function* () {
       for (const sha of [input.expectedInstalledSource, "d".repeat(40), undefined]) {
         const f = yield* fixture();
@@ -359,12 +391,8 @@ describe("fleet failure and retirement reconciliation", () => {
         const retire = vi.spyOn(f.updates, "retireStagedOperation");
         if (sha === input.expectedInstalledSource) {
           expect((yield* f.service.retire(input)).operation?.phase).toBe("superseded");
-          expect(retire).toHaveBeenCalledTimes(1);
-          expect(retire).toHaveBeenCalledWith({
-            ...input,
-            currentVersion: unrecorded.currentVersion,
-            stagedHandle,
-          });
+          expect(retire).not.toHaveBeenCalled();
+          expect(f.snapshot().stagedHandle).toBe(stagedHandle);
         } else {
           expect((yield* f.service.retire(input).pipe(Effect.flip)).reason).toBe("binding");
           expect(retire).not.toHaveBeenCalled();
@@ -545,7 +573,7 @@ describe("fleet failure and retirement reconciliation", () => {
   );
 
   it.effect.each(["staging-receipt", "missing-receipt"] as const)(
-    "recovers and retires the exact structured-source slot after a crash with %s",
+    "fences a legacy request without revoking another attempt's matching stage with %s",
     (receipt) =>
       Effect.gen(function* () {
         const f = yield* fixture();
@@ -564,11 +592,8 @@ describe("fleet failure and retirement reconciliation", () => {
         const retire = vi.spyOn(f.updates, "retireStagedOperation");
         const restarted = yield* f.create();
         expect((yield* restarted.retire(input)).operation?.phase).toBe("superseded");
-        expect(retire).toHaveBeenCalledExactlyOnceWith({
-          ...input,
-          currentVersion: "old-version",
-          stagedHandle: "staged-handle",
-        });
+        expect(retire).not.toHaveBeenCalled();
+        expect(f.snapshot().stagedHandle).toBe("staged-handle");
         expect((yield* restarted.stage(input)).operation?.phase).toBe("superseded");
         expect(f.install).not.toHaveBeenCalled();
       }),
@@ -805,6 +830,188 @@ describe("following host", () => {
       expect((yield* f.service.status()).follower?.state).toBe("activating");
       yield* f.service.follow;
       expect(f.install).toHaveBeenCalledTimes(1);
+
+      const accepted = f.install.mock.calls[0]![0];
+      f.setNative({ state: "committed", operationId: accepted.operationId, binding: accepted });
+      f.setUpdate({
+        ...f.snapshot(),
+        phase: "no-new",
+        currentVersion: "linux-package-version",
+        installedSource: {
+          repository: "Jones-Systems/Jones-Code",
+          sha: leaderInput.committedSource,
+          tree: leaderInput.committedTree,
+        },
+      });
+      const restarted = yield* f.create();
+      yield* restarted.follow;
+      expect(yield* restarted.status(accepted.operationId)).toMatchObject({
+        follower: { state: "current", leaderSource: leaderInput.committedSource },
+        operation: { phase: "committed", input: { operationId: accepted.operationId } },
+      });
+      expect(f.install).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("observes a terminal starting while the durable quiet-work read is in flight", () =>
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const readWork = Deferred.succeed(reading, undefined).pipe(
+        Effect.andThen(Deferred.await(resume)),
+        Effect.as(idleWork),
+      );
+      const f = yield* fixture({ readWork });
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.leader(leaderInput);
+      const following = yield* f.service.follow.pipe(Effect.forkScoped);
+      yield* Deferred.await(reading);
+      f.quiet.set({ runningTerminals: 1 });
+      yield* Deferred.succeed(resume, undefined);
+      yield* Fiber.join(following);
+      expect(f.install).not.toHaveBeenCalled();
+      expect((yield* f.service.status()).follower).toMatchObject({
+        state: "waiting-for-quiet",
+        quiet: { blockers: [{ kind: "terminal", count: 1 }] },
+      });
+    }),
+  );
+
+  it.effect(
+    "withdraws an old staged build when a new report arrives during activation preparation",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.leader(leaderInput);
+        const replacement = {
+          ...leaderInput,
+          committedSource: "c".repeat(40),
+          committedTree: "d".repeat(40),
+        };
+        let withdrawn: string | undefined;
+        f.install.mockImplementation((request) =>
+          Effect.gen(function* () {
+            yield* f.service.leader(replacement).pipe(Effect.orDie);
+            const send = vi.fn();
+            const result = yield* guardFollowerLauncher(Effect.sync(send)).pipe(
+              Effect.provideService(FollowerLauncherAdmission, request.followerAdmission),
+              Effect.result,
+            );
+            if (result._tag === "Failure") withdrawn = result.failure.message;
+            expect(send).not.toHaveBeenCalled();
+            return { ...f.snapshot(), phase: "staged" as const };
+          }),
+        );
+
+        yield* f.service.follow;
+        expect(withdrawn).toContain("The laptop reported a different build");
+        expect(f.snapshot().stagedHandle).toBe("staged-handle");
+        expect((yield* f.service.status()).follower).toMatchObject({
+          leaderSource: replacement.committedSource,
+          state: "preparing",
+        });
+      }),
+  );
+
+  it.effect("serializes a newer leader acknowledgement after the current native launch", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.leader(leaderInput);
+      const sending = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      f.install.mockImplementation((request) =>
+        guardFollowerLauncher(
+          Effect.gen(function* () {
+            yield* Deferred.succeed(sending, undefined);
+            yield* Deferred.await(release);
+            f.setNative({ state: "pending", operationId: request.operationId, binding: request });
+            return { ...f.snapshot(), phase: "installing" as const };
+          }),
+        ).pipe(
+          Effect.provideService(FollowerLauncherAdmission, request.followerAdmission),
+          Effect.orDie,
+        ),
+      );
+      const follow = yield* f.service.follow.pipe(Effect.forkScoped);
+      yield* Deferred.await(sending);
+      const later = {
+        ...leaderInput,
+        committedSource: "c".repeat(40),
+        committedTree: "d".repeat(40),
+      };
+      const writing = yield* Deferred.make<void>();
+      const report = yield* Effect.gen(function* () {
+        yield* Deferred.succeed(writing, undefined);
+        return yield* f.service.leader(later);
+      }).pipe(Effect.forkScoped);
+      yield* Deferred.await(writing);
+      expect(f.follower()?.leader?.committedSource).toBe(leaderInput.committedSource);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(follow);
+      expect((yield* Fiber.join(report)).follower?.leaderSource).toBe(later.committedSource);
+    }),
+  );
+
+  it.effect("resumes its original staged dispatch only after ordered native absence proof", () =>
+    Effect.gen(function* () {
+      const resolveDispatch = vi.fn<(id: string) => Effect.Effect<"rejected" | "unknown">>();
+      resolveDispatch.mockReturnValue(Effect.succeed("unknown"));
+      const f = yield* fixture({ resolveDispatch });
+      pendingInstall(f);
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.leader(leaderInput);
+      const staged = yield* f.service.stage(input);
+      f.operations.set(input.operationId, { ...staged.operation!, phase: "dispatching" });
+      f.setFollower({
+        ...f.follower()!,
+        operation: {
+          operationId: input.operationId,
+          targetSource: input.targetSource,
+          expectedInstalledSource: input.expectedInstalledSource,
+        },
+      });
+
+      const restarted = yield* f.create();
+      yield* restarted.follow;
+      expect((yield* restarted.status()).follower).toMatchObject({
+        state: "reconciling",
+        operationId: input.operationId,
+      });
+      expect(f.install).not.toHaveBeenCalled();
+
+      resolveDispatch.mockReturnValue(Effect.succeed("rejected"));
+      yield* restarted.follow;
+      expect(f.install).toHaveBeenCalledTimes(1);
+      expect(f.install.mock.calls[0]![0].operationId).toBe(input.operationId);
+      expect((yield* restarted.status(input.operationId)).operation?.phase).toBe("pending");
+      yield* restarted.follow;
+      expect(resolveDispatch).toHaveBeenCalledTimes(2);
+      expect(f.install).toHaveBeenCalledTimes(1);
+    }),
+  );
+
+  it.effect("keeps the current stage while the next laptop source lacks a qualified package", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.stage(input);
+      f.replaceExact.mockReturnValue(
+        Effect.succeed({ ...f.snapshot(), phase: "blocked", message: "Package not qualified." }),
+      );
+      yield* f.service.leader({ ...leaderInput, committedSource: "c".repeat(40) });
+      yield* f.service.follow;
+      expect(f.replaceExact).toHaveBeenCalledWith({
+        targetSource: "c".repeat(40),
+        replace: expect.objectContaining({
+          stagedHandle: "staged-handle",
+          sourceSha: input.targetSource,
+        }),
+      });
+      expect(f.retireStaged).not.toHaveBeenCalled();
+      expect(f.snapshot().stagedHandle).toBe("staged-handle");
+      expect((yield* f.service.status()).follower?.reason).toBe("Package not qualified.");
     }),
   );
 
@@ -873,6 +1080,38 @@ describe("following host", () => {
         .pipe(Effect.flip);
       expect(refused.reason).toBe("not-enrolled");
       expect(f.follower()).toBeNull();
+    }),
+  );
+
+  it.effect("refuses a delayed leader write after the original enrollment is replaced", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      const start = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const transact = f.store.transactFollower;
+      vi.spyOn(f.store, "transactFollower").mockImplementationOnce(async (change) => {
+        start.resolve();
+        await release.promise;
+        return transact(change);
+      });
+      const delayed = yield* f.service.leader(leaderInput).pipe(Effect.result, Effect.forkScoped);
+      yield* Effect.promise(() => start.promise);
+      const replacement = { ...enrollment, enrollmentId: "44444444-4444-4444-8444-444444444444" };
+      yield* f.service.enroll({
+        enrollment: replacement,
+        expectedEnrollmentId: enrollment.enrollmentId,
+      });
+      release.resolve();
+      const result = yield* Fiber.join(delayed);
+      expect(result._tag).toBe("Failure");
+      expect(f.follower()).toBeNull();
+      const next = yield* f.service.leader({
+        ...leaderInput,
+        enrollmentId: replacement.enrollmentId,
+        committedSource: "d".repeat(40),
+      });
+      expect(next.follower?.leaderSource).toBe("d".repeat(40));
     }),
   );
 

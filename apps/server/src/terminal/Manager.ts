@@ -8,6 +8,7 @@ import {
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as NativeSetup from "./NativeSetupControl.ts";
+import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
 import {
   LegacyOwnedTerminalControl,
   LegacyNoTerminalControl,
@@ -2018,6 +2019,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
   const portDiscovery = yield* PortScanner.PortDiscovery;
   const nativeTelemetry = yield* NativeTelemetryClient.NativeTelemetryClient;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const updateAdmission = yield* UpdateAdmissionFence.UpdateAdmissionFence;
   const path = yield* Path.Path;
   const resolveProviderInstanceEnvironment = Effect.fn(
     "terminal.resolveProviderInstanceEnvironment",
@@ -2043,7 +2045,7 @@ export const make = Effect.fn("TerminalManager.make")(function* (
     registerTerminalProcesses: portDiscovery.registerTerminalProcesses,
     unregisterTerminal: portDiscovery.unregisterTerminal,
     resolveProviderInstanceEnvironment,
-  });
+  }).pipe(Effect.provideService(UpdateAdmissionFence.UpdateAdmissionFence, updateAdmission));
 });
 
 const isNativeSetupNativeSetupControlError = Schema.is(NativeSetup.NativeSetupControlError);
@@ -2062,6 +2064,23 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const path = yield* Path.Path;
   const workspaceDuty = yield* WorkspaceDuty.hooks;
   const terminalWorkspaceObservation = yield* TerminalWorkspaceObservation;
+  const updateAdmission = yield* Effect.serviceOption(UpdateAdmissionFence.UpdateAdmissionFence);
+  const terminalUse = Option.match(updateAdmission, {
+    onNone: () => Effect.void,
+    onSome: (fence) => fence.terminalUse,
+  });
+  const admitTerminalWrite = (input: TerminalWriteInput, terminalPid: number) =>
+    terminalUse.pipe(
+      Effect.mapError(
+        (cause) =>
+          new TerminalWriteError({
+            threadId: input.threadId,
+            terminalId: input.terminalId,
+            terminalPid,
+            cause,
+          }),
+      ),
+    );
   const assertValidCwd = Effect.fn("terminal.assertValidCwd")(function* (cwd: string) {
     const stats = yield* fileSystem
       .stat(cwd)
@@ -2104,6 +2123,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       input: { cwd: string; worktreePath?: string | null | undefined },
       effect: Effect.Effect<A, E, R>,
     ) {
+      yield* terminalUse.pipe(
+        Effect.mapError((cause) => new TerminalCwdStatError({ cwd: input.cwd, cause })),
+      );
       const validate = assertValidCwd(input.cwd);
       const launch = withObservedWorkspaceLease(input, effect);
       const recovery = yield* TerminalCwdRecovery;
@@ -2122,6 +2144,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         ),
       );
     },
+    Effect.scoped,
   );
 
   const context = yield* Effect.context<never>();
@@ -4741,6 +4764,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const nativeWrite = Effect.fn("terminal.write")(function* (
     input: TerminalWriteInput,
     viewerId?: string,
+    alreadyAdmitted = false,
   ) {
     const terminalId = input.terminalId;
     const phase = input.bracketedPaste ?? input.plainWrite;
@@ -4772,6 +4796,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     if (input.reply && !acceptsQueryReply(toSessionKey(input.threadId, terminalId), viewerId)) {
       return;
     }
+    if (!alreadyAdmitted) yield* admitTerminalWrite(input, process.pid);
     const isCurrent = () =>
       session.process === process && session.status === "running" && !exitedProcesses.has(process);
     const inactiveError = () =>
@@ -5053,7 +5078,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalWriteInput,
     legacy?: LegacyTerminalWriteHooks | string,
   ): Effect.Effect<void, TerminalError | LegacyTerminalControlError> {
-    if (legacy === undefined || typeof legacy === "string") return nativeWrite(input, legacy);
+    if (legacy === undefined || typeof legacy === "string") {
+      return nativeWrite(input, legacy).pipe(Effect.scoped);
+    }
     return withThreadLock(
       input.threadId,
       Effect.gen(function* () {
@@ -5068,7 +5095,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         );
         const session = yield* requireSession(input.threadId, input.terminalId);
         yield* checkLegacyControl(session, binding, "write");
-        if (session.status !== "running" || session.process !== session.legacyOwnedProcess)
+        const process = session.process;
+        if (session.status !== "running" || !process || process !== session.legacyOwnedProcess)
           return yield* new LegacyTerminalControlError({
             operation: "write",
             detail: "Legacy script write requires the exact running control.",
@@ -5076,6 +5104,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         return yield* withWorkspaceLease(
           path.resolve(session.worktreePath ?? session.cwd),
           Effect.gen(function* () {
+            yield* admitTerminalWrite(input, process.pid);
             yield* legacy.beforeWrite().pipe(
               Effect.mapError(
                 () =>
@@ -5088,7 +5117,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             // Once invocation enters, retain its outcome even if the preparation is cancelled.
             // A cancelled waiter cannot turn an accepted or uncertain write into "not started".
             yield* Effect.gen(function* () {
-              const result = yield* nativeWrite(input).pipe(Effect.result);
+              const result = yield* nativeWrite(input, undefined, true).pipe(Effect.result);
               yield* legacy
                 .afterWrite(result._tag === "Success" ? "accepted" : "unknown", session.inputCount)
                 .pipe(
@@ -5102,7 +5131,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
                 );
               if (result._tag === "Failure") return yield* result.failure;
             }).pipe(Effect.uninterruptible);
-          }),
+          }).pipe(Effect.scoped),
         );
       }),
     );
@@ -5520,6 +5549,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           session.nativeSetupWriteAdmitted
         )
           return yield* nativeSetupFailure("write");
+        yield* admitTerminalWrite(input, session.nativeSetupProcess.pid);
         session.nativeSetupWriteAdmitted = true;
         yield* withWorkspaceLease(
           control.worktreePath,
@@ -5539,7 +5569,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             });
           }),
         );
-      }),
+      }).pipe(Effect.scoped),
     );
   const observeNativeSetup: NonNullable<TerminalManager["Service"]["observeNativeSetup"]> = (
     supplied,

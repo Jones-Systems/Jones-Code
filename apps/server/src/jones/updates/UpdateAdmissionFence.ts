@@ -20,10 +20,9 @@ import { AutomaticActivationWithdrawn } from "./followerPolicy.ts";
 export type AdmissionFenceMode = "automatic" | "manual";
 
 /**
- * New provider work refused while this process hands off to an update. Nothing was recorded: a
- * client's command can be sent again, here if the handoff fails or to the next server once it
- * starts, and work the server starts itself, such as a queued run or a delegated result, stays
- * pending for the next server.
+ * New work refused while this process hands off to an update. A client's command can be sent
+ * again, here if the handoff fails or to the next server once it starts. Work the server starts
+ * itself, such as a queued run or a delegated result, stays pending for the next server.
  */
 export class UpdateAdmissionRefused extends Schema.TaggedError<UpdateAdmissionRefused>()(
   "UpdateAdmissionRefused",
@@ -135,6 +134,8 @@ export class UpdateAdmissionFence extends Context.Service<
       mode: AdmissionFenceMode,
     ) => Effect.Effect<AdmissionTicket, UpdateAdmissionBusy>;
     readonly nativeUse: Effect.Effect<NativeAdmissionUse, UpdateAdmissionRefused, Scope.Scope>;
+    /** A PTY launch or write that withdraws an automatic update while its quiet check is pending. */
+    readonly terminalUse: Effect.Effect<void, UpdateAdmissionRefused, Scope.Scope>;
     readonly withLauncherHandoff: <A, E, R>(
       handoff: Effect.Effect<A, E, R>,
       isKnownRejection: (error: E) => boolean,
@@ -149,6 +150,7 @@ export const make = Effect.gen(function* () {
   const reopenedSignal = yield* Ref.make(Deferred.makeUnsafe<void>());
   const sinks = yield* Ref.make(0);
   let tickets = 0;
+  let terminalUses = 0;
   let nativeEpoch = 0;
   const uses = new Set<{ epoch: number; invalidated: Deferred.Deferred<void> }>();
   let nativeDrained = Deferred.makeUnsafe<void>();
@@ -218,17 +220,31 @@ export const make = Effect.gen(function* () {
       : current.phase === "handing-off"
         ? { ...current, refused: true }
         : current;
+  const admitWork = (onAdmitted?: () => void) =>
+    Ref.modify(state, (current) => {
+      const phase = refused(current);
+      if (Option.isNone(phase)) onAdmitted?.();
+      return [phase, note(current)] as const;
+    }).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (phase) => Effect.fail(new UpdateAdmissionRefused({ phase })),
+        }),
+      ),
+    );
+  const admitProviderWork = admitWork();
   const admit = (effects: EffectRequests, events: RecordedEvents = []) =>
-    startsProviderWork(effects, events)
-      ? Ref.modify(state, (current) => [refused(current), note(current)] as const).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.void,
-              onSome: (phase) => Effect.fail(new UpdateAdmissionRefused({ phase })),
-            }),
-          ),
-        )
-      : Effect.void;
+    startsProviderWork(effects, events) ? admitProviderWork : Effect.void;
+  const terminalUse = Effect.acquireRelease(
+    admitWork(() => {
+      terminalUses++;
+    }),
+    () =>
+      Effect.sync(() => {
+        terminalUses--;
+      }),
+  );
   const signalReopened = Ref.getAndSet(reopenedSignal, Deferred.makeUnsafe<void>()).pipe(
     Effect.flatMap((signal) => Deferred.succeed(signal, undefined)),
   );
@@ -242,12 +258,21 @@ export const make = Effect.gen(function* () {
   });
   const raise = Effect.fn("UpdateAdmissionFence.raise")(function* (mode: AdmissionFenceMode) {
     const ticket = ++tickets;
-    const raised = yield* Ref.modify(state, (current) =>
-      current.phase === "open"
-        ? (invalidateNative(),
-          [true, { phase: "raised", ticket, mode, tripped: false, refused: false }] as const)
-        : ([false, current] as const),
-    );
+    const raised = yield* Ref.modify(state, (current): readonly [boolean, FenceState] => {
+      if (current.phase !== "open") return [false, current];
+      invalidateNative();
+      // A launch or write already in flight may still be invisible to the subprocess poll.
+      return [
+        true,
+        {
+          phase: "raised",
+          ticket,
+          mode,
+          tripped: mode === "automatic" && terminalUses > 0,
+          refused: false,
+        },
+      ];
+    });
     if (!raised) return yield* new UpdateAdmissionBusy();
     const holds = (current: FenceState) => current.phase !== "open" && current.ticket === ticket;
     const result: AdmissionTicket = {
@@ -348,6 +373,7 @@ export const make = Effect.gen(function* () {
     attached: Ref.get(sinks).pipe(Effect.map((count) => count > 0)),
     raise,
     nativeUse,
+    terminalUse,
     withLauncherHandoff,
   });
 });

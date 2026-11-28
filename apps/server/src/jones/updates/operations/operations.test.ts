@@ -409,7 +409,7 @@ describe("plan-bound target admission", () => {
         const edit =
           change === "disabled enrollment"
             ? peer.editEnrollment(() => ({ ...enrollment, enabled: false }))
-            : peer.transactDirective((old) => ({
+            : peer.transactFollower((old) => ({
                 record: {
                   ...old!,
                   directive: { ...directive, directiveId: NodeCrypto.randomUUID() },

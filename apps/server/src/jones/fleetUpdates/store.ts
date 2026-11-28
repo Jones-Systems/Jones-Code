@@ -92,7 +92,7 @@ export interface FleetHostStore {
   readonly editFollower: (
     change: (old: FleetFollowerRecord | null) => FleetFollowerRecord,
   ) => Promise<FleetFollowerRecord>;
-  readonly transactDirective: <A>(
+  readonly transactFollower: <A>(
     change: (
       old: FleetFollowerRecord | null,
       enrollment: FleetEnrollment | null,
@@ -247,8 +247,8 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
     readConfirmedFollower: () =>
       locked(async () => {
         const record = await readFollower();
-        // Status can confirm a directive after a rename whose directory sync failed.
-        if (record?.directive !== undefined) await syncDirectory(directory);
+        // A status reply can acknowledge an earlier rename whose directory sync failed.
+        if (record !== null) await syncDirectory(directory);
         return record;
       }),
     withConfirmedOperationRoute: (admit) =>
@@ -265,7 +265,7 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
         await writeFollower(next);
         return next;
       }),
-    transactDirective: (change) =>
+    transactFollower: (change) =>
       locked(async () => {
         const current = await readFollower();
         const { record, result } = change(current, await read(enrollment, isEnrollment));

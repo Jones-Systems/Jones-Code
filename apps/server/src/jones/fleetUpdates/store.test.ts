@@ -107,7 +107,7 @@ it("serializes directive transactions across stores and retains the fence on dis
       directiveId: "33333333-3333-4333-8333-333333333333",
       bindingHash: "c".repeat(64),
     };
-    const fenced = first.transactDirective((record, observed) => {
+    const fenced = first.transactFollower((record, observed) => {
       expect(record).toBeNull();
       expect(observed).toEqual(enrollment);
       return {
@@ -121,7 +121,7 @@ it("serializes directive transactions across stores and retains the fence on dis
         result: fence.directiveId,
       };
     });
-    const competing = second.transactDirective((record, observed) => {
+    const competing = second.transactFollower((record, observed) => {
       expect(observed).toEqual(enrollment);
       return { record, result: record?.fencedDirectives?.[0] };
     });
@@ -149,7 +149,7 @@ it("requires a directory sync before returning proof from a write with a failed 
     };
     await createFleetHostStore(home).editEnrollment(() => enrollment);
     const reconcile = () =>
-      createFleetHostStore(home).transactDirective((record) => ({
+      createFleetHostStore(home).transactFollower((record) => ({
         record: record ?? {
           schema: 1,
           leader: null,

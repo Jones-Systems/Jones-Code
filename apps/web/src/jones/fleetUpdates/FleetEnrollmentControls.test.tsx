@@ -7,12 +7,18 @@ import type { FleetDesktopState, FleetHostStatus } from "@t3tools/contracts/jone
 
 const h = vi.hoisted(() => ({
   state: null as FleetDesktopState | null,
+  disablements: new Map<
+    string,
+    { enrollmentId: string; observedAt: string; status: FleetHostStatus }
+  >(),
   host: vi.fn(),
   refresh: vi.fn(),
+  disablement: vi.fn(),
   bridge: vi.fn(),
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: string) => (atom === "fleet-state" ? h.state : null),
+  useAtomValue: (atom: string) =>
+    atom === "fleet-state" ? h.state : atom === "fleet-disablements" ? h.disablements : null,
 }));
 vi.mock("gt-react", () => ({
   T: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -22,6 +28,8 @@ vi.mock("gt-react", () => ({
 vi.mock("./runtime", () => ({
   fleetDesktopState: "fleet-state",
   fleetStatusError: "fleet-error",
+  fleetDisablements: "fleet-disablements",
+  reconcileFleetDisablement: h.disablement,
   fleetHost: h.host,
   refreshFleetDesktopState: h.refresh,
 }));
@@ -85,6 +93,8 @@ let tree: ReactTestRenderer | undefined;
 beforeEach(() => {
   h.state = { schema: 1, enrollments: [], campaigns: [] };
   h.host.mockReset().mockResolvedValue(status);
+  h.disablement.mockReset();
+  h.disablements.clear();
   h.refresh.mockReset().mockImplementation(async () => h.state);
   h.bridge.mockReset().mockImplementation(async () => h.state);
   vi.stubGlobal("window", { desktopBridge: { fleetUpdates: h.bridge } });
@@ -185,23 +195,67 @@ describe("fleet enrollment settings", () => {
       continueRunningThreads: false,
     };
     h.state = { schema: 1, enrollments: [enrollment], campaigns: [] };
-    h.host.mockImplementation(async (_id, request) => {
-      if (request.action === "enroll") {
-        expect(h.bridge).toHaveBeenCalledWith({
-          action: "enroll",
-          enrollment: { ...enrollment, enabled: false },
-        });
-        throw new Error("offline");
-      }
-      return { ...status, enrollment };
+    h.host.mockResolvedValue({ ...status, enrollment });
+    h.disablement.mockImplementation(async (disabled) => {
+      expect(h.bridge).toHaveBeenCalledWith({ action: "enroll", enrollment: disabled });
+      expect(disabled).toEqual({ ...enrollment, enabled: false });
+      throw new Error("offline");
     });
     await mount();
     await act(async () => {
       button("Turn off").props.onClick();
     });
-    expect(h.bridge).toHaveBeenCalledWith({
-      action: "enroll",
-      enrollment: { ...enrollment, enabled: false },
+    expect(h.disablement).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears an older host-unavailable state after background confirmation", async () => {
+    const savedOff = {
+      environmentId,
+      enrollmentId: "11111111-1111-4111-8111-111111111111",
+      enabled: false,
+      continueRunningThreads: false,
+    };
+    h.state = { schema: 1, enrollments: [savedOff], campaigns: [] };
+    h.host.mockRejectedValue(new Error("offline"));
+    await mount();
+    expect(JSON.stringify(tree!.toJSON())).toContain("host status unavailable");
+    expect(button("Turn on").props.disabled).toBe(true);
+
+    h.disablements.set(environmentId, {
+      enrollmentId: savedOff.enrollmentId,
+      observedAt: new Date().toISOString(),
+      status: { ...status, enrollment: savedOff },
     });
+    await act(async () => {
+      tree!.update(
+        <FleetEnrollmentControls environmentId={environmentId} label="Selected service" />,
+      );
+    });
+    expect(JSON.stringify(tree!.toJSON())).not.toContain("host status unavailable");
+    expect(button("Turn on").props.disabled).toBe(false);
+  });
+
+  it("shows a saved shutoff as pending after reopening and clears it on host readback", async () => {
+    const savedOff = {
+      environmentId,
+      enrollmentId: "11111111-1111-4111-8111-111111111111",
+      enabled: false,
+      continueRunningThreads: false,
+    };
+    h.state = { schema: 1, enrollments: [savedOff], campaigns: [] };
+    h.host.mockResolvedValue({ ...status, enrollment: { ...savedOff, enabled: true } });
+    h.disablement.mockResolvedValue({ ...status, enrollment: savedOff });
+    await mount();
+    expect(JSON.stringify(tree!.toJSON())).toContain("Turning off");
+    expect(button("Turn on").props.disabled).toBe(true);
+    await act(async () => {
+      tree!.root
+        .findAllByType("button")
+        .find((node) => node.props["aria-label"]?.startsWith("Refresh"))!
+        .props.onClick();
+    });
+    expect(h.disablement).toHaveBeenCalledWith(savedOff);
+    expect(JSON.stringify(tree!.toJSON())).not.toContain("Turning off");
+    expect(button("Turn on").props.disabled).toBe(false);
   });
 });

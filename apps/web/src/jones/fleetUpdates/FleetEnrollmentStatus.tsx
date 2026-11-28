@@ -25,6 +25,8 @@ const READINESS_HINT: Record<FleetHostReadiness, string | null> = {
 export function FleetEnrollmentStatus({
   label,
   enrolled,
+  disabling = false,
+  differentEnrollment = false,
   readiness,
   campaign,
   follower,
@@ -37,6 +39,8 @@ export function FleetEnrollmentStatus({
 }: {
   readonly label: string;
   readonly enrolled: boolean;
+  readonly disabling?: boolean;
+  readonly differentEnrollment?: boolean;
   readonly readiness: FleetHostReadiness;
   /** Progress of the latest laptop update this host takes part in. */
   readonly campaign?:
@@ -61,7 +65,13 @@ export function FleetEnrollmentStatus({
       : campaign !== undefined
         ? `Laptop update: ${campaign.laptopPhase} · Host: ${campaign.hostPhase}${campaign.reason ? ` · ${campaign.reason}` : ""}`
         : undefined;
-  const state = enrolled ? "On" : "Off";
+  const state = enrolled
+    ? "On"
+    : disabling
+      ? "Turning off"
+      : differentEnrollment
+        ? "Host on"
+        : "Off";
   return (
     <Popover>
       <PopoverTrigger
@@ -107,12 +117,12 @@ export function FleetEnrollmentStatus({
                 size="sm"
                 checked={enrolled}
                 aria-label={`${enrolled ? "Turn off" : "Turn on"} automatic updates for ${label}`}
-                disabled={busy || (!enrolled && readiness !== "qualified")}
+                disabled={busy || disabling || (!enrolled && readiness !== "qualified")}
                 onCheckedChange={onToggle}
               />
             </div>
           </div>
-          {!enrolled && readiness === "qualified" ? (
+          {!enrolled && !disabling && readiness === "qualified" ? (
             <label className="flex items-center gap-2 text-muted-foreground">
               <Checkbox
                 checked={continueThreads}
@@ -126,6 +136,15 @@ export function FleetEnrollmentStatus({
             <p role="status" className="text-muted-foreground">
               {progress}
             </p>
+          ) : null}
+          {disabling ? (
+            <p role="status">
+              Laptop dispatch is off. The host may still update until it confirms. Jones Code
+              retries when it can reach this host.
+            </p>
+          ) : null}
+          {differentEnrollment ? (
+            <p role="status">The host is using a different automatic-update enrollment.</p>
           ) : null}
           {notice ? <p role="status">{notice}</p> : null}
           <DisclosureButton
@@ -152,8 +171,8 @@ export function FleetEnrollmentStatus({
                 apart.
               </p>
               <p>
-                Turning it off stops dispatch from this laptop first. Host transactions already
-                accepted still finish.
+                Turning it off stops dispatch from this laptop first. Wait for the host to confirm
+                the shutoff. Host transactions already accepted still finish.
               </p>
               {readiness === "setup-required" && !enrolled ? (
                 <p>Before enrolling, verify and adopt a source-qualified service on this host.</p>

@@ -36,6 +36,7 @@ import type {
 import { createOperationLedger } from "./operations/ledger.ts";
 import { createTargetOperations, unsupportedTargetOperations } from "./operations/operations.ts";
 import type { FollowerOrigin } from "./followerPolicy.ts";
+import { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -159,6 +160,7 @@ export class JonesUpdates extends Context.Service<
         >;
         /** Rechecked just before the launcher handoff; a reason withdraws the activation. */
         readonly admit?: () => Promise<string | undefined>;
+        readonly followerAdmission?: FollowerLauncherAdmission;
       },
     ) => Effect.Effect<JonesUpdateState>;
     readonly retireStagedOperation: (
@@ -1056,7 +1058,7 @@ export const layer = Layer.effect(
               (step) => Effect.sync(() => reportStep?.(step)),
               () => Effect.sync(() => onPreparationRefused?.()),
             ),
-        });
+        }).pipe(Effect.provideService(FollowerLauncherAdmission, input.followerAdmission));
         const accepted = await run(
           input.recovery === undefined
             ? installEffect
