@@ -586,12 +586,18 @@ const decodePersistedComposerDraftsDocument = Schema.decodeUnknownSync(
   PersistedComposerDraftsSchema,
 );
 
-const decodeAutoAccountArchive = Schema.decodeUnknownSync(
-  Schema.Struct({
-    schemaVersion: Schema.Literal(AUTO_ACCOUNT_ARCHIVE_VERSION),
-    accounts: Schema.Record(Schema.String, Schema.Array(QueuedThreadMessageSchema)),
-  }),
-);
+const RestoredCloudOwnerSchema = Schema.Struct({
+  accountId: Schema.String,
+  environmentIds: Schema.Array(EnvironmentIdSchema),
+});
+type RestoredCloudOwner = typeof RestoredCloudOwnerSchema.Type;
+
+const AutoAccountArchiveSchema = Schema.Struct({
+  schemaVersion: Schema.Literal(AUTO_ACCOUNT_ARCHIVE_VERSION),
+  accounts: Schema.Record(Schema.String, Schema.Array(QueuedThreadMessageSchema)),
+  restoredOwner: Schema.optional(RestoredCloudOwnerSchema),
+});
+const decodeAutoAccountArchive = Schema.decodeUnknownSync(AutoAccountArchiveSchema);
 
 const EMPTY_DRAFT: ComposerDraft = {
   text: "",
@@ -648,7 +654,10 @@ let loadPromise: Promise<void> | null = null;
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistRetryNeeded = false;
 const persistenceQueue = new SerializedAsyncQueue();
-let persistedAutoAccountArchive: string | null = null;
+let persistedAutoAccountArchive: {
+  readonly document: string;
+  readonly restoredOwner: RestoredCloudOwner | undefined;
+} | null = null;
 
 export function resetComposerDraftsLoadState(): void {
   loadPromise = null;
@@ -859,9 +868,8 @@ async function getComposerDraftsFile(fileName = COMPOSER_DRAFTS_FILE) {
 
 function mergeAutoAccountArchive(
   cloudDrafts: ComposerCloudDraftState,
-  document: string,
+  archive: typeof AutoAccountArchiveSchema.Type,
 ): ComposerCloudDraftState {
-  const archive = decodeAutoAccountArchive(JSON.parse(document));
   const signedOut = { ...cloudDrafts.signedOut };
   for (const [accountId, rows] of Object.entries(archive.accounts)) {
     const saved = signedOut[accountId];
@@ -877,7 +885,14 @@ function mergeAutoAccountArchive(
       queuedMessages: [...messages.values()],
     };
   }
-  return { ...cloudDrafts, signedOut };
+  return {
+    ...cloudDrafts,
+    ...(archive.restoredOwner && {
+      accountId: archive.restoredOwner.accountId,
+      restoredEnvironmentIds: archive.restoredOwner.environmentIds,
+    }),
+    signedOut,
+  };
 }
 
 async function loadPersistedComposerState(): Promise<
@@ -903,10 +918,14 @@ async function loadPersistedComposerState(): Promise<
       return persisted;
     }
     operation = "read";
-    const archive = await archiveFile.text();
+    const archiveDocument = await archiveFile.text();
     operation = "decode";
+    const archive = decodeAutoAccountArchive(JSON.parse(archiveDocument));
     const cloudDrafts = mergeAutoAccountArchive(persisted.cloudDrafts, archive);
-    persistedAutoAccountArchive = archive;
+    persistedAutoAccountArchive = {
+      document: archiveDocument,
+      restoredOwner: archive.restoredOwner,
+    };
     return { ...persisted, cloudDrafts };
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
@@ -960,26 +979,40 @@ async function writePersistedComposerState(
       ...(Object.keys(signedOutDrafts).length > 0 ? { signedOutDrafts } : {}),
     } as const;
     const encoded = JSON.stringify(document);
-    // Persist the protected rows before replacing a document that may still contain them.
-    if (persistedAutoAccountArchive !== null || accounts.size > 0) {
-      fileName = AUTO_ACCOUNT_ARCHIVE_FILE;
-      const archive = JSON.stringify({
+    const restoredOwner =
+      cloudDrafts.accountId !== null && cloudDrafts.restoredEnvironmentIds?.length
+        ? { accountId: cloudDrafts.accountId, environmentIds: cloudDrafts.restoredEnvironmentIds }
+        : undefined;
+    const previousOwner = persistedAutoAccountArchive?.restoredOwner;
+    const writeArchive = async (owner: RestoredCloudOwner | undefined) => {
+      if (persistedAutoAccountArchive === null && accounts.size === 0 && owner === undefined) {
+        return;
+      }
+      const archiveDocument = JSON.stringify({
         schemaVersion: AUTO_ACCOUNT_ARCHIVE_VERSION,
         accounts: Object.fromEntries(accounts),
+        restoredOwner: owner,
       });
-      if (archive !== persistedAutoAccountArchive) {
+      if (archiveDocument !== persistedAutoAccountArchive?.document) {
+        fileName = AUTO_ACCOUNT_ARCHIVE_FILE;
         operation = "open";
         const archiveFile = await getComposerDraftsFile(fileName);
         operation = "write";
-        await writeFileAtomically(archiveFile, archive);
-        persistedAutoAccountArchive = archive;
+        await writeFileAtomically(archiveFile, archiveDocument);
+        persistedAutoAccountArchive = { document: archiveDocument, restoredOwner: owner };
       }
-    }
+    };
+    // The embedded build rewrites drafts.json. Keep protected rows and their live owner beside it.
+    await writeArchive(restoredOwner ?? previousOwner);
     fileName = COMPOSER_DRAFTS_FILE;
     operation = "open";
     const file = await getComposerDraftsFile();
     operation = "write";
     await writeFileAtomically(file, encoded);
+    // Clear the sibling marker after the legacy marker is gone so a failed write can be retried.
+    if (restoredOwner === undefined && previousOwner !== undefined) {
+      await writeArchive(undefined);
+    }
   } catch (cause) {
     throw new ComposerDraftPersistenceError({
       operation,

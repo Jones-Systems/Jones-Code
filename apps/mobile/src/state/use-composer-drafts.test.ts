@@ -1928,6 +1928,7 @@ describe("mobile composer drafts", () => {
       expect(JSON.parse(composerDraftFileMocks.getAutoArchive()!)).toEqual({
         schemaVersion: 1,
         accounts: {},
+        restoredOwner: { accountId: "owner", environmentIds: [auto.environmentId] },
       });
 
       resetComposerDraftsLoadState();
@@ -2012,8 +2013,8 @@ describe("mobile composer drafts", () => {
     ).toEqual([issued]);
   });
 
-  it.effect.each(["disconnected", "relay", "direct"] as const)(
-    "preserves ownership after a disconnected restore and a second sign-out with a %s route",
+  it.effect.each(["disconnected", "relay", "direct", "embedded rewrite"] as const)(
+    "preserves ownership after a disconnected restore and a second sign-out (%s)",
     (route) =>
       Effect.gen(function* () {
         const auto = archivedAutoLaunch();
@@ -2032,7 +2033,11 @@ describe("mobile composer drafts", () => {
         const draftOnlyEnvironment = EnvironmentId.make("archived-draft-only-environment");
         const draftKey = scopedThreadKey(draftOnlyEnvironment, ThreadId.make("private-draft"));
         const pendingKey = `pending-task:${auto.messageId}`;
-        const draft = { ...DRAFT, text: "Private account A draft", automaticAccountModel: model };
+        const draft = {
+          ...DRAFT,
+          text: "Private account A draft",
+          ...(route !== "embedded rewrite" && { automaticAccountModel: model }),
+        };
         const relay = (environmentId: EnvironmentId): ConnectionCatalogEntry => ({
           target: new RelayConnectionTarget({ environmentId, label: "Synthetic environment" }),
           profile: Option.none(),
@@ -2097,6 +2102,14 @@ describe("mobile composer drafts", () => {
         expect(getComposerDraftSnapshot(draftKey)).toEqual(draft);
         expect(appAtomRegistry.get(composerCloudDraftsAtom).signedOut).toEqual({});
 
+        if (route === "embedded rewrite") {
+          const embedded = decodeEmbeddedComposerDocument(
+            JSON.parse(composerDraftFileMocks.getDocument()),
+          );
+          expect(embedded.cloudAccountId).toBe("account-a");
+          expect(embedded).not.toHaveProperty("restoredCloudEnvironmentIds");
+          composerDraftFileMocks.setDocument(embedded);
+        }
         const rehydratedOutbox = createThreadOutboxManager({
           registry: appAtomRegistry,
           storage: expoThreadOutboxStorage,
@@ -2126,7 +2139,7 @@ describe("mobile composer drafts", () => {
           );
           expect(liveMessages()).toEqual(expect.arrayContaining([auto, updatedExplicit]));
           composerDraftFileMocks.setArchiveWriteError(null);
-        } else {
+        } else if (route === "relay" || route === "direct") {
           const relayEntry = relay(auto.environmentId);
           const direct = {
             connectionId: "explicit-direct",
@@ -2176,6 +2189,7 @@ describe("mobile composer drafts", () => {
             expect(composerDraftFileMocks.getQueuedMessage(message.messageId)).toBeUndefined();
           }
         }
+        expect(getComposerDraftSnapshot(draftKey).text).toBe("");
 
         yield* signOut("account-b");
         yield* Effect.promise(() => restoreCloudComposerDrafts("account-a"));
