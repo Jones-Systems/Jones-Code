@@ -75,8 +75,8 @@ export function immediateDelegatedStartBirth(
     readonly commandId: Statement.Fragment;
   },
 ) {
-  return sql<{ readonly parent_id: string; readonly sequence: number }>`
-    SELECT accepted.aggregate_id AS parent_id, birth.sequence
+  return sql<{ readonly parent_id: string; readonly sequence: number; readonly event_id: string }>`
+    SELECT accepted.aggregate_id AS parent_id, birth.sequence, birth.event_id
     FROM orchestration_command_receipts AS accepted
     JOIN orchestration_events AS birth INDEXED BY idx_orch_events_command_id
       ON birth.command_id = accepted.command_id

@@ -17,6 +17,7 @@ import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts
 import {
   CurrentRevalidation,
   CurrentStartedTurnContinuation,
+  UnappliedEnsureThread,
 } from "../../jones/provider/StartAdmission.ts";
 import { boundedSteer, verifyCodexProcessExit } from "../../jones/orchestration/LateSteer.ts";
 import {
@@ -11762,7 +11763,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               yield* guard;
               yield* ensureInitialized;
-              const revalidate = (yield* CurrentRevalidation) ?? Effect.void;
+              const revalidate = ((yield* CurrentRevalidation) ?? Effect.void).pipe(
+                Effect.mapError((cause) => new UnappliedEnsureThread(threadInput.threadId, cause)),
+              );
               yield* revalidate;
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy.cwd);
               const mcpSession = yield* mcpSessions.read(threadInput.threadId);

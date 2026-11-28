@@ -549,6 +549,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
   options: {
     readonly publishNativeLoads?: boolean;
     readonly beforePublication?: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
+    readonly ensureThread?: ProviderAdapter.ProviderAdapterV2SessionRuntime["ensureThread"];
     readonly retireThreadForTransfer?: NonNullable<
       ProviderAdapter.ProviderAdapterV2SessionRuntime["retireThreadForTransfer"]
     >;
@@ -686,7 +687,8 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             : {
                 hasPendingBackgroundWorkForThread: () => options.hasPendingBackgroundWorkForThread!,
               }),
-          ensureThread: () => unimplemented("ensureThread unused in test"),
+          ensureThread:
+            options.ensureThread ?? (() => unimplemented("ensureThread unused in test")),
           ...(options.retireThreadForTransfer === undefined
             ? {}
             : {
@@ -766,6 +768,7 @@ function layerTest(input: {
   readonly maxIdlePinMs?: number;
   readonly publishNativeLoads?: boolean;
   readonly beforePublication?: Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
+  readonly ensureThread?: ProviderAdapter.ProviderAdapterV2SessionRuntime["ensureThread"];
   readonly retireThreadForTransfer?: NonNullable<
     ProviderAdapter.ProviderAdapterV2SessionRuntime["retireThreadForTransfer"]
   >;
@@ -831,6 +834,7 @@ function layerTest(input: {
       ...(input.beforePublication === undefined
         ? {}
         : { beforePublication: input.beforePublication }),
+      ...(input.ensureThread === undefined ? {} : { ensureThread: input.ensureThread }),
       ...(input.retireThreadForTransfer === undefined
         ? {}
         : { retireThreadForTransfer: input.retireThreadForTransfer }),
@@ -7054,6 +7058,82 @@ it.effect(
                 if (binding === undefined)
                   return yield* unimplemented("Missing original parent binding");
                 return { binding, evidence: "thread_closed" as const };
+              }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["before dispatch", "with unknown outcome"] as const)(
+  "handles a failed retained ensure %s",
+  (stage) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      let ensureCount = 0;
+      const threadId = ThreadId.make("retry-exact-native-ensure");
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const ids = yield* IdAllocator.IdAllocatorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const providerSessionId = yield* ids.allocate.providerSession({
+          threadId,
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator: ids,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* sink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator: ids, threadId, now })],
+        });
+        const runtime = yield* manager.open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const input = {
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          existingProviderThread: providerThread,
+        };
+        assert.isTrue(Exit.isFailure(yield* runtime.ensureThread(input).pipe(Effect.exit)));
+        const retried = yield* runtime.ensureThread(input).pipe(Effect.exit);
+        if (stage === "before dispatch") {
+          assert.isTrue(Exit.isSuccess(retried));
+          assert.equal(ensureCount, 2);
+        } else {
+          assert.isTrue(Exit.isFailure(retried));
+          assert.equal(ensureCount, 1);
+        }
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            ensureThread: (input) =>
+              Effect.suspend(() => {
+                if (++ensureCount !== 1) return Effect.succeed(input.existingProviderThread!);
+                const refused = new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CODEX_DRIVER,
+                  detail: "Synthetic native load admission refusal.",
+                });
+                return Effect.fail(
+                  new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                    driver: CODEX_DRIVER,
+                    threadId: input.threadId,
+                    cause:
+                      stage === "before dispatch"
+                        ? new StartAdmission.UnappliedEnsureThread(input.threadId, refused)
+                        : refused,
+                  }),
+                );
               }),
           }),
         ),

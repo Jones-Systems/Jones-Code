@@ -17,7 +17,10 @@ import {
   TargetSnapshot,
 } from "../ordinaryCheckout/CheckoutProtocol.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import { preparedStartBirth } from "../provider/PreparedStartBirth.ts";
+import {
+  immediateDelegatedStartBirth,
+  preparedStartBirth,
+} from "../provider/PreparedStartBirth.ts";
 
 type Release = Parameters<EventSinkV2Shape["commitCommand"]>[0];
 type Committed = Effect.Success<ReturnType<EventSinkV2Shape["commitCommand"]>>;
@@ -58,7 +61,7 @@ export interface CheckedPreparedCheckout {
 export class PreparedStartCheckout extends Context.Service<
   PreparedStartCheckout,
   {
-    readonly captureRelease: (
+    readonly captureStart: (
       input: Release,
     ) => Effect.Effect<((accepted: AcceptedRelease) => Effect.Effect<void>) | undefined>;
     readonly preflight: (
@@ -145,27 +148,28 @@ const make = Effect.gen(function* () {
   const read = Effect.fn("PreparedStartCheckout.read")(function* (run: RunKey) {
     const rows = yield* sql<{
       readonly command_id: string;
+      readonly command_type: string;
       readonly release_event_id: string;
       readonly witness_json: string;
       readonly cwd: string;
     }>`
-      SELECT witness.release_command_id AS command_id, witness.release_event_id, witness.witness_json,
+      SELECT witness.release_command_id AS command_id, release.command_type, witness.release_event_id, witness.witness_json,
         json_extract(scope.payload_json, '$.cwd') AS cwd
       FROM jones_prepared_start_checkouts AS witness
       JOIN orchestration_command_receipts AS release ON release.command_id = witness.release_command_id
-      JOIN orchestration_events AS finish ON finish.sequence = release.result_sequence
-        AND finish.event_id = witness.release_event_id AND finish.command_id = release.command_id
-      JOIN orchestration_events AS scope ON scope.sequence = release.result_sequence - 3
-        AND scope.command_id = release.command_id AND scope.stream_id = release.aggregate_id
+      JOIN orchestration_events AS scope INDEXED BY idx_orch_events_command_id
+        ON scope.command_id = release.command_id AND scope.stream_id = ${run.threadId}
       JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id =
         'effect:' || release.command_id || ':provider-turn.start:' || witness.run_id
       WHERE witness.run_id = ${run.id} AND release.aggregate_kind = 'thread'
-        AND release.aggregate_id = ${run.threadId} AND release.command_type = 'prepared-run.release'
+        AND ((release.command_type = 'prepared-run.release' AND release.aggregate_id = ${run.threadId}
+          AND scope.sequence = release.result_sequence - 3)
+          OR release.command_type = 'delegated_task.request')
         AND release.status = 'accepted' AND release.error IS NULL
         AND scope.aggregate_kind = 'thread' AND scope.application_event_version = 2
         AND scope.event_type = 'checkpoint-scope.created'
         AND json_extract(scope.payload_json, '$.runId') = witness.run_id
-        AND effect.thread_id = release.aggregate_id AND effect.command_id = release.command_id
+        AND effect.thread_id = ${run.threadId} AND effect.command_id = release.command_id
         AND effect.effect_type = 'provider-turn.start' AND effect.status = 'cancelled'
         AND effect.attempt_count = 0 AND effect.lease_owner IS NULL AND effect.completed_at IS NOT NULL
         AND effect.payload_json = json_object('type', 'provider-turn.start', 'runId', witness.run_id)
@@ -206,23 +210,37 @@ const make = Effect.gen(function* () {
       releaseCommandId: sql`${commandId}`,
     });
 
+  const readImmediateBirth = (run: RunKey, commandId: string) =>
+    immediateDelegatedStartBirth(sql, {
+      threadId: sql`${run.threadId}`,
+      runId: sql`${run.id}`,
+      commandId: sql`${commandId}`,
+    });
+
   const check = Effect.fn("PreparedStartCheckout.check")(function* (run: RunKey) {
     yield* outsideTransaction;
     if (!(yield* hasTable("jones_prepared_start_checkouts"))) return;
     const recorded = yield* read(run);
     const assertBirth = Effect.gen(function* () {
-      const origins = yield* readBirth(run, recorded.row.command_id);
-      if (origins.length !== 1 || origins[0]?.release_event_id !== recorded.row.release_event_id)
-        return yield* unavailable();
+      if (recorded.row.command_type === "delegated_task.request") {
+        const origins = yield* readImmediateBirth(run, recorded.row.command_id);
+        if (origins.length === 1 && origins[0]?.event_id === recorded.row.release_event_id) return;
+      } else {
+        const origins = yield* readBirth(run, recorded.row.command_id);
+        if (origins.length === 1 && origins[0]?.release_event_id === recorded.row.release_event_id)
+          return;
+      }
+      return yield* unavailable();
     });
     yield* assertBirth;
     yield* observe(recorded);
     const matches = (releaseCommandId: string) =>
       holdOnError(
         read(run).pipe(
-          Effect.map(
-            ({ row }) =>
-              row.command_id === releaseCommandId && canonical(row) === canonical(recorded.row),
+          Effect.flatMap(({ row }) =>
+            row.command_id === releaseCommandId && canonical(row) === canonical(recorded.row)
+              ? assertBirth.pipe(Effect.as(true))
+              : Effect.succeed(false),
           ),
         ),
       ).pipe(Effect.map((matched) => matched === true));
@@ -235,7 +253,6 @@ const make = Effect.gen(function* () {
           const current = yield* read(run);
           if (canonical(current.row) !== canonical(recorded.row)) return yield* unavailable();
           yield* observe(current);
-          yield* assertBirth;
           if (!(yield* matches(recorded.row.command_id))) return yield* unavailable();
         },
         Effect.mapError((cause) => new CheckoutError({ reason: "stale", cause })),
@@ -243,14 +260,108 @@ const make = Effect.gen(function* () {
     } satisfies CheckedPreparedCheckout;
   }, holdOnError);
 
+  const captureWitness = Effect.fnUntraced(function* (snapshot: typeof Snapshot.Type, cwd: string) {
+    const { runtimeMode, interactionMode, ...targetInput } = snapshot;
+    const target = yield* targets.capture(targetInput);
+    if (!supportsRecovery(target, cwd)) return;
+    return canonical({
+      version: 1,
+      environmentId: yield* environment.getEnvironmentId,
+      target,
+      runtimeMode,
+      interactionMode,
+    } satisfies typeof Witness.Type);
+  });
+
+  const recordWitness = (run: RunKey, commandId: string, eventId: string, witness: string) =>
+    sql`INSERT INTO jones_prepared_start_checkouts(run_id, release_command_id, release_event_id, witness_json)
+      VALUES (${run.id}, ${commandId}, ${eventId}, ${witness}) ON CONFLICT DO NOTHING`.pipe(
+      Effect.asVoid,
+    );
+
+  const captureImmediate = Effect.fnUntraced(function* (input: Release) {
+    const child = input.events.find((event) => event.type === "thread.created");
+    const start = input.events.find((event) => event.type === "run.created");
+    const scope = input.events.find((event) => event.type === "checkpoint-scope.created");
+    if (
+      child === undefined ||
+      start === undefined ||
+      scope === undefined ||
+      child.payload.lineage.parentThreadId !== input.threadId ||
+      child.payload.lineage.relationshipToParent !== "subagent" ||
+      child.payload.worktreePath === null ||
+      start.threadId !== child.threadId ||
+      start.payload.status !== "starting" ||
+      start.payload.workspacePreparation !== undefined ||
+      start.payload.ordinal !== 1 ||
+      scope.threadId !== child.threadId ||
+      scope.payload.runId !== start.payload.id ||
+      input.effects.length !== 1 ||
+      input.effects[0]?.threadId !== child.threadId ||
+      input.effects[0]?.request.type !== "provider-turn.start" ||
+      input.effects[0].request.runId !== start.payload.id ||
+      input.effects[0].nativeCreationExecutionReference !== undefined
+    )
+      return;
+    const parent = yield* readSnapshot(input.threadId);
+    if (
+      parent.projectId !== child.payload.projectId ||
+      parent.worktreePath !== child.payload.worktreePath ||
+      parent.threadBranch !== child.payload.branch
+    )
+      return;
+    const inherited = {
+      ...parent,
+      threadId: child.threadId,
+      runtimeMode: child.payload.runtimeMode,
+      interactionMode: child.payload.interactionMode,
+    };
+    const witness = yield* captureWitness(inherited, scope.payload.cwd);
+    if (witness === undefined) return;
+    return ({ receipt, storedEvents }: AcceptedRelease) =>
+      holdOnError(
+        Effect.gen(function* () {
+          if (
+            receipt.commandId !== input.commandId ||
+            receipt.threadId !== input.threadId ||
+            receipt.status !== "accepted" ||
+            !storedEvents.some(({ event }) => event.id === start.id)
+          )
+            return;
+          const current = yield* readSnapshot(child.threadId);
+          const currentParent = yield* readSnapshot(input.threadId);
+          if (
+            canonical(binding(current)) !== canonical(binding(inherited)) ||
+            canonical(binding(currentParent)) !== canonical(binding(parent)) ||
+            current.projectRevision !== parent.projectRevision ||
+            current.runtimeMode !== inherited.runtimeMode ||
+            current.interactionMode !== inherited.interactionMode
+          )
+            return;
+          const origins = yield* readImmediateBirth(start.payload, input.commandId);
+          if (
+            origins.length !== 1 ||
+            origins[0]?.event_id !== start.id ||
+            origins[0].parent_id !== input.threadId
+          )
+            return;
+          yield* recordWitness(start.payload, input.commandId, start.id, witness);
+        }),
+      ).pipe(Effect.asVoid);
+  });
+
   return PreparedStartCheckout.of({
-    captureRelease: Effect.fn("PreparedStartCheckout.captureRelease")(function* (input) {
+    captureStart: Effect.fn("PreparedStartCheckout.captureStart")(function* (input) {
       if (
-        input.commandType !== "prepared-run.release" ||
+        (input.commandType !== "prepared-run.release" &&
+          input.commandType !== "delegated_task.request") ||
         input.legacyBootstrap ||
         input.nativeCreation
       )
         return;
+      yield* outsideTransaction;
+      if (!(yield* hasTable("jones_prepared_start_checkouts"))) return;
+      if (input.commandType === "delegated_task.request") return yield* captureImmediate(input);
       const [scope, , , start] = input.events;
       if (
         input.events.length !== 4 ||
@@ -268,8 +379,6 @@ const make = Effect.gen(function* () {
         input.effects[0].nativeCreationExecutionReference !== undefined
       )
         return;
-      yield* outsideTransaction;
-      if (!(yield* hasTable("jones_prepared_start_checkouts"))) return;
       const unattended = yield* sql`
         SELECT 1 FROM orchestration_v2_projection_messages
         WHERE message_id = ${start.payload.userMessageId} AND run_id = ${start.payload.id}
@@ -286,16 +395,8 @@ const make = Effect.gen(function* () {
         (strategy.type === "existing_worktree" && strategy.worktreePath !== snapshot.worktreePath)
       )
         return;
-      const { runtimeMode, interactionMode, ...targetInput } = snapshot;
-      const target = yield* targets.capture(targetInput);
-      if (!supportsRecovery(target, scope.payload.cwd)) return;
-      const witness = canonical({
-        version: 1,
-        environmentId: yield* environment.getEnvironmentId,
-        target,
-        runtimeMode,
-        interactionMode,
-      } satisfies typeof Witness.Type);
+      const witness = yield* captureWitness(snapshot, scope.payload.cwd);
+      if (witness === undefined) return;
       return ({ receipt, storedEvents }: AcceptedRelease) =>
         holdOnError(
           Effect.gen(function* () {
@@ -309,8 +410,7 @@ const make = Effect.gen(function* () {
               return;
             const origins = yield* readBirth(start.payload, input.commandId);
             if (origins.length !== 1 || origins[0]?.release_event_id !== start.id) return;
-            yield* sql`INSERT INTO jones_prepared_start_checkouts(run_id, release_command_id, release_event_id, witness_json)
-            VALUES (${start.payload.id}, ${input.commandId}, ${start.id}, ${witness}) ON CONFLICT DO NOTHING`;
+            yield* recordWitness(start.payload, input.commandId, start.id, witness);
           }),
         ).pipe(Effect.asVoid);
     }, holdOnError),

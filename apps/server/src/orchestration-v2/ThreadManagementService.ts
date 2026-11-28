@@ -24,6 +24,8 @@ import {
 import type { RemoteBlockingQuestions } from "@t3tools/contracts";
 import * as Queue from "effect/Queue";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { readChildrenBornAfterStop } from "../jones/provider/RecoveryStartParentStop.ts";
 import { dispatchDeliveryEvidence } from "../jones/orchestration/deliveryEvidence.ts";
 import type { DispatchDeliveryEvidence } from "@t3tools/contracts/jones/deliveryEvidence";
 import type {
@@ -618,6 +620,7 @@ export interface ThreadManagementServiceShape
     ThreadManagementBackgroundWaitError
   >;
   readonly stopDelegatedTasks: (input: {
+    readonly acceptedStopEffect?: true;
     readonly remoteDispatch?: Orchestrator.OrchestratorV2["Service"]["dispatch"];
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
@@ -714,6 +717,7 @@ const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const getLegacyBootstrapRecords = yield* LegacyBootstrapRecords.make;
+  const database = yield* Effect.serviceOption(SqlClient.SqlClient);
   const remoteHooks = orchestrator as typeof orchestrator &
     ObservationPorts &
     SendIngressPorts &
@@ -2102,6 +2106,21 @@ const make = Effect.gen(function* () {
           : [],
       ),
     );
+    const laterChildren =
+      input.acceptedStopEffect !== true
+        ? []
+        : Option.isNone(database)
+          ? yield* new Orchestrator.OrchestratorProjectionError({
+              threadId: input.threadId,
+              cause: "The retained delegated Stop has no database reader.",
+            })
+          : yield* readChildrenBornAfterStop(database.value, input.threadId, input.commandId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
+              ),
+            );
+    const childrenBornAfterStop = new Set(laterChildren.map(({ child_id }) => child_id));
     const stoppedChildThreadIds = new Set<ThreadId>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
@@ -2142,7 +2161,7 @@ const make = Effect.gen(function* () {
       }
       const threadId = task.childThreadId;
       // Follow-up tasks reuse a child thread; walk its subtree only once.
-      if (stoppedChildThreadIds.has(threadId)) continue;
+      if (childrenBornAfterStop.has(threadId) || stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);

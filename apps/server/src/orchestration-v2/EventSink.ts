@@ -1665,11 +1665,13 @@ const layerBase: Layer.Layer<
         }
       }
 
-      // Capture filesystem identity before the writer; only the accepted release
-      // can record it in the same transaction as the original start effect.
+      // Observe filesystem identity before the writer. Record it only with the
+      // accepted command and its original start effect.
       const recordPreparedCheckout =
-        input.commandType === "prepared-run.release" && Option.isSome(preparedCheckout)
-          ? yield* preparedCheckout.value.captureRelease(input)
+        (input.commandType === "prepared-run.release" ||
+          input.commandType === "delegated_task.request") &&
+        Option.isSome(preparedCheckout)
+          ? yield* preparedCheckout.value.captureStart(input)
           : undefined;
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],

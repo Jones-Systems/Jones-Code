@@ -3822,7 +3822,14 @@ export const layerWithOptions = (
                   (forkSource !== undefined &&
                     ProviderAdapter.isUnappliedSourceFork(cause, forkSource)) ||
                   (resumeSource !== undefined &&
-                    ProviderAdapter.isUnappliedSourceResume(cause, resumeSource))
+                    ProviderAdapter.isUnappliedSourceResume(cause, resumeSource)) ||
+                  (forkSource === undefined &&
+                    resumeSource === undefined &&
+                    cause._tag === "ProviderAdapterEnsureThreadError" &&
+                    cause.driver === "codex" &&
+                    cause.threadId === threadId &&
+                    cause.cause instanceof StartAdmission.UnappliedEnsureThread &&
+                    cause.cause.threadId === threadId)
                 )
               )
                 return false;

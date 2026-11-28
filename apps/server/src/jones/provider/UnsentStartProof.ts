@@ -333,7 +333,11 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
           runId: sql`${run.id}`,
           commandId: sql`${original.commandId}`,
         });
-        if (births.length === 1)
+        if (
+          births.length === 1 &&
+          checkout !== undefined &&
+          (yield* checkout.matches(original.commandId))
+        )
           accepted = yield* readRetainedAcceptance(original.commandId, births[0]!.parent_id);
       }
       if (accepted === undefined) return false;

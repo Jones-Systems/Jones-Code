@@ -13,6 +13,7 @@ import {
 import {
   CurrentRevalidation,
   CurrentStartedTurnContinuation,
+  UnappliedEnsureThread,
 } from "../../jones/provider/StartAdmission.ts";
 import { buildAppIdentityInstructions } from "../../jones/runtimeIdentity/AppIdentity.ts";
 import { historyResponseItems, selectHistory } from "@t3tools/provider-core/server/handoffBudget";
@@ -2031,10 +2032,25 @@ describe("CodexAdapterV2 session initialize", () => {
       admitSecond = false;
       yield* Deferred.succeed(releaseFirst, undefined);
       assert.equal((yield* Fiber.join(first)).nativeThreadRef?.nativeId, "first-load");
-      assert.equal((yield* Fiber.join(second))._tag, "Failure");
+      const rejected = yield* Fiber.join(second);
+      assert.equal(rejected._tag, "Failure");
+      if (rejected._tag !== "Failure") return;
+      const error = rejected.failure;
+      assert.equal(error._tag, "ProviderAdapterEnsureThreadError");
+      if (error._tag !== "ProviderAdapterEnsureThreadError") return;
+      assert.instanceOf(error.cause, UnappliedEnsureThread);
       assert.lengthOf(
         session.requests.filter((request) => request === "thread/start"),
         1,
+      );
+      admitSecond = true;
+      const retried = yield* session
+        .ensureThread("thread-second-load")
+        .pipe(Effect.provideService(CurrentRevalidation, revalidate));
+      assert.equal(retried.nativeThreadRef?.nativeId, "second-load");
+      assert.lengthOf(
+        session.requests.filter((request) => request === "thread/start"),
+        2,
       );
     }).pipe(
       Effect.scoped,

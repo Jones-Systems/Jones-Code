@@ -1,4 +1,4 @@
-import type { OrchestrationV2Run } from "@t3tools/contracts";
+import type { CommandId, OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
@@ -162,4 +162,41 @@ export function recoveryStartParentAllowed(
         )
       END
   )`;
+}
+
+// A retained fan-out belongs to the parent Stop's acceptance, even when its
+// worker runs after another delegation. A direct child's birth is recorded in
+// the parent's command batch. The parent stream also orders eventless Stops.
+export function readChildrenBornAfterStop(
+  sql: SqlClient.SqlClient,
+  parentId: ThreadId,
+  commandId: CommandId,
+) {
+  return sql<{ readonly child_id: ThreadId }>`
+    SELECT birth.stream_id AS child_id
+    FROM orchestration_v2_effect_outbox AS stop
+    JOIN orchestration_command_receipts AS stopped ON stopped.command_id = stop.command_id
+    JOIN orchestration_command_receipts AS admitted
+      ON admitted.aggregate_id = stopped.aggregate_id AND admitted.result_sequence > stopped.result_sequence
+    JOIN orchestration_events AS birth INDEXED BY idx_orch_events_command_id
+      ON birth.command_id = admitted.command_id AND birth.sequence > stopped.result_sequence
+        AND birth.sequence <= admitted.result_sequence
+    WHERE stop.effect_id = 'effect:' || ${commandId} || ':delegated-tasks.stop'
+      AND stop.command_id = ${commandId} AND stop.thread_id = ${parentId}
+      AND stop.effect_type = 'delegated-tasks.stop'
+      AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = stop.thread_id
+      AND stopped.status = 'accepted' AND stopped.error IS NULL
+      AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+      AND admitted.aggregate_kind = 'thread' AND admitted.command_type = 'delegated_task.request'
+      AND admitted.status = 'accepted' AND admitted.error IS NULL
+      AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
+      AND birth.event_type = 'thread.created'
+      AND birth.sequence > COALESCE((
+        SELECT last_sequence FROM orchestration_v2_projection_metadata
+        WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}
+      ), 0)
+      AND json_extract(birth.payload_json, '$.id') = birth.stream_id
+      AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = stop.thread_id
+      AND json_extract(birth.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+  `;
 }

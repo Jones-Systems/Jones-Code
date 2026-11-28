@@ -1,4 +1,5 @@
 import { CommandId } from "@t3tools/contracts";
+import { isDelegatedTaskThread } from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -192,14 +193,15 @@ export const layer = Layer.effect(
         );
         yield* validateReceiptTarget();
         let revalidateCheckout: StartAdmission.CapturedStartAdmission["revalidateCheckout"];
-        if (recoveryResend && input.run.workspacePreparation !== undefined) {
+        const firstDelegatedRun = input.run.ordinal === 1 && isDelegatedTaskThread(input.threadId);
+        if (recoveryResend && (input.run.workspacePreparation !== undefined || firstDelegatedRun)) {
           const checkout = Option.isSome(preparedCheckout)
             ? yield* preparedCheckout.value.forClaim(input.run)
             : undefined;
           const checkoutUnavailable = () =>
             new ProviderAdapterProtocolError({
               driver: input.providerThread.driver,
-              detail: "The prepared checkout no longer matches the accepted release.",
+              detail: "The checkout no longer matches the original start.",
             });
           if (checkout === undefined) return yield* checkoutUnavailable();
           revalidateCheckout = (cwd) =>

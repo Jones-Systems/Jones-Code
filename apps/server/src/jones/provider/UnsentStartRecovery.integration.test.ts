@@ -406,6 +406,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
     readonly stop?: StopTiming;
     readonly newWorktree?: true;
     readonly immediate?: true;
+    readonly unboundParent?: true;
     readonly auto?: true;
     readonly swapAtNativeBoundary?: true;
     readonly swapAtLoadBoundary?: true;
@@ -536,6 +537,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
     {
       continueThreadsAfterServerUpdate: true,
       runEffectWorker: false,
+      useProductionThreadManagement: options.stop === "before birth",
       serverConfigLayer: configLayer,
       databaseLayer: database,
     },
@@ -607,6 +609,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
         : { createdBy: "agent" as const, creationSource: "mcp" as const };
     // ThreadLaunch carries a scheduled user input in its create command and
     // records an MCP agent's initial prompt through a distinct dispatch.
+    const inheritsWorktree = options.immediate === true && options.unboundParent !== true;
     const created = yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: source === "delegated" ? CommandId.make("create-parent") : launchId,
@@ -616,8 +619,8 @@ const launchPreparedInput = Effect.fnUntraced(function* (
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch: options.immediate ? "prepared-branch" : null,
-      worktreePath: options.immediate ? cwd : null,
+      branch: inheritsWorktree ? "prepared-branch" : null,
+      worktreePath: inheritsWorktree ? cwd : null,
       ...actor,
       ...(source === "scheduled" ? { initialMessage: { ...input, workspaceStrategy } } : {}),
     });
@@ -792,14 +795,15 @@ it.effect.each([
         const pending = rows.find((row) => row.status === "pending");
         assert.isDefined(pending);
         assert.isEmpty(sends);
-        if ("stop" in options) {
-          const parked = yield* outbox.claimNext({
-            workerId: "parked-parent-stop",
-            urgentOnly: true,
-          });
-          assert.equal(Option.getOrThrow(parked).id, `effect:${parentStopId}:delegated-tasks.stop`);
-        }
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        if ("stop" in options) {
+          assert.isTrue(yield* worker.runUrgentOnce());
+          assert.deepInclude(
+            Option.getOrThrow(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)),
+            { status: "succeeded", attemptCount: 1 },
+          );
+          assert.isEmpty(sends);
+        }
         assert.isTrue(yield* worker.runOnce());
         assert.isFalse(yield* worker.runOnce());
         assert.deepInclude(Option.getOrUndefined(yield* outbox.get(pending!.id)), {
@@ -1091,9 +1095,13 @@ it.effect.each([
   "wrong parent receipt",
   "missing task birth",
   "changed inherited checkout",
+  "an unbound parent",
 ] as const)("holds an immediate delegation with %s", (scenario) =>
   Effect.gen(function* () {
-    const child = yield* launchPreparedInput("delegated", { immediate: true });
+    const child = yield* launchPreparedInput("delegated", {
+      immediate: true,
+      ...(scenario === "an unbound parent" ? { unboundParent: true } : {}),
+    });
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       if (scenario === "wrong parent receipt") {
@@ -1102,7 +1110,7 @@ it.effect.each([
       } else if (scenario === "missing task birth") {
         yield* sql`DELETE FROM orchestration_events
             WHERE command_id = ${child.birthCommandId} AND event_type = 'subagent.updated'`;
-      } else {
+      } else if (scenario === "changed inherited checkout") {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         yield* orchestrator.dispatch({
           type: "thread.metadata.update",
@@ -1128,20 +1136,20 @@ it.effect.each([
 );
 
 it.effect.each([
-  "after enqueue",
-  "at the adapter boundary",
-  "at the native thread-load boundary",
-  "when the witness disappears",
-] as const)("holds a prepared replacement %s", (scenario) =>
+  ["mcp", "after enqueue"],
+  ["mcp", "at the adapter boundary"],
+  ["mcp", "at the native thread-load boundary"],
+  ["mcp", "when the witness disappears"],
+  ["delegated", "after enqueue"],
+  ["delegated", "at the native thread-load boundary"],
+  ["delegated", "when the witness disappears"],
+] as const)("holds a %s replacement %s", ([source, scenario]) =>
   Effect.gen(function* () {
-    const prepared = yield* launchPreparedInput(
-      "mcp",
-      scenario === "at the adapter boundary"
-        ? { swapAtNativeBoundary: true }
-        : scenario === "at the native thread-load boundary"
-          ? { swapAtLoadBoundary: true }
-          : {},
-    );
+    const prepared = yield* launchPreparedInput(source, {
+      ...(source === "delegated" ? { immediate: true } : {}),
+      ...(scenario === "at the adapter boundary" ? { swapAtNativeBoundary: true } : {}),
+      ...(scenario === "at the native thread-load boundary" ? { swapAtLoadBoundary: true } : {}),
+    });
     yield* Effect.gen(function* () {
       yield* reconcilePrepared(1);
       const outbox = yield* EffectOutbox.EffectOutboxV2;
