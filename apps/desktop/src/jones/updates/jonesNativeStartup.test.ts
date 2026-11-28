@@ -300,6 +300,7 @@ async function interruptedStartupFixture(
     transactionId: string;
     run: (script: string, lockHeld?: boolean) => NodeChildProcess.SpawnSyncReturns<string>;
   }) => Promise<void>,
+  bundleIdentifier = "test.jones.bootstrap",
 ) {
   await settlementFixture(async (home) => {
     const profile = NodePath.join(home, "profile");
@@ -307,6 +308,8 @@ async function interruptedStartupFixture(
     await NodeFSP.mkdir(profile);
     await NodeFSP.mkdir(NodePath.dirname(databasePath));
     await NodeFSP.writeFile(databasePath, "opaque application state");
+    const appPath = NodePath.join(home, "Jones Code.app");
+    const executablePath = NodePath.join(appPath, "Contents", "MacOS", "Jones");
     const expected = {
       protocol: 1,
       owner: "desktop",
@@ -315,12 +318,46 @@ async function interruptedStartupFixture(
       home,
       databasePath,
       profile,
-      appPath: NodePath.join(home, "Jones Code.app"),
+      appPath,
+      executablePath,
+      bundleIdentifier,
       environmentId: "fixture",
       version: "fixture",
       sourceSha: "a".repeat(40),
       sourceTree: "b".repeat(40),
     };
+    const resources = NodePath.join(appPath, "Contents", "Resources");
+    await NodeFSP.mkdir(resources, { recursive: true });
+    await NodeFSP.mkdir(NodePath.dirname(executablePath), { recursive: true });
+    await NodeFSP.writeFile(executablePath, "fixture executable");
+    await NodeFSP.writeFile(
+      NodePath.join(appPath, "Contents", "Info.plist"),
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
+        "<key>CFBundleExecutable</key><string>Jones</string>" +
+        "<key>CFBundleShortVersionString</key><string>fixture</string>" +
+        `<key>CFBundleIdentifier</key><string>${bundleIdentifier}</string></dict></plist>`,
+    );
+    const metadata = Buffer.from(
+      JSON.stringify({
+        version: expected.version,
+        jonesSource: {
+          repository: "Jones-Systems/Jones-Code",
+          sha: expected.sourceSha,
+          tree: expected.sourceTree,
+        },
+      }),
+    );
+    const header = Buffer.from(
+      JSON.stringify({ files: { "package.json": { offset: "0", size: metadata.length } } }),
+    );
+    const prefix = Buffer.alloc(16);
+    [4, header.length + 8, header.length + 4, header.length].forEach((value, index) =>
+      prefix.writeUInt32LE(value, index * 4),
+    );
+    await NodeFSP.writeFile(
+      NodePath.join(resources, "app.asar"),
+      Buffer.concat([prefix, header, metadata]),
+    );
     await NodeFSP.writeFile(
       NodePath.join(home, "runtime", "jones-active-install.json"),
       JSON.stringify(expected),
@@ -527,6 +564,79 @@ it.skipIf(nativePlatform !== "darwin").each(["blocked", "pair-present", "activat
     ),
 );
 
+it.skipIf(nativePlatform !== "darwin")(
+  "retains interrupted bootstrap state when production signature verification refuses",
+  async () =>
+    interruptedStartupFixture(
+      "preparing",
+      async ({ journal, run }) => {
+        const before = await NodeFSP.readFile(journal, "utf8");
+        const result = run(`
+          assert.throws(
+            () => m.holdJonesDesktopNativeWriterFence(input),
+            /Native startup settlement refused: transaction-unsettled/,
+          );
+          assert.equal(m.currentJonesDesktopOwner(), undefined);
+          assert.deepEqual(opened, []);
+        `);
+        expect(result.status, result.stderr).toBe(0);
+        expect(await NodeFSP.readFile(journal, "utf8")).toBe(before);
+      },
+      "com.jonessystems.jonescode",
+    ),
+);
+
+it.skipIf(nativePlatform !== "darwin")(
+  "allows interrupted startup to finish after slow production signing checks",
+  async () =>
+    interruptedStartupFixture(
+      "preparing",
+      async ({ home, journal, transactionId, run }) => {
+        const verifier = String.raw`
+import runpy, subprocess, sys
+from types import SimpleNamespace
+
+budget = int(sys.argv[1])
+sys.argv = sys.argv[2:]
+commands = ['/usr/bin/codesign', '/usr/bin/xcrun', '/usr/sbin/spctl']
+elapsed = 0
+def slow_signing(command, **options):
+    global elapsed
+    assert command[0] == commands.pop(0)
+    assert options['timeout'] >= 119
+    elapsed += 119_000
+    if elapsed >= budget:
+        raise subprocess.TimeoutExpired(command, budget / 1000)
+    return SimpleNamespace(returncode=0)
+
+subprocess.run = slow_signing
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+finally:
+    assert not commands
+`;
+        const result = run(`
+          const { spawnSync } = process.getBuiltinModule('node:child_process');
+          m.settleInterruptedJonesActivation(
+            { home: ${JSON.stringify(home)}, transactionId: ${JSON.stringify(transactionId)}, env: input.env },
+            (command, args, options) => spawnSync(
+              command, ['-c', ${JSON.stringify(verifier)}, String(options.timeout), ...args], options,
+            ),
+          );
+          m.holdJonesDesktopNativeWriterFence(input);
+          assert.equal(typeof m.currentJonesDesktopOwner(), 'function');
+          assert.deepEqual(opened, []);
+        `);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(await NodeFSP.readFile(journal, "utf8"))).toMatchObject({
+          phase: "rolled-back",
+          legacySettlement: { basis: "interrupted-preparation" },
+        });
+      },
+      "com.jonessystems.jonescode",
+    ),
+);
+
 it("materializes the current embedded helper exclusively and bounds its exact invocation", async () =>
   settlementFixture(async (home) => {
     const transactionId = "c".repeat(64);
@@ -548,7 +658,7 @@ it("materializes the current embedded helper exclusively and bounds its exact in
         "--settle-interrupted-activation",
         transactionId,
       ]);
-      expect(options).toMatchObject({ env, encoding: "utf8", timeout: 10000, maxBuffer: 65536 });
+      expect(options).toMatchObject({ env, encoding: "utf8", timeout: 370_000, maxBuffer: 65536 });
       return { status: 0, signal: null, stdout: '{"protocol":1,"status":"settled"}' };
     };
     settleInterruptedJonesActivation({ home, transactionId, env }, run);

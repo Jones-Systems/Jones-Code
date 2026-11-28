@@ -2225,6 +2225,7 @@ export const layer: Layer.Layer<
                   input.session.interruptTurn({
                     providerThread,
                     providerTurnId: startedRootTurn.id,
+                    retainStopAfterCallerTimeout: true,
                   }),
                 ),
                 Effect.catchCauseIf(

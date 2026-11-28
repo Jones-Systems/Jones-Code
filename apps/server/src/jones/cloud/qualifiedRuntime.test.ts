@@ -33,6 +33,7 @@ import {
   type QualifiedRuntimeReceipt,
   type QualifiedDigestTiming,
 } from "./qualifiedRuntime.ts";
+import { retainStagedSelection } from "../updates/stagedSelection.ts";
 
 const baseline = "0.0.0-preview.20261002.100";
 const fixtureHost = {
@@ -102,6 +103,64 @@ async function fixture<A>(
   }
 }
 
+it("reuses the verified handle behind a visible selection after its first fsync failed", async () => {
+  await fixture(async (base, _payload, artifact) => {
+    const binding = await currentQualifiedRuntimeBinding(base, baseline, fixtureHost);
+    const first = await stageQualifiedRuntime({
+      artifact,
+      binding,
+      host: fixtureHost,
+      validate: async () => {},
+    });
+    const fail = async () => {
+      throw new Error("selection fsync reply lost");
+    };
+    await NodeAssert.rejects(retainStagedSelection(first, fail), /selection fsync reply lost/);
+
+    const canceled = new AbortController();
+    await NodeAssert.rejects(
+      stageQualifiedRuntime({
+        artifact,
+        binding,
+        host: fixtureHost,
+        options: { signal: canceled.signal },
+        validate: async () => canceled.abort(new Error("independent preparation canceled")),
+      }),
+      /independent preparation canceled/,
+    );
+
+    const validate = vi.fn(async () => {});
+    const replay = await stageQualifiedRuntime({ artifact, binding, host: fixtureHost, validate });
+    assert.deepEqual(replay, first);
+    assert.equal(validate.mock.calls.length, 1);
+    assert.deepEqual(await NodeFSP.readdir(NodePath.join(base, "runtime", "staged-updates")), [
+      `${first.stagedHandle}.json`,
+    ]);
+    const synced: string[] = [];
+    await retainStagedSelection(replay, async (directory) => {
+      const fd = await NodeFSP.open(directory, "r");
+      try {
+        await fd.sync();
+      } finally {
+        await fd.close();
+      }
+      synced.push(directory);
+    });
+    assert.deepEqual(synced, [NodePath.join(base, "runtime", "jones-updates", "selections")]);
+
+    const independentHandle = NodeCrypto.randomUUID();
+    const independent = await stageQualifiedRuntime({
+      artifact,
+      binding,
+      host: fixtureHost,
+      stagedHandle: independentHandle,
+      validate,
+    });
+    assert.equal(independent.stagedHandle, independentHandle);
+    assert.equal(validate.mock.calls.length, 2);
+  });
+});
+
 it("stages a fixed source and payload without changing live state or active runtime", async () => {
   await fixture(async (base, _payload, artifact) => {
     const binding = await currentQualifiedRuntimeBinding(base, baseline, fixtureHost);
@@ -144,6 +203,16 @@ it("stages a fixed source and payload without changing live state or active runt
     assert.deepEqual(
       await verifyStagedQualifiedRuntime(base, baseline, staged.stagedHandle, fixtureHost),
       staged,
+    );
+    const otherHandle = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+    await NodeFSP.copyFile(
+      NodePath.join(base, "runtime", "staged-updates", `${staged.stagedHandle}.json`),
+      NodePath.join(base, "runtime", "staged-updates", `${otherHandle}.json`),
+    );
+    await NodeAssert.rejects(
+      verifyStagedQualifiedRuntime(base, baseline, otherHandle, fixtureHost),
+      (cause: unknown) =>
+        cause instanceof QualifiedRuntimeBlockedError && cause.reason === "invalid-artifact",
     );
     await NodeFSP.writeFile(
       NodePath.join(base, "userdata", "environment-id"),

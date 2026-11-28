@@ -373,6 +373,8 @@ export interface EventSinkV2Shape {
       readonly runId: RunId;
       readonly activeAttemptId: RunAttemptId;
       readonly expectedStatus: OrchestrationV2Run["status"];
+      /** A starting run may own a reservation while the app thread still points to its predecessor. */
+      readonly expectedProviderThreadId?: ProviderThreadId;
       /** Also refuse while this run interrupt request is stored without its result. */
       readonly unlessInterruptRequested?: {
         readonly requestId: OrchestrationV2TurnItem["id"];
@@ -1310,9 +1312,11 @@ const layerBase: Layer.Layer<
             const rows = yield* sql<{
               readonly status: string;
               readonly active_attempt_id: string | null;
+              readonly provider_thread_id: string | null;
             }>`
             SELECT
               status,
+              provider_thread_id,
               json_extract(payload_json, '$.activeAttemptId') AS active_attempt_id
             FROM orchestration_v2_projection_runs
             WHERE run_id = ${input.runId}
@@ -1323,7 +1327,9 @@ const layerBase: Layer.Layer<
             if (
               current === undefined ||
               current.status !== input.expectedStatus ||
-              current.active_attempt_id !== input.activeAttemptId
+              current.active_attempt_id !== input.activeAttemptId ||
+              (input.expectedProviderThreadId !== undefined &&
+                current.provider_thread_id !== input.expectedProviderThreadId)
             ) {
               return {
                 committed: false as const,

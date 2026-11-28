@@ -11,16 +11,16 @@ import { readHostWork } from "../updates/hostWork.ts";
 
 /** What an automatic activation waits on. Each read is current when it is made. */
 export interface FleetQuietSignals {
-  /** Epoch milliseconds of the latest input from any client, never before this server started. */
+  /** Epoch milliseconds of the latest client or terminal activity on this server. */
   readonly lastInputAt: Effect.Effect<number>;
   readonly runningTerminals: Effect.Effect<number>;
   readonly work: Effect.Effect<HostWorkSnapshot | "unavailable">;
 }
 
 /**
- * Input comes from client activity leases: a client reports `recentlyInteracted` while its user
- * is using it, and an unexpired lease that says so counts as input now. History does not survive
- * a restart, so the idle window restarts with the server.
+ * An unexpired client lease marked `recentlyInteracted` counts as input now. The manager also
+ * records PTY writes and spawns as they happen, before client reporting or subprocess polling
+ * can catch up. The idle window restarts with the server.
  */
 export const makeFleetQuietSignals = Effect.gen(function* () {
   const background = yield* BackgroundPolicy;
@@ -65,7 +65,8 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
       const interacting = snapshot.leases.some(
         (lease) => lease.recentlyInteracted && DateTime.toEpochMillis(lease.expiresAt) > now,
       );
-      return interacting ? now : lastInput;
+      const terminalActivityAt = yield* terminals.lastActivityAt;
+      return Math.max(interacting ? now : lastInput, terminalActivityAt ?? lastInput);
     }),
     runningTerminals: Effect.sync(() => [...running.values()].filter(Boolean).length),
     work: readHostWork.pipe(

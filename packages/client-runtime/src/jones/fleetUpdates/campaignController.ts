@@ -446,7 +446,7 @@ async function observePublicationReceipt(
     // decides whether it can follow a later verified source.
     if (
       committed !== undefined &&
-      !acknowledges() &&
+      (!acknowledges() || follower.leaderReport?.ordered === false) &&
       follower.planDirective?.targetSource !== committed.sha
     ) {
       const current = await driver.desktop({ action: "read" });
@@ -472,6 +472,9 @@ async function observePublicationReceipt(
           repository: committed.repository,
           committedSource: committed.sha,
           committedTree: committed.tree,
+          ...(follower.leaderReport === undefined
+            ? {}
+            : { expectedLeaderRevision: follower.leaderReport?.revision ?? null }),
         },
       });
       if (driver.cancelled() || !boundStatus(status, enrollment) || status.follower?.protocol !== 1)
@@ -499,8 +502,8 @@ async function publishCommittedSource(
   environmentId?: EnvironmentId,
 ) {
   const followers = new Set<EnvironmentId>();
-  const held = new Set<EnvironmentId>();
   const publication = await readPublication(driver);
+  const held = new Set(publication.heldEnvironments);
   if (driver.cancelled()) return { state, followers, held };
   const committed = publicationSource(publication);
   const hosts = await Promise.all(
@@ -516,6 +519,7 @@ async function publishCommittedSource(
   if (driver.cancelled()) return { state: current, followers, held };
   const latestPublication = await readPublication(driver);
   if (driver.cancelled()) return { state: current, followers, held };
+  for (const environmentId of latestPublication.heldEnvironments ?? []) held.add(environmentId);
   const latestSource = publicationSource(latestPublication);
   const sourceChanged =
     committed?.sha !== latestSource?.sha || committed?.tree !== latestSource?.tree;
@@ -527,7 +531,7 @@ async function publishCommittedSource(
     if (
       !stillEnrolled ||
       sourceChanged ||
-      publicationHeld(latestPublication, host.enrollment.environmentId) ||
+      held.has(host.enrollment.environmentId) ||
       host.outcome === "unknown" ||
       host.outcome === "plan-held" ||
       host.outcome === "directive-held"

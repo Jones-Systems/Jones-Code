@@ -6,6 +6,7 @@ export const FleetOperationId = Schema.String.check(
   Schema.isPattern(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
 );
 export const FleetSourceSha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+export const FleetLeaderReportRevision = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 
 /** Enrollment authorizes only the already-qualified service in this environment. */
 export const FleetEnrollment = Schema.Struct({
@@ -58,6 +59,8 @@ export const FleetHostOperation = Schema.Struct({
   currentVersion: TrimmedNonEmptyString,
   stagedHandle: Schema.optionalKey(TrimmedNonEmptyString),
   updateId: Schema.optionalKey(TrimmedNonEmptyString),
+  /** The host verified that this install is safe to retry with the same operation ID. */
+  dispatchNotAccepted: Schema.optionalKey(Schema.Literal(true)),
   reason: Schema.optionalKey(Schema.String),
 });
 export type FleetHostOperation = typeof FleetHostOperation.Type;
@@ -72,6 +75,8 @@ export const FleetLeaderInput = Schema.Struct({
   repository: Schema.Literal("Jones-Systems/Jones-Code"),
   committedSource: FleetSourceSha,
   committedTree: FleetSourceSha,
+  /** The latest report observed by the laptop, or null if none exists for the enrollment. */
+  expectedLeaderRevision: Schema.optionalKey(Schema.NullOr(FleetLeaderReportRevision)),
 });
 export type FleetLeaderInput = typeof FleetLeaderInput.Type;
 
@@ -138,6 +143,10 @@ export const FleetFollowerStatus = Schema.Struct({
   protocol: Schema.Literal(1),
   leaderSource: Schema.NullOr(FleetSourceSha),
   leaderPublishedAt: Schema.optionalKey(Schema.String),
+  /** Omitted by older hosts. An unordered receipt can be upgraded by republishing it. */
+  leaderReport: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ revision: FleetLeaderReportRevision, ordered: Schema.Boolean })),
+  ),
   state: Schema.Literals([
     "unavailable",
     "waiting-for-leader",
@@ -169,6 +178,7 @@ export const FleetHostStatus = Schema.Struct({
   planDirectiveProtocol: Schema.optionalKey(Schema.Literal(1)),
   releasePlanDirective: Schema.optionalKey(Schema.Literal(1)),
   fencePlanDirective: Schema.optionalKey(Schema.Literal(1)),
+  fenceHistoricalPlanDirective: Schema.optionalKey(Schema.Literal(1)),
   directiveFence: Schema.optionalKey(FleetPlanDirectiveFenceEvidence),
   releasableDirectiveId: Schema.optionalKey(FleetOperationId),
   releasedDirectiveId: Schema.optionalKey(FleetOperationId),

@@ -80,12 +80,18 @@ check the original download or install outcome in **Recovery history**.
 Installation still needs your review.
 After closing the queue, use **Check setup status** on the original row for a
 late confirmation. If offered, **Fence original setup** lets the host confirm
-what happened or prevent that exact pending setup from applying. For a download
-or install request with an expired reservation and no receipt, **Fence original
+what happened or prevent that exact pending setup from applying. A host that
+supports historical setup recovery can do this after its enrollment changes,
+including when Automatic Updates is turned off. This keeps the current
+enrollment and setup in place. If the host remembers only the old setup ID, its
+outcome stays unconfirmed.
+
+For a download or install request with an expired reservation and no receipt, **Fence original
 request** asks the reachable host to prevent it from starting or return its
 existing receipt. You can fence the original request after enrollment changes
-when the same host is reachable and you still have permission. Fleet setup
-requests still require their original enrollment for this recovery.
+when the same host is reachable and you still have permission. If a device
+has more than one unresolved attempt, select the one you want to check, stop,
+or fence.
 
 If the host reports that enrollment changed before it accepted the download
 or install, check the original attempt in **Recovery history**. Once it is
@@ -215,6 +221,10 @@ scheduling this plan** and keeps unresolved attempts in history.
 t3 jones updates plan cancel "$plan_id" --environment-id "$laptop_id" --revision "$revision" --confirm --json
 ```
 
+Older desktops may have saved that a plan is closed without recording the
+revision that cancelled it. In that case the command shows the closed plan and
+reports that cancellation from the requested revision is unconfirmed.
+
 Use `--base-dir` when the server or desktop uses a custom state directory.
 After a timeout or lost connection, read the attempt or plan again before
 sending another action.
@@ -315,20 +325,34 @@ follows its update channel and may offer a different source. Match laptop stays
 visible with an explanation when it cannot run, and disappears once the matching
 source is installed or downloaded. Older hosts may need an update before they
 can replace a download. If replacement is interrupted, check the host's current
-status and explicitly download again if the earlier download is gone.
+status to see which verified download it retained.
 Offline, unsupported, or newer servers show why the action is unavailable; the
 notice does not substitute the latest build.
 
 For an enrolled host, **Refresh** in its automatic update status checks what
 that host last recorded. When the laptop can publish a newer verified report,
-Refresh sends it and reads back the result. A retained manual-review directive
-keeps its own source and review requirement.
+Refresh sends it and reads back the result. A delayed report cannot overwrite a
+newer confirmed report once the laptop and host use report revisions. A
+retained manual-review directive keeps its own source and review requirement.
+
+An enrolled service downloads the qualified package for the last eligible
+laptop report it saved. It installs when the host has been quiet for at least
+30 minutes and a restart can preserve the work on that host. The host checks
+the report and enrollment again before handing the restart to its launcher.
+After an interruption, it uses the original launcher operation to confirm
+whether the install started.
+
+Turning **Auto-update** off stops the laptop from sending updates first. **Turning off**
+means the host has yet to confirm and can still act on its previous report. Jones Code retries
+the shutoff when it can reach the same enrollment. An installation the host already accepted
+can finish.
 
 When a download is retained, **Check** in Connections or **Check for builds** on
 mobile can show a separate **Alternative**. **Replace download** asks you to
-confirm that exact pair, then retires the old download before downloading the
-alternative. Checking never replaces the retained download, and **Install**
-remains separate. If the offer changes or expires, check again before replacing.
+confirm that exact pair. On an updated host, the old download stays selected
+until the replacement package passes verification. Checking keeps the retained
+download, and **Install** remains separate. If the offer changes or expires,
+check again before replacing.
 
 ## Update a connected server
 
