@@ -554,6 +554,7 @@ describe("production web review authority", () => {
         input: {
           action: "operationRead",
           input: { environmentId: a, operationIds: [operationId] },
+          beforeSend: expect.any(Function),
         },
       });
       if (outcome === "already settled") {
@@ -586,9 +587,88 @@ describe("production web review authority", () => {
     },
   );
 
-  it.each([false, true])(
-    "keeps one Stop through remount and exact reads, with a delayed Stop annotation=%s",
-    async (lateStop) => {
+  it("reads an older archived Stop even when the newer Stop still has no annotation", async () => {
+    await using _fixture = await fixture();
+    const { a } = hosts();
+    const updatedAt = "2026-10-27T04:00:00Z";
+    const operationIds = [
+      "10000001-1111-4111-8111-111111111111",
+      "10000002-1111-4111-8111-111111111111",
+    ];
+    const stopIds = [
+      "20000001-1111-4111-8111-111111111111",
+      "20000002-1111-4111-8111-111111111111",
+    ];
+    const completed = new Map<string, JonesOperationReceipt>();
+    await act(async () => {
+      for (const [index, operationId] of operationIds.entries()) {
+        const stopId = stopIds[index]!;
+        const running: JonesOperationReceipt = {
+          protocol: 1,
+          operationId,
+          environmentId: a,
+          expectedInstalledSource: old,
+          action: { kind: "download-exact", targetSource: source },
+          phase: "running",
+          acceptedAt: updatedAt,
+          updatedAt,
+        };
+        await webJonesJournal.reserve({
+          id: stopId,
+          environmentId: a,
+          kind: "stop",
+          action: "stop",
+          targetSource: source,
+          operationId,
+          stopId,
+          receipt: running,
+        });
+        const terminal: JonesOperationReceipt = {
+          ...running,
+          phase: "completed",
+          updatedAt: "2026-10-27T04:01:00Z",
+          staged: { stagedHandle: "prepared", sourceSha: source, sourceTree: old, artifactId: 1 },
+        };
+        await webJonesJournal.reconcileReceipt(terminal, { ledgerRead: true });
+        completed.set(
+          operationId,
+          index === 0
+            ? {
+                ...terminal,
+                updatedAt: "2026-10-27T04:02:00Z",
+                stop: { stopId, requestedAt: terminal.updatedAt, result: "too-late" },
+              }
+            : terminal,
+        );
+      }
+    });
+    h.canRead.add(a);
+    h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) =>
+      success({
+        receipts:
+          input.action === "operationRead"
+            ? input.input.operationIds.map((operationId) => ({
+                operationId,
+                receipt: completed.get(operationId) ?? null,
+              }))
+            : [],
+      }),
+    );
+    await draw("connections", a);
+    await click("Read operation status");
+    const stopped = webJonesJournal.getSnapshot().history.filter((d) => d.environmentId === a);
+    expect(stopped.find((d) => d.operationId === operationIds[0])?.receipt?.stop).toMatchObject({
+      stopId: stopIds[0],
+      result: "too-late",
+    });
+    expect(stopped.find((d) => d.operationId === operationIds[1])?.receipt?.stop).toBeUndefined();
+    expect(container.textContent).toContain("Read operation status");
+    expect(h.stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["remount", "own-late", "foreign-late"] as const)(
+    "keeps one Stop through exact reads with %s",
+    async (scenario) => {
       await using _fixture = await fixture();
       const { a } = hosts();
       const { stagedHandle: _stage, ...unstaged } = state(a, true);
@@ -619,8 +699,12 @@ describe("production web review authority", () => {
       await click("Stop download");
       await click("Stop download");
       const stopId = h.stop.mock.calls[0]![0].input.input.stopId as string;
-      await root.rerender(null);
-      await draw("connections", a);
+      if (scenario === "remount") {
+        await root.rerender(null);
+        await draw("connections", a);
+      } else {
+        expect(container.textContent).toContain("Stop is not confirmed");
+      }
       await click("Stop download");
       await userEvent.keyboard("{Enter} ");
       expect(h.stop).toHaveBeenCalledTimes(1);
@@ -643,7 +727,17 @@ describe("production web review authority", () => {
       expect(container.textContent).toContain("Read operation status");
       const stoppedReceipt = { ...running, phase: "stopped" } as const;
       const annotation = { stopId, requestedAt: running.updatedAt, result: "stopped" } as const;
-      answer = lateStop ? stoppedReceipt : { ...stoppedReceipt, stop: annotation };
+      const completed: JonesOperationReceipt = {
+        ...running,
+        phase: "completed",
+        staged: {
+          stagedHandle: "prepared",
+          sourceSha: source,
+          sourceTree: "c".repeat(40),
+          artifactId: 1,
+        },
+      };
+      answer = scenario === "remount" ? { ...stoppedReceipt, stop: annotation } : completed;
       const exact = success({ receipts: [{ operationId: running.operationId, receipt: answer }] });
       const readReply = Promise.withResolvers<typeof exact>();
       h.operation.mockImplementationOnce(() => readReply.promise);
@@ -661,14 +755,22 @@ describe("production web review authority", () => {
       expect(stopped()).toEqual(answer);
       await act(async () => finish(success(running)));
       expect(stopped()).toEqual(answer);
-      if (lateStop) {
+      if (scenario !== "remount") {
         expect(container.textContent).toContain("Read operation status");
-        answer = { ...stoppedReceipt, stop: { ...annotation, result: "not-stoppable-phase" } };
+        answer = {
+          ...completed,
+          stop: {
+            ...annotation,
+            stopId: scenario === "own-late" ? stopId : "77777777-1111-4111-8111-111111111111",
+            result: "too-late",
+          },
+        };
         await click("Read operation status");
         expect(stopped()).toEqual(answer);
       }
       expect(container.textContent).not.toContain("Read operation status");
-      expect(container.textContent).toContain("stopped");
+      expect(container.textContent).not.toContain("Stop is not confirmed");
+      if (scenario === "remount") expect(container.textContent).toContain("stopped");
       expect(h.stop).toHaveBeenCalledTimes(1);
     },
   );

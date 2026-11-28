@@ -19,7 +19,7 @@ import { createWebJonesJournal } from "./executionJournal";
 import {
   createWebJonesExecutor,
   executeWebJonesReplacement,
-  pendingJonesOperationId,
+  pendingJonesOperationIds,
   stopWebJonesDownload,
 } from "./execution";
 import { readLegacyConnectionsAuthority } from "./entrypoints";
@@ -101,17 +101,17 @@ it("selects the exact read for a retained legacy unsupported reply after pending
     },
   } as const;
   const saved = { ready: true, duties: [], history: [previous] };
-  expect(pendingJonesOperationId(environmentId, saved)).toBe(request.operationId);
+  expect(pendingJonesOperationIds(environmentId, saved)).toEqual([request.operationId]);
   expect(
-    pendingJonesOperationId(environmentId, {
+    pendingJonesOperationIds(environmentId, {
       ...saved,
       history: [{ ...previous, unsupportedReceiptVerified: true }],
     }),
-  ).toBeUndefined();
-  expect(pendingJonesOperationId(EnvironmentId.make("other"), saved)).toBeUndefined();
+  ).toEqual([]);
+  expect(pendingJonesOperationIds(EnvironmentId.make("other"), saved)).toEqual([]);
   const { receipt: _, ...unresolved } = previous;
   expect(
-    pendingJonesOperationId(environmentId, {
+    pendingJonesOperationIds(environmentId, {
       ...saved,
       duties: [
         {
@@ -122,7 +122,7 @@ it("selects the exact read for a retained legacy unsupported reply after pending
         },
       ],
     }),
-  ).toBe(id(32));
+  ).toEqual([id(32)]);
 });
 
 function connectionsInstallFixture(
@@ -973,7 +973,9 @@ describe("web durable execution", () => {
       },
     } as const;
     expect(await journal.reconcileReceipt(terminal, { ledgerRead: true })).toBe(true);
-    expect(pendingJonesOperationId(environmentId, journal.getSnapshot())).toBe(receipt.operationId);
+    expect(pendingJonesOperationIds(environmentId, journal.getSnapshot())).toEqual([
+      receipt.operationId,
+    ]);
     await expect(stopWebJonesDownload({ ...input, uuid: () => id(3) }, stale)).rejects.toThrow(
       "A Stop for this transfer is already recorded.",
     );

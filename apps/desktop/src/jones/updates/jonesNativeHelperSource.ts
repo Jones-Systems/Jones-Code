@@ -1562,6 +1562,10 @@ def settle_interrupted_activation(transaction_id):
             if raw != journal_raw or (info.st_dev, info.st_ino) != (journal_info.st_dev, journal_info.st_ino):
                 raise SelectionRefused('unknown-state')
         if not pre_effect_unchanged(active, tx, journal): raise SelectionRefused('transaction-unsettled')
+        try:
+            verify_rollback_signature(active, pathlib.Path(active['appPath']))
+        except Exception:
+            raise SelectionRefused('transaction-unsettled') from None
     except SelectionRefused as refused:
         return dict(result, reason=refused.reason)
     except Exception:

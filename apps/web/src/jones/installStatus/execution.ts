@@ -17,9 +17,10 @@ import {
   isProvisionalUnsupportedReceipt,
   validateOperationEvidence,
 } from "@t3tools/client-runtime/jones/install-plan";
-import type {
-  JonesActionDuty,
-  JonesActionJournal,
+import {
+  archivedJonesStopNeedsRead,
+  type JonesActionDuty,
+  type JonesActionJournal,
 } from "@t3tools/client-runtime/jones/updates/action-journal";
 import {
   connectionsPlanDispatch,
@@ -34,6 +35,8 @@ import { operationAdmissionMessage } from "./copy";
 
 const unknownMessage =
   "The request may have been accepted. Its effect is unknown. Read its exact outcome; nothing will be resent.";
+export const unconfirmedJonesStopMessage =
+  "Stop is not confirmed. Read its exact operation; nothing will be resent.";
 export function unresolvedJonesExecution(
   environmentId: EnvironmentId,
   _receipt?: JonesOperationReceipt,
@@ -54,27 +57,36 @@ export function unresolvedJonesExecution(
     };
   return undefined;
 }
-export function pendingJonesOperationId(
+export function pendingJonesOperationIds(
   environmentId: EnvironmentId,
   { duties, history } = webJonesJournal.getSnapshot(),
 ) {
   const pending =
     duties.find((d) => d.environmentId === environmentId && d.kind === "stop") ??
     duties.find((d) => d.environmentId === environmentId);
-  if (pending !== undefined) return pending.operationId;
-  return history.findLast(
+  const operationIds = new Set<string>();
+  if (pending?.operationId !== undefined) operationIds.add(pending.operationId);
+  for (const d of history)
+    if (
+      d.environmentId === environmentId &&
+      d.kind === "stop" &&
+      d.operationId !== undefined &&
+      d.receipt !== undefined &&
+      archivedJonesStopNeedsRead(d.receipt, d.stopId)
+    )
+      operationIds.add(d.operationId);
+  if (pending?.operationId !== undefined) return [...operationIds];
+  const provisional = history.findLast(
     (d) =>
       d.environmentId === environmentId &&
       d.receipt !== undefined &&
-      ((d.kind === "stop" &&
-        (d.receipt.stop === undefined ||
-          (d.receipt.stop.stopId === d.stopId &&
-            (d.receipt.stop.result === undefined || d.receipt.stop.result === "held")))) ||
-        (d.kind === "operation" &&
-          d.request !== undefined &&
-          isProvisionalUnsupportedReceipt(d.receipt) &&
-          d.unsupportedReceiptVerified !== true)),
+      d.kind === "operation" &&
+      d.request !== undefined &&
+      isProvisionalUnsupportedReceipt(d.receipt) &&
+      d.unsupportedReceiptVerified !== true,
   )?.operationId;
+  if (provisional !== undefined) operationIds.add(provisional);
+  return [...operationIds];
 }
 export function reconcileJonesExecution(
   environmentId: EnvironmentId,
@@ -377,7 +389,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
         message:
           stopped.receipt?.stop?.result === "stopped"
             ? "Download stopped. Nothing was installed."
-            : "Stop is not confirmed. Read its exact operation; nothing will be resent.",
+            : unconfirmedJonesStopMessage,
       };
     if (
       result.kind === "unknown" &&
@@ -417,8 +429,7 @@ export function stopWebJonesDownload(
     const saved = journal
       .getSnapshot()
       .duties.find((d) => d.environmentId === input.environmentId && d.kind === "stop");
-    if (saved !== undefined)
-      return "Stop is not confirmed. Read its exact operation; nothing will be resent.";
+    if (saved !== undefined) return unconfirmedJonesStopMessage;
     const previousStop = journal
       .getSnapshot()
       .history.find(
@@ -471,13 +482,13 @@ export function stopWebJonesDownload(
         ? receipt.stop?.result === "stopped"
           ? "Download stopped. Nothing was installed."
           : "The exact Stop result was recorded. Review installation separately."
-        : "Stop is not confirmed. Read its exact operation; nothing will be resent.";
+        : unconfirmedJonesStopMessage;
     } catch (error) {
       if (isJonesOperationNotSentError(error)) {
         await journal.notSent(stopId);
         return m(msg("The control changed before Stop was sent."));
       }
-      return "Stop is not confirmed. Read its exact operation; nothing will be resent.";
+      return unconfirmedJonesStopMessage;
     }
   })();
   stopAdmissions.set(input.environmentId, run);

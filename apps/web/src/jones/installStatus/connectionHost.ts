@@ -12,7 +12,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { hasOperationReadScope, installPlanServices, requestInstallPlan } from "./services";
 import { validateOperationEvidence } from "@t3tools/client-runtime/jones/install-plan";
 import { chooseRecoveryPolicy } from "./recoveryReview";
-import { pendingJonesOperationId, reconcileJonesExecution } from "./execution";
+import { pendingJonesOperationIds, reconcileJonesExecution } from "./execution";
 import type { WebReviewAuthority } from "./webReviewAuthority";
 import { webJonesJournal, reconcileNativeJonesDuty } from "./executionJournal";
 import { runJonesOperation } from "./production";
@@ -87,33 +87,36 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
     const result = await requestInstallPlan({ type: "read", commandId: native.native.commandId });
     await reconcileNativeJonesDuty(result);
   }
-  const operationId = pendingJonesOperationId(environmentId);
-  if (
-    operationId === undefined ||
-    readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status !== "granted"
-  )
-    return;
-  const result = await runAtomCommand(
-    appAtomRegistry,
-    jonesUpdates.operation,
-    {
-      environmentId,
-      input: { action: "operationRead", input: { environmentId, operationIds: [operationId] } },
-    },
-    { reportFailure: false, reportDefect: false },
-  );
-  if (
-    result._tag !== "Success" ||
-    !("receipts" in result.value) ||
-    result.value.receipts.length !== 1
-  )
-    return;
-  const exact = result.value.receipts[0];
-  if (
-    exact?.operationId === operationId &&
-    exact.receipt !== null &&
-    exact.receipt.operationId === operationId &&
-    readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted"
-  )
-    await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
+  const canRead = () =>
+    readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted";
+  const operationIds = pendingJonesOperationIds(environmentId);
+  for (let offset = 0; offset < operationIds.length; offset += 32) {
+    if (!canRead()) return;
+    const batch = operationIds.slice(offset, offset + 32);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      jonesUpdates.operation,
+      {
+        environmentId,
+        input: {
+          action: "operationRead",
+          input: { environmentId, operationIds: batch },
+          beforeSend: canRead,
+        },
+      },
+      { reportFailure: false, reportDefect: false },
+    );
+    if (result._tag !== "Success" || !("receipts" in result.value)) continue;
+    const { receipts } = result.value;
+    if (
+      receipts.length !== batch.length ||
+      receipts.some((entry, index) => entry.operationId !== batch[index])
+    )
+      continue;
+    for (const exact of receipts) {
+      if (!canRead()) return;
+      if (exact.receipt?.operationId === exact.operationId)
+        await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
+    }
+  }
 }

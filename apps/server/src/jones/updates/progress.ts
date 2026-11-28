@@ -215,7 +215,9 @@ export function reconcileProgressAtStartup(
       (record.operationId === undefined && record.stepKey === "restart"));
   const provisional =
     record.phase === "failed" &&
-    ((record.error?.code === "outcome-unavailable" && record.stepKey === "restart") ||
+    ((record.error?.code === "outcome-unavailable" &&
+      (record.stepKey === "restart" || record.stepKey === "launcher-handoff")) ||
+      (record.error?.code === "install-failed" && record.stepKey === "launcher-handoff") ||
       record.error?.code === "interrupted") &&
     record.operationId !== undefined &&
     record.operationId === outcome?.id &&

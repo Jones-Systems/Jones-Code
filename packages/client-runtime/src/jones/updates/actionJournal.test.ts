@@ -262,9 +262,9 @@ describe("durable client update duties", () => {
     expect(storage.values.get(JONES_ACTION_JOURNAL_KEY)).not.toContain("admission");
   });
 
-  it.each([false, true])(
-    "unblocks new work after exact terminal read with a different Stop annotation present=%s",
-    async (foreignStop) => {
+  it.each(["foreign-first", "foreign-late", "own-late"] as const)(
+    "unblocks new work after a terminal Read and records %s Stop evidence",
+    async (scenario) => {
       const storage = disk();
       const journal = createJonesActionJournal(storage);
       await journal.reserve({
@@ -291,7 +291,7 @@ describe("durable client update duties", () => {
           sourceTree: installed,
           artifactId: 1,
         },
-        ...(foreignStop ? { stop: annotation } : {}),
+        ...(scenario === "foreign-first" ? { stop: annotation } : {}),
       };
       expect(await journal.reconcileReceipt(completed)).toBe(false);
       expect(
@@ -308,14 +308,18 @@ describe("durable client update duties", () => {
         stopId: id(2),
         receipt: completed,
       });
-      if (!foreignStop) {
+      if (scenario !== "foreign-first") {
         const late = {
           ...completed,
           updatedAt: "2026-10-27T04:01:02Z",
-          stop: { ...annotation, stopId: id(2), requestedAt: completed.updatedAt },
+          stop: {
+            ...annotation,
+            stopId: scenario === "own-late" ? id(2) : id(3),
+            requestedAt: completed.updatedAt,
+          },
         };
         await reopened.reconcileReceipt(late, { ledgerRead: true });
-        expect(reopened.getSnapshot().history[0]?.receipt?.stop).toEqual(late.stop);
+        expect(reopened.getSnapshot().history[0]).toMatchObject({ stopId: id(2), receipt: late });
       }
       await reopened.reserve({
         id: id(5),

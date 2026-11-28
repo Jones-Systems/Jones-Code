@@ -300,6 +300,7 @@ async function interruptedStartupFixture(
     transactionId: string;
     run: (script: string, lockHeld?: boolean) => NodeChildProcess.SpawnSyncReturns<string>;
   }) => Promise<void>,
+  bundleIdentifier = "test.jones.bootstrap",
 ) {
   await settlementFixture(async (home) => {
     const profile = NodePath.join(home, "profile");
@@ -319,6 +320,7 @@ async function interruptedStartupFixture(
       profile,
       appPath,
       executablePath,
+      bundleIdentifier,
       environmentId: "fixture",
       version: "fixture",
       sourceSha: "a".repeat(40),
@@ -333,7 +335,7 @@ async function interruptedStartupFixture(
       '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' +
         "<key>CFBundleExecutable</key><string>Jones</string>" +
         "<key>CFBundleShortVersionString</key><string>fixture</string>" +
-        "<key>CFBundleIdentifier</key><string>test.jones.bootstrap</string></dict></plist>",
+        `<key>CFBundleIdentifier</key><string>${bundleIdentifier}</string></dict></plist>`,
     );
     const metadata = Buffer.from(
       JSON.stringify({
@@ -559,6 +561,28 @@ it.skipIf(nativePlatform !== "darwin").each(["blocked", "pair-present", "activat
         expect(refusal.calls[2]).toEqual({ type: "exit", code: 1 });
         expect(await NodeFSP.readFile(journal, "utf8")).toBe(before);
       },
+    ),
+);
+
+it.skipIf(nativePlatform !== "darwin")(
+  "retains interrupted bootstrap state when production signature verification refuses",
+  async () =>
+    interruptedStartupFixture(
+      "preparing",
+      async ({ journal, run }) => {
+        const before = await NodeFSP.readFile(journal, "utf8");
+        const result = run(`
+          assert.throws(
+            () => m.holdJonesDesktopNativeWriterFence(input),
+            /Native startup settlement refused: transaction-unsettled/,
+          );
+          assert.equal(m.currentJonesDesktopOwner(), undefined);
+          assert.deepEqual(opened, []);
+        `);
+        expect(result.status, result.stderr).toBe(0);
+        expect(await NodeFSP.readFile(journal, "utf8")).toBe(before);
+      },
+      "com.jonessystems.jonescode",
     ),
 );
 

@@ -4,7 +4,8 @@ import * as NodeFSP from "node:fs/promises";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Paths belong to the native filesystem fixture consumed by the Promise adapter.
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
-import { EnvironmentId, type JonesUpdateState } from "@t3tools/contracts";
+import { EnvironmentId, ServerSelfUpdateError, type JonesUpdateState } from "@t3tools/contracts";
+import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
 import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import { JonesUpdater, type JonesUpdaterHost } from "./JonesUpdater.ts";
 import {
@@ -269,48 +270,72 @@ describe("restart reconciliation", () => {
     },
   );
 
-  it("serves and persists a late exact planless outcome without a target ledger receipt", async () => {
-    const base = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-planless-progress-"));
-    try {
-      const recorder = createProgressRecorder(base);
-      const operationId = "11111111-1111-4111-8111-111111111111";
-      const handoff = advanceProgress(
-        startProgress("install", at, { operationId }),
-        "launcher-handoff",
-        at,
+  it.each(["interrupted", "timeout", "legacy-timeout"] as const)(
+    "serves and persists a late exact planless outcome after %s without a target ledger receipt",
+    async (failure) => {
+      const base = await NodeFSP.mkdtemp(
+        NodePath.join(NodeOS.tmpdir(), "jones-planless-progress-"),
       );
-      const initial = reconcileProgressAtStartup(handoff, undefined, later)!;
-      let outcome: ReturnType<NonNullable<JonesUpdaterHost["startupOutcome"]>>;
-      const { updater } = fixture({
-        initialState: { ...fixture().updater.snapshot(), progress: initial },
-        startupOutcome: () => outcome,
-        stateChanged: recorder.persist,
-      });
-      expect(updater.snapshot().progress?.error?.code).toBe("interrupted");
-      outcome = {
-        status: "committed",
-        id: "other",
-        fromVersion: currentVersion,
-        targetVersion: candidate.version,
-      };
-      expect(updater.refreshStartupOutcome().progress).toEqual(initial);
-      outcome = { ...outcome, id: operationId };
-      expect(updater.refreshStartupOutcome().progress).toMatchObject({
-        phase: "done",
-        stepKey: "confirm-restart",
-        operationId,
-      });
-      await recorder.flushed();
-      expect(await readJonesUpdateProgress(base)).toMatchObject({
-        phase: "done",
-        stepKey: "confirm-restart",
-        operationId,
-      });
-      expect(updater.snapshot().operation).toBeUndefined();
-    } finally {
-      await NodeFSP.rm(base, { recursive: true, force: true });
-    }
-  });
+      try {
+        const recorder = createProgressRecorder(base);
+        const operationId = "11111111-1111-4111-8111-111111111111";
+        const handoff = advanceProgress(
+          startProgress("install", at, { operationId }),
+          "launcher-handoff",
+          at,
+        );
+        let initial = reconcileProgressAtStartup(handoff, undefined, later)!;
+        if (failure !== "interrupted") {
+          const timeout = new ServiceLauncherClientError({ operation: "timeout" });
+          const timedOut = fixture({
+            newInstallOperationId: () => operationId,
+            install: async (_input, reportStep) => {
+              reportStep?.("handoff");
+              throw new ServerSelfUpdateError({ reason: timeout.message, cause: timeout });
+            },
+          }).updater;
+          await timedOut.stageExact(candidate.source);
+          initial = (await timedOut.install(install)).progress!;
+          expect(initial).toMatchObject({
+            stepKey: "launcher-handoff",
+            operationId,
+            error: { code: "outcome-unavailable" },
+          });
+          if (failure === "legacy-timeout")
+            initial = { ...initial, error: { ...initial.error, code: "install-failed" } };
+        }
+        let outcome: ReturnType<NonNullable<JonesUpdaterHost["startupOutcome"]>>;
+        const { updater } = fixture({
+          initialState: { ...fixture().updater.snapshot(), progress: initial },
+          startupOutcome: () => outcome,
+          stateChanged: recorder.persist,
+        });
+        expect(updater.snapshot().progress).toEqual(initial);
+        outcome = {
+          status: "committed",
+          id: "other",
+          fromVersion: currentVersion,
+          targetVersion: candidate.version,
+        };
+        expect(updater.refreshStartupOutcome().progress).toEqual(initial);
+        outcome = { ...outcome, id: operationId };
+        expect(updater.refreshStartupOutcome().progress).toMatchObject({
+          phase: "done",
+          stepKey: "confirm-restart",
+          operationId,
+        });
+        await recorder.flushed();
+        expect(await readJonesUpdateProgress(base)).toMatchObject({
+          phase: "done",
+          stepKey: "confirm-restart",
+          operationId,
+        });
+        expect(updater.snapshot().operation).toBeUndefined();
+      } finally {
+        await NodeFSP.rm(base, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("finishes a matching install from the launcher's committed outcome", () => {
     const settled = reconcileProgressAtStartup(

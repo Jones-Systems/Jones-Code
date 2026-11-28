@@ -74,6 +74,14 @@ const stopResultSettled = (receipt: JonesOperationReceipt, stopId: string | unde
   receipt.stop.stopId === stopId &&
   receipt.stop.result !== undefined &&
   receipt.stop.result !== "held";
+
+export const archivedJonesStopNeedsRead = (
+  receipt: JonesOperationReceipt,
+  stopId: string | undefined,
+) =>
+  receipt.stop === undefined ||
+  (receipt.stop.stopId === stopId && !stopResultSettled(receipt, stopId));
+
 export function canonicalJonesCommand(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(canonicalJonesCommand).join(",")}]`;
@@ -507,8 +515,8 @@ export function createJonesActionJournal(storage: JonesActionStorage) {
               if (
                 d.kind === "stop" &&
                 d.receipt !== undefined &&
-                !stopResultSettled(d.receipt, d.stopId) &&
-                stopResultSettled(proof, d.stopId) &&
+                archivedJonesStopNeedsRead(d.receipt, d.stopId) &&
+                !archivedJonesStopNeedsRead(proof, d.stopId) &&
                 isSettledOperationReceipt(proof) &&
                 validateJonesStopReceipt(d.receipt, proof)
               )
