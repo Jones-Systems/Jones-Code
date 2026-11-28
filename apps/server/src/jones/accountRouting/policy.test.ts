@@ -175,6 +175,24 @@ describe("Codex contextual evidence", () => {
     expect(codexAllowance(quota, "gpt-general", now + 120_001)).toBeUndefined();
   });
 
+  it("blocks an overdrawn model bucket instead of offering it as unknown allowance", () => {
+    const quota = makeAccountRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: {
+        ...map,
+        tool_model: {
+          ...map.tool_model,
+          primary: { ...map.tool_model.primary, usedPercent: 105 },
+        },
+      },
+    });
+    expect(codexAllowance(quota, "gpt-scoped", now)).toEqual({
+      status: "blocked",
+      resetsAt: now + hour,
+    });
+    expect(codexAllowance(quota, "gpt-general", now)?.status).toBe("eligible");
+  });
+
   it("distinguishes ordinary denial, verified unknown, and objects without private proof", () => {
     const denied = makeAccountRoutingQuota({ ...input, ordinaryUsageAllowed: false });
     const unknown = makeAccountRoutingQuota(input);
@@ -295,6 +313,23 @@ describe("Claude contextual evidence", () => {
     expect(claudeProbeAllowance(probe, "claude-sonnet-4-6", now, now)?.status).toBe("eligible");
     expect(claudeProbeAllowance(probe, "claude-opus-4-6", now, now)?.status).toBe("blocked");
     expect(claudeProbeAllowance(probe, "claude-fable-5", now, now)?.status).toBe("blocked");
+  });
+
+  it("blocks overdrawn Claude allowance even with paid fallback disabled", () => {
+    const overdrawn = {
+      ...probe,
+      usage: {
+        ...probe.usage,
+        rate_limits: {
+          ...probe.usage.rate_limits,
+          seven_day: { utilization: 110, resets_at: resetAt },
+        },
+      },
+    };
+    expect(claudeProbeAllowance(overdrawn, "claude-sonnet-4-6", now, now)).toEqual({
+      status: "blocked",
+      resetsAt: Date.parse(resetAt),
+    });
   });
 
   it("requires paid fallback disabled even when the subscription windows are complete", () => {

@@ -9,7 +9,7 @@ import {
 import {
   blockingReset,
   currentObservation,
-  validPercent,
+  isReportedUsagePercent,
   type AccountAllowance,
   type AllowanceWindow,
 } from "./policy.ts";
@@ -66,7 +66,7 @@ function bucketApplies(id: string, bucket: QuotaBucket, model: string): boolean 
 function bucketBlockers(bucket: QuotaBucket, now: number): ReadonlyArray<number | null> {
   const blockers: Array<number | null> = [];
   for (const window of [bucket.primary, bucket.secondary]) {
-    if (window?.usedPercent !== 100) continue;
+    if (!isReportedUsagePercent(window?.usedPercent) || window.usedPercent < 100) continue;
     const reset = resetMillis(window.resetsAt);
     if (reset === null || reset > now) blockers.push(reset);
   }
@@ -136,7 +136,13 @@ export function codexAllowance(
       const used = window.usedPercent;
       const mins = window.windowDurationMins;
       const active = resetsAt !== null && resetsAt > now;
-      if (!validPercent(used) || !active || mins == null || !Number.isFinite(mins) || mins <= 0) {
+      if (
+        !isReportedUsagePercent(used) ||
+        !active ||
+        mins == null ||
+        !Number.isFinite(mins) ||
+        mins <= 0
+      ) {
         complete = false;
         continue;
       }

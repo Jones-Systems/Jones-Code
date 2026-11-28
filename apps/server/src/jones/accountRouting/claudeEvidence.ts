@@ -29,7 +29,7 @@ import { classifyClaudeEvaluatorLaunchArgs } from "../../textGeneration/jones/cl
 import {
   claudeAllowance,
   currentObservation,
-  validPercent,
+  isReportedUsagePercent,
   type AllowanceWindow,
 } from "./policy.ts";
 
@@ -439,7 +439,7 @@ export function claudeProbeAllowance(
 
 function readWindow(raw: unknown, durationMs: number): AllowanceWindow | undefined {
   const result = asSettings(raw);
-  if (result._tag !== "Some" || !validPercent(result.value.utilization)) return undefined;
+  if (result._tag !== "Some" || !isReportedUsagePercent(result.value.utilization)) return undefined;
   const reset = Date.parse(
     typeof result.value.resets_at === "string" ? result.value.resets_at : "",
   );

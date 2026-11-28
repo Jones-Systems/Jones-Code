@@ -27,8 +27,8 @@ function hasCurrentReset(window: AllowanceWindow, now: number): boolean {
   return window.resetsAt !== null && window.resetsAt > now;
 }
 
-export function validPercent(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+export function isReportedUsagePercent(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 export function blockingReset(resets: ReadonlyArray<number | null>): number | null {
