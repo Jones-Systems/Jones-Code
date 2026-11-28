@@ -83,18 +83,20 @@ const resolveWorkspace = Effect.fn("AccountRouting.resolveLaunchWorkspace")(func
   const project = yield* projects.get(input.projectId).pipe(Effect.mapError(unavailable));
   if (Option.isNone(project)) return yield* unavailable();
   const projectRoot = project.value.workspaceRoot;
-  if (strategy.type === "root") return { projectRoot, worktreePath: null };
-
   const fs = yield* FileSystem.FileSystem;
+  const physicalRoot = yield* fs
+    .realPath(projectRoot)
+    .pipe(Effect.mapError(unsupportedAccountRoutingWorkspace));
+  if (strategy.type === "root") return { projectRoot, physicalRoot, worktreePath: null };
+
   const path = yield* Path.Path;
   if (!path.isAbsolute(strategy.worktreePath)) return yield* unsupportedAccountRoutingWorkspace();
   // The observer checks worktree registration. Pass that same canonical directory to creation.
-  const [root, worktreePath] = yield* Effect.all([
-    fs.realPath(projectRoot),
-    fs.realPath(strategy.worktreePath),
-  ]).pipe(Effect.mapError(unsupportedAccountRoutingWorkspace));
-  if (root === worktreePath) return yield* unsupportedAccountRoutingWorkspace();
-  return { projectRoot, worktreePath };
+  const worktreePath = yield* fs
+    .realPath(strategy.worktreePath)
+    .pipe(Effect.mapError(unsupportedAccountRoutingWorkspace));
+  if (physicalRoot === worktreePath) return yield* unsupportedAccountRoutingWorkspace();
+  return { projectRoot, physicalRoot, worktreePath };
 });
 
 export const makeAutoLaunchResolver = <R>(
@@ -166,9 +168,11 @@ export const makeAutoLaunchResolver = <R>(
       modelSelection: input.modelSelection,
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
+      expectedWorkspace: workspace,
       ...(workspace.worktreePath === null ? {} : { cwd: workspace.worktreePath }),
     }).pipe(Effect.result);
-    if (selection._tag === "Success") return { ...selection.success, workspace };
+    if (selection._tag === "Success")
+      return { ...selection.success, workspace: selection.success.workspace ?? workspace };
 
     const cause = selection.failure;
     if (cause.code === "unsupported_workspace" || cause.code === "verification_unavailable")

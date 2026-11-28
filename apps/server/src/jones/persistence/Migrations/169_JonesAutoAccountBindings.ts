@@ -7,7 +7,13 @@ export default Effect.gen(function* () {
   yield* sql`CREATE TABLE jones_auto_account_bindings (
     thread_id TEXT PRIMARY KEY NOT NULL,
     provider_instance_id TEXT NOT NULL,
-    account_digest TEXT NOT NULL
+    account_digest TEXT NOT NULL,
+    initial_run_id TEXT,
+    project_root TEXT,
+    physical_root TEXT,
+    worktree_path TEXT,
+    CHECK ((initial_run_id IS NULL AND project_root IS NULL AND physical_root IS NULL AND worktree_path IS NULL)
+      OR (initial_run_id IS NOT NULL AND project_root IS NOT NULL))
   )`;
   yield* sql`CREATE TABLE jones_auto_account_launches (
     command_id TEXT PRIMARY KEY NOT NULL,
@@ -15,6 +21,7 @@ export default Effect.gen(function* () {
     thread_id TEXT,
     request_digest TEXT NOT NULL,
     project_root TEXT NOT NULL,
+    physical_root TEXT,
     worktree_path TEXT,
     refusal_message TEXT,
     accepted_sequence INTEGER,

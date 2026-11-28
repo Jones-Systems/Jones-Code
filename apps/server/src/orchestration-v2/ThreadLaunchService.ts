@@ -17,8 +17,11 @@ import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmis
 import {
   AccountLaunchIntent,
   AutoLaunchIntent,
+  isPhysicalLaunchWorkspaceCurrent,
   matchesAutoLaunch,
+  withAccountLaunchWorkspace,
   type AutoLaunchRequest,
+  type AutoLaunchWorkspace,
 } from "../jones/accountRouting/accountBinding.ts";
 import { autoLaunchDeliveryEvidence } from "../jones/accountRouting/launchIngress.ts";
 import { taskFolderProgressId } from "../jones/orchestration/WorkspacePreparationRead.ts";
@@ -139,6 +142,13 @@ export type ThreadLaunchWorkspaceStrategy =
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
     };
 
+const existingLaunchWorktreePath = (strategy: ThreadLaunchWorkspaceStrategy) =>
+  strategy.type === "root"
+    ? null
+    : strategy.type === "existing_worktree"
+      ? strategy.worktreePath
+      : undefined;
+
 export interface ThreadLaunchInitialMessage {
   readonly messageId?: MessageId;
   readonly scheduledTaskId?: ScheduledTaskId;
@@ -213,6 +223,7 @@ type PreparationInput = Pick<
   readonly reusedWorktree?: { readonly baseRef: string | undefined };
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
   readonly nativeCreation?: boolean;
+  readonly accountWorkspace?: AutoLaunchWorkspace;
   readonly idleWorktreeAdmission?: IdlePreparation;
   readonly freshTaskFolderLaunch?: boolean;
 };
@@ -221,6 +232,7 @@ export interface ThreadLaunchPreparationInput {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly runId: RunId;
+  readonly accountWorkspace?: AutoLaunchWorkspace;
 }
 
 export interface ThreadLaunchResult {
@@ -868,6 +880,19 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       ),
     );
 
+    const accountWorkspace = input.accountWorkspace;
+    if (
+      accountWorkspace !== undefined &&
+      (project.workspaceRoot !== accountWorkspace.projectRoot ||
+        existingLaunchWorktreePath(input.workspaceStrategy) !== accountWorkspace.worktreePath ||
+        !(yield* isPhysicalLaunchWorkspaceCurrent(accountWorkspace)))
+    )
+      return yield* mapError(
+        input,
+        "resolve-project",
+        threadId,
+      )("The accepted Auto launch workspace changed before preparation.");
+
     const dispatch = (command: OrchestrationV2ServerCommand) =>
       dispatchAccepted(command, project.workspaceRoot);
     const reused = input.reusedWorktree;
@@ -1023,7 +1048,10 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           });
         }
       } else {
-        branch = yield* launchBranch(input.workspaceStrategy, project.workspaceRoot);
+        branch = yield* launchBranch(
+          input.workspaceStrategy,
+          accountWorkspace?.physicalRoot ?? project.workspaceRoot,
+        );
       }
       let worktreePath =
         input.workspaceStrategy.type === "existing_worktree"
@@ -1544,7 +1572,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           : setupScripts.runForThread;
       // Jones hook: a root launch runs the project's setup in the project root, an
       // explicit opt-out skips setup, and an `auto` placement never runs it here.
-      const setupCwd = worktreePath ?? project.workspaceRoot;
+      const setupCwd = worktreePath ?? accountWorkspace?.physicalRoot ?? project.workspaceRoot;
       const runsSetup =
         input.runSetupScript !== false &&
         strategy.type !== "auto" &&
@@ -1690,10 +1718,12 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           yield* launchPreparation.value
             .ready(operation)
             .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
-        yield* (
+        yield* withAccountLaunchWorkspace(
           operation !== undefined && Option.isSome(launchPreparation)
             ? launchPreparation.value.release(operation, releaseCommand, threads.dispatch)
-            : dispatch(releaseCommand)
+            : dispatch(releaseCommand),
+          releaseCommand.commandId,
+          accountWorkspace,
         ).pipe(
           Effect.mapError(mapError(input, "release-run", threadId)),
           Effect.tap(() =>
@@ -2100,12 +2130,14 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       );
       const autoIntent = yield* AutoLaunchIntent;
       const accountIntent = yield* AccountLaunchIntent;
-      const keyedWorkspace =
+      const accountWorkspace =
         accountIntent?.commandId === request.commandId ? accountIntent.workspace : undefined;
+      const admittedWorkspace = autoIntent?.workspace ?? accountWorkspace;
       let priorLaunchReceipt = yield* readReceipt(request, request.commandId);
       const autoDecision = yield* (
         eventSink.readAutoLaunch?.(request.commandId) ?? Effect.undefined
       ).pipe(Effect.mapError(mapError(request, "read-receipt", request.threadId)));
+      const fixedWorkspace = autoDecision ?? admittedWorkspace;
       if (autoDecision !== undefined) {
         if (!matchesAutoLaunch(autoIntent?.request, autoDecision) || autoDecision.refusal !== null)
           return yield* mapError(
@@ -2204,21 +2236,19 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           recordedClaim?.id,
         )("The accepted Auto launch workspace does not match its creation.");
       if (
-        keyedWorkspace !== undefined &&
-        ((request.workspaceStrategy.type === "root"
-          ? null
-          : request.workspaceStrategy.type === "existing_worktree"
-            ? request.workspaceStrategy.worktreePath
-            : undefined) !== keyedWorkspace.worktreePath ||
-          (recordedClaim !== undefined &&
-            (recordedClaim.worktreePath !== keyedWorkspace.worktreePath ||
-              recordedClaim.modelSelection.instanceId !== accountIntent?.binding.instanceId)))
+        (admittedWorkspace !== undefined &&
+          existingLaunchWorktreePath(request.workspaceStrategy) !==
+            admittedWorkspace.worktreePath) ||
+        (accountWorkspace !== undefined &&
+          recordedClaim !== undefined &&
+          (recordedClaim.worktreePath !== accountWorkspace.worktreePath ||
+            recordedClaim.modelSelection.instanceId !== accountIntent?.binding.instanceId))
       )
         return yield* mapError(
           request,
           "read-receipt",
           request.threadId,
-        )("The keyed Auto launch does not match its admitted account and workspace.");
+        )("The Auto launch does not match its admitted account and workspace.");
       if (
         autoDecision === undefined &&
         recordedClaim !== undefined &&
@@ -2346,11 +2376,11 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         needsAdmission || (resumeAllocation && input.workspaceStrategy.type === "auto")
           ? yield* resolveLaunchProject(input)
           : null;
-      const admittedWorkspace = autoIntent?.workspace ?? keyedWorkspace;
       if (
-        admittedWorkspace !== undefined &&
+        fixedWorkspace !== undefined &&
         project !== null &&
-        project.workspaceRoot !== admittedWorkspace.projectRoot
+        (project.workspaceRoot !== fixedWorkspace.projectRoot ||
+          !(yield* isPhysicalLaunchWorkspaceCurrent(fixedWorkspace)))
       )
         return yield* mapError(
           input,
@@ -2387,7 +2417,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         const requestedWorkspaceStrategy: ThreadLaunchWorkspaceStrategy =
           input.workspaceStrategy.type === "root" &&
           Option.isNone(launchReceipt) &&
-          autoIntent === undefined
+          fixedWorkspace === undefined
             ? Option.match(
                 yield* managedFolders
                   .folderForThread({
@@ -2471,7 +2501,10 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         // A previously accepted claim is never redispatched. Only a fresh creation reads its checkout.
         const initialBranch =
           project !== null && recordedClaim === undefined
-            ? yield* launchBranch(workspaceStrategy, project.workspaceRoot)
+            ? yield* launchBranch(
+                workspaceStrategy,
+                fixedWorkspace?.physicalRoot ?? project.workspaceRoot,
+              )
             : null;
         const initialWorktreePath =
           workspaceStrategy.type === "existing_worktree" ? workspaceStrategy.worktreePath : null;
@@ -2678,21 +2711,25 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                 "dispatch-message",
                 threadId,
               )("Missing fresh message admission.");
-            accepted = yield* dispatchAccepted(
-              {
-                ...initialMessage,
-                ...(input.initialMessage?.sourcePlanRef === undefined
-                  ? {}
-                  : { sourcePlanRef: input.initialMessage.sourcePlanRef }),
-                type: "message.dispatch",
-                commandId: messageCommandId,
-                threadId,
-                modelSelection: recordedClaim?.modelSelection ?? input.modelSelection,
-                dispatchMode: { type: "defer_start", workspaceStrategy },
-                createdBy: input.createdBy,
-                creationSource: input.creationSource,
-              },
-              project.workspaceRoot,
+            accepted = yield* withAccountLaunchWorkspace(
+              dispatchAccepted(
+                {
+                  ...initialMessage,
+                  ...(input.initialMessage?.sourcePlanRef === undefined
+                    ? {}
+                    : { sourcePlanRef: input.initialMessage.sourcePlanRef }),
+                  type: "message.dispatch",
+                  commandId: messageCommandId,
+                  threadId,
+                  modelSelection: recordedClaim?.modelSelection ?? input.modelSelection,
+                  dispatchMode: { type: "defer_start", workspaceStrategy },
+                  createdBy: input.createdBy,
+                  creationSource: input.creationSource,
+                },
+                project.workspaceRoot,
+              ),
+              messageCommandId,
+              fixedWorkspace,
             ).pipe(
               // An agent's launch can land on a thread that a replay, or a concurrent
               // launch with the same key, created with broader modes. The orchestrator
@@ -2759,10 +2796,12 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
             ) {
               return yield* releasePreparation(input.commandId);
             }
-            const fixedWorkspace = autoDecision ?? admittedWorkspace;
             if (fixedWorkspace !== undefined) {
               const currentProject = yield* resolveLaunchProject(input);
-              if (currentProject.workspaceRoot !== fixedWorkspace.projectRoot)
+              if (
+                currentProject.workspaceRoot !== fixedWorkspace.projectRoot ||
+                !(yield* isPhysicalLaunchWorkspaceCurrent(fixedWorkspace))
+              )
                 return yield* mapError(
                   input,
                   "resolve-project",
@@ -2847,6 +2886,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                         : { runSetupScript: replayMessage.run.workspaceRunSetupScript }),
                     }),
                 workspaceStrategy: preparationStrategy,
+                ...(fixedWorkspace === undefined ? {} : { accountWorkspace: fixedWorkspace }),
                 nativeCreation: input.importedNativeThread !== undefined,
               },
               threadId,
@@ -2936,6 +2976,19 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       messageIds: [run.userMessageId],
     });
     const message = messages.find((candidate) => candidate.id === run.userMessageId);
+    const accountWorkspace =
+      input.accountWorkspace ??
+      (yield* (
+        eventSink.readAutoAccountPreparationWorkspace?.(input.threadId, run.id) ?? Effect.undefined
+      ).pipe(
+        Effect.mapError(
+          mapError(
+            { commandId: input.commandId, projectId: thread.projectId },
+            "read-receipt",
+            input.threadId,
+          ),
+        ),
+      ));
     const reuse =
       workspacePreparation.type === "worktree" &&
       thread.worktreePath !== null &&
@@ -2954,6 +3007,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         commandId: input.commandId,
         projectId: thread.projectId,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
+        ...(accountWorkspace === undefined ? {} : { accountWorkspace }),
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
         ...(run.workspaceRunSetupScript === undefined

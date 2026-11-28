@@ -9,6 +9,7 @@ import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   RunId,
   MessageId,
   ProjectId,
@@ -117,7 +118,8 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
     };
     const firstWinner = { ...representative, instanceId: winnerId };
     let currentWinner = firstWinner;
-    let expectedCwd = yield* fs.realPath(cwd);
+    const physicalRoot = yield* fs.realPath(cwd);
+    let expectedCwd = physicalRoot;
     let beforeSelectionReturns: Effect.Effect<void> = Effect.void;
     const selected = { ...modelSelection, instanceId: winnerId };
     using select = vi.spyOn(Selector, "selectAutoAccount").mockImplementation((request) =>
@@ -127,10 +129,16 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
         assert.deepEqual(request.modelSelection, modelSelection);
         const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
         assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
+        const workspace = {
+          projectRoot: project.workspaceRoot,
+          physicalRoot,
+          worktreePath: request.cwd === cwd || request.cwd === physicalRoot ? null : request.cwd!,
+        };
         yield* beforeSelectionReturns;
         return {
           modelSelection: selection,
           binding: { instanceId: selection.instanceId, digest: "synthetic" },
+          workspace,
         };
       }),
     );
@@ -175,6 +183,40 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
     );
     yield* Effect.gen(function* () {
       const context = yield* caller;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectCommand = (operation: string) => {
+        const commandId = CommandId.make(`command:test:auto-project-${operation}`);
+        return {
+          eventId: EventId.make(`${commandId}:event`),
+          aggregateKind: "project" as const,
+          aggregateId: projectId,
+          occurredAt: project.updatedAt,
+          commandId,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+        };
+      };
+      const createdProject = projectCommand("create");
+      yield* sink.commitProjectCommand({
+        commandId: createdProject.commandId,
+        projectId,
+        commandType: "project.create",
+        acceptedAt: yield* DateTime.now,
+        event: {
+          ...createdProject,
+          type: "project.created",
+          payload: {
+            projectId,
+            title: project.title,
+            workspaceRoot: project.workspaceRoot,
+            defaultModelSelection: project.defaultModelSelection,
+            scripts: project.scripts,
+            createdAt: project.createdAt,
+            updatedAt: project.updatedAt,
+          },
+        },
+      });
       const auto = {
         projectId,
         title: "Auto",
@@ -393,6 +435,187 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
         assert.equal(admission?.binding.instanceId, modelSelection.instanceId);
       }
       assert.lengthOf(select.mock.calls, 7);
+
+      expectedCwd = physicalRoot;
+      const reservedRequest = { ...auto, message: undefined, clientRequestId: "auto-claim-owner" };
+      const stopAfterClaim = failAfter(launches, "claim");
+      const disconnected = yield* launch(reservedRequest).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...stopAfterClaim,
+          launch: (request) =>
+            stopAfterClaim
+              .launch(request)
+              .pipe(
+                Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+              ),
+        }),
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(disconnected));
+      const reserved = clientLaunchIds(
+        context.scope.requestNamespace,
+        reservedRequest.clientRequestId,
+      );
+      const claimed = yield* ClientLaunch.lookupForCaller(context, reservedRequest.clientRequestId);
+      assert.isTrue(claimed.claimed);
+      assert.equal(claimed.state, "absent");
+      const competing = yield* context.threads
+        .dispatch({
+          type: "thread.create",
+          commandId: reserved.commandId,
+          threadId: reserved.threadId,
+          projectId,
+          title: "Competing explicit launch",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(competing));
+      assert.isNull(yield* context.threads.getThreadShell(reserved.threadId));
+      const competingProject = yield* sink
+        .commitRejectedProjectCommand({
+          commandId: reserved.commandId,
+          projectId,
+          commandType: "project.update",
+          rejectedAt: yield* DateTime.now,
+          error: "Competing project command",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(competingProject));
+      assert.equal(
+        (yield* ClientLaunch.lookupForCaller(context, reservedRequest.clientRequestId)).state,
+        "absent",
+      );
+      const recovered = yield* launch(reservedRequest);
+      assert.equal(recovered.threadId, reserved.threadId);
+      assert.deepEqual(recovered.modelSelection, {
+        ...modelSelection,
+        instanceId: currentWinner.instanceId,
+      });
+
+      expectedCwd = cwd;
+      const parentTasks = context.threads.getThreadRecords(unkeyed.threadId, ["subagents"]);
+      const originalTasks = (yield* parentTasks).subagents.map(({ id }) => id);
+      beforeSelectionReturns = context.threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:test:auto-move-parent"),
+          threadId: unkeyed.threadId,
+          worktreePath: otherCheckout,
+        })
+        .pipe(Effect.asVoid, Effect.orDie);
+      const movedParent = yield* mcp
+        .delegateTask(scope, { ...task, clientRequestId: "moved-parent" })
+        .pipe(Effect.exit);
+      assert.equal(
+        (yield* context.threads.getThreadShell(unkeyed.threadId))?.worktreePath,
+        otherCheckout,
+      );
+      const currentTasks = (yield* parentTasks).subagents.map(({ id }) => id);
+
+      const updatedProject = projectCommand("move");
+      beforeSelectionReturns = sink
+        .commitProjectCommand({
+          commandId: updatedProject.commandId,
+          projectId,
+          commandType: "project.update",
+          acceptedAt: yield* DateTime.now,
+          event: {
+            ...updatedProject,
+            type: "project.meta-updated",
+            payload: { projectId, workspaceRoot: otherCheckout, updatedAt: project.updatedAt },
+          },
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => (project.workspaceRoot = otherCheckout))),
+          Effect.asVoid,
+          Effect.orDie,
+        );
+      let attempted: ThreadLaunch.ThreadLaunchInput | undefined;
+      const movedProject = yield* launch(auto).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) => {
+            attempted = request;
+            return launches.launch(request);
+          },
+        }),
+        Effect.exit,
+      );
+      assert.equal(project.workspaceRoot, otherCheckout);
+      assert.isDefined(attempted?.threadId);
+      const movedShell = yield* context.threads.getThreadShell(attempted!.threadId!);
+      assert.deepEqual(
+        {
+          parentMoveRefused: Exit.isFailure(movedParent),
+          currentTasks,
+          projectMoveRefused: Exit.isFailure(movedProject),
+          movedShell: movedShell?.id ?? null,
+        },
+        {
+          parentMoveRefused: true,
+          currentTasks: originalTasks,
+          projectMoveRefused: true,
+          movedShell: null,
+        },
+      );
+
+      const rootAlias = `${cwd}/root-alias`;
+      yield* fs.symlink(firstCheckout, rootAlias);
+      const aliasedProject = projectCommand("register-alias");
+      yield* sink.commitProjectCommand({
+        commandId: aliasedProject.commandId,
+        projectId,
+        commandType: "project.update",
+        acceptedAt: yield* DateTime.now,
+        event: {
+          ...aliasedProject,
+          type: "project.meta-updated",
+          payload: { projectId, workspaceRoot: rootAlias, updatedAt: project.updatedAt },
+        },
+      });
+      project.workspaceRoot = rootAlias;
+      select.mockImplementationOnce((request) =>
+        Effect.gen(function* () {
+          assert.equal(request.cwd, rootAlias);
+          const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
+          assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
+          const physicalRoot = yield* fs.realPath(rootAlias).pipe(Effect.orDie);
+          assert.equal(physicalRoot, firstCheckout);
+          return {
+            modelSelection: selection,
+            binding: { instanceId: selection.instanceId, digest: "synthetic" },
+            workspace: { projectRoot: rootAlias, physicalRoot, worktreePath: null },
+          };
+        }),
+      );
+      let aliasLaunch: ThreadLaunch.ThreadLaunchInput | undefined;
+      const retargetedRoot = yield* launch(auto).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) => {
+            aliasLaunch = request;
+            return fs
+              .remove(rootAlias)
+              .pipe(
+                Effect.andThen(fs.symlink(otherCheckout, rootAlias)),
+                Effect.orDie,
+                Effect.andThen(launches.launch(request)),
+              );
+          },
+        }),
+        Effect.exit,
+      );
+      assert.equal(project.workspaceRoot, rootAlias);
+      assert.equal(yield* fs.realPath(rootAlias), otherCheckout);
+      assert.isDefined(aliasLaunch?.threadId);
+      assert.isTrue(Exit.isFailure(retargetedRoot));
+      assert.isNull(yield* context.threads.getThreadShell(aliasLaunch!.threadId!));
     }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

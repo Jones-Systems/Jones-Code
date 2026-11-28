@@ -532,7 +532,8 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       : runtimeMode;
   let routedSelection;
   if (input.accountRouting !== undefined) {
-    if (cwd === undefined || input.modelSelection === undefined) return yield* unavailable();
+    if (project === undefined || cwd === undefined || input.modelSelection === undefined)
+      return yield* unavailable();
     routedSelection = yield* resolveAutoLaunchModel({
       caller: context,
       projectId,
@@ -540,6 +541,10 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       runtimeMode: startedRuntimeMode,
       interactionMode,
       cwd,
+      expectedWorkspace: {
+        projectRoot: project.workspaceRoot,
+        worktreePath: strategy?.type === "existing_worktree" ? strategy.worktreePath : null,
+      },
     });
   }
   const modelSelection =
@@ -592,7 +597,10 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       modelSelection,
       runtimeMode: startedRuntimeMode,
       interactionMode,
-      workspaceStrategy: strategy ?? { type: "root" },
+      workspaceStrategy:
+        strategy?.type === "existing_worktree" && routedSelection?.workspace.worktreePath != null
+          ? { ...strategy, worktreePath: routedSelection.workspace.worktreePath }
+          : (strategy ?? { type: "root" }),
       ...(input.message === undefined && attachments.length === 0
         ? {}
         : {
@@ -613,6 +621,7 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     }),
     commandId,
     routedSelection?.binding,
+    routedSelection?.workspace,
   ).pipe(
     Effect.mapError((error) => {
       if (error._tag === "AttachmentClaimError") {

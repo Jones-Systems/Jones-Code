@@ -115,7 +115,10 @@ import {
 } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { withAccountLaunchBinding } from "../jones/accountRouting/accountBinding.ts";
+import {
+  withAccountLaunchBinding,
+  type AutoLaunchWorkspace,
+} from "../jones/accountRouting/accountBinding.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -1943,6 +1946,7 @@ const make = Effect.gen(function* () {
       input: Parameters<typeof resolveTargetRechecking>[0],
       runtimeMode: RuntimeMode,
       interactionMode: ProviderInteractionMode,
+      expectedWorkspace: AutoLaunchWorkspace,
     ) {
       const { target: requested, parent, projectId = parent.thread.projectId, cwd } = input;
       if (requested?.providerInstanceId === undefined || requested.model === undefined) {
@@ -1974,11 +1978,13 @@ const make = Effect.gen(function* () {
         modelSelection: selection,
         provider,
         binding,
+        workspace,
       } = yield* autoAccountRouter.select({
         projectId,
         modelSelection,
         runtimeMode,
         interactionMode,
+        expectedWorkspace,
         ...(cwd === undefined ? {} : { cwd }),
         selectionForCandidate: (provider) => {
           const base = { ...modelSelection, instanceId: provider.instanceId };
@@ -2035,7 +2041,7 @@ const make = Effect.gen(function* () {
           options: selection.options,
         },
       });
-      return { ...target, binding };
+      return { ...target, binding, workspace };
     },
   );
 
@@ -3341,7 +3347,7 @@ const make = Effect.gen(function* () {
           if (replay !== undefined) {
             const { task } = yield* recordedDelegation(replay, scope.thread.threadId);
             yield* loadTargetThread(scope, task.childThreadId!);
-            return Effect.succeed(replay);
+            return { dispatch: Effect.succeed(replay), accountWorkspace: undefined };
           }
           yield* refuseUnsolicitedSupervision(parent.thread, input);
           if (
@@ -3355,19 +3361,38 @@ const make = Effect.gen(function* () {
             parentProjectId: parent.thread.projectId,
             loadProject: requireProject,
           });
+          const autoProject =
+            input.accountRouting === undefined
+              ? undefined
+              : yield* requireProject(childProject.projectId);
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
             yield* DelegatedTaskWorkspace.resolveExplicitDelegatedTaskWorkspace({
               request: input,
-              project: requireProject(childProject.projectId),
+              project:
+                autoProject === undefined
+                  ? requireProject(childProject.projectId)
+                  : Effect.succeed(autoProject),
               git: gitDriver,
               launches: threadLaunch,
             });
+          const expectedWorkspace =
+            autoProject === undefined
+              ? undefined
+              : {
+                  projectRoot: autoProject.workspaceRoot,
+                  worktreePath:
+                    workspaceStrategy?.type === "existing_worktree"
+                      ? workspaceStrategy.worktreePath
+                      : parent.thread.worktreePath,
+                };
           const cwd =
-            workspaceStrategy?.type === "existing_worktree"
-              ? workspaceStrategy.worktreePath
-              : workspaceStrategy?.type === "worktree"
-                ? (yield* requireProject(childProject.projectId)).workspaceRoot
-                : yield* parentWorkspaceCwd(parent);
+            expectedWorkspace !== undefined
+              ? (expectedWorkspace.worktreePath ?? expectedWorkspace.projectRoot)
+              : workspaceStrategy?.type === "existing_worktree"
+                ? workspaceStrategy.worktreePath
+                : workspaceStrategy?.type === "worktree"
+                  ? (yield* requireProject(childProject.projectId)).workspaceRoot
+                  : yield* parentWorkspaceCwd(parent);
           if (input.isolation === "worktree") {
             const project = yield* requireProject(parent.thread.projectId);
             const conversations = yield* Effect.serviceOption(
@@ -3478,15 +3503,13 @@ const make = Effect.gen(function* () {
             }
           }
           const autoTarget =
-            autoRuntimeMode === undefined
+            autoRuntimeMode === undefined || expectedWorkspace === undefined
               ? undefined
               : yield* resolveAutoDelegatedTarget(
-                  {
-                    ...targetInput,
-                    cwd: cwd ?? (yield* requireProject(childProject.projectId)).workspaceRoot,
-                  },
+                  targetInput,
                   autoRuntimeMode,
                   interactionMode,
+                  expectedWorkspace,
                 );
           const target = autoTarget ?? (yield* resolveTargetRechecking(targetInput));
           const runtimeMode = yield* resolveRuntimeMode(
@@ -3497,8 +3520,24 @@ const make = Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
-          const binding = autoTarget?.binding;
-          return withAccountLaunchBinding(
+          const accountWorkspace =
+            autoTarget === undefined
+              ? undefined
+              : {
+                  ...autoTarget.workspace,
+                  ...(workspaceStrategy === undefined
+                    ? { parentWorktreePath: parent.thread.worktreePath }
+                    : {}),
+                };
+          if (
+            workspaceStrategy?.type === "existing_worktree" &&
+            accountWorkspace?.worktreePath != null
+          )
+            workspaceStrategy = {
+              ...workspaceStrategy,
+              worktreePath: accountWorkspace.worktreePath,
+            };
+          const dispatch = withAccountLaunchBinding(
             threadManagement.dispatch({
               type: "delegated_task.request",
               createdBy: "agent",
@@ -3520,7 +3559,8 @@ const make = Effect.gen(function* () {
               completionWake: input.mode === "wait" ? "settled_only" : "always",
             }),
             commandId,
-            binding,
+            autoTarget?.binding,
+            accountWorkspace,
           ).pipe(
             Effect.mapError((error) =>
               error._tag === "ThreadManagementProviderInstanceDisabledError"
@@ -3531,6 +3571,7 @@ const make = Effect.gen(function* () {
                   ),
             ),
           );
+          return { dispatch, accountWorkspace };
         },
       );
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -3538,7 +3579,7 @@ const make = Effect.gen(function* () {
           const taskId = yield* delegatedTaskLanes.withLock(
             commandId,
             Effect.gen(function* () {
-              const dispatch = yield* restore(prepareDispatch());
+              const { dispatch, accountWorkspace } = yield* restore(prepareDispatch());
               // Keep the commit, preparation and wait handoff under the same interrupt mask.
               const result = yield* dispatch;
               const taskEvent = result.storedEvents.find(
@@ -3567,6 +3608,7 @@ const make = Effect.gen(function* () {
                   commandId,
                   threadId: childThreadId,
                   runId: childRunEvent.event.payload.id,
+                  ...(accountWorkspace === undefined ? {} : { accountWorkspace }),
                 });
               }
               return taskId;

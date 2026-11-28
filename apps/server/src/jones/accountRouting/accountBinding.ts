@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - compares a private digest in native provider callbacks.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import type {
   CommandId,
   MessageId,
@@ -11,6 +12,8 @@ import type {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 
 import {
   canonicalLegacyPayload,
@@ -25,7 +28,7 @@ export interface AccountBinding {
 export interface AccountLaunchAdmission {
   readonly commandId: CommandId;
   readonly binding: AccountBinding;
-  readonly workspace?: AutoLaunchWorkspace;
+  readonly workspace?: AutoLaunchWorkspace & { readonly parentWorktreePath?: string | null };
 }
 
 export interface AutoLaunchRequest {
@@ -37,8 +40,26 @@ export interface AutoLaunchRequest {
 
 export interface AutoLaunchWorkspace {
   readonly projectRoot: string;
+  readonly physicalRoot?: string;
   readonly worktreePath: string | null;
 }
+
+export const isPhysicalLaunchWorkspaceCurrent = Effect.fn(
+  "AccountRouting.isPhysicalLaunchWorkspaceCurrent",
+)(function* ({ projectRoot, physicalRoot, worktreePath }: AutoLaunchWorkspace) {
+  if (physicalRoot === undefined) return true;
+  const check = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    return (
+      (yield* fs.realPath(projectRoot)) === physicalRoot &&
+      (worktreePath === null || (yield* fs.realPath(worktreePath)) === worktreePath)
+    );
+  }).pipe(Effect.orElseSucceed(() => false));
+  const fs = yield* Effect.serviceOption(FileSystem.FileSystem);
+  return yield* Option.isSome(fs)
+    ? check.pipe(Effect.provideService(FileSystem.FileSystem, fs.value))
+    : check.pipe(Effect.provide(NodeFileSystem.layer));
+});
 
 export interface AutoLaunchCommit {
   readonly request: AutoLaunchRequest;
@@ -103,11 +124,24 @@ export const AccountLaunchIntent = Context.Reference<AccountLaunchAdmission | un
   { defaultValue: () => undefined },
 );
 
+export const AccountLaunchWorkspaceIntent = Context.Reference<
+  { readonly commandId: CommandId; readonly workspace: AutoLaunchWorkspace } | undefined
+>("jones/accountRouting/AccountLaunchWorkspaceIntent", { defaultValue: () => undefined });
+
+export const withAccountLaunchWorkspace = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  commandId: CommandId,
+  workspace: AutoLaunchWorkspace | undefined,
+) =>
+  workspace === undefined
+    ? effect
+    : Effect.provideService(effect, AccountLaunchWorkspaceIntent, { commandId, workspace });
+
 export const withAccountLaunchBinding = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   commandId: CommandId,
   binding: AccountBinding | undefined,
-  workspace?: AutoLaunchWorkspace,
+  workspace?: AccountLaunchAdmission["workspace"],
 ) =>
   binding === undefined
     ? effect

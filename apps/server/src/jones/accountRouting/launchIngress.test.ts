@@ -72,7 +72,11 @@ it.effect(
         },
       );
       expect(checkout.modelSelection).toBe(winner);
-      expect(checkout.workspace).toEqual({ projectRoot, worktreePath: "/checkouts/worktree" });
+      expect(checkout.workspace).toEqual({
+        projectRoot,
+        physicalRoot: projectRoot,
+        worktreePath: "/checkouts/worktree",
+      });
     }).pipe(Effect.provide(layer)),
 );
 

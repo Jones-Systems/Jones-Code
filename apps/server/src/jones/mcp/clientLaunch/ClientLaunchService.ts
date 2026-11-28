@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Receipts from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -27,7 +28,10 @@ import { unavailable } from "../../../mcp/threadAccess.ts";
 import { callerLinkOrigin } from "../../../mcp/linkOrigin.ts";
 import { existingAccountRoutingWorkspaceRequired } from "../accountRouting.ts";
 import { resolveAutoLaunchModel } from "../launchModelSelection.ts";
-import { withAccountLaunchBinding } from "../../accountRouting/accountBinding.ts";
+import {
+  isPhysicalLaunchWorkspaceCurrent,
+  withAccountLaunchBinding,
+} from "../../accountRouting/accountBinding.ts";
 import { recordedLaunchClaim } from "../../orchestration/deliveryEvidence.ts";
 import type { StartedModes, ThreadStartGate } from "../../../mcp/McpToolAccess.ts";
 import {
@@ -57,6 +61,40 @@ const AutoAdmission = Schema.fromJsonString(
 type AutoAdmission = typeof AutoAdmission.Type;
 const encodeAutoAdmission = Schema.encodeEffect(AutoAdmission);
 const decodeAutoAdmission = Schema.decodeUnknownEffect(AutoAdmission);
+const requireStoredAutoAdmission = (claim: Claim) =>
+  decodeAutoAdmission(claim.auto_admission).pipe(
+    Effect.mapError(
+      () =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The original Auto launch admission is unavailable for this key.",
+        }),
+    ),
+  );
+
+const readAcceptedAutoLaunch = Effect.fn("ClientLaunchService.readAcceptedAutoLaunch")(function* (
+  request: Parameters<typeof recordedLaunchClaim>[0],
+  receipt: Receipts.CommandReceiptV2,
+  claim: Claim,
+) {
+  const admission = yield* requireStoredAutoAdmission(claim);
+  const sink = yield* EventSink.EventSinkV2;
+  const events = yield* sink
+    .readByCommandId({ commandId: request.commandId })
+    .pipe(Stream.runCollect, Effect.mapError(unavailable));
+  const original = recordedLaunchClaim(request, receipt, events);
+  if (
+    original === undefined ||
+    original.worktreePath !== admission.worktreePath ||
+    !modelSelectionsEqual(original.modelSelection, admission.modelSelection) ||
+    (yield* (
+      sink.readAutoAccountBinding?.(original.id, original.modelSelection.instanceId) ??
+      Effect.undefined
+    ).pipe(Effect.mapError(unavailable))) !== admission.accountDigest
+  )
+    return yield* unavailable();
+  return { original, admission };
+});
 
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
 const fenceReason = "jones-client-launch:v1:fenced";
@@ -80,6 +118,7 @@ export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
   OrchestratorMcpFailure,
   | SqlClient.SqlClient
   | Receipts.CommandReceiptStoreV2
+  | EventSink.EventSinkV2
   | ThreadLaunch.ThreadLaunchService
   | ThreadManagement.ThreadManagementService
 > {
@@ -112,6 +151,14 @@ export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
     };
   const threads = yield* ThreadManagement.ThreadManagementService;
   const shell = yield* threads.getThreadShell(ids.threadId).pipe(Effect.mapError(unavailable));
+  if (claim?.auto_admission != null) {
+    if (shell === null) return yield* unavailable();
+    yield* readAcceptedAutoLaunch(
+      { commandId: ids.commandId, threadId: ids.threadId, projectId: shell.projectId },
+      receipt,
+      claim,
+    );
+  }
   const messageReceipt =
     claim?.message_requested === 1
       ? yield* readReceipt(CommandId.make(`${ids.commandId}:initial-message`))
@@ -184,6 +231,7 @@ export const fence = Effect.fn("jones.clientLaunch.fence")(function* (
     const sink = yield* EventSink.EventSinkV2;
     yield* sink
       .commitRejectedCommand({
+        keyedLaunchFence: true,
         commandId: ids.commandId,
         threadId: ids.threadId,
         commandType: "thread.create",
@@ -324,16 +372,6 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       });
     return project.value;
   });
-  const requireStoredAutoAdmission = (claim: Claim) =>
-    decodeAutoAdmission(claim.auto_admission).pipe(
-      Effect.mapError(
-        () =>
-          new OrchestratorMcpFailure({
-            code: "orchestration_error",
-            message: "The original Auto launch admission is unavailable for this key.",
-          }),
-      ),
-    );
   const unavailableWorkspace = () =>
     new OrchestratorMcpFailure({
       code: "orchestration_error",
@@ -344,19 +382,14 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
   ) {
     const project = yield* getProject;
     const fs = yield* FileSystem.FileSystem;
-    const real = (path: string) => fs.realPath(path).pipe(Effect.mapError(unavailableWorkspace));
     if (
       project.workspaceRoot !== admission.projectRoot ||
-      (yield* real(project.workspaceRoot)) !== admission.physicalRoot
+      !(yield* isPhysicalLaunchWorkspaceCurrent(admission))
     )
       return yield* unavailableWorkspace();
     if (workspaceStrategy.type === "root" && admission.worktreePath === null)
       return workspaceStrategy;
-    if (
-      workspaceStrategy.type !== "existing_worktree" ||
-      admission.worktreePath === null ||
-      (yield* real(admission.worktreePath)) !== admission.worktreePath
-    )
+    if (workspaceStrategy.type !== "existing_worktree" || admission.worktreePath === null)
       return yield* unavailableWorkspace();
     const git = yield* Git.GitVcsDriver;
     const paths = yield* git
@@ -381,18 +414,15 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       },
       {
         projectRoot: admission.projectRoot,
+        physicalRoot: admission.physicalRoot,
         worktreePath: admission.worktreePath,
       },
     );
   const readOriginal = Effect.fn("ClientLaunchService.readOriginal")(function* () {
     const receipt = yield* readReceipt(ids.commandId);
-    if (receipt === undefined) return yield* unavailable();
-    const sink = yield* EventSink.EventSinkV2;
-    const events = yield* sink
-      .readByCommandId({ commandId: ids.commandId })
-      .pipe(Stream.runCollect, Effect.mapError(unavailable));
-    const original = recordedLaunchClaim(common, receipt, events);
-    return original === undefined ? yield* unavailable() : original;
+    const claim = yield* readClaim(ids.commandId);
+    if (receipt === undefined || claim?.request_digest !== digest) return yield* unavailable();
+    return yield* readAcceptedAutoLaunch(common, receipt, claim);
   });
   let originLink: LinkedThreadOriginLink | undefined;
   let replayed = receipt?.status === "accepted";
@@ -416,29 +446,13 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       state.initialMessage === "pending" ||
       (state.initialMessage === "accepted" && state.preparation === "unscheduled")
     ) {
-      const original = autoModelSelection === undefined ? undefined : yield* readOriginal();
-      const admission =
-        original === undefined || claim.auto_admission === null
-          ? undefined
-          : yield* requireStoredAutoAdmission(claim);
-      let workspace = workspaceStrategy;
-      if (admission !== undefined && original !== undefined) {
-        if (admission.worktreePath !== original.worktreePath) return yield* unavailableWorkspace();
-        workspace = yield* boundWorkspace(admission);
-      } else if (original !== undefined && workspaceStrategy.type === "existing_worktree") {
-        const fs = yield* FileSystem.FileSystem;
-        const checkout = original.worktreePath;
-        if (
-          checkout === null ||
-          (yield* fs.realPath(checkout).pipe(Effect.orElseSucceed(() => undefined))) !== checkout
-        )
-          return yield* unavailableWorkspace();
-        workspace = { ...workspaceStrategy, worktreePath: checkout };
-      }
+      const accepted = autoModelSelection === undefined ? undefined : yield* readOriginal();
+      const admission = accepted?.admission;
       const request = {
         ...common,
-        workspaceStrategy: workspace,
-        modelSelection: original?.modelSelection ?? shell.modelSelection,
+        workspaceStrategy:
+          admission === undefined ? workspaceStrategy : yield* boundWorkspace(admission),
+        modelSelection: accepted?.original.modelSelection ?? shell.modelSelection,
         runtimeMode: shell.runtimeMode,
         interactionMode: shell.interactionMode,
       };
@@ -499,6 +513,11 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
         Effect.succeed(project),
       );
       if (autoModelSelection === undefined) return { modelSelection, runtimeMode };
+      const workspace = {
+        projectRoot: project.workspaceRoot,
+        physicalRoot,
+        worktreePath: workspaceStrategy.type === "existing_worktree" ? cwd : null,
+      };
       const routed = yield* resolveAutoLaunchModel({
         caller,
         projectId,
@@ -506,14 +525,13 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
         runtimeMode,
         interactionMode: modes.interactionMode,
         cwd,
+        expectedWorkspace: workspace,
       });
       return {
         modelSelection,
         runtimeMode,
         autoAdmission: {
-          projectRoot: project.workspaceRoot,
-          physicalRoot,
-          worktreePath: workspaceStrategy.type === "existing_worktree" ? cwd : null,
+          ...workspace,
           modelSelection: routed.modelSelection,
           accountDigest: routed.binding.digest,
           runtimeMode,
@@ -530,6 +548,13 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       .withTransaction(
         Effect.gen(function* () {
           const currentReceipt = yield* readReceipt(ids.commandId);
+          if (autoModelSelection !== undefined) {
+            const receipts = yield* Receipts.CommandReceiptStoreV2;
+            const projectReceipt = yield* receipts
+              .getProjectByCommandId(ids.commandId)
+              .pipe(Effect.mapError(unavailable));
+            if (Option.isSome(projectReceipt)) return yield* unavailable();
+          }
           if (currentReceipt?.status === "rejected")
             return yield* new OrchestratorMcpFailure({
               code: "launch_fenced",
@@ -631,7 +656,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
   const modelSelection =
     autoModelSelection === undefined
       ? shell.modelSelection
-      : (yield* readOriginal()).modelSelection;
+      : (yield* readOriginal()).original.modelSelection;
   return {
     threadId: ids.threadId,
     projectId: shell.projectId,

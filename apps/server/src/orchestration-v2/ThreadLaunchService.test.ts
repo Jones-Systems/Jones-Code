@@ -67,6 +67,7 @@ import {
   autoLaunchRequest,
   withAccountLaunchBinding,
 } from "../jones/accountRouting/accountBinding.ts";
+import { makeAutoLaunchResolver } from "../jones/accountRouting/launchIngress.ts";
 import * as ProviderInstances from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2483,6 +2484,140 @@ it.effect(
     }).pipe(Effect.provide(harness.layer));
   },
 );
+
+it.effect(
+  "retains the exact public Auto refusal when launch planning rejects the first message",
+  () => {
+    const retiredId = ProviderInstanceId.make("codex-retired-before-planning");
+    const harness = makeHarness({
+      serverSettings: {
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [retiredId]: { enabled: true } } },
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const sink = yield* EventSink.EventSinkV2;
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* seedAutoLaunchProject(sink);
+      const { threadId: _threadId, ...input } = launchInput({
+        command: "auto-planner-refusal",
+        thread: "unused-auto-planner-target",
+        message: "Start the first run",
+      });
+      const original = { ...input, accountRouting: { mode: "auto" } as const };
+      const request = autoLaunchRequest(original)!;
+      const result = yield* withAccountLaunchBinding(
+        launches
+          .launch({ ...input, modelSelection: { ...modelSelection, instanceId: retiredId } })
+          .pipe(
+            Effect.provideService(AutoLaunchIntent, { request, workspace: autoLaunchWorkspace }),
+          ),
+        input.commandId,
+        { instanceId: retiredId, digest: "synthetic-account" },
+      ).pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(result));
+      const receipt = yield* receipts.getByCommandId(input.commandId);
+      assert.isTrue(Option.isSome(receipt) && receipt.value.status === "rejected");
+      if (Option.isNone(receipt)) return;
+      assert.isNull(yield* threads.getThreadShell(receipt.value.threadId));
+      assert.isEmpty(harness.runSetup.mock.calls);
+
+      const evidence = yield* launches.getDeliveryEvidence(original, { autoRequest: request });
+      assert.equal(evidence.creation.status, "rejected");
+      assert.equal(evidence.initialMessage.status, "rejected");
+      const changed = { ...original, title: "Different launch" };
+      assert.equal(
+        (yield* launches.getDeliveryEvidence(changed, { autoRequest: autoLaunchRequest(changed) }))
+          .creation.status,
+        "unknown",
+      );
+      assert.equal((yield* launches.getDeliveryEvidence(input, {})).creation.status, "unknown");
+
+      const resolve = makeAutoLaunchResolver(() => Effect.die("Replay consulted native usage."));
+      const replay = yield* resolve(original, launches).pipe(
+        Effect.provide(ProjectStore.layer),
+        Effect.flip,
+      );
+      assert.equal(replay.deliveryEvidence?.creation.status, "rejected");
+      assert.equal(replay.deliveryEvidence?.initialMessage.status, "rejected");
+    }).pipe(Effect.provide(Layer.merge(harness.layer, NodeServices.layer)));
+  },
+);
+
+it.effect("refuses an initial Auto preparation retry after the registered root retargets", () => {
+  let setupAttempts = 0;
+  const harness = makeHarness({
+    runSetup: (input) =>
+      ++setupAttempts === 1
+        ? Effect.fail(
+            new ProjectSetupScriptRunner.ProjectSetupScriptOperationError({
+              operation: "openTerminal",
+              threadId: input.threadId,
+              worktreePath: input.worktreePath,
+              cause: "Synthetic setup error",
+            }),
+          )
+        : Effect.succeed({ status: "no-script" }),
+  });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const sink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const fs = yield* FileSystem.FileSystem;
+    const physicalRoot = "/checkouts/original-root";
+    let currentPhysicalRoot = physicalRoot;
+    const workspace = { ...autoLaunchWorkspace, physicalRoot };
+    yield* seedAutoLaunchProject(sink);
+    yield* Effect.gen(function* () {
+      const input = launchInput({
+        command: "auto-preparation-retarget",
+        thread: "target",
+        message: "Start the first run",
+      });
+      const request = autoLaunchRequest({ ...input, accountRouting: { mode: "auto" } })!;
+      const launched = yield* withAccountLaunchBinding(
+        launches
+          .launch(input)
+          .pipe(Effect.provideService(AutoLaunchIntent, { request, workspace })),
+        input.commandId,
+        { instanceId: modelSelection.instanceId, digest: "synthetic" },
+      );
+      const failed = yield* preparationSettled(launched.threadId);
+      assert.equal(failed.runs[0]?.status, "failed");
+      assert.equal(setupAttempts, 1);
+
+      currentPhysicalRoot = "/checkouts/retargeted-root";
+      const retryId = CommandId.make("auto-preparation-retarget:retry");
+      const afterSequence = yield* threads.getThreadEventSequence(launched.threadId);
+      yield* launches.retryPreparation({
+        commandId: retryId,
+        threadId: launched.threadId,
+        runId: failed.runs[0]!.id,
+      });
+      const settled = yield* threads
+        .streamStoredEventsFrom({ threadId: launched.threadId, afterSequence })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" &&
+              (stored.commandId === `${retryId}:fail` || stored.commandId === `${retryId}:release`),
+          ),
+          Stream.runHead,
+        );
+      assert.isTrue(Option.isSome(settled) && settled.value.commandId === `${retryId}:fail`);
+      assert.equal(setupAttempts, 1);
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        realPath: (path) =>
+          path === project.workspaceRoot ? Effect.succeed(currentPhysicalRoot) : fs.realPath(path),
+      }),
+    );
+  }).pipe(Effect.provide(Layer.merge(harness.layer, NodeServices.layer)));
+});
 
 it.effect.each([false, true])(
   "replays only the original Auto launch, with first message %s",

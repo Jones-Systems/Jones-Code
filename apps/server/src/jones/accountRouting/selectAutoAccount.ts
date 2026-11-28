@@ -21,7 +21,7 @@ import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegist
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
-import { accountIdentityDigest } from "./accountBinding.ts";
+import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
 import { accountObserverFor } from "./accountObservation.ts";
 import { chooseAccount } from "./policy.ts";
 
@@ -70,8 +70,9 @@ export interface SelectAutoAccountInput {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
-  /** Existing launch directory already resolved by the caller. Omitted uses the project root. */
+  /** Resolved launch directory. When omitted, use the expected checkout or project root. */
   readonly cwd?: string;
+  readonly expectedWorkspace?: AutoLaunchWorkspace;
   readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
 }
@@ -90,7 +91,11 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     .get(input.projectId)
     .pipe(Effect.mapError(verificationUnavailable));
   if (Option.isNone(project)) return yield* unsupportedAccountRoutingWorkspace();
-  const cwd = input.cwd ?? project.value.workspaceRoot;
+  const projectRoot = project.value.workspaceRoot;
+  const expected = input.expectedWorkspace;
+  if (expected !== undefined && expected.projectRoot !== projectRoot)
+    return yield* unsupportedAccountRoutingWorkspace();
+  const cwd = input.cwd ?? expected?.worktreePath ?? projectRoot;
   const cwdIdentity = (directory: string) =>
     fs.realPath(directory).pipe(
       Effect.flatMap((physical) =>
@@ -103,8 +108,19 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   if (!path.isAbsolute(cwd)) return yield* unsupportedAccountRoutingWorkspace();
   const physicalCwd = yield* cwdIdentity(cwd);
   if (physicalCwd === undefined) return yield* unsupportedAccountRoutingWorkspace();
-  const rootCwd = yield* cwdIdentity(project.value.workspaceRoot);
-  if (rootCwd === undefined) return yield* unsupportedAccountRoutingWorkspace();
+  const rootCwd = cwd === projectRoot ? physicalCwd : yield* cwdIdentity(projectRoot);
+  if (
+    rootCwd === undefined ||
+    (expected?.physicalRoot !== undefined && expected.physicalRoot !== rootCwd)
+  )
+    return yield* unsupportedAccountRoutingWorkspace();
+  if (expected !== undefined) {
+    const expectedCwd = expected.worktreePath ?? projectRoot;
+    if (expectedCwd !== cwd && (yield* cwdIdentity(expectedCwd)) !== physicalCwd)
+      return yield* unsupportedAccountRoutingWorkspace();
+  }
+  const useWorktree =
+    expected === undefined ? physicalCwd !== rootCwd : expected.worktreePath !== null;
   if (physicalCwd === rootCwd) {
     if (yield* managedFolders.isScratchProject(input.projectId))
       return yield* unsupportedAccountRoutingWorkspace();
@@ -112,7 +128,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     const git = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
     if (Option.isNone(git)) return yield* unsupportedAccountRoutingWorkspace();
     const registered = yield* git.value
-      .listWorktreePaths(project.value.workspaceRoot)
+      .listWorktreePaths(projectRoot)
       .pipe(Effect.mapError(unsupportedAccountRoutingWorkspace));
     const found = yield* Effect.findFirst(registered, (candidate) =>
       cwdIdentity(candidate).pipe(Effect.map((physical) => physical === physicalCwd)),
@@ -163,9 +179,9 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
         (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
       )
         return undefined;
-      const observation = yield* observe(cwd, input.runtimeMode);
+      const observation = yield* observe(physicalCwd, input.runtimeMode);
       if (observation === undefined) return undefined;
-      const limits = yield* instance.runtimeModeLimitsForCwd?.(cwd) ?? Effect.succeed([]);
+      const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
       if (limits.some((limit) => limit.mode === input.runtimeMode)) return undefined;
       return { instance, snapshot, observation };
     }),
@@ -178,8 +194,8 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     .pipe(Effect.mapError(verificationUnavailable));
   if (
     Option.isNone(latestProject) ||
-    latestProject.value.workspaceRoot !== project.value.workspaceRoot ||
-    (yield* cwdIdentity(project.value.workspaceRoot)) !== rootCwd ||
+    latestProject.value.workspaceRoot !== projectRoot ||
+    (yield* cwdIdentity(projectRoot)) !== rootCwd ||
     (yield* cwdIdentity(cwd)) !== physicalCwd
   )
     return yield* unsupportedAccountRoutingWorkspace();
@@ -236,6 +252,11 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       binding: {
         instanceId: winner.instanceId,
         digest: accountIdentityDigest(driver, selected.identity),
+      },
+      workspace: {
+        projectRoot,
+        physicalRoot: rootCwd,
+        worktreePath: useWorktree ? physicalCwd : null,
       },
     };
   }

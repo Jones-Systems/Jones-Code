@@ -8,6 +8,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Project from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+import type { AutoLaunchWorkspace } from "../accountRouting/accountBinding.ts";
 import { checkAutoAccountRuntimeCeiling, makeMcpAutoAccountSelector } from "./accountRouting.ts";
 import {
   agentModePickProblem,
@@ -88,15 +89,19 @@ export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(fu
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly cwd: string;
+  readonly expectedWorkspace?: AutoLaunchWorkspace;
 }) {
   yield* checkAutoAccountRuntimeCeiling(input.runtimeMode, input.caller.scope.runtimeModeCeiling);
   const router = yield* makeMcpAutoAccountSelector;
-  const { modelSelection, provider, binding } = yield* router.select({
+  const { modelSelection, provider, binding, workspace } = yield* router.select({
     projectId: input.projectId,
     modelSelection: input.modelSelection,
     runtimeMode: input.runtimeMode,
     interactionMode: input.interactionMode,
     cwd: input.cwd,
+    ...(input.expectedWorkspace === undefined
+      ? {}
+      : { expectedWorkspace: input.expectedWorkspace }),
     candidateAllowed: (candidate) =>
       agentModePickProblem(
         optionAuthority(input.caller, candidate, {
@@ -110,5 +115,5 @@ export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(fu
     supportedRuntimeModes: provider.supportedRuntimeModes,
   });
   const selection = yield* validateProviderSelection(input.caller, provider, modelSelection);
-  return { modelSelection: selection, binding };
+  return { modelSelection: selection, binding, workspace };
 });
