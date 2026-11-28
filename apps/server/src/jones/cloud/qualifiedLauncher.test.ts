@@ -950,6 +950,7 @@ it("commits a qualified trial and retains the resume guard after snapshot cleanu
         launcherVersion: packageJson.version,
         launcherPid: process.pid,
         launcherProtocol: 4,
+        privateStageProtocol: 1,
         qualifiedUpdatesProtocol: 1,
         startupGateProtocol: 1,
         updateSettlementProtocol: 1,
