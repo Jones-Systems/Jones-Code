@@ -3220,6 +3220,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           !Deferred.isDoneUnsafe(producer.termination) &&
           producer.bindings.get(nativeThreadId)?.id === providerThreadId &&
           !threadRetirements.owns(producer, nativeThreadId);
+        const requestRootInterrupt = Effect.fn("CodexAdapterV2.requestRootInterrupt")(function* (
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+          nativeTurnId: string,
+          admission: { readonly canEnqueue: () => boolean; readonly onEnqueued: () => void },
+        ) {
+          const enqueued = yield* Deferred.make<void>();
+          yield* withRequestAdmission(
+            producer.client.request("turn/interrupt", {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+            }),
+            {
+              canEnqueue: admission.canEnqueue,
+              onEnqueued: () => {
+                admission.onEnqueued();
+                Deferred.doneUnsafe(enqueued, Effect.void);
+              },
+            },
+          ).pipe(
+            Effect.raceFirst(
+              Deferred.await(enqueued).pipe(
+                // Protocol logging can suspend before queue admission.
+                Effect.andThen(Effect.sleep(STOP_REQUEST_BUDGET_MS)),
+                Effect.andThen(
+                  new CodexInterruptAcknowledgementTimeout({ nativeThreadId, nativeTurnId }),
+                ),
+              ),
+            ),
+          );
+        });
         const sendQueuedRootStop = (
           turn: ActiveCodexTurnContext,
           stop: QueuedCodexRootStop,
@@ -3238,16 +3269,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // rechecks the exact binding at enqueue.
               stop.delivery = "requesting";
               const params = { threadId: nativeThreadId, turnId: turn.nativeTurnId };
-              const enqueued = Deferred.makeUnsafe<void>();
               // A caller can time out while the outgoing logger is still running. The
               // producer owns the reserved send until enqueue or exact turn closure.
               const request = yield* requestAdmission("turn/interrupt", params, producer).pipe(
                 Effect.andThen(
-                  withRequestAdmission(producer.client.request("turn/interrupt", params), {
+                  requestRootInterrupt(producer, nativeThreadId, turn.nativeTurnId, {
                     canEnqueue: ownsStop,
                     onEnqueued: () => {
                       stop.delivery = "dispatched";
-                      Deferred.doneUnsafe(enqueued, Effect.void);
                     },
                   }),
                 ),
@@ -3255,17 +3284,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.sync(() => {
                     stop.delivery = "acknowledged";
                   }),
-                ),
-                Effect.raceFirst(
-                  Deferred.await(enqueued).pipe(
-                    Effect.andThen(Effect.sleep(STOP_REQUEST_BUDGET_MS)),
-                    Effect.andThen(
-                      new CodexInterruptAcknowledgementTimeout({
-                        nativeThreadId,
-                        nativeTurnId: turn.nativeTurnId,
-                      }),
-                    ),
-                  ),
                 ),
                 Effect.raceFirst(Deferred.await(stop.closed)),
                 Effect.catch((cause) =>
@@ -10394,7 +10412,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             request.lateStartDispatch = dispatch;
             pendingStartNotifications.begin(dispatch);
             if (stoppedByApp !== undefined) {
-              dispatch.onStartOrTerminal = () => Deferred.doneUnsafe(startOrTerminal, Effect.void);
+              const stopClosed = Deferred.makeUnsafe<void>();
+              dispatch.onStartOrTerminal = () => {
+                if (
+                  dispatch.nativeTurnId !== undefined &&
+                  dispatch.completions.has(dispatch.nativeTurnId)
+                )
+                  Deferred.doneUnsafe(stopClosed, Effect.void);
+                Deferred.doneUnsafe(startOrTerminal, Effect.void);
+              };
+              dispatch.onRetired = () => Deferred.doneUnsafe(stopClosed, Effect.void);
               const ownsStop = () =>
                 lateStarts.ownsDispatch(dispatch) && currentGeneration() !== undefined;
               let stopScheduled = false;
@@ -10420,30 +10447,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   yield* Effect.gen(function* () {
                     yield* Deferred.await(startOrTerminal);
                     if (!canEnqueue()) return;
-                    yield* withRequestAdmission(
-                      producer.client.request("turn/interrupt", {
-                        threadId: binding.nativeThreadId,
-                        turnId,
-                      }),
-                      {
-                        canEnqueue,
-                        onEnqueued: () => {
-                          stopEnqueued = true;
-                        },
+                    yield* requestRootInterrupt(producer, binding.nativeThreadId, turnId, {
+                      canEnqueue,
+                      onEnqueued: () => {
+                        stopEnqueued = true;
                       },
-                    ).pipe(
-                      Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
-                      Effect.tap((result) =>
-                        Option.isNone(result)
+                    }).pipe(
+                      Effect.raceFirst(Deferred.await(stopClosed)),
+                      Effect.catch((cause) =>
+                        cause._tag === "CodexInterruptAcknowledgementTimeout"
                           ? Effect.logWarning("Codex did not acknowledge Stop for a late start.")
-                          : Effect.void,
-                      ),
-                      Effect.catch(() =>
-                        stopEnqueued
-                          ? Effect.logWarning(
-                              "Codex could not interrupt an acknowledged late start.",
-                            )
-                          : Effect.void,
+                          : stopEnqueued
+                            ? Effect.logWarning(
+                                "Codex could not interrupt an acknowledged late start.",
+                              )
+                            : Effect.void,
                       ),
                     );
                   }).pipe(
@@ -10460,7 +10478,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               terminalReceipt === undefined
             )
               return;
-            dispatch.onRetired = () => Deferred.doneUnsafe(terminalReceipt, Effect.succeed(null));
+            const closeStopOnRetirement = dispatch.onRetired;
+            dispatch.onRetired = () => {
+              closeStopOnRetirement?.();
+              Deferred.doneUnsafe(terminalReceipt, Effect.succeed(null));
+            };
             request.reconcileLateInline = inlineHistory
               .reconcileLate(
                 terminalReceipt,

@@ -118,6 +118,7 @@ export function makeCodexReplayClientFactory(input: {
   readonly driver?: CodexReplay.CodexAppServerReplayDriver;
   readonly observeFrame?: (frame: unknown) => void;
   readonly observeOutgoingFrame?: (frame: unknown) => void;
+  readonly onProtocolLog?: CodexClient.CodexAppServerClientOptions["logger"];
 }): CodexAdapterV2.CodexAppServerClientFactoryShape {
   const replayLayer = (options: CodexClient.CodexAppServerClientOptions) =>
     input.driver === undefined
@@ -142,13 +143,13 @@ export function makeCodexReplayClientFactory(input: {
                 openInput.observeDecodedReply?.(frame);
                 input.observeFrame?.(frame);
               },
-              input.observeOutgoingFrame === undefined
+              input.observeOutgoingFrame === undefined && input.onProtocolLog === undefined
                 ? undefined
                 : (event) =>
                     Effect.sync(() => {
                       if (event.direction === "outgoing" && event.stage === "decoded")
                         input.observeOutgoingFrame?.(event.payload);
-                    }),
+                    }).pipe(Effect.andThen(() => input.onProtocolLog?.(event) ?? Effect.void)),
             ),
             ...(openInput.onTermination === undefined
               ? {}

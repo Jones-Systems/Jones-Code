@@ -279,6 +279,8 @@ describe("Codex inline handoff rejection recovery", () => {
     { code: null, late: true, recovery: "late ACK and interrupted prompt with observed input" },
     { code: null, late: false, recovery: "application Stop while awaiting ACK" },
     { code: null, late: false, recovery: "application Stop before queued ACK" },
+    { code: null, late: false, recovery: "application Stop before queued ACK with slow logging" },
+    { code: null, late: false, recovery: "native terminal during pre-ACK Stop logging" },
     { code: null, late: false, recovery: "queued ACK during application Stop commit" },
     { code: null, late: false, recovery: "application Stop after queued ACK" },
     { code: null, late: true, recovery: "late ACK with a different terminal" },
@@ -316,7 +318,12 @@ describe("Codex inline handoff rejection recovery", () => {
       const interruptedWithInput =
         recovery === "late ACK and interrupted prompt with observed input";
       const queuedCommitRace = recovery === "queued ACK during application Stop commit";
-      const queuedStop = recovery === "application Stop before queued ACK" || queuedCommitRace;
+      const terminalDuringStopLog = recovery === "native terminal during pre-ACK Stop logging";
+      const slowStopLog =
+        recovery === "application Stop before queued ACK with slow logging" ||
+        terminalDuringStopLog;
+      const queuedStop =
+        recovery === "application Stop before queued ACK" || slowStopLog || queuedCommitRace;
       const boundQueuedStop = recovery === "application Stop after queued ACK";
       const queued =
         queuedStop ||
@@ -522,7 +529,11 @@ describe("Codex inline handoff rejection recovery", () => {
       ];
       const terminal = {
         type: "emit_inbound" as const,
-        ...(terminalFirst ? { label: "first prompt response" } : {}),
+        ...(terminalFirst
+          ? { label: "first prompt response" }
+          : terminalDuringStopLog
+            ? { label: "terminal while Stop is logging" }
+            : {}),
         frame: {
           method: "turn/completed",
           params: {
@@ -622,15 +633,19 @@ describe("Codex inline handoff rejection recovery", () => {
                             },
                           ]
                         : []),
-                      {
-                        type: "expect_outbound" as const,
-                        frame: {
-                          id: 5,
-                          method: "turn/interrupt",
-                          params: { threadId: nativeThreadId, turnId: originalNativeTurnId },
-                        },
-                      },
-                      { type: "emit_inbound" as const, frame: { id: 5, result: {} } },
+                      ...(terminalDuringStopLog
+                        ? []
+                        : [
+                            {
+                              type: "expect_outbound" as const,
+                              frame: {
+                                id: 5,
+                                method: "turn/interrupt",
+                                params: { threadId: nativeThreadId, turnId: originalNativeTurnId },
+                              },
+                            },
+                            { type: "emit_inbound" as const, frame: { id: 5, result: {} } },
+                          ]),
                     ]
                   : []),
                 ...(acceptsPrompt && !terminalFirst && !ackOnly ? [terminal] : []),
@@ -688,6 +703,10 @@ describe("Codex inline handoff rejection recovery", () => {
       const queuedAckObserved = yield* Deferred.make<void>();
       const queuedStartObserved = yield* Deferred.make<void>();
       const allowActivity = yield* Deferred.make<void>();
+      const stopLogEntered = yield* Deferred.make<void>();
+      const allowStopLog = yield* Deferred.make<void>();
+      const allowStopTerminal = yield* Deferred.make<void>();
+      let stopLogInterrupted = false;
       let interruptsSent = 0;
       let unsubscribeRequests = 0;
       const writerParked = yield* Deferred.make<void>();
@@ -772,11 +791,13 @@ describe("Codex inline handoff rejection recovery", () => {
         beforeEmitInbound: (entry) =>
           entry.label === "first prompt response" || entry.label === "history request rejection"
             ? Deferred.succeed(sent, undefined).pipe(Effect.andThen(Deferred.await(allowRejection)))
-            : entry.label === "contradictory turn activity" ||
-                entry.label === "queued turn starts" ||
-                entry.label === "queued prompt recorded"
-              ? Deferred.await(allowActivity)
-              : Effect.void,
+            : entry.label === "terminal while Stop is logging"
+              ? Deferred.await(allowStopTerminal)
+              : entry.label === "contradictory turn activity" ||
+                  entry.label === "queued turn starts" ||
+                  entry.label === "queued prompt recorded"
+                ? Deferred.await(allowActivity)
+                : Effect.void,
       });
       const retained = yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -974,10 +995,22 @@ describe("Codex inline handoff rejection recovery", () => {
             assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
             yield* Deferred.succeed(allowActivity, undefined);
           }
+          if (slowStopLog) {
+            yield* Deferred.await(stopLogEntered);
+            if (terminalDuringStopLog) {
+              yield* Deferred.succeed(allowStopTerminal, undefined);
+            } else {
+              yield* TestClock.adjust("4 seconds");
+              assert.isFalse(stopLogInterrupted, "Stop retains its request while the logger waits");
+              yield* Deferred.succeed(allowStopLog, undefined);
+            }
+          }
           yield* Deferred.await(rejectionObserved);
           yield* Fiber.join(starting);
           assert.equal(interruptsSent, 1);
           if (queuedStop) yield* TestClock.adjust(0);
+          if (terminalDuringStopLog)
+            assert.isTrue(stopLogInterrupted, "The native terminal cancels the parked request");
           const afterTerminal = yield* getProjection();
           if (queuedStop) {
             const runtime = yield* Deferred.await(sessionOpened);
@@ -1444,6 +1477,24 @@ describe("Codex inline handoff rejection recovery", () => {
                 : {}),
               onSessionOpened: (runtime) =>
                 Deferred.doneUnsafe(sessionOpened, Effect.succeed(runtime)),
+              ...(slowStopLog
+                ? {
+                    onProtocolLog: (event) =>
+                      event.direction === "outgoing" &&
+                      event.stage === "decoded" &&
+                      Predicate.hasProperty(event.payload, "method") &&
+                      event.payload.method === "turn/interrupt"
+                        ? Deferred.succeed(stopLogEntered, undefined).pipe(
+                            Effect.andThen(Deferred.await(allowStopLog)),
+                            Effect.onInterrupt(() =>
+                              Effect.sync(() => {
+                                stopLogInterrupted = true;
+                              }),
+                            ),
+                          )
+                        : Effect.void,
+                  }
+                : {}),
               observeOutgoingFrame: (frame) => {
                 if (Predicate.hasProperty(frame, "method")) {
                   if (frame.method === "turn/interrupt") interruptsSent++;
