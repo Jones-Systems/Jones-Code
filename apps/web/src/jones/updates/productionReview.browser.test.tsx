@@ -2,7 +2,11 @@ import { act, render, stubGlobal, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import * as Cause from "effect/Cause";
-import { AuthOrchestrationReadScope, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  EnvironmentId,
+  EnvironmentInternalError,
+} from "@t3tools/contracts";
 import {
   JonesOperationNotSentError,
   type JonesStopCommand,
@@ -587,14 +591,19 @@ describe("production web review authority", () => {
     },
   );
 
-  it.each(["unannotated", "unreadable"] as const)(
-    "reads exact Stop results alongside an %s archived receipt",
+  it.each(["unannotated", "unreadable", "batch timeout", "singleton timeout"] as const)(
+    "reads archived Stop results with %s",
     async (scenario) => {
       await using _fixture = await fixture();
       const { a } = hosts();
       const updatedAt = "2026-10-27T04:00:00Z";
       const count = scenario === "unreadable" ? 3 : 2;
-      const scenarioDigit = scenario === "unreadable" ? 2 : 1;
+      const scenarioDigit = {
+        unannotated: 1,
+        unreadable: 2,
+        "batch timeout": 3,
+        "singleton timeout": 4,
+      }[scenario];
       const operationIds = Array.from(
         { length: count },
         (_, index) => `1${scenarioDigit}00000${index + 1}-1111-4111-8111-111111111111`,
@@ -650,8 +659,25 @@ describe("production web review authority", () => {
       h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) => {
         if (input.action !== "operationRead") throw new Error("Unexpected operation");
         const ids = input.input.operationIds;
-        if (scenario === "unreadable" && ids.includes(operationIds[1]!))
-          return { _tag: "Failure", cause: Cause.fail(new Error("Unreadable archived receipt")) };
+        if (scenario === "batch timeout" || (scenario === "singleton timeout" && ids.length === 1))
+          return {
+            _tag: "Failure",
+            cause: Cause.fail({ _tag: "RemoteEnvironmentAuthTimeoutError", timeoutMs: 60_000 }),
+          };
+        if (
+          (scenario === "unreadable" || scenario === "singleton timeout") &&
+          ids.includes(operationIds[1]!)
+        )
+          return {
+            _tag: "Failure",
+            cause: Cause.fail(
+              new EnvironmentInternalError({
+                code: "internal_error",
+                reason: "internal_error",
+                traceId: "fixture",
+              }),
+            ),
+          };
         return success({
           receipts: ids.map((operationId) => ({
             operationId,
@@ -660,6 +686,17 @@ describe("production web review authority", () => {
         });
       });
       await draw("connections", a);
+      if (scenario === "batch timeout" || scenario === "singleton timeout") {
+        await click("Check");
+        expect(h.operation).toHaveBeenCalledTimes(scenario === "batch timeout" ? 1 : 2);
+        expect(h.legacy).toHaveBeenCalledExactlyOnceWith({
+          environmentId: a,
+          input: { action: "check" },
+        });
+        expect(container.textContent).toContain("Read operation status");
+        expect(h.stop).not.toHaveBeenCalled();
+        return;
+      }
       await click("Read operation status");
       expect(webJonesJournal.getSnapshot().duties.filter((d) => d.environmentId === a)).toEqual([]);
       const stopped = webJonesJournal.getSnapshot().history.filter((d) => d.environmentId === a);

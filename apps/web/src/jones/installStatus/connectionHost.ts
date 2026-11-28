@@ -1,10 +1,15 @@
-import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  EnvironmentInternalError,
+  type EnvironmentId,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import {
   JonesOperationNotSentError,
   type JonesAction,
 } from "@t3tools/client-runtime/jones/updates";
 import type { JonesExecutorHost } from "@t3tools/client-runtime/jones/updates/executor";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { jonesUpdates } from "../updates/jonesUpdates";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentScopeAccess } from "../../state/session";
@@ -16,6 +21,8 @@ import { pendingJonesOperationIds, reconcileJonesExecution } from "./execution";
 import type { WebReviewAuthority } from "./webReviewAuthority";
 import { webJonesJournal, reconcileNativeJonesDuty } from "./executionJournal";
 import { runJonesOperation } from "./production";
+
+const isEnvironmentInternalError = Schema.is(EnvironmentInternalError);
 
 export function connectionExecutorHost(
   environmentId: EnvironmentId,
@@ -89,8 +96,8 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
   }
   const canRead = () =>
     readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted";
-  const readBatch = async (batch: readonly string[]) => {
-    if (!canRead()) return false;
+  const readBatch = async (batch: readonly string[]): Promise<"read" | "split" | "stop"> => {
+    if (!canRead()) return "stop";
     const result = await runAtomCommand(
       appAtomRegistry,
       jonesUpdates.operation,
@@ -104,29 +111,31 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
       },
       { reportFailure: false, reportDefect: false },
     );
-    if (result._tag !== "Success" || !("receipts" in result.value)) return false;
+    if (result._tag === "Failure" && isEnvironmentInternalError(squashAtomCommandFailure(result)))
+      return "split";
+    if (result._tag !== "Success" || !("receipts" in result.value)) return "stop";
     const { receipts } = result.value;
     if (
       receipts.length !== batch.length ||
       receipts.some((entry, index) => entry.operationId !== batch[index])
     )
-      return false;
+      return "stop";
     for (const exact of receipts) {
-      if (!canRead()) return false;
+      if (!canRead()) return "stop";
       if (exact.receipt?.operationId === exact.operationId)
         await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
     }
-    return true;
+    return "read";
   };
 
   const operationIds = pendingJonesOperationIds(environmentId);
   for (let offset = 0; offset < operationIds.length && canRead(); offset += 32) {
     const batch = operationIds.slice(offset, offset + 32);
-    if ((await readBatch(batch)) || batch.length === 1) continue;
-    // One unreadable ledger entry can fail the entire batch. Read each ID independently.
-    for (const id of batch) {
-      if (!canRead()) return;
-      await readBatch([id]);
+    const result = await readBatch(batch);
+    if (result === "stop") return;
+    if (result === "split" && batch.length > 1) {
+      // One unreadable ledger entry can fail the entire batch. Read each ID independently.
+      for (const id of batch) if ((await readBatch([id])) === "stop") return;
     }
   }
 }
