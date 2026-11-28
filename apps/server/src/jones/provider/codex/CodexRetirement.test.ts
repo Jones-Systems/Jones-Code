@@ -417,6 +417,38 @@ describe("captured native thread retirement", () => {
       }),
   );
 
+  it.effect("accepts a later exact archive after a matched archive error and reload", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      const rejection = CodexErrors.CodexAppServerRequestError.fromProtocolError(
+        { code: -32603, message: "Synthetic archive failure" },
+        "thread/archive",
+        "idle-archive",
+      );
+      assert.equal(
+        (yield* state
+          .trackIdleArchive(producer, nativeThreadId, binding, Effect.fail(rejection))
+          .pipe(Effect.exit))._tag,
+        "Failure",
+      );
+      yield* state.trackReload(producer, nativeThreadId, Effect.void);
+      assert.isTrue(yield* state.trackIdleArchive(producer, nativeThreadId, binding, Effect.void));
+      yield* state.observeArchived(producer, nativeThreadId);
+      assert.isFalse(
+        yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void),
+      );
+      const retirement = yield* state.begin({
+        producer,
+        binding,
+        processExit: undefined,
+        dispatch: Effect.die("the current archive already retired this writer"),
+      });
+      assert.deepEqual(yield* retirement!.wait, { binding, evidence: "thread_closed" });
+    }),
+  );
+
   it.effect("preserves verified archive evidence while a fallback unsubscribe is pending", () =>
     Effect.gen(function* () {
       const state = makeCodexThreadRetirements<object>();
