@@ -763,6 +763,7 @@
         "apps/server/src/jones/orchestration/ProviderRuntimeBindingDiagnostics.test.ts",
         "apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts",
         "apps/server/src/jones/orchestration/EventSink.runtimeIdentity.jones.test.ts",
+        "apps/server/src/orchestration-v2/EventSink.providerSettlement.test.ts",
         "packages/contracts/src/jones/providerRuntimeIdentity.test.ts",
         "packages/provider-core/src/server/failure.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
@@ -770,7 +771,7 @@
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts"
       ],
-      "scope": "Closed binding-refusal diagnostics and persisted reason codes; runtime retirement checks the active provider conversation atomically so superseded records cannot become selected again."
+      "scope": "Closed binding-refusal diagnostics and persisted reason codes. Runtime retirement checks the active provider conversation atomically. Fresh provider-switch session replacement checks the exact unbound row and the current attempt's reserved provider thread in the same EventSink transaction."
     },
     {
       "id": "process-placement",
