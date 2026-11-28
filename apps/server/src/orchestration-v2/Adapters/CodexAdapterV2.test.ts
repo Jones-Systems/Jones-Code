@@ -19899,8 +19899,10 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           turn: makeCodexReplayTurn({ id: turnId, status: "interrupted" }),
         });
         let receiveTerminal: ((payload: unknown) => Effect.Effect<unknown>) | undefined;
-        let terminalCount = 0;
-        const testServices = yield* Effect.context<never>();
+        const terminalAtRegistration = yield* Deferred.make<void>();
+        const terminalReader = yield* Deferred.await(terminalAtRegistration).pipe(
+          Effect.forkScoped({ startImmediately: true }),
+        );
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario: `queued-stop-terminal-before-registration-${earlyCompletionCount}`,
@@ -19947,13 +19949,17 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             Effect.provideService(CodexQueuedStartStop, () => {
               // Deliver through the reader after the ACK owns replay and before Stop is retained.
               assert.isDefined(receiveTerminal);
-              Effect.runSyncWith(testServices)(receiveTerminal!(completion(nativeTurnId)));
-              terminalCount++;
+              assert.isTrue(
+                Deferred.doneUnsafe(
+                  terminalAtRegistration,
+                  Effect.asVoid(receiveTerminal!(completion(nativeTurnId))),
+                ),
+              );
               return { wasStopped: Effect.succeed(true), awaitStop: Effect.succeed(true) };
             }),
           );
+        yield* Fiber.join(terminalReader);
         yield* harness.firstTerminal;
-        assert.equal(terminalCount, 1);
         assert.lengthOf(harness.terminalEvents(), 1);
         assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
         assert.isFalse(
