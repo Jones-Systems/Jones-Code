@@ -567,7 +567,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         "This host needs explicit source-qualified service setup before enrollment.",
       );
     }
-    const saved = yield* storage(() =>
+    const changeEnrollment = storage(() =>
       store.editEnrollment(async (old) => {
         if (old !== null && sameEnrollment(old, input.enrollment)) return old;
         if ((old?.enrollmentId ?? null) !== input.expectedEnrollmentId)
@@ -587,10 +587,18 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         return input.enrollment;
       }),
     );
-    if (followerView !== undefined && saved.enrollmentId !== input.expectedEnrollmentId)
-      followerView = undefined;
-    yield* updates.refreshPolicy;
-    yield* Queue.offer(wakeups, undefined);
+    // Once the store edit starts, apply a saved change even if the caller disconnects.
+    yield* changeEnrollment.pipe(
+      Effect.tap((saved) =>
+        Effect.gen(function* () {
+          if (followerView !== undefined && saved.enrollmentId !== input.expectedEnrollmentId)
+            followerView = undefined;
+          yield* updates.refreshPolicy;
+          yield* Queue.offer(wakeups, undefined);
+        }),
+      ),
+      Effect.uninterruptible,
+    );
     return yield* status();
   });
   const refusePlanTarget = Effect.fn("FleetUpdates.refusePlanTarget")(function* (
@@ -1279,6 +1287,8 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
       enrollment.environmentId !== environmentId
     ) {
       followerView = undefined;
+      if (options.serviceMode && (yield* updates.state())?.policy?.role === "follower")
+        yield* updates.refreshPolicy;
       return;
     }
     yield* updates.refreshPolicy;

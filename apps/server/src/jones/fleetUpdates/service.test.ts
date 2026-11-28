@@ -274,6 +274,40 @@ const fixture = (
   });
 
 describe("fleet host coordination", () => {
+  it.effect("applies Off to the updater after the caller disconnects during retirement proof", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "jones-retirement-disconnect-" });
+        const f = yield* fixture({ store: createFleetHostStore(home) });
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        f.refreshPolicy.mockClear();
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        f.guardAutomaticStageRetirementAuthority.mockReturnValueOnce(
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as({ safe: true }),
+          ),
+        );
+        const off = yield* f.service
+          .enroll({
+            enrollment: { ...enrollment, enabled: false },
+            expectedEnrollmentId: enrollment.enrollmentId,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(started);
+        const disconnected = yield* Fiber.interrupt(off).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(disconnected);
+
+        expect((yield* f.service.status()).enrollment?.enabled).toBe(false);
+        expect(f.refreshPolicy).toHaveBeenCalledOnce();
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("serializes Off proof and write against reviewed retirement admission", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1039,6 +1073,21 @@ describe("following host", () => {
         return { ...f.snapshot(), phase: "installing" as const };
       }),
     );
+
+  it.effect("refreshes a retained follower policy when the durable enrollment is Off", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      f.setUpdate({ ...f.snapshot(), policy: { role: "follower", leaderSource: null } });
+      f.refreshPolicy.mockClear();
+      yield* Effect.promise(() =>
+        f.store.editEnrollment(() => ({ ...enrollment, enabled: false })),
+      );
+      yield* f.service.follow;
+      expect(f.refreshPolicy).toHaveBeenCalledOnce();
+      expect(f.install).not.toHaveBeenCalled();
+    }),
+  );
 
   it.effect("keeps an interrupted campaign owned until its outstanding preparation exits", () =>
     Effect.gen(function* () {
