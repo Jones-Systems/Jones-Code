@@ -15393,6 +15393,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           readonly onRawResponse?: (method: string) => Effect.Effect<void>;
           readonly onResponse?: (method: string) => Effect.Effect<void>;
           readonly beforeEmitInbound?: CodexReplay.CodexAppServerReplayDriver["beforeEmitInbound"];
+          readonly protocolLogger?: CodexClient.CodexAppServerClientOptions["logger"];
           readonly replacementTranscripts?: ReadonlyArray<CodexReplay.CodexAppServerReplayTranscript>;
           readonly onOpen?: (
             input: Parameters<CodexAdapterV2.CodexAppServerClientFactoryShape["open"]>[0],
@@ -15455,7 +15456,10 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                     Effect.flatMap((driver) =>
                       Layer.build(
                         CodexReplay.layerReplayWithDriver(driver, {
-                          ...codexStartReplyObservationOptions(openInput.observeDecodedReply),
+                          ...codexStartReplyObservationOptions(
+                            openInput.observeDecodedReply,
+                            options.protocolLogger,
+                          ),
                           ...(openInput.onTermination === undefined
                             ? {}
                             : { onTermination: openInput.onTermination }),
@@ -19737,6 +19741,171 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           assert.lengthOf(harness.terminalEvents(), 1);
         }),
       ).pipe(
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
+      ),
+  );
+
+  it.effect.each([
+    { firstCaller: "outbox", closesBeforeEnqueue: false },
+    { firstCaller: "producer", closesBeforeEnqueue: false },
+    { firstCaller: "producer", closesBeforeEnqueue: true },
+  ] as const)(
+    "retains the queued Stop across caller deadlines ($firstCaller first, closed: $closesBeforeEnqueue)",
+    ({ firstCaller, closesBeforeEnqueue }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "synthetic-queued-stop-thread";
+        const nativeTurnId = "synthetic-queued-stop-turn";
+        const prompt = "Run the synthetic turn.";
+        const allowNativeStart = yield* Deferred.make<void>();
+        const allowProducerStop = yield* Deferred.make<void>();
+        const allowOutgoing = yield* Deferred.make<void>();
+        const firstLogging = yield* Deferred.make<void>();
+        const loggingFinished = yield* Deferred.make<void>();
+        const wireStop = yield* Deferred.make<void>();
+        let loggedStops = 0;
+        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+        const transcript = makeCodexReplayTranscript({
+          scenario: `queued-stop-outgoing-delay-${firstCaller}-${closesBeforeEnqueue}`,
+          entries: [
+            ...preamble.slice(0, -2),
+            {
+              type: "emit_inbound",
+              frame: {
+                id: 3,
+                result: {
+                  turn: {
+                    ...makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+                    startedAt: null,
+                  },
+                },
+              },
+            },
+            preamble.at(-1)!,
+            ...(closesBeforeEnqueue
+              ? []
+              : [
+                  {
+                    type: "expect_outbound" as const,
+                    frame: {
+                      id: 4,
+                      method: "turn/interrupt",
+                      params: { threadId: nativeThreadId, turnId: nativeTurnId },
+                    },
+                  },
+                  {
+                    type: "emit_inbound" as const,
+                    label: "Stop reached the replay provider",
+                    frame: { id: 4, result: {} },
+                  },
+                ]),
+            {
+              type: "emit_inbound",
+              label: "native terminal",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({
+                    id: nativeTurnId,
+                    status: closesBeforeEnqueue ? "completed" : "interrupted",
+                  }),
+                },
+              },
+            },
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript, undefined, undefined, undefined, {
+          beforeEmitInbound: (entry) =>
+            entry.label === "turn/started"
+              ? Deferred.await(allowNativeStart)
+              : entry.label === "Stop reached the replay provider"
+                ? Deferred.succeed(wireStop, undefined).pipe(Effect.asVoid)
+                : closesBeforeEnqueue && entry.label === "native terminal"
+                  ? Deferred.await(firstLogging)
+                  : Effect.void,
+          protocolLogger: (event) =>
+            event.direction === "outgoing" &&
+            event.stage === "decoded" &&
+            Predicate.isObject(event.payload) &&
+            event.payload.method === "turn/interrupt"
+              ? Effect.sync(() => {
+                  loggedStops++;
+                }).pipe(
+                  Effect.andThen(Deferred.succeed(firstLogging, undefined)),
+                  Effect.andThen(Deferred.await(allowOutgoing)),
+                  Effect.ensuring(Deferred.succeed(loggingFinished, undefined)),
+                )
+              : Effect.void,
+        });
+        const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          nativeTurnId,
+        });
+        yield* harness.runtime
+          .startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("queued-stop-outgoing-delay"),
+              text: prompt,
+            }),
+          )
+          .pipe(
+            Effect.provideService(CodexQueuedStartStop, () => ({
+              wasStopped: Effect.succeed(true),
+              awaitStop: Deferred.await(allowProducerStop).pipe(Effect.as(true)),
+            })),
+          );
+        const stop = harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId,
+            requestRuntimeRestart: true,
+          })
+          .pipe(Effect.exit, Effect.forkScoped);
+        const firstOutbox = firstCaller === "outbox" ? yield* stop : undefined;
+        if (firstCaller === "producer") yield* Deferred.succeed(allowProducerStop, undefined);
+        yield* Deferred.succeed(allowNativeStart, undefined);
+        yield* Deferred.await(firstLogging);
+        assert.equal(loggedStops, 1);
+        if (closesBeforeEnqueue) {
+          yield* harness.firstTerminal;
+          yield* TestClock.adjust(0);
+          assert.isTrue(Deferred.isDoneUnsafe(loggingFinished));
+          assert.isFalse(Deferred.isDoneUnsafe(wireStop));
+          assert.isFalse(
+            yield* harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread),
+          );
+          assert.lengthOf(harness.terminalEvents(), 1);
+          return;
+        }
+        yield* TestClock.adjust("2 seconds");
+        if (firstCaller === "outbox") yield* Deferred.succeed(allowProducerStop, undefined);
+        const stopping = firstOutbox ?? (yield* stop);
+        yield* TestClock.adjust("12 seconds");
+        assert.equal((yield* Fiber.join(stopping))._tag, "Failure");
+        assert.isFalse(
+          Deferred.isDoneUnsafe(wireStop),
+          "Logging backpressure kept the Stop off the wire",
+        );
+        assert.isTrue(
+          yield* harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread),
+        );
+        yield* Deferred.succeed(allowOutgoing, undefined);
+        yield* TestClock.adjust(0);
+        assert.isTrue(
+          Deferred.isDoneUnsafe(wireStop),
+          "The reserved Stop must reach the wire after logging resumes.",
+        );
+        yield* harness.firstTerminal;
+        assert.equal(loggedStops, 1);
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+      }).pipe(
+        Effect.scoped,
         Effect.provide(
           Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
         ),

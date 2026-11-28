@@ -3238,23 +3238,36 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // rechecks the exact binding at enqueue.
               stop.delivery = "requesting";
               const params = { threadId: nativeThreadId, turnId: turn.nativeTurnId };
-              yield* restore(
-                requestAdmission("turn/interrupt", params, producer).pipe(
-                  Effect.andThen(
-                    withRequestAdmission(producer.client.request("turn/interrupt", params), {
-                      canEnqueue: ownsStop,
-                      onEnqueued: () => {
-                        stop.delivery = "dispatched";
-                      },
-                    }),
-                  ),
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      stop.delivery = "acknowledged";
-                    }),
+              const enqueued = Deferred.makeUnsafe<void>();
+              // A caller can time out while the outgoing logger is still running. The
+              // producer owns the reserved send until enqueue or exact turn closure.
+              const request = yield* requestAdmission("turn/interrupt", params, producer).pipe(
+                Effect.andThen(
+                  withRequestAdmission(producer.client.request("turn/interrupt", params), {
+                    canEnqueue: ownsStop,
+                    onEnqueued: () => {
+                      stop.delivery = "dispatched";
+                      Deferred.doneUnsafe(enqueued, Effect.void);
+                    },
+                  }),
+                ),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    stop.delivery = "acknowledged";
+                  }),
+                ),
+                Effect.raceFirst(
+                  Deferred.await(enqueued).pipe(
+                    Effect.andThen(Effect.sleep(STOP_REQUEST_BUDGET_MS)),
+                    Effect.andThen(
+                      new CodexInterruptAcknowledgementTimeout({
+                        nativeThreadId,
+                        nativeTurnId: turn.nativeTurnId,
+                      }),
+                    ),
                   ),
                 ),
-              ).pipe(
+                Effect.raceFirst(Deferred.await(stop.closed)),
                 Effect.catch((cause) =>
                   stop.delivery === "requesting" && !ownsStop() ? Effect.void : Effect.fail(cause),
                 ),
@@ -3263,7 +3276,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     if (stop.delivery === "requesting") stop.delivery = "pending";
                   }),
                 ),
+                Effect.interruptible,
+                Effect.forkIn(producer.scope, { startImmediately: true }),
               );
+              yield* restore(Fiber.join(request));
             }),
           );
         const retainQueuedRootStop = Effect.fn("CodexAdapterV2.retainQueuedRootStop")(function* (
@@ -12768,14 +12784,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                             );
                           }),
                       }),
-                      Effect.tapError((cause) =>
-                        emitInterruptWarning(
+                      Effect.tapError((cause) => {
+                        if (cause._tag === "CodexInterruptAcknowledgementTimeout")
+                          rootAcknowledgementUnknown = true;
+                        return emitInterruptWarning(
                           activeTurn,
                           "codex_stop_acknowledgement_unknown",
                           "Turn may still be running",
                           cause.message,
-                        ),
-                      ),
+                        );
+                      }),
                     );
                     rootInterruptAcknowledged =
                       stop === undefined || stop.delivery === "acknowledged";
