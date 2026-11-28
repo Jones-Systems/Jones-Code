@@ -1,4 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import {
+  admitStageReplacement,
+  stageReplacementAuthority,
+} from "../fleetUpdates/stageReplacementAuthority.ts";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -12,13 +16,11 @@ import {
   type StagedQualifiedRuntime,
 } from "../cloud/qualifiedRuntime.ts";
 import {
-  admitStageReplacement,
   replaceStagedSelection,
   retainStagedSelection,
   restoreStagedSelection,
   retireStagedSelection,
   selectionPath,
-  stageReplacementAuthority,
   type StageReplacementAuthority,
 } from "./stagedSelection.ts";
 import { createFleetHostStore } from "../fleetUpdates/store.ts";

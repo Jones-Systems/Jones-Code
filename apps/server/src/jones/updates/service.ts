@@ -1,4 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import {
+  admitStageReplacement,
+  stageReplacementAuthority,
+} from "../fleetUpdates/stageReplacementAuthority.ts";
 // Native activation receipt and cache paths share the detached launcher protocol.
 import {
   EnvironmentInternalError,
@@ -52,12 +56,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import packageJson from "../../../package.json" with { type: "json" };
 import {
-  admitStageReplacement,
   confirmRetainedStagedSelection,
   replaceStagedSelection,
   retainStagedSelection,
   restoreStagedSelection,
-  stageReplacementAuthority,
   type AutomaticStageReplacementAuthority,
   type StageReplacementAuthority,
 } from "./stagedSelection.ts";

@@ -16,6 +16,7 @@
     "apps/server/src/jones/fleetUpdates/service.test.ts",
     "apps/server/src/jones/fleetUpdates/service.ts",
     "apps/server/src/jones/fleetUpdates/store.test.ts",
+    "apps/server/src/jones/fleetUpdates/stageReplacementAuthority.ts",
     "apps/server/src/jones/fleetUpdates/store.ts",
     "apps/web/src/jones/fleetUpdates/FleetController.tsx",
     "apps/web/src/jones/fleetUpdates/FleetEnrollmentControls.test.tsx",
