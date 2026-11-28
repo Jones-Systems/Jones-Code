@@ -2080,8 +2080,11 @@ export function makeCodexAppServerProtocolLogger(input: {
       const method = readCodexProtocolPath(event.payload, "method");
       if (
         event.direction === "outgoing" &&
-        (method === "account/read" || method === "account/rateLimits/read")
+        (method === "account/read" ||
+          method === "account/rateLimits/read" ||
+          method === "config/read")
       ) {
+        // Config values can contain secrets under arbitrary MCP environment and header names.
         if (typeof id === "number" || typeof id === "string") privateRequests.add(id);
         return Effect.void;
       }

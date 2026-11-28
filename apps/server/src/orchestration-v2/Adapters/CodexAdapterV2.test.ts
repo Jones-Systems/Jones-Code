@@ -1135,7 +1135,7 @@ describe("CodexAdapterV2 dynamic tool projection", () => {
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {
-  it.effect("suppresses private account responses before writing the native trace", () =>
+  it.effect("suppresses account and configuration responses before writing the native trace", () =>
     Effect.gen(function* () {
       const writes: unknown[] = [];
       const log = CodexAdapterV2.makeCodexAppServerProtocolLogger({
@@ -1148,9 +1148,15 @@ describe("CodexAdapterV2 native protocol logging", () => {
       })!;
       const privateEmail = "private-account@example.invalid";
       const privateAccountId = "synthetic-private-identity";
+      const privateConfigValue = "synthetic-private-license";
       for (const [id, method, result] of [
         [1, "account/read", { account: { type: "chatgpt", email: privateEmail } }],
         [2, "account/rateLimits/read", { accountId: privateAccountId }],
+        [
+          4,
+          "config/read",
+          { config: { mcp_servers: { test: { env: { LICENSE_KEY: privateConfigValue } } } } },
+        ],
       ] as const) {
         yield* log({ direction: "outgoing", stage: "decoded", payload: { id, method } });
         const payload = { id, result };
@@ -1166,6 +1172,7 @@ describe("CodexAdapterV2 native protocol logging", () => {
       const serialized = JSON.stringify(writes);
       assert.notInclude(serialized, privateEmail);
       assert.notInclude(serialized, privateAccountId);
+      assert.notInclude(serialized, privateConfigValue);
       assert.include(serialized, '"count":1');
     }),
   );
