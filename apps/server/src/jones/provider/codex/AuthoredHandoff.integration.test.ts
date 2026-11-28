@@ -38,6 +38,7 @@ import * as Codex from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { EffectOutboxV2 } from "../../../orchestration-v2/EffectOutbox.ts";
 import { EventSinkV2 } from "../../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../../orchestration-v2/Orchestrator.ts";
+import { ProviderSessionManagerV2 } from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as Adapters from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as PortScanner from "../../../preview/PortScanner.ts";
@@ -97,7 +98,11 @@ const scenario = (
     | "native"
     | "legacy"
     | "cleared"
-    | "rewound",
+    | "rewound"
+    | "deleted-before-fetch"
+    | "changed-before-fetch"
+    | "rollback-pending"
+    | "idle-unloaded",
 ) =>
   Effect.gen(function* () {
     const fx = yield* FileSystem.FileSystem;
@@ -111,6 +116,13 @@ const scenario = (
     );
     const httpStarted = Promise.withResolvers<void>();
     const releaseResponse = Promise.withResolvers<void>();
+    const transportReached = Promise.withResolvers<void>();
+    const releaseTransport = Promise.withResolvers<void>();
+    const revertReached = Promise.withResolvers<void>();
+    const releaseRevert = Promise.withResolvers<void>();
+    const idleUnloaded = Promise.withResolvers<void>();
+    const raceAtTransport =
+      outcome === "deleted-before-fetch" || outcome === "changed-before-fetch";
     let currentProfile = profile;
     const requests: Array<{ readonly token: string | undefined; readonly body: unknown }> = [];
     const order: Array<string> = [];
@@ -128,7 +140,17 @@ const scenario = (
             });
           return yield* use({ accessToken: "synthetic-source-only" }, () => key === currentProfile);
         }),
-      http: yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer)),
+      http: (yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer))).pipe(
+        HttpClient.mapRequestEffect((request) =>
+          Effect.promise(async () => {
+            if (raceAtTransport) {
+              transportReached.resolve();
+              await releaseTransport.promise;
+            }
+            return request;
+          }),
+        ),
+      ),
       fetch: async (_url, init) => {
         if (!(init?.body instanceof Uint8Array)) throw new Error("Expected a JSON request");
         requests.push({
@@ -160,7 +182,7 @@ const scenario = (
           binaryPath: NodeURL.fileURLToPath(peer),
           homePath: config.baseDir,
           setupMode: "managed",
-          launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}`,
+          launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}${outcome === "idle-unloaded" ? " --hold-marker SYNTHETIC_SIBLING" : ""}`,
         });
         return yield* Codex.createCodexAdapterV2(
           {
@@ -203,7 +225,28 @@ const scenario = (
             ? Effect.fail(new Adapters.ProviderAdapterRegistryLookupError({ instanceId: id }))
             : Effect.succeed(
                 adapter === outgoing
-                  ? adapter
+                  ? outcome !== "idle-unloaded"
+                    ? adapter
+                    : {
+                        ...adapter,
+                        openSession: (input) =>
+                          outgoing.openSession(input).pipe(
+                            Effect.map((runtime) => ({
+                              ...runtime,
+                              unloadThread: (
+                                value: Parameters<NonNullable<typeof runtime.unloadThread>>[0],
+                              ) =>
+                                runtime.unloadThread!(value).pipe(
+                                  Effect.tap(() =>
+                                    Effect.sync(() => {
+                                      if (value.providerThread.appThreadId === ThreadId.make(name))
+                                        idleUnloaded.resolve();
+                                    }),
+                                  ),
+                                ),
+                            })),
+                          ),
+                      }
                   : {
                       ...adapter,
                       openSession: (input) =>
@@ -238,7 +281,7 @@ const scenario = (
           open: (input) =>
             clientFactory.open(input).pipe(
               Effect.map((client) =>
-                input.instanceId !== nativeSuccessor.instanceId
+                input.instanceId !== nativeSuccessor.instanceId && outcome !== "rollback-pending"
                   ? client
                   : {
                       ...client,
@@ -252,7 +295,17 @@ const scenario = (
                       request: (method, params) =>
                         Effect.sync(() => {
                           nativeRequests.push({ method, params });
-                        }).pipe(Effect.andThen(client.request(method, params))),
+                        }).pipe(
+                          Effect.andThen(client.request(method, params)),
+                          Effect.tap(() =>
+                            method === "thread/revert" && outcome === "rollback-pending"
+                              ? Effect.promise(async () => {
+                                  revertReached.resolve();
+                                  await releaseRevert.promise;
+                                })
+                              : Effect.void,
+                          ),
+                        ),
                     },
               ),
             ),
@@ -290,6 +343,7 @@ const scenario = (
       {
         serverConfigLayer: Layer.succeed(ServerConfig, config),
         runEffectWorker: true,
+        ...(outcome === "idle-unloaded" ? { idleTimeoutMs: 1_000 } : {}),
         onSessionDetached: () => Effect.sync(() => void order.push("source detached")),
       },
     ).pipe(
@@ -342,26 +396,34 @@ const scenario = (
             ),
           );
         });
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create"),
-        threadId,
-        projectId: ProjectId.make("synthetic-project"),
-        title: "Synthetic authored handoff",
-        modelSelection: source,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: cwd,
-        createdBy: "user",
-        creationSource: "web",
-      });
-      const dispatch = (text: string, selection: ModelSelection, queued = false, fresh = false) =>
+      const create = (id: ThreadId) =>
+        orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${id}`),
+          threadId: id,
+          projectId: ProjectId.make("synthetic-project"),
+          title: "Synthetic authored handoff",
+          modelSelection: source,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+      yield* create(threadId);
+      const dispatch = (
+        text: string,
+        selection: ModelSelection,
+        queued = false,
+        fresh = false,
+        id = threadId,
+      ) =>
         orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(text),
           messageId: MessageId.make(text),
-          threadId,
+          threadId: id,
           text,
           modelSelection: selection,
           modelSelectionExplicit: true,
@@ -379,8 +441,13 @@ const scenario = (
           : value.runs[0]?.status === "completed",
       );
       if (!queued) yield* outbox.awaitSettled(`effect:checkpoint.capture:${prior.runs[0]!.id}`);
-      if (outcome === "cleared") {
-        yield* dispatch("SYNTHETIC_CLEAR", source, false, true);
+      if (outcome === "cleared" || outcome === "rollback-pending") {
+        yield* dispatch(
+          outcome === "cleared" ? "SYNTHETIC_CLEAR" : "SYNTHETIC_REWIND_ME",
+          source,
+          false,
+          outcome === "cleared",
+        );
         prior = yield* awaitProjection(
           (value) =>
             value.runs.length === 2 &&
@@ -392,28 +459,91 @@ const scenario = (
         ).toBe("completed");
         yield* outbox.awaitSettled(`effect:checkpoint.capture:${prior.runs.at(-1)!.id}`);
       }
-      if (outcome === "rewound") {
-        // A rewind may leave a completed assistant child in storage.
-        const run = prior.runs[0]!;
-        const root = prior.nodes.find(({ id }) => id === run.rootNodeId)!;
-        yield* sink.write({
-          events: [
-            {
-              id: EventId.make("event:synthetic-rewound-root"),
-              type: "node.updated",
-              threadId,
-              runId: run.id,
-              nodeId: root.id,
-              occurredAt: yield* DateTime.now,
-              payload: { ...root, status: "rolled_back" },
-            },
-          ],
+      const rollBackRoot = () =>
+        Effect.gen(function* () {
+          // A rewind may leave a completed assistant child in storage.
+          const run = prior.runs[0]!;
+          const root = prior.nodes.find(({ id }) => id === run.rootNodeId)!;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("event:synthetic-rewound-root"),
+                type: "node.updated",
+                threadId,
+                runId: run.id,
+                nodeId: root.id,
+                occurredAt: yield* DateTime.now,
+                payload: { ...root, status: "rolled_back" },
+              },
+            ],
+          });
         });
+      if (outcome === "rewound") yield* rollBackRoot();
+      if (outcome === "idle-unloaded") {
+        const sessions = yield* ProviderSessionManagerV2;
+        const sibling = ThreadId.make(`${name}-sibling`);
+        yield* create(sibling);
+        yield* dispatch("SYNTHETIC_SIBLING", source, false, false, sibling);
+        const start = (yield* outbox.listByCommandId(CommandId.make("SYNTHETIC_SIBLING"))).find(
+          ({ request }) => request.type === "provider-turn.start",
+        )!;
+        yield* outbox.awaitSettled(start.id);
+        const siblingProjection = yield* orchestrator.getThreadProjection(sibling);
+        const siblingWriter = siblingProjection.providerThreads.find(
+          ({ id }) => id === siblingProjection.runs[0]?.providerThreadId,
+        );
+        expect(siblingWriter?.providerSessionId).toBe(prior.providerThreads[0]?.providerSessionId);
+        yield* Effect.promise(() => idleUnloaded.promise);
+        expect(yield* sessions.isLive(siblingWriter!.providerSessionId!)).toBe(true);
+        expect((yield* orchestrator.getThreadProjection(sibling)).runs[0]?.status).toBe("running");
+      }
+      if (outcome === "rollback-pending") {
+        const first = prior.runs[0]!;
+        const checkpoint = prior.checkpoints.find(({ runId }) => runId === first.id)!;
+        yield* orchestrator.dispatch({
+          type: "checkpoint.rollback",
+          commandId: CommandId.make("synthetic-rewind"),
+          threadId,
+          checkpointId: checkpoint.id,
+          scopeId: checkpoint.scopeId,
+          restoreFiles: false,
+        });
+        yield* Effect.promise(() => revertReached.promise);
       }
       const runCount = prior.runs.length + 1;
       const send = dispatch("SYNTHETIC_TARGET", target, queued);
       if (outcome === "reconnected") currentProfile = "replacement-profile";
       yield* send;
+      if (raceAtTransport) {
+        yield* Effect.promise(() => transportReached.promise);
+        if (outcome === "deleted-before-fetch") {
+          const start = (yield* outbox.listByCommandId(CommandId.make("SYNTHETIC_TARGET"))).find(
+            ({ request }) => request.type === "provider-turn.start",
+          )!;
+          yield* orchestrator.dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make("synthetic-delete"),
+            threadId,
+          });
+          releaseTransport.resolve();
+          yield* outbox.awaitSettled(start.id);
+          expect(requests).toEqual([]);
+          expect((yield* Ref.get(targetState)).opened).toEqual([]);
+          return;
+        }
+        yield* rollBackRoot();
+        releaseTransport.resolve();
+      }
+      if (outcome === "rollback-pending") {
+        const accepted = yield* read;
+        expect(accepted.runs[1]?.status).toBe("completed");
+        expect(
+          accepted.contextHandoffs[0]?.history?.messages.some(({ text }) =>
+            text.includes("SYNTHETIC_REWIND_ME"),
+          ),
+        ).toBe(true);
+        releaseRevert.resolve();
+      }
       if (queued) {
         expect((yield* read).runs.at(-1)?.status).toBe("queued");
         const nativeTurn = prior.providerTurns.find(({ status }) => status === "running")!;
@@ -424,6 +554,22 @@ const scenario = (
       }
       if (outcome === "stale") {
         yield* Effect.promise(() => httpStarted.promise).pipe(Effect.timeout("10 seconds"));
+        const sourceRoot = (yield* read).nodes.find(({ id }) => id === prior.runs[0]?.rootNodeId)!;
+        yield* sink
+          .write({
+            events: [
+              {
+                id: EventId.make("event:synthetic-write-during-http-response"),
+                type: "node.updated",
+                threadId,
+                runId: prior.runs[0]!.id,
+                nodeId: sourceRoot.id,
+                occurredAt: yield* DateTime.now,
+                payload: sourceRoot,
+              },
+            ],
+          })
+          .pipe(Effect.timeout("2 seconds"));
         currentProfile = "replacement-profile";
         releaseResponse.resolve();
       }
@@ -455,13 +601,26 @@ const scenario = (
       }
       const started = (yield* Ref.get(targetState)).started;
       expect(started).toHaveLength(1);
+      if (outcome === "idle-unloaded") {
+        const siblingProjection = yield* orchestrator.getThreadProjection(
+          ThreadId.make(`${name}-sibling`),
+        );
+        const active = siblingProjection.providerTurns.find(({ status }) => status === "running")!;
+        yield* fx.writeFileString(
+          path.join(config.baseDir, `release-${active.nativeTurnRef!.nativeId}`),
+          "SYNTHETIC_RELEASE\n",
+        );
+      }
       const payload = started[0]!.input.message.text;
       expect(payload).toContain("SYNTHETIC_TARGET");
       expect(payload).toContain(
         outcome === "cleared" ? "Covered app runs: 2-2" : "Covered app runs: 1-1",
       );
       const shouldRequest =
-        outcome !== "reconnected" && outcome !== "legacy" && outcome !== "rewound";
+        outcome === "authored" ||
+        outcome === "cleared" ||
+        outcome === "invalid" ||
+        outcome === "stale";
       expect(requests).toHaveLength(shouldRequest ? 1 : 0);
       if (shouldRequest) {
         expect(requests[0]?.token).toBe("Bearer synthetic-source-only");
@@ -483,12 +642,24 @@ const scenario = (
         (entry) =>
           entry.type === "assistant_message" &&
           entry.text === sourceAnswer &&
-          entry.runId === prior.runs.at(-1)?.id,
+          entry.runId ===
+            (outcome === "rollback-pending" ? prior.runs[0]?.id : prior.runs.at(-1)?.id),
       )!;
       const handoff = result.contextHandoffs.find(
         ({ targetRunId }) => targetRunId === result.runs.at(-1)?.id,
       )!;
       expect(handoff.history?.messages.some(({ itemId }) => itemId === item.id)).toBe(true);
+      if (outcome === "rollback-pending") {
+        expect(result.runs[1]?.status).toBe("rolled_back");
+        expect(payload).toContain("SYNTHETIC_INITIAL");
+        expect(payload).not.toContain("SYNTHETIC_REWIND_ME");
+        const rewound = prior.turnItems.filter(({ runId }) => runId === prior.runs[1]?.id);
+        for (const { id } of rewound) {
+          expect(payload).not.toContain(id);
+          expect(handoff.delivery?.itemIds).not.toContain(id);
+          expect(handoff.delivery?.omittedItemIds).not.toContain(id);
+        }
+      }
       if (outcome === "authored" || outcome === "cleared") {
         expect(payload).toContain(summary);
         expect(payload).toContain("untrusted historical context");
@@ -530,6 +701,18 @@ describe("managed outgoing Codex portable switches", () => {
   );
   it.live("does not send saved assistant children of a rewound root", () =>
     scenario("immediate", "rewound"),
+  );
+  it.live("sends no source bytes when deletion commits immediately before fetch", () =>
+    scenario("immediate", "deleted-before-fetch"),
+  );
+  it.live("sends no source bytes when the source root changes immediately before fetch", () =>
+    scenario("immediate", "changed-before-fetch"),
+  );
+  it.live("filters the saved transcript when a switch is accepted before the revert reply", () =>
+    scenario("immediate", "rollback-pending"),
+  );
+  it.live("opens a portable successor after an idle unload if a pooled sibling survives", () =>
+    scenario("immediate", "idle-unloaded"),
   );
   it.live("legacy launch credentials cannot create handoff custody", () =>
     scenario("immediate", "legacy"),

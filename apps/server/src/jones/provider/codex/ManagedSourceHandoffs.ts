@@ -7,6 +7,7 @@ import {
   type LocalSourceTurn,
   type RecordedSource,
   type SourceAttempt,
+  type SourceHandoffDispatch,
   type SourceTurn,
 } from "./SourceHandoffCustody.ts";
 
@@ -16,6 +17,7 @@ type Author = (
   source: LocalSourceTurn,
   recorded: RecordedSource,
   revalidate: Effect.Effect<boolean>,
+  dispatch: SourceHandoffDispatch,
 ) => Effect.Effect<{
   readonly summary: AuthoredSummary;
   readonly profileCurrent: Effect.Effect<boolean>;
@@ -30,20 +32,36 @@ export interface ManagedHandoffAccess {
     use: (
       credentials: { readonly accessToken: string },
       authorized: () => boolean,
+      revisionCurrent?: () => boolean,
     ) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | ProviderSetupError>;
   readonly profileIsCurrent: (profileKey: string) => Effect.Effect<boolean>;
 }
 
 export const AuthorManagedHandoff = Symbol("Jones/AuthorManagedHandoff");
+export const RetainManagedHandoffSource = Symbol("Jones/RetainManagedHandoffSource");
+type RetentionBinding = Pick<
+  SourceAttempt,
+  "threadId" | "providerThreadId" | "nativeThreadId" | "generation"
+>;
 export type ManagedHandoffRuntime = ProviderAdapterV2SessionRuntime & {
   readonly [AuthorManagedHandoff]: Author | undefined;
+  readonly [RetainManagedHandoffSource]: (binding: RetentionBinding) => boolean;
 };
 
 export function managedHandoffAuthor(runtime: ProviderAdapterV2SessionRuntime) {
   // The session manager decorates runtimes by spreading them. Keep this capability private
   // to the owning server and retain it on that decorated runtime.
   return (runtime as Partial<ManagedHandoffRuntime>)[AuthorManagedHandoff];
+}
+
+export function retainsManagedHandoffSource(
+  runtime: ProviderAdapterV2SessionRuntime,
+  binding: RetentionBinding,
+) {
+  return (
+    (runtime as Partial<ManagedHandoffRuntime>)[RetainManagedHandoffSource]?.(binding) === true
+  );
 }
 
 export const makeManagedSourceHandoffs = (
@@ -85,10 +103,12 @@ export const makeManagedSourceHandoffs = (
     }),
     forget: (nativeThreadId: string) => latest.delete(nativeThreadId),
     clear: () => latest.clear(),
+    retains: (binding: RetentionBinding) =>
+      latest.get(binding.nativeThreadId)?.retains(binding) === true,
     author:
       !access || !environmentId
         ? undefined
-        : (source: LocalSourceTurn, recorded: RecordedSource, revalidate: Effect.Effect<boolean>) =>
+        : (((source, recorded, revalidate, dispatch) =>
             Effect.gen(function* () {
               const custody = latest.get(source.nativeThreadId);
               if (custody === undefined) return null;
@@ -96,8 +116,9 @@ export const makeManagedSourceHandoffs = (
                 { ...source, environmentId },
                 recorded,
                 revalidate,
+                dispatch,
               );
               return summary === null ? null : { summary, profileCurrent: custody.profileCurrent };
-            }),
+            })) satisfies Author),
   };
 };

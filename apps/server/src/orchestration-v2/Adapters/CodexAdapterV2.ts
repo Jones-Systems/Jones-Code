@@ -34,6 +34,7 @@ import { makeCodexRecovery } from "../../jones/goals/continuity/CodexRecovery.ts
 import { ServerEnvironmentIdentity } from "../../environment/ServerEnvironment.ts";
 import {
   AuthorManagedHandoff,
+  RetainManagedHandoffSource,
   makeManagedSourceHandoffs,
   type ManagedHandoffAccess,
   type ManagedHandoffRuntime,
@@ -13304,6 +13305,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const guardedRuntime: ManagedHandoffRuntime = {
           ...runtime,
           [AuthorManagedHandoff]: sourceHandoffs.author,
+          [RetainManagedHandoffSource]: sourceHandoffs.retains,
           resumeTurn: (value) => guardedRuntime.startTurn(ProviderAdapter.resumeTurnInput(value)),
           reconcileBindingPublication: Effect.fn("CodexAdapterV2.reconcileBindingPublication")(
             function* (value) {

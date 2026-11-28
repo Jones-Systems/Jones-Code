@@ -66,6 +66,7 @@ const Sessions = Schema.Struct({
 interface CredentialLock {
   readonly lock: Semaphore.Semaphore;
   revision: number;
+  pendingChanges: number;
 }
 const sessionLocks = new WeakMap<
   typeof ServerSecretStore.ServerSecretStore.Service,
@@ -185,16 +186,29 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
   const credentialState = environmentLocks.get(store.binding.key) ?? {
     lock: yield* Semaphore.make(1),
     revision: 0,
+    pendingChanges: 0,
   };
   environmentLocks.set(store.binding.key, credentialState);
   const { lock } = credentialState;
+  const onCredentialChange = (pending: boolean) => {
+    if (pending) {
+      credentialState.revision++;
+      credentialState.pendingChanges++;
+    } else {
+      credentialState.pendingChanges--;
+    }
+  };
   const withSessionLock = <A, E, R>(task: Effect.Effect<A, E, R>) =>
     withChatGptSessionLock(secrets.directory, store.binding.key, options.instanceId, task);
   const changeCredentials = <A, E, R>(task: Effect.Effect<A, E, R>) =>
-    Effect.suspend(() => {
-      credentialState.revision++;
-      return lock.withPermit(task);
-    });
+    Effect.uninterruptibleMask((restore) =>
+      Effect.suspend(() => {
+        onCredentialChange(true);
+        return restore(lock.withPermit(task)).pipe(
+          Effect.ensuring(Effect.sync(() => onCredentialChange(false))),
+        );
+      }),
+    );
   const environment = yield* ServerEnvironment.ServerEnvironmentIdentity;
   const hostId = `urn:uuid:${yield* environment.getEnvironmentId}`;
   const resource = options.resource ?? RESOURCE;
@@ -890,14 +904,20 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
   const access = acquireAccess(options.expectedProfileKey);
   const withVerifiedHandoffAccess = <A, E, R>(
     expectedProfileKey: string,
-    use: (record: CodexChatGptCredentials, authorized: () => boolean) => Effect.Effect<A, E, R>,
+    use: (
+      record: CodexChatGptCredentials,
+      authorized: () => boolean,
+      revisionCurrent: () => boolean,
+    ) => Effect.Effect<A, E, R>,
   ) =>
     options.expectedProfileKey !== undefined && options.expectedProfileKey !== expectedProfileKey
       ? Effect.fail(failure("access", "The ChatGPT connection changed. Start a new session."))
       : Effect.suspend(() => {
           const revision = credentialState.revision;
           let held = true;
-          const authorized = () => held && revision === credentialState.revision;
+          const revisionCurrent = () =>
+            credentialState.pendingChanges === 0 && revision === credentialState.revision;
+          const authorized = () => held && revisionCurrent();
           return lock
             .withPermit(
               withChatGptSessionLock(
@@ -905,13 +925,15 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
                 store.binding.key,
                 options.instanceId,
                 Effect.gen(function* () {
+                  if (!authorized())
+                    return yield* failure("access", "The ChatGPT connection is changing.");
                   // A rotating refresh may need to finish saving after interruption. The
                   // caller still guards the transport against deadline and producer loss.
                   const record = yield* Effect.uninterruptible(
                     Effect.gen(() => readAccess(expectedProfileKey, true)),
                   );
                   if (authorized()) {
-                    const value = yield* use(record, authorized);
+                    const value = yield* use(record, authorized, revisionCurrent);
                     if (authorized()) return value;
                   }
                   return yield* failure(
@@ -983,6 +1005,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
   const controller = yield* ProviderAuthFlow.make({
     instanceId: options.instanceId,
     credentialBinding: store.binding,
+    onCredentialChange,
     refreshMethodsAfterAuth: true,
     methods: Effect.gen(function* () {
       const saved = yield* readRegistrations;

@@ -12,9 +12,11 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import { FetchHttpClient, HttpClient } from "effect/http";
 
 import { makeCodexToolFreeTextGeneration } from "../../../textGeneration/jones/CodexRemoteRequestEvaluation.ts";
@@ -41,6 +43,16 @@ export interface RecordedSource {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode>;
 }
+
+/** Invoke fetch under the durable fence and return its pending response outside it. */
+export type SourceHandoffDispatch = (
+  itemIds: ReadonlyArray<OrchestrationV2TurnItem["id"]>,
+  matches: (recorded: RecordedSource) => boolean,
+  send: () => Promise<Response>,
+) => Effect.Effect<{ readonly response: Promise<Response> }, Error>;
+
+const unfencedDispatch: SourceHandoffDispatch = (_itemIds, _matches, send) =>
+  Effect.sync(() => ({ response: send() }));
 
 type LocalAttempt = Omit<SourceAttempt, "environmentId">;
 export type LocalSourceTurn = Omit<SourceTurn, "environmentId">;
@@ -143,6 +155,7 @@ export const makeSourceHandoffCustody = Effect.fn("CodexSourceHandoff.makeCustod
     use: (
       credentials: { readonly accessToken: string },
       authorized: () => boolean,
+      revisionCurrent?: () => boolean,
     ) => Effect.Effect<A, F>,
   ) => Effect.Effect<A, E | F>;
   readonly profileIsCurrent?: (expectedProfileKey: string) => Effect.Effect<boolean>;
@@ -171,6 +184,12 @@ export const makeSourceHandoffCustody = Effect.fn("CodexSourceHandoff.makeCustod
 
   return {
     profileCurrent,
+    retains: (binding: Pick<SourceAttempt, "threadId" | "providerThreadId" | "generation">) =>
+      state.phase !== "closed" &&
+      source.threadId === binding.threadId &&
+      source.providerThreadId === binding.providerThreadId &&
+      source.generation === binding.generation &&
+      live(),
     acknowledge: (turn: SourceTurn) => {
       if (
         state.phase === "sent" &&
@@ -191,12 +210,24 @@ export const makeSourceHandoffCustody = Effect.fn("CodexSourceHandoff.makeCustod
       acceptedSource: SourceTurn,
       recorded: RecordedSource,
       revalidate: Effect.Effect<boolean> = Effect.succeed(true),
+      dispatch: SourceHandoffDispatch = unfencedDispatch,
     ) {
       if (state.phase !== "completed" || !sameTurn(state.turn, acceptedSource)) return null;
       state = { phase: "closed" };
       if (!live()) return null;
       const material = sourceText(acceptedSource, recorded);
       if (material === null) return null;
+      const itemIds = material.map((item) => item.id);
+      const matches = (current: RecordedSource) => {
+        const items = sourceText(acceptedSource, current);
+        return (
+          items?.length === material.length &&
+          items.every((item, index) => {
+            const original = material[index]!;
+            return item.id === original.id && item.text === original.text;
+          })
+        );
+      };
       const encoded = yield* encodeSource(material.map((item) => item.text)).pipe(
         Effect.orElseSucceed(() => null),
       );
@@ -215,37 +246,66 @@ export const makeSourceHandoffCustody = Effect.fn("CodexSourceHandoff.makeCustod
           : Effect.succeed(false),
       );
       let dispatched = false;
-      const request = withProfileAccess(launchProfileKey, (credentials, authorized) => {
-        // Fetch reads this override at its final transport boundary. Keep the
-        // deadline, producer and account checks in the same call as the POST.
-        const fencedFetch: typeof globalThis.fetch = (resource, init) => {
-          if (dispatched || !authorized() || !maySend() || init?.signal?.aborted)
-            return Promise.reject(new Error("Source handoff no longer admits inference."));
-          dispatched = true;
-          return fetch(resource, init);
-        };
-        return Effect.gen(function* () {
-          if (!(yield* revalidate) || !maySend()) return yield* Effect.fail(null);
-          const toolFree = yield* makeCodexToolFreeTextGeneration({
-            instanceId: source.instanceId,
-            access: Effect.succeed(credentials),
-          });
-          return yield* toolFree.generatePromptOnlyText({
-            modelSelection: { instanceId: source.instanceId, model: sentModel },
-            prompt,
-          });
-        }).pipe(
-          Effect.provideService(HttpClient.HttpClient, http),
-          Effect.provideService(FetchHttpClient.Fetch, fencedFetch),
+      const request = Effect.gen(function* () {
+        const scope = yield* Scope.Scope;
+        const sent = yield* Deferred.make<void>();
+        const { response, revisionCurrent } = yield* withProfileAccess(
+          launchProfileKey,
+          (credentials, authorized, revisionCurrent = authorized) => {
+            // Fetch reads this override at its final transport boundary. Keep the
+            // deadline, producer and account checks in the same call as the POST.
+            const fencedFetch: typeof globalThis.fetch = (resource, init) =>
+              dispatchSourceHandoffFetch(
+                dispatch,
+                itemIds,
+                matches,
+                init?.signal,
+                () => {
+                  if (dispatched || !authorized() || !maySend() || init?.signal?.aborted)
+                    return refusedSourceDispatch();
+                  dispatched = true;
+                  return fetch(resource, init);
+                },
+                () => {
+                  if (dispatched) Deferred.doneUnsafe(sent, Effect.void);
+                },
+              );
+            const generate = Effect.gen(function* () {
+              if (!(yield* revalidate) || !maySend()) return yield* Effect.fail(null);
+              const toolFree = yield* makeCodexToolFreeTextGeneration({
+                instanceId: source.instanceId,
+                access: Effect.succeed(credentials),
+              });
+              return yield* toolFree.generatePromptOnlyText({
+                modelSelection: { instanceId: source.instanceId, model: sentModel },
+                prompt,
+              });
+            }).pipe(
+              Effect.provideService(HttpClient.HttpClient, http),
+              Effect.provideService(FetchHttpClient.Fetch, fencedFetch),
+            );
+            return Effect.gen(function* () {
+              const response = yield* generate.pipe(Effect.forkIn(scope));
+              // The credential lease covers renewal and the actual fetch invocation.
+              // Release it even if the response body stalls after dispatch.
+              yield* Effect.raceFirst(
+                Deferred.await(sent),
+                Fiber.join(response).pipe(Effect.asVoid),
+              );
+              return { response, revisionCurrent };
+            });
+          },
         );
-      });
+        const result = yield* Fiber.join(response);
+        return revisionCurrent() ? result : yield* Effect.fail(null);
+      }).pipe(Effect.scoped);
       const evaluate = Effect.gen(function* () {
         if (!(yield* check)) return null;
         const { summary } = yield* request.pipe(Effect.flatMap(decodeSummary));
         const text = summary.trim();
         if (!text || utf8.encode(text).byteLength > MAX_AUTHORED_HANDOFF_BYTES || !(yield* check))
           return null;
-        return { text, sourceItemIds: material.map((item) => item.id) };
+        return { text, sourceItemIds: itemIds };
       }).pipe(Effect.orElseSucceed(() => null));
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
@@ -274,3 +334,29 @@ export const makeSourceHandoffCustody = Effect.fn("CodexSourceHandoff.makeCustod
     }),
   };
 });
+
+const refusedSourceDispatch = () =>
+  Promise.reject<Response>(new Error("Source handoff no longer admits inference."));
+
+// Transport adapter for FetchHttpClient's Promise callback. The writer transaction only
+// returns a handle to the response, and an aborted fetch interrupts a blocked read.
+function dispatchSourceHandoffFetch(
+  dispatch: SourceHandoffDispatch,
+  itemIds: Parameters<SourceHandoffDispatch>[0],
+  matches: Parameters<SourceHandoffDispatch>[1],
+  signal: AbortSignal | null | undefined,
+  send: () => Promise<Response>,
+  onDispatch: () => void,
+) {
+  return Effect.runPromise(
+    dispatch(itemIds, matches, () => {
+      const response = send();
+      void response.catch(() => undefined);
+      return response;
+    }),
+    signal == null ? undefined : { signal },
+  ).then(({ response }) => {
+    onDispatch();
+    return response;
+  });
+}

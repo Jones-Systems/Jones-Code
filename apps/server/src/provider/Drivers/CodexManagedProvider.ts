@@ -256,6 +256,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       handoffEnabled = false;
     }),
   );
+  const isHandoffEnabled = () => handoffEnabled && input.isRegistered?.() === true;
   const orchestrationAdapter = yield* createCodexAdapterV2(input, {
     onUsageLimits: (update) => snapshot.applyUsageLimits(update),
     models,
@@ -263,12 +264,12 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     managedHandoffAccess: {
       http: handoffHttp,
       fetch: handoffFetch,
-      isEnabled: () => handoffEnabled,
+      isEnabled: isHandoffEnabled,
       withProfileAccess: runtime.auth.withVerifiedHandoffAccess,
       profileIsCurrent: Effect.fn("CodexManagedProvider.handoffProfileIsCurrent")(
         function* (key) {
           if (
-            !handoffEnabled ||
+            !isHandoffEnabled() ||
             (yield* runtime.auth.controller.isChangingCredentials ?? Effect.succeed(false))
           )
             return false;

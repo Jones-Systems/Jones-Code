@@ -127,7 +127,7 @@ import {
 import { deliverContextHandoffs, isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import {
   authorPortableHandoff,
-  revalidateAuthoredHandoffs,
+  revalidatePortableHandoffs,
 } from "../jones/provider/codex/AuthorPortableHandoff.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -2111,6 +2111,9 @@ export const layer: Layer.Layer<
         sessions: providerSessions,
         revalidate: guardClaim(
           revalidateReplacement.pipe(Effect.andThen(capturedAdmission.revalidate)),
+        ),
+        assertStartAllowed: Effect.suspend(() =>
+          eventSink.assertRuntimeStopStartAllowed({ threadId: run.threadId, runId }),
         ),
         persist: Effect.fn("ProviderTurnStartService.persistAuthoredHandoff")(function* (handoff) {
           const now = yield* DateTime.now;
@@ -4143,7 +4146,7 @@ export const layer: Layer.Layer<
           const { reclaimableBudget } = handoffContext;
           const delivery = yield* deliverWithHandoffRecovery(
             {
-              handoffs: yield* revalidateAuthoredHandoffs(
+              handoffs: yield* revalidatePortableHandoffs(
                 [...effectiveHandoffs, ...retryHandoff.handoffs],
                 projectionStore,
                 run,

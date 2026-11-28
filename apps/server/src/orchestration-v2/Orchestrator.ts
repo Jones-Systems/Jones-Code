@@ -6718,12 +6718,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               return;
             if (
               providerSwitchPlan?.transition.type === "create_with_handoff" &&
-              providerContext?.providerThreads.some(
-                (provider) =>
-                  provider.id === thread.activeProviderThreadId &&
-                  provider.providerSessionId === session.id,
-              ) &&
-              (yield* keepsManagedSourceForPortableHandoff(providerSessions, session))
+              (yield* keepsManagedSourceForPortableHandoff(
+                providerSessions,
+                session,
+                providerContext?.providerThreads.find(
+                  ({ id }) => id === thread.activeProviderThreadId,
+                ),
+              ))
             )
               return;
             yield* emit(
@@ -11271,8 +11272,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const session of sessionsToDetach) {
       if (
         providerSwitchHandoff?.strategy === "full_thread_summary" &&
-        activeProviderThread?.providerSessionId === session.id &&
-        (yield* keepsManagedSourceForPortableHandoff(providerSessions, session))
+        (yield* keepsManagedSourceForPortableHandoff(
+          providerSessions,
+          session,
+          activeProviderThread,
+        ))
       )
         continue;
       yield* emitEvent({

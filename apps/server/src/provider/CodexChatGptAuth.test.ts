@@ -24,6 +24,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import { makeCodexChatGptAuth, type CodexChatGptCredentials } from "./CodexChatGptAuth.ts";
+import {
+  makeSourceHandoffFixture,
+  recorded,
+  turn,
+} from "../jones/provider/codex/SourceHandoffCustody.testkit.ts";
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
   const left = new URL(actual!);
@@ -1835,6 +1840,99 @@ it.effect("revocation invalidates handoff access before waiting for its credenti
       assert.equal((yield* Fiber.join(handoff)).operation, "access");
       yield* Fiber.join(revoke);
       assert.isTrue(Option.isNone(yield* h.auth.read));
+    }),
+  ),
+);
+
+it.effect.each(["reconnect", "logout", "adopt"] as const)(
+  "%s admission revokes held source authorization before teardown can finish",
+  (operation) =>
+    provision(
+      Effect.gen(function* () {
+        const h = yield* makeHarness;
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        const key = yield* h.auth.profileKey(Option.getOrThrow(yield* h.auth.read));
+        const transport = yield* Deferred.make<void>();
+        const resumeTransport = yield* Deferred.make<void>();
+        const teardown = yield* Deferred.make<void>();
+        const resumeTeardown = yield* Deferred.make<void>();
+        const stop = Deferred.succeed(teardown, undefined).pipe(
+          Effect.andThen(Deferred.await(resumeTeardown)),
+        );
+        const originalProducer = yield* h.bindProfile(key);
+        const access = {
+          launchProfileKey: key,
+          withProfileAccess: originalProducer.withVerifiedHandoffAccess,
+        };
+        const positive = yield* makeSourceHandoffFixture(access);
+        positive.completed();
+        assert.isNotNull(yield* positive.custody.author(turn, recorded));
+        assert.lengthOf(positive.requests, 1);
+        const pending = yield* makeSourceHandoffFixture({
+          ...access,
+          transportBarrier: Deferred.succeed(transport, undefined).pipe(
+            Effect.andThen(Deferred.await(resumeTransport)),
+          ),
+        });
+        pending.completed();
+        const summary = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
+        yield* Deferred.await(transport);
+        const { controller } = h.auth;
+        const change = yield* (
+          operation === "reconnect"
+            ? controller.start("owner", stop, "chatgpt")
+            : operation === "logout"
+              ? controller.logout(stop)
+              : controller.adoptCredentials!(Effect.void, stop)
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(teardown);
+        yield* Deferred.succeed(resumeTransport, undefined);
+        assert.isNull(yield* Fiber.join(summary));
+        const denied = yield* h.auth
+          .withVerifiedHandoffAccess(key, () => Effect.die("Credential change is still pending"))
+          .pipe(Effect.flip);
+        assert.equal(denied.operation, "access");
+        assert.deepEqual(pending.requests, []);
+        if (operation === "reconnect") {
+          const state = yield* Fiber.join(change);
+          yield* controller.cancel("owner", state.flowId!);
+          yield* Deferred.succeed(resumeTeardown, undefined);
+        } else {
+          yield* Deferred.succeed(resumeTeardown, undefined);
+          yield* Fiber.join(change);
+        }
+      }),
+    ),
+);
+
+it.effect("releases the source credential lease while the fetch response is pending", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      const key = yield* h.auth.profileKey(Option.getOrThrow(yield* h.auth.read));
+      const fetchInvoked = Promise.withResolvers<void>();
+      const releaseResponse = Promise.withResolvers<void>();
+      const pending = yield* makeSourceHandoffFixture({
+        launchProfileKey: key,
+        withProfileAccess: h.auth.withVerifiedHandoffAccess,
+        responseBarrier: async () => {
+          fetchInvoked.resolve();
+          await releaseResponse.promise;
+        },
+      });
+      pending.completed();
+      const summary = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
+      yield* Effect.promise(() => fetchInvoked.promise);
+      // Join an ordinary renewal first to prove the locks are free before revoking.
+      yield* h.auth.access;
+      yield* h.auth.revoke;
+      assert.isTrue(Option.isNone(yield* h.auth.read));
+      releaseResponse.resolve();
+      assert.isNull(yield* Fiber.join(summary));
+      assert.lengthOf(pending.requests, 1);
     }),
   ),
 );

@@ -4,6 +4,7 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/provider/codex/SourceHandoffCustody.ts",
     "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
+    "apps/server/src/jones/provider/codex/SourceHandoffCustody.testkit.ts",
     "apps/server/src/jones/provider/codex/AuthorPortableHandoff.ts",
     "apps/server/src/jones/provider/codex/AuthoredHandoffHistory.ts",
     "apps/server/src/jones/provider/codex/AuthoredHandoff.integration.test.ts",
@@ -14,7 +15,8 @@
     "apps/server/src/provider/CodexChatGptAuth.test.ts",
     "apps/server/src/provider/CodexChatGptSessionLock.ts",
     "apps/server/src/provider/CodexManagedRuntime.ts",
-    "apps/server/src/provider/CodexManagedRuntime.test.ts"
+    "apps/server/src/provider/CodexManagedRuntime.test.ts",
+    "packages/provider-core/src/server/providerAuthFlow.ts"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -33,6 +35,14 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
       "to": "apps/server/src/jones/provider/codex/AuthorPortableHandoff.ts"
+    },
+    {
+      "from": "apps/server/src/provider/CodexChatGptAuth.test.ts",
+      "to": "apps/server/src/jones/provider/codex/SourceHandoffCustody.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ProviderInstanceRegistry.test.ts",
+      "to": "apps/server/src/jones/provider/codex/SourceHandoffCustody.testkit.ts"
     },
     {
       "from": "packages/contracts/src/orchestrationV2.ts",

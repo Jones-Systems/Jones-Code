@@ -15,7 +15,10 @@ for (let i = 0; i < args.length; i++) {
   }
   if (["--hold", "--version", "--defer-close", "--shared-producer"].includes(arg))
     options[arg] = true;
-  else if (["--state-dir", "--account", "--mode", "--outcome"].includes(arg) && args[i + 1])
+  else if (
+    ["--state-dir", "--account", "--mode", "--outcome", "--hold-marker"].includes(arg) &&
+    args[i + 1]
+  )
     options[arg] = args[++i];
   else throw new Error("Unsupported synthetic CLI argument");
 }
@@ -257,7 +260,7 @@ const finish = (status) => {
   active = undefined;
 };
 const release = () => {
-  if (!active || !options["--hold"]) return;
+  if (!active) return;
   try {
     if (read(`release-${active.id}`) === "SYNTHETIC_RELEASE\n") finish("completed");
   } catch (error) {
@@ -371,7 +374,19 @@ const handle = ({ id, method, params = {} }) => {
   if (method === "thread/read") {
     const snapshot = load(params.threadId);
     trace(method, { nativeThreadId: snapshot.id });
-    return respond({ thread: snapshot });
+    return respond({ thread: { ...snapshot, historyMode: "paginated" } });
+  }
+  if (method === "thread/turns/list") {
+    const snapshot = load(params.threadId);
+    return respond({ data: snapshot.turns.toReversed().slice(0, params.limit), nextCursor: null });
+  }
+  if (method === "thread/revert") {
+    if (active || thread?.id !== params.threadId) throw new Error("Invalid synthetic revert");
+    const index = thread.turns.findIndex(({ id }) => id === params.beforeTurnId);
+    if (index < 0) throw new Error("Unknown synthetic revert target");
+    thread.turns.splice(index);
+    persist();
+    return respond({ thread });
   }
   if (method === "thread/resume") {
     if (active) throw new Error("Turn already active");
@@ -429,7 +444,7 @@ const handle = ({ id, method, params = {} }) => {
     });
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
-    if (options["--hold"]) {
+    if (options["--hold"] || currentInputMarker(input[0].text) === options["--hold-marker"]) {
       trace("synthetic/held");
       timer = setTimeout(fail, 30000);
       release();
