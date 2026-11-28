@@ -60,8 +60,9 @@ it("publishes owner-only evidence and checks both exact live process identities"
   });
 });
 
-for (const protocol of ["privateStageProtocol", "updateSettlementProtocol"] as const) {
-  it(`accepts older receipts and advertises ${protocol} only when explicitly supported`, async () => {
+it.each(["privateStageProtocol", "updateSettlementProtocol"] as const)(
+  "accepts older receipts and advertises %s only when explicitly supported",
+  async (protocol) => {
     await fixture(async (base, receipt) => {
       const guard = { uid: owner, isOwnedLive: async () => true };
       await publishLauncherCapabilityReceipt(receipt);
@@ -76,8 +77,8 @@ for (const protocol of ["privateStageProtocol", "updateSettlementProtocol"] as c
         await NodeAssert.rejects(readLauncherCapabilityReceipt(base, receipt, guard), /malformed/);
       }
     });
-  });
-}
+  },
+);
 
 it("refuses stale launcher or child identity and nonlive native ownership evidence", async () => {
   await fixture(async (base, receipt) => {
