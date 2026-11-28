@@ -136,7 +136,7 @@ const initialTime = Date.parse("2026-11-18T15:00:00.000Z");
 const parentId = ThreadId.make("prepared-release-parent");
 const delegatedText = "Deliver the original prepared input";
 const parentStopId = CommandId.make("prepared-release-parent-stop");
-type StopTiming = "before birth" | "after birth";
+type StopTiming = "before birth" | "eventless before birth" | "MCP retry" | "after birth";
 
 const fixtureGit = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -280,13 +280,16 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
       commandId: parentStopId,
       threadId: parentId,
     });
-    assert.isNotEmpty(stop.storedEvents);
+    if (fixture.stop === "eventless before birth") {
+      assert.isEmpty(stop.storedEvents);
+      assert.isAbove(stop.sequence, 0);
+    } else {
+      assert.isNotEmpty(stop.storedEvents);
+    }
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     assert.isTrue(Option.isSome(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)));
   });
-  const invoke = Effect.fnUntraced(function* (
-    args: Parameters<typeof toolkit.handle<"delegate_task">>[1],
-  ) {
+  const invocationScope = Effect.gen(function* () {
     const { thread, providerThreads } = yield* orchestrator.getThreadRecords(parentId, [
       "providerThreads",
     ]);
@@ -294,6 +297,23 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
       ({ id }) => id === thread.activeProviderThreadId,
     )?.providerSessionId;
     assert.isString(providerSessionId);
+    return {
+      environmentId: EnvironmentId.make("prepared-release-recovery"),
+      capabilities: new Set<McpScope.McpCapability>(["orchestration"]),
+      issuedAt: initialTime,
+      requestNamespace: "prepared-start-recovery",
+      thread: {
+        threadId: parentId,
+        providerSessionId: providerSessionId!,
+        providerInstanceId: fixture.instanceId,
+      },
+      client: undefined,
+    } satisfies McpScope.McpInvocationScope;
+  });
+  const invoke = Effect.fnUntraced(function* (
+    args: Parameters<typeof toolkit.handle<"delegate_task">>[1],
+  ) {
+    const scope = yield* invocationScope;
     return yield* toolkit.handle("delegate_task", args).pipe(
       Stream.unwrap,
       Stream.runLast,
@@ -306,36 +326,61 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
         if (childThreadId === null) throw new Error("Expected an admitted local child");
         return childThreadId;
       }),
-      Effect.provideService(McpScope.McpInvocationContext, {
-        environmentId: EnvironmentId.make("prepared-release-recovery"),
-        capabilities: new Set<McpScope.McpCapability>(["orchestration"]),
-        issuedAt: initialTime,
-        requestNamespace: "prepared-start-recovery",
-        thread: {
-          threadId: parentId,
-          providerSessionId: providerSessionId!,
-          providerInstanceId: fixture.instanceId,
-        },
-        client: undefined,
-      }),
+      Effect.provideService(McpScope.McpInvocationContext, scope),
       Effect.provide(context),
     );
   });
+  const mcpStopParent = Effect.gen(function* () {
+    const scope = yield* invocationScope;
+    const result = yield* toolkit
+      .handle("t3_thread_interrupt", {
+        threadId: parentId,
+        stop: true,
+        clientRequestId: "stop-parent",
+      })
+      .pipe(
+        Stream.unwrap,
+        Stream.runLast,
+        Effect.provideService(McpScope.McpInvocationContext, scope),
+        Effect.provide(context),
+      );
+    const response = Option.getOrThrow(result);
+    if (response.isFailure) throw new Error(JSON.stringify(response.result));
+    return response.result;
+  });
   yield* startParent("parent-input");
-  if (fixture.stop === "before birth") {
+  const firstMcpStop = yield* Effect.gen(function* () {
+    if (fixture.stop === undefined || fixture.stop === "after birth") return undefined;
     const prior = yield* invoke({
       task: "Previous delegated work",
       clientRequestId: "before-stop",
       mode: "async",
     });
-    yield* orchestrator.dispatch({
-      type: "thread.stop",
-      commandId: CommandId.make("stop-previous-child"),
-      threadId: prior,
-    });
-    yield* stopParent;
+    const result =
+      fixture.stop === "MCP retry"
+        ? yield* mcpStopParent
+        : yield* Effect.gen(function* () {
+            yield* orchestrator.dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make("stop-previous-child"),
+              threadId: prior,
+            });
+            if (fixture.stop === "eventless before birth") {
+              yield* orchestrator.dispatch({
+                type: "thread.stop",
+                commandId: CommandId.make("first-parent-stop"),
+                threadId: parentId,
+                stopDelegatedTasks: false,
+              });
+            }
+            yield* stopParent;
+            return undefined;
+          });
+    const { runs } = yield* orchestrator.getThreadRecords(prior, ["runs"]);
+    assert.equal(runs[0]?.status, "interrupted");
     yield* startParent("parent-input-after-stop");
-  }
+    return result;
+  });
   const threadId = yield* invoke({
     task: delegatedText,
     ...(fixture.immediate
@@ -387,16 +432,24 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     status: "accepted",
   });
   if (fixture.stop === "after birth") yield* stopParent;
-  if (fixture.immediate)
-    return { threadId, run, birthCommandId, releaseId: birthCommandId, messageId: messages[0]!.id };
-  yield* Deferred.succeed(releaseSetup, undefined);
-  const releaseId = CommandId.make(`${birthCommandId}:release`);
-  yield* orchestrator
-    .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
-    .pipe(
-      Stream.filter((event) => event.commandId === releaseId),
-      Stream.runHead,
-    );
+  const releaseId = fixture.immediate
+    ? birthCommandId
+    : CommandId.make(`${birthCommandId}:release`);
+  if (!fixture.immediate) {
+    yield* Deferred.succeed(releaseSetup, undefined);
+    yield* orchestrator
+      .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+      .pipe(
+        Stream.filter((event) => event.commandId === releaseId),
+        Stream.runHead,
+      );
+  }
+  if (firstMcpStop !== undefined) {
+    assert.deepEqual(yield* mcpStopParent, firstMcpStop);
+    const current = yield* orchestrator.getThreadRecords(threadId, ["runs", "turnItems"]);
+    assert.equal(current.runs[0]?.status, "starting");
+    assert.isFalse(current.turnItems.some((item) => item.type === "run_interrupt_request"));
+  }
   return { threadId, run, birthCommandId, releaseId, messageId: messages[0]!.id };
 });
 
@@ -537,7 +590,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
     {
       continueThreadsAfterServerUpdate: true,
       runEffectWorker: false,
-      useProductionThreadManagement: options.stop === "before birth",
+      useProductionThreadManagement: options.stop !== undefined && options.stop !== "after birth",
       serverConfigLayer: configLayer,
       databaseLayer: database,
     },
@@ -768,6 +821,11 @@ it.effect.each([
     name: "MCP delegation to a new worktree after a retained parent Stop",
     source: "delegated",
     options: { stop: "before birth", newWorktree: true },
+  },
+  {
+    name: "MCP delegation to a new worktree after an eventless parent Stop",
+    source: "delegated",
+    options: { stop: "eventless before birth", newWorktree: true },
   },
 ] as const)(
   "dispatches the original $name input once after two reconciliations",
@@ -1003,6 +1061,57 @@ it.effect.each([
       );
       assert.isEmpty(sends);
     }).pipe(Effect.provide(prepared.context));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { name: "shared", options: { immediate: true } },
+  { name: "prepared", options: { newWorktree: true } },
+] as const)("keeps the later $name child after retrying the same MCP Stop", ({ options }) =>
+  Effect.gen(function* () {
+    const child = yield* launchPreparedInput("delegated", { ...options, stop: "MCP retry" });
+    assert.isEmpty(child.sends);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("keeps a later child outside delayed Stop after pruning its birth batch", () =>
+  Effect.gen(function* () {
+    const child = yield* launchPreparedInput("delegated", {
+      stop: "before birth",
+      immediate: true,
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [birth] = yield* sql<{ sequence: number }>`
+        SELECT sequence FROM orchestration_events
+        WHERE command_id = ${child.birthCommandId} AND event_type = 'thread.created'
+      `;
+      assert.isDefined(birth);
+      // Maintenance keeps thread.created even when its surrounding history is pruned.
+      yield* sql`DELETE FROM orchestration_events
+        WHERE sequence <= ${birth!.sequence} AND event_type <> 'thread.created'`;
+      yield* sql`INSERT INTO orchestration_v2_projection_metadata
+        (projection_name, schema_version, last_sequence, updated_at)
+        VALUES (${EVENT_LOG_PRUNED_THROUGH_PROJECTION}, 1, ${birth!.sequence}, datetime('now'))
+        ON CONFLICT (projection_name) DO UPDATE SET last_sequence = excluded.last_sequence`;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      assert.isTrue(yield* worker.runUrgentOnce());
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      assert.deepInclude(
+        Option.getOrThrow(yield* outbox.get(`effect:${parentStopId}:delegated-tasks.stop`)),
+        { status: "succeeded", attemptCount: 1 },
+      );
+      assert.deepInclude(Option.getOrThrow(yield* outbox.get(child.originalId)), {
+        status: "pending",
+        attemptCount: 0,
+      });
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      assert.equal(
+        (yield* projection.getRun(child.run.threadId, child.run.id))?.status,
+        "starting",
+      );
+      assert.isEmpty(child.sends);
+    }).pipe(Effect.provide(child.context));
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 

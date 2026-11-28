@@ -7384,6 +7384,7 @@ describe("OrchestratorMcpService thread stop", () => {
             Layer.provide(layerDatabase),
           ),
         ),
+        Layer.provide(layerDatabase),
         Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       );
       const layerTest = layerOrchestratorService.pipe(

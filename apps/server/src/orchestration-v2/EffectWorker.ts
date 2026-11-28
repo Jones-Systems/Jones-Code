@@ -1080,7 +1080,7 @@ export const layerExecutor: Layer.Layer<
           case "delegated-tasks.stop":
             return threads
               .stopDelegatedTasks({
-                acceptedStopEffect: true,
+                acceptedStop: true,
                 threadId: effect.threadId,
                 commandId: effect.commandId,
                 reason: effect.request.reason,

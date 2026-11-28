@@ -28,13 +28,13 @@ export function admitsRecoveryStartClaim(sql: SqlClient.SqlClient) {
   END`;
 }
 
-// The outbox's row order is also its insertion order for retained rows. A Stop
-// with no events records the parent's previous sequence. Queued and prepared sends
-// need an actual Stop event ordered before birth because their effect is written later.
+// The start effect for queued or prepared work is written after birth. Use
+// the retained Stop event to order the birth, or the parent's receipt order
+// for a prepared delegation when the Stop recorded the parent's prior event.
 function originalStartAfterStop(sql: SqlClient.SqlClient) {
-  const retainedStopEvent = sql`
+  const retainedStopAnchor = sql`
     stop_event.sequence = stop_receipt.result_sequence
-    AND stop_event.command_id = stop.command_id AND stop_event.stream_id = target.parent_id
+    AND stop_event.stream_id = target.parent_id
     AND stop_event.aggregate_kind = 'thread' AND stop_event.application_event_version = 2
     AND stop_event.sequence > COALESCE((
       SELECT last_sequence FROM orchestration_v2_projection_metadata
@@ -77,7 +77,7 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
               AND json_extract(birth.payload_json, '$.userMessageId') = target.message_id
               AND json_extract(birth.payload_json, '$.status') = 'queued'
           JOIN orchestration_command_receipts AS sent ON sent.command_id = birth.command_id
-          WHERE ${retainedStopEvent}
+          WHERE ${retainedStopAnchor} AND stop_event.command_id = stop.command_id
             AND sent.aggregate_kind = 'thread' AND sent.aggregate_id = target.child_id
             AND sent.status = 'accepted' AND sent.error IS NULL
             AND sent.command_type IN ('message.dispatch', 'thread.create')
@@ -87,7 +87,7 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
           AND original.payload_json = json_object('type', 'provider-turn.start', 'runId', target.run_id)
           AND EXISTS (
             SELECT 1 FROM orchestration_events AS stop_event
-            WHERE ${retainedStopEvent}
+            WHERE ${retainedStopAnchor}
               AND 1 = (
                 SELECT count(*) FROM (${preparedStartBirth(sql, {
                   threadId: sql`target.child_id`,
@@ -95,7 +95,14 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
                   releaseCommandId: sql`original.command_id`,
                 })}) AS birth
                 HAVING min(birth.sequence) > stop_event.sequence
-                  AND min(birth.parent_id IS NULL OR birth.parent_id = target.parent_id)
+                  AND min(
+                    (stop_event.command_id = stop.command_id
+                      AND (birth.parent_id IS NULL OR birth.parent_id = target.parent_id))
+                    OR (birth.parent_id = target.parent_id AND EXISTS (
+                      SELECT 1 FROM orchestration_command_receipts AS born
+                      WHERE born.command_id = birth.command_id AND born.rowid > stop_receipt.rowid
+                    ))
+                  )
               )
           )
         )
@@ -164,9 +171,9 @@ export function recoveryStartParentAllowed(
   )`;
 }
 
-// A retained fan-out belongs to the parent Stop's acceptance, even when its
-// worker runs after another delegation. A direct child's birth is recorded in
-// the parent's command batch. The parent stream also orders eventless Stops.
+// An immediate or delayed fan-out uses the same parent Stop receipt. Receipt
+// order also distinguishes eventless Stops after pruning. Maintenance retains
+// thread.created, which still binds the child to the accepted delegation.
 export function readChildrenBornAfterStop(
   sql: SqlClient.SqlClient,
   parentId: ThreadId,
@@ -174,29 +181,23 @@ export function readChildrenBornAfterStop(
 ) {
   return sql<{ readonly child_id: ThreadId }>`
     SELECT birth.stream_id AS child_id
-    FROM orchestration_v2_effect_outbox AS stop
-    JOIN orchestration_command_receipts AS stopped ON stopped.command_id = stop.command_id
+    FROM orchestration_command_receipts AS stopped
     JOIN orchestration_command_receipts AS admitted
-      ON admitted.aggregate_id = stopped.aggregate_id AND admitted.result_sequence > stopped.result_sequence
+      ON admitted.aggregate_id = stopped.aggregate_id
+        AND admitted.rowid > stopped.rowid AND admitted.result_sequence > stopped.result_sequence
     JOIN orchestration_events AS birth INDEXED BY idx_orch_events_command_id
       ON birth.command_id = admitted.command_id AND birth.sequence > stopped.result_sequence
         AND birth.sequence <= admitted.result_sequence
-    WHERE stop.effect_id = 'effect:' || ${commandId} || ':delegated-tasks.stop'
-      AND stop.command_id = ${commandId} AND stop.thread_id = ${parentId}
-      AND stop.effect_type = 'delegated-tasks.stop'
-      AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = stop.thread_id
+    WHERE stopped.command_id = ${commandId}
+      AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = ${parentId}
       AND stopped.status = 'accepted' AND stopped.error IS NULL
       AND stopped.command_type IN ('thread.stop', 'run.interrupt')
       AND admitted.aggregate_kind = 'thread' AND admitted.command_type = 'delegated_task.request'
       AND admitted.status = 'accepted' AND admitted.error IS NULL
       AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
       AND birth.event_type = 'thread.created'
-      AND birth.sequence > COALESCE((
-        SELECT last_sequence FROM orchestration_v2_projection_metadata
-        WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}
-      ), 0)
       AND json_extract(birth.payload_json, '$.id') = birth.stream_id
-      AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = stop.thread_id
+      AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = stopped.aggregate_id
       AND json_extract(birth.payload_json, '$.lineage.relationshipToParent') = 'subagent'
   `;
 }

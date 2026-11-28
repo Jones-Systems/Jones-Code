@@ -620,7 +620,7 @@ export interface ThreadManagementServiceShape
     ThreadManagementBackgroundWaitError
   >;
   readonly stopDelegatedTasks: (input: {
-    readonly acceptedStopEffect?: true;
+    readonly acceptedStop?: true;
     readonly remoteDispatch?: Orchestrator.OrchestratorV2["Service"]["dispatch"];
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
@@ -2107,12 +2107,12 @@ const make = Effect.gen(function* () {
       ),
     );
     const laterChildren =
-      input.acceptedStopEffect !== true
+      input.acceptedStop !== true
         ? []
         : Option.isNone(database)
           ? yield* new Orchestrator.OrchestratorProjectionError({
               threadId: input.threadId,
-              cause: "The retained delegated Stop has no database reader.",
+              cause: "The accepted Stop has no database reader.",
             })
           : yield* readChildrenBornAfterStop(database.value, input.threadId, input.commandId).pipe(
               Effect.mapError(
