@@ -69,6 +69,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...original, unlink: vi.fn(original.unlink) };
 });
 
+vi.mock("./capabilityReceipt.ts", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./capabilityReceipt.ts")>();
+  return {
+    ...original,
+    // Native recovery tests exercise stage receipts. The background adoption receipt can
+    // otherwise outlive the recovery fixture and race its temporary directory cleanup.
+    publishJonesUpdateCapabilityReceipt: (
+      receipt: Parameters<typeof original.publishJonesUpdateCapabilityReceipt>[0],
+    ) =>
+      receipt.environmentId === "synthetic-native-recovery"
+        ? Promise.resolve()
+        : original.publishJonesUpdateCapabilityReceipt(receipt),
+  };
+});
+
 class JonesUpdatesTestApi extends HttpApi.make("environment").add(
   EnvironmentHttpApi.groups.jonesUpdates,
 ) {}
