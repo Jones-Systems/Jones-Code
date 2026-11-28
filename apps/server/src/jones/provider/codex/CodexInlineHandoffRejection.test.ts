@@ -282,6 +282,8 @@ describe("Codex inline handoff rejection recovery", () => {
     { code: null, late: false, recovery: "application Stop before queued ACK with slow logging" },
     { code: null, late: false, recovery: "native terminal during pre-ACK Stop logging" },
     { code: null, late: false, recovery: "queued ACK during application Stop commit" },
+    { code: null, late: false, recovery: "started ACK during application Stop commit" },
+    { code: null, late: false, recovery: "started ACK then terminal during Stop logging" },
     { code: null, late: false, recovery: "application Stop after queued ACK" },
     { code: null, late: true, recovery: "late ACK with a different terminal" },
     { code: null, late: true, recovery: "late acceptance after newer identical marker" },
@@ -318,12 +320,20 @@ describe("Codex inline handoff rejection recovery", () => {
       const interruptedWithInput =
         recovery === "late ACK and interrupted prompt with observed input";
       const queuedCommitRace = recovery === "queued ACK during application Stop commit";
-      const terminalDuringStopLog = recovery === "native terminal during pre-ACK Stop logging";
-      const slowStopLog =
+      const startedTerminalDuringStopLog =
+        recovery === "started ACK then terminal during Stop logging";
+      const startedCommitRace =
+        recovery === "started ACK during application Stop commit" || startedTerminalDuringStopLog;
+      const stopCommitRace = queuedCommitRace || startedCommitRace;
+      const queuedTerminalDuringStopLog =
+        recovery === "native terminal during pre-ACK Stop logging";
+      const terminalDuringStopLog = queuedTerminalDuringStopLog || startedTerminalDuringStopLog;
+      const slowQueuedStopLog =
         recovery === "application Stop before queued ACK with slow logging" ||
-        terminalDuringStopLog;
+        queuedTerminalDuringStopLog;
+      const slowStopLog = slowQueuedStopLog || startedCommitRace;
       const queuedStop =
-        recovery === "application Stop before queued ACK" || slowStopLog || queuedCommitRace;
+        recovery === "application Stop before queued ACK" || slowQueuedStopLog || queuedCommitRace;
       const boundQueuedStop = recovery === "application Stop after queued ACK";
       const queued =
         queuedStop ||
@@ -332,7 +342,8 @@ describe("Codex inline handoff rejection recovery", () => {
         queuedWithInput ||
         queuedCompletedBeforeAck ||
         failedBeforeStart;
-      const stopWhileAwaitingAck = recovery === "application Stop while awaiting ACK" || queuedStop;
+      const stopWhileAwaitingAck =
+        recovery === "application Stop while awaiting ACK" || queuedStop || startedCommitRace;
       const nativeTerminalStatus =
         interruptedWithoutInput || interruptedWithInput || stopWhileAwaitingAck || boundQueuedStop
           ? "interrupted"
@@ -968,7 +979,7 @@ describe("Codex inline handoff rejection recovery", () => {
             runId: run.id,
             holdQueue: true,
           });
-          if (queuedCommitRace) {
+          if (stopCommitRace) {
             parkStopCommit = true;
             const stopping = yield* stop.pipe(Effect.forkChild({ startImmediately: true }));
             yield* Deferred.await(writerParked);
@@ -1008,11 +1019,11 @@ describe("Codex inline handoff rejection recovery", () => {
           yield* Deferred.await(rejectionObserved);
           yield* Fiber.join(starting);
           assert.equal(interruptsSent, 1);
-          if (queuedStop) yield* TestClock.adjust(0);
+          if (queuedStop || startedCommitRace) yield* TestClock.adjust(0);
           if (terminalDuringStopLog)
             assert.isTrue(stopLogInterrupted, "The native terminal cancels the parked request");
           const afterTerminal = yield* getProjection();
-          if (queuedStop) {
+          if (queuedStop || startedCommitRace) {
             const runtime = yield* Deferred.await(sessionOpened);
             assert.isFalse(
               yield* runtime.hasPendingBackgroundWorkForThread!(afterTerminal.providerThreads[0]!),
@@ -1021,7 +1032,7 @@ describe("Codex inline handoff rejection recovery", () => {
             assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
           }
           assert.deepEqual(afterTerminal.runs, afterStop.runs);
-          if (queuedCommitRace) {
+          if (stopCommitRace) {
             assert.equal(afterTerminal.attempts[0]?.status, "interrupted");
             assert.equal(afterTerminal.contextHandoffs[0]?.delivery?.status, "pending");
           } else {
@@ -1469,7 +1480,7 @@ describe("Codex inline handoff rejection recovery", () => {
             CodexAdapterV2Testkit.layer({
               transcript,
               driver,
-              ...(queuedCommitRace
+              ...(stopCommitRace
                 ? {
                     onTurnStartReturned: () =>
                       Deferred.doneUnsafe(nativeStartReturned, Effect.void),

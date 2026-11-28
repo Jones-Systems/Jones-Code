@@ -3300,17 +3300,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               yield* restore(Fiber.join(request));
             }),
           );
-        const retainQueuedRootStop = Effect.fn("CodexAdapterV2.retainQueuedRootStop")(function* (
+        const retainRootStop = Effect.fn("CodexAdapterV2.retainRootStop")(function* (
           turn: ActiveCodexTurnContext,
-          ready: Deferred.Deferred<void>,
           producer: CodexRuntimeProducer,
           nativeThreadId: string,
-          awaitAppStop: Effect.Effect<boolean>,
-          wasStopped: Effect.Effect<boolean>,
+          observation?: {
+            readonly ready: Deferred.Deferred<void>;
+            readonly awaitStop: Effect.Effect<boolean>;
+            readonly wasStopped: Effect.Effect<boolean>;
+          },
         ) {
           const closed = yield* Deferred.make<void>();
+          if (turn.queuedRootStop !== undefined) return turn.queuedRootStop;
           if (
-            queuedRootStops.has(turn) ||
             Ref.getUnsafe(activeTurns).get(turn.nativeTurnId) !== turn ||
             turn.providerThread.runtimeIdentity?.runtimeGeneration !== producer.generation ||
             !ownsNativeBinding(producer, nativeThreadId, turn.providerThread.id) ||
@@ -3320,30 +3322,33 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const stop: QueuedCodexRootStop = {
             producer,
             closed,
-            wasStopped,
-            authorized: false,
+            wasStopped: observation?.wasStopped ?? Effect.succeed(true),
+            authorized: observation === undefined,
             delivery: "pending",
           };
           turn.queuedRootStop = stop;
           queuedRootStops.set(turn, stop);
           yield* Effect.gen(function* () {
-            yield* Effect.raceFirst(
-              Effect.gen(function* () {
-                if (!(yield* awaitAppStop)) return;
-                stop.authorized = true;
-                yield* Deferred.await(ready);
-                yield* sendQueuedRootStop(turn, stop, nativeThreadId).pipe(
-                  Effect.timeout(STOP_REQUEST_BUDGET_MS),
-                );
-              }),
-              Deferred.await(closed),
-            ).pipe(
-              Effect.catch((cause) =>
-                queuedRootStops.get(turn) === stop
-                  ? Effect.logWarning("Codex could not confirm a deferred queued Stop.", { cause })
-                  : Effect.void,
-              ),
-            );
+            if (observation !== undefined)
+              yield* Effect.raceFirst(
+                Effect.gen(function* () {
+                  if (!(yield* observation.awaitStop)) return;
+                  stop.authorized = true;
+                  yield* Deferred.await(observation.ready);
+                  yield* sendQueuedRootStop(turn, stop, nativeThreadId).pipe(
+                    Effect.timeout(STOP_REQUEST_BUDGET_MS),
+                  );
+                }),
+                Deferred.await(closed),
+              ).pipe(
+                Effect.catch((cause) =>
+                  queuedRootStops.get(turn) === stop
+                    ? Effect.logWarning("Codex could not confirm a deferred queued Stop.", {
+                        cause,
+                      })
+                    : Effect.void,
+                ),
+              );
             yield* Deferred.await(closed);
           }).pipe(
             Effect.ensuring(
@@ -3354,6 +3359,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.interruptible,
             Effect.forkIn(producer.scope, { startImmediately: true }),
           );
+          return stop;
         }, Effect.uninterruptible);
         const confirmQueuedInlineDelivery = (
           turn: ActiveCodexTurnContext,
@@ -10710,14 +10716,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     // Install the shared Stop receipt before publishing the active turn.
                     if (queuedStartStop !== undefined && turn.nativeStartReady !== undefined) {
                       const stop = queuedStartStop(turn.providerTurnId);
-                      yield* retainQueuedRootStop(
-                        turn,
-                        turn.nativeStartReady,
-                        producer,
-                        binding.nativeThreadId,
-                        stop.awaitStop,
-                        stop.wasStopped,
-                      );
+                      yield* retainRootStop(turn, producer, binding.nativeThreadId, {
+                        ...stop,
+                        ready: turn.nativeStartReady,
+                      });
                       // A terminal captured before registration already closes this send path.
                       if (dispatch.acknowledgedTurnCompleted) settleQueuedRootStop(turn);
                     }
@@ -12783,8 +12785,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }
                   if ((yield* Ref.get(activeTurns)).get(activeTurn.nativeTurnId) === activeTurn) {
                     const nativeThreadId = yield* getNativeThreadId(activeTurn.providerThread);
-                    // The context retains the receipt after native settlement removes live retention.
-                    const stop = activeTurn.queuedRootStop;
+                    // A started ACK can win the application Stop race. Give its root
+                    // request the same producer ownership as a Stop on a queued ACK.
+                    const producer = (yield* CodexProducerContext) ?? currentProducer;
+                    const stop =
+                      activeTurn.queuedRootStop ??
+                      (activeTurn.subagent === null
+                        ? yield* retainRootStop(activeTurn, producer, nativeThreadId)
+                        : undefined);
+                    if (stop === undefined && activeTurn.subagent === null)
+                      return yield* toProtocolError(
+                        "Codex Stop no longer matches its native turn binding.",
+                      );
                     yield* (
                       stop === undefined
                         ? client.request("turn/interrupt", {
