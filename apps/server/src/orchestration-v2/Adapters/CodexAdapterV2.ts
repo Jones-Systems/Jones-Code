@@ -7843,6 +7843,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
               context.promptPending = false;
               yield* confirmQueuedInlineDelivery(context, producer, payload.threadId);
               yield* emitSubagentUserMessage(
@@ -8050,6 +8051,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
               context.promptPending = false;
               yield* confirmQueuedInlineDelivery(context, producer, payload.threadId);
               if (yield* emitSubagentUserMessage(context, payload.item)) {
@@ -10717,7 +10719,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         stop.wasStopped,
                       );
                       // A terminal captured before registration already closes this send path.
-                      if (dispatch.completions.has(turn.nativeTurnId)) settleQueuedRootStop(turn);
+                      if (dispatch.acknowledgedTurnCompleted) settleQueuedRootStop(turn);
                     }
                   }),
                 }),

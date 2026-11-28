@@ -5553,6 +5553,94 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect.each([
+    { method: "item/started", matching: true },
+    { method: "item/started", matching: false },
+    { method: "item/completed", matching: true },
+    { method: "item/completed", matching: false },
+  ] as const)(
+    "attributes queued prompt input to the native conversation ($method, matching: $matching)",
+    ({ method, matching }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "queued-input-thread";
+        const nativeTurnId = "queued-input-turn";
+        const prompt = "Run a command.";
+        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+        const registered = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "queued-prompt-input-ownership",
+            entries: [
+              ...preamble.slice(0, -2),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 3,
+                  result: {
+                    turn: {
+                      ...makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+                      startedAt: null,
+                    },
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "native input item",
+                frame: {
+                  method,
+                  params: {
+                    threadId: matching ? nativeThreadId : "sibling-thread",
+                    turnId: nativeTurnId,
+                    ...(method === "item/started"
+                      ? { startedAtMs: 1782622440000 }
+                      : { completedAtMs: 1782622440000 }),
+                    item: { type: "userMessage", id: "queued-input", content: [] },
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: {
+                      ...makeCodexReplayTurn({ id: nativeTurnId, status: "interrupted" }),
+                      startedAt: null,
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          (entry) =>
+            entry.label === "native input item" ? Deferred.await(registered) : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("queued-prompt-input-ownership"),
+            text: prompt,
+          }),
+        );
+        yield* Deferred.succeed(registered, undefined);
+        yield* harness.firstTerminal;
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.equal(harness.terminalEvents()[0]?.promptDropped, matching ? undefined : true);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
+      ),
+  );
+
   it.effect.each(["subagent", "remote", "toggled-off"] as const)(
     "never samples a suggestion for a %s thread",
     (delegation) =>
@@ -19792,6 +19880,86 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           assert.lengthOf(harness.terminalEvents(), 1);
         }),
       ).pipe(
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
+      ),
+  );
+
+  it.effect.each([31, 32])(
+    "releases the queued Stop after a terminal before registration (%s early completions)",
+    (earlyCompletionCount) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "queued-stop-registration-thread";
+        const nativeTurnId = "queued-stop-registration-turn";
+        const prompt = "Run the queued turn.";
+        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+        const completion = (turnId: string) => ({
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: turnId, status: "interrupted" }),
+        });
+        let receiveTerminal: ((payload: unknown) => Effect.Effect<unknown>) | undefined;
+        let terminalCount = 0;
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `queued-stop-terminal-before-registration-${earlyCompletionCount}`,
+            entries: [
+              ...preamble.slice(0, -2),
+              ...Array.from({ length: earlyCompletionCount }, (_, index) => ({
+                type: "emit_inbound" as const,
+                frame: { method: "turn/completed", params: completion(`earlier-turn-${index}`) },
+              })),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 3,
+                  result: {
+                    turn: {
+                      ...makeCodexReplayTurn({ id: nativeTurnId, status: "inProgress" }),
+                      startedAt: null,
+                    },
+                  },
+                },
+              },
+            ],
+          }),
+          undefined,
+          undefined,
+          undefined,
+          {
+            onNotification: (method, handler) => {
+              if (method === "turn/completed") receiveTerminal = handler;
+            },
+          },
+        );
+        yield* harness.runtime
+          .startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("queued-stop-terminal-before-registration"),
+              text: prompt,
+            }),
+          )
+          .pipe(
+            Effect.provideService(CodexQueuedStartStop, () => {
+              // Deliver through the reader after the ACK owns replay and before Stop is retained.
+              assert.isDefined(receiveTerminal);
+              Effect.runSync(receiveTerminal!(completion(nativeTurnId)));
+              terminalCount++;
+              return { wasStopped: Effect.succeed(true), awaitStop: Effect.succeed(true) };
+            }),
+          );
+        yield* harness.firstTerminal;
+        assert.equal(terminalCount, 1);
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+        assert.isFalse(
+          yield* harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread),
+        );
+      }).pipe(
+        Effect.scoped,
         Effect.provide(
           Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
         ),
