@@ -7,6 +7,7 @@ import {
   type PersonalWorkstreamsController,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useAtomValue } from "@effect/atom-react";
+import { useGT } from "gt-react";
 import {
   Dialog,
   DialogDescription,
@@ -17,16 +18,26 @@ import {
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { showPersonalFailure } from "./personalNotifications";
+import { assignPersonalThreads } from "./personalThreadAssignmentMenu";
+
 export function WorkstreamPicker({
   controller,
   thread,
+  additionalThreads = [],
+  canOperate = () => true,
   onClose,
 }: {
   controller: PersonalWorkstreamsController;
   thread: PersonalThreadRef;
+  additionalThreads?: readonly PersonalThreadRef[];
+  canOperate?: () => boolean;
   onClose: () => void;
 }) {
+  const gt = useGT();
   const state = useAtomValue(controller.state);
+  const threads = [thread, ...additionalThreads];
+  const bulk = threads.length > 1;
+  const canAssign = () => canOperate() && threads.every((item) => controller.canAssign(item));
   const key = personalThreadKey(thread);
   const savedWorkstreamId = state.assignmentsByThreadKey.get(key)?.workstreamId;
   const historicalWorkstream = state.workstreams.find(
@@ -42,22 +53,34 @@ export function WorkstreamPicker({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const choose = async (id: string | null, create = false) => {
-    if (pending.current) return;
+    if (pending.current || !canAssign()) return;
     pending.current = true;
     setBusy(true);
     try {
+      if (bulk) {
+        let destinationId = id;
+        if (create) {
+          const result = await controller.create({ name: query.trim() });
+          if (!result.ok) {
+            showPersonalFailure(result.failure);
+            return;
+          }
+          destinationId = result.value.id;
+          setQuery("");
+        }
+        if (await assignPersonalThreads({ controller, threads, id: destinationId, canOperate }))
+          onClose();
+        return;
+      }
       const result = create
         ? await controller.createAndAssign(thread, query.trim())
         : await controller.assign(thread, id);
       if (result.ok) onClose();
       else showPersonalFailure(result.failure);
-    } catch (error) {
+    } finally {
       pending.current = false;
       setBusy(false);
-      throw error;
     }
-    pending.current = false;
-    setBusy(false);
   };
   return (
     <Dialog
@@ -68,13 +91,17 @@ export function WorkstreamPicker({
     >
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>Move to Workstream</DialogTitle>
-          {historicalWorkstream ? (
+          <DialogTitle>
+            {bulk
+              ? gt("Move {count} threads to Workstream", { count: threads.length })
+              : gt("Move to Workstream")}
+          </DialogTitle>
+          {!bulk && historicalWorkstream ? (
             <DialogDescription>
               This thread appears in Unassigned. Its saved Workstream is {historicalWorkstream.name}
               .
             </DialogDescription>
-          ) : automaticWorkstream ? (
+          ) : !bulk && automaticWorkstream ? (
             <DialogDescription>
               Assigned automatically to {automaticWorkstream.name} from a queued prompt. Choose
               another Workstream or remove it.
@@ -94,22 +121,18 @@ export function WorkstreamPicker({
               <Button
                 key={item.id}
                 variant="ghost"
-                disabled={busy || !controller.canAssign(thread)}
+                disabled={busy || !canAssign()}
                 onClick={() => void choose(item.id)}
               >
                 {item.name}
               </Button>
             ))}
-          <Button
-            variant="ghost"
-            disabled={busy || !controller.canAssign(thread)}
-            onClick={() => void choose(null)}
-          >
-            {historicalWorkstream ? "Remove saved Workstream" : "Unassigned"}
+          <Button variant="ghost" disabled={busy || !canAssign()} onClick={() => void choose(null)}>
+            {!bulk && historicalWorkstream ? "Remove saved Workstream" : "Unassigned"}
           </Button>
           {query.trim() ? (
             <Button
-              disabled={busy || !controller.canAssign(thread) || !state.canCreate}
+              disabled={busy || !canAssign() || !state.canCreate}
               onClick={() => void choose(null, true)}
             >
               Create “{query.trim()}” and move

@@ -13118,5 +13118,11 @@
   "e39d87ba6412d82a": "Host on",
   "dd4e899882597081": "Laptop dispatch is off. The host may still update until it confirms. Jones Code retries when it can reach this host.",
   "f8e4487615e602e3": "The host is using a different automatic-update enrollment.",
-  "4cd5e5a4bd6748c7": "Turning it off stops dispatch from this laptop first. Wait for the host to confirm the shutoff. Host transactions already accepted still finish."
+  "4cd5e5a4bd6748c7": "Turning it off stops dispatch from this laptop first. Wait for the host to confirm the shutoff. Host transactions already accepted still finish.",
+  "1e7c9b36915bb726": "Assign thread",
+  "f9ea2aef9d8c4a80": "Assign threads ({count})",
+  "1223cefb22cd28f2": "Move {count} threads to Workstream",
+  "553ecbb14a58179a": "Move to Workstream",
+  "f150890047973351": "Completed {completed} of {count} thread moves",
+  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads."
 }
