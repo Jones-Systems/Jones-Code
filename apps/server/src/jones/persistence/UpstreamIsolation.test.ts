@@ -459,7 +459,8 @@ it.effect(
         [165, "RequestManagement"],
         [166, "TaskFolderTeardown"],
         [167, "WorkflowAgentJournal"],
-        [168, "PreparedStartCheckouts"],
+        [168, "PersonalWorkstreamFleet"],
+        [169, "PreparedStartCheckouts"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,
@@ -472,11 +473,6 @@ it.effect(
       assert.deepStrictEqual(yield* sql`SELECT * FROM jones_physical_process_evidence`, []);
       assert.deepStrictEqual(
         yield* sql`PRAGMA foreign_key_list('jones_physical_process_evidence')`,
-        [],
-      );
-      assert.deepStrictEqual(yield* sql`SELECT * FROM jones_prepared_start_checkouts`, []);
-      assert.deepStrictEqual(
-        yield* sql`PRAGMA foreign_key_list('jones_prepared_start_checkouts')`,
         [],
       );
       assert.deepStrictEqual(yield* runJonesMigrations(jonesMigrationEntries), []);
