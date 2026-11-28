@@ -1,3 +1,5 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -29,6 +31,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
@@ -36,6 +39,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import * as ServerConfig from "../../config.ts";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
@@ -49,12 +53,15 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as Goals from "../goals/continuity/GoalContinuity.ts";
 import * as NativeStartAdmission from "../nativeCreation/NativeStartAdmission.ts";
 import * as Control from "../orchestration/ControlAdmission.ts";
 import * as Restart from "../orchestration/RestartPreparation.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import * as Refusals from "../startRefusal/Store.ts";
+import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
 import { StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
@@ -62,6 +69,18 @@ import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 const providerInstanceId = ProviderInstanceId.make("codex");
 const driver = ProviderDriverKind.make("codex");
 const database = Sqlite.layerMemory;
+const environment = Layer.succeed(Environment.ServerEnvironmentIdentity, {
+  getEnvironmentId: Effect.succeed(EnvironmentId.make("recovery-parent-stop")),
+});
+const checkout = PreparedCheckout.layer.pipe(
+  Layer.provide(GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer))),
+  Layer.provide(
+    ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "recovery-parent-stop-" }),
+  ),
+  Layer.provide(environment),
+  Layer.provide(database),
+  Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
 const openSession = vi.fn(() => Effect.die("A denied start must not reach the adapter."));
 const PublicationGate = Context.Reference<
   | {
@@ -124,11 +143,11 @@ const runtime = Layer.mergeAll(
         requirementFor: () =>
           Effect.succeed({ outcome: "absent", gate: { outcome: "clear", fenceRevision: "0" } }),
       }),
-      Layer.succeed(Environment.ServerEnvironmentIdentity, {
-        getEnvironmentId: Effect.succeed(EnvironmentId.make("recovery-parent-stop")),
-      }),
+      environment,
+      NodeServices.layer,
     ),
   ),
+  Layer.provide(checkout),
 );
 
 const parentId = ThreadId.make("thread:recovery-parent");
@@ -147,12 +166,21 @@ const fixture = Effect.fnUntraced(function* (
   yield* TestClock.setTime(time);
   const now = yield* DateTime.now;
   const sink = yield* EventSink.EventSinkV2;
+  const fs = yield* FileSystem.FileSystem;
+  const cwd = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "recovery-parent-cwd-" }),
+  );
+  const projectId = ProjectId.make("project:recovery-parent-stop");
+  const sql = yield* SqlClient.SqlClient;
+  const timestamp = DateTime.formatIso(now);
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES(${projectId},'Recovery fixture',${cwd},'[]',${timestamp},${timestamp})`;
   const modelSelection = { instanceId: providerInstanceId, model: "test" };
   const actor = { createdBy: "agent", creationSource: "mcp" } as const;
   const parent: OrchestrationV2AppThread = {
     ...actor,
     id: parentId,
-    projectId: ProjectId.make("project:recovery-parent-stop"),
+    projectId,
     title: "Parent",
     providerInstanceId,
     modelSelection,
@@ -386,7 +414,7 @@ const fixture = Effect.fnUntraced(function* (
             kind: "root_run",
             ordinalWithinParent: 1,
             advancesAppRunCount: true,
-            cwd: process.cwd(),
+            cwd,
             createdAt: now,
           },
         },

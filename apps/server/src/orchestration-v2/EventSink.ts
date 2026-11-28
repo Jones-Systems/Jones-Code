@@ -1177,6 +1177,15 @@ const layerBase: Layer.Layer<
           ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
       }
 
+      const recordStartCheckout =
+        input.queuePromotion !== undefined && Option.isSome(preparedCheckout)
+          ? yield* preparedCheckout.value.captureStart({
+              ...input.queuePromotion,
+              commandType: "queue.start",
+              events: input.events,
+              effects: input.effects,
+            })
+          : undefined;
       const batch = yield* CurrentProviderBatch;
       if (batch !== undefined) batch.eventCount += input.events.length;
       const { committed } = yield* commitThenPublish(
@@ -1272,15 +1281,18 @@ const layerBase: Layer.Layer<
                 eventCount: input.events.length,
                 cause: "The queue promotion did not record its exact start.",
               });
-            yield* commandReceipts.upsert({
+            const receipt = {
               commandId,
               threadId,
               commandType: "queue.start",
               acceptedAt: last.event.occurredAt,
               resultSequence: last.sequence,
-              status: "accepted",
+              status: "accepted" as const,
               error: null,
-            });
+            };
+            yield* commandReceipts.upsert(receipt);
+            if (recordStartCheckout !== undefined)
+              yield* recordStartCheckout({ receipt, storedEvents: committed });
           }
           return { accepted: true, committed, outcomes };
         }).pipe(Effect.withTracerEnabled(false)),
@@ -1667,12 +1679,9 @@ const layerBase: Layer.Layer<
 
       // Observe filesystem identity before the writer. Record it only with the
       // accepted command and its original start effect.
-      const recordPreparedCheckout =
-        (input.commandType === "prepared-run.release" ||
-          input.commandType === "delegated_task.request") &&
-        Option.isSome(preparedCheckout)
-          ? yield* preparedCheckout.value.captureStart(input)
-          : undefined;
+      const recordPreparedCheckout = Option.isSome(preparedCheckout)
+        ? yield* preparedCheckout.value.captureStart(input)
+        : undefined;
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {

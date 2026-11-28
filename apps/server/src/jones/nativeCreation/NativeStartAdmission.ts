@@ -1,5 +1,4 @@
 import { CommandId } from "@t3tools/contracts";
-import { isDelegatedTaskThread } from "@t3tools/provider-core/server/IdAllocator";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -193,8 +192,7 @@ export const layer = Layer.effect(
         );
         yield* validateReceiptTarget();
         let revalidateCheckout: StartAdmission.CapturedStartAdmission["revalidateCheckout"];
-        const firstDelegatedRun = input.run.ordinal === 1 && isDelegatedTaskThread(input.threadId);
-        if (recoveryResend && (input.run.workspacePreparation !== undefined || firstDelegatedRun)) {
+        if (recoveryResend) {
           const checkout = Option.isSome(preparedCheckout)
             ? yield* preparedCheckout.value.forClaim(input.run)
             : undefined;

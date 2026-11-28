@@ -333,14 +333,15 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
           runId: sql`${run.id}`,
           commandId: sql`${original.commandId}`,
         });
-        if (
-          births.length === 1 &&
-          checkout !== undefined &&
-          (yield* checkout.matches(original.commandId))
-        )
+        if (births.length === 1)
           accepted = yield* readRetainedAcceptance(original.commandId, births[0]!.parent_id);
       }
-      if (accepted === undefined) return false;
+      if (
+        accepted === undefined ||
+        checkout === undefined ||
+        !(yield* checkout.matches(original.commandId))
+      )
+        return false;
       const [witness, anotherRunEvent] = accepted.events.filter(
         ({ event }) =>
           (event.type === "run.created" || event.type === "run.updated") &&
@@ -407,7 +408,6 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
       } else {
         const birth = prepared
           ? yield* Effect.gen(function* () {
-              if (checkout === undefined || !(yield* checkout.matches(original.commandId))) return;
               const candidates = yield* preparedStartBirth(sql, {
                 threadId: sql`${run.threadId}`,
                 runId: sql`${run.id}`,

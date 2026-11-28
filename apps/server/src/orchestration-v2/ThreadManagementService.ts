@@ -2090,9 +2090,15 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
+  const stopDelegatedTasks: (
+    input: Parameters<ThreadManagementServiceShape["stopDelegatedTasks"]>[0],
+    stopThreadId?: ThreadId,
+  ) => ReturnType<ThreadManagementServiceShape["stopDelegatedTasks"]> = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
-  )(function* (input) {
+  )(function* (
+    input: Parameters<ThreadManagementServiceShape["stopDelegatedTasks"]>[0],
+    stopThreadId = input.acceptedStop === true ? input.threadId : undefined,
+  ) {
     const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -2107,14 +2113,19 @@ const make = Effect.gen(function* () {
       ),
     );
     const laterChildren =
-      input.acceptedStop !== true
+      stopThreadId === undefined
         ? []
         : Option.isNone(database)
           ? yield* new Orchestrator.OrchestratorProjectionError({
               threadId: input.threadId,
               cause: "The accepted Stop has no database reader.",
             })
-          : yield* readChildrenBornAfterStop(database.value, input.threadId, input.commandId).pipe(
+          : yield* readChildrenBornAfterStop(
+              database.value,
+              input.threadId,
+              stopThreadId,
+              input.commandId,
+            ).pipe(
               Effect.mapError(
                 (cause) =>
                   new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
@@ -2190,7 +2201,10 @@ const make = Effect.gen(function* () {
           });
         }
         if (hasAppOwnedChildren) {
-          yield* stopDelegatedTasks({ threadId, commandId: input.commandId, reason: input.reason });
+          yield* stopDelegatedTasks(
+            { threadId, commandId: input.commandId, reason: input.reason },
+            stopThreadId,
+          );
         }
       }).pipe(
         Effect.catch((error) =>

@@ -1,7 +1,8 @@
-import type { RunId, ThreadId } from "@t3tools/contracts";
+import { type OrchestrationV2AppThread, type RunId, type ThreadId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -22,7 +23,16 @@ import {
   preparedStartBirth,
 } from "../provider/PreparedStartBirth.ts";
 
-type Release = Parameters<EventSinkV2Shape["commitCommand"]>[0];
+type Release = Pick<
+  Parameters<EventSinkV2Shape["commitCommand"]>[0],
+  | "commandId"
+  | "commandType"
+  | "threadId"
+  | "events"
+  | "effects"
+  | "legacyBootstrap"
+  | "nativeCreation"
+>;
 type Committed = Effect.Success<ReturnType<EventSinkV2Shape["commitCommand"]>>;
 type AcceptedRelease = Pick<Committed, "receipt" | "storedEvents">;
 type RunKey = { readonly threadId: ThreadId; readonly id: RunId };
@@ -99,15 +109,27 @@ const physical = (target: Target) => {
     branch,
   };
 };
-const supportsRecovery = (target: Target, cwd: string) =>
-  cwd === target.cwd &&
-  cwd === target.checkoutKey &&
-  target.branch !== null &&
-  target.gitCommonDirectory !== null &&
-  target.gitDirectory !== null &&
-  [target.directoryIdentity, target.gitCommonIdentity, target.gitDirectoryIdentity].every(
-    (identity) => identity !== null && /^[1-9][0-9]*$/.test(identity.birth),
+const isOrdinaryStart = (commandType: string) =>
+  commandType === "message.dispatch" ||
+  commandType === "thread.create" ||
+  commandType === "queue.start";
+
+const hasBirth = (identity: Target["directoryIdentity"] | null) =>
+  identity !== null && /^[1-9][0-9]*$/.test(identity.birth);
+
+const supportsRecovery = (target: Target, cwd: string, ordinary: boolean) => {
+  if (cwd !== target.cwd || cwd !== target.checkoutKey || !hasBirth(target.directoryIdentity))
+    return false;
+  if (target.gitCommonDirectory === null && target.gitDirectory === null)
+    return ordinary && target.worktreePath === null && target.branch === null;
+  return (
+    target.branch !== null &&
+    target.gitCommonDirectory !== null &&
+    target.gitDirectory !== null &&
+    hasBirth(target.gitCommonIdentity) &&
+    hasBirth(target.gitDirectoryIdentity)
   );
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -151,24 +173,39 @@ const make = Effect.gen(function* () {
       readonly command_type: string;
       readonly release_event_id: string;
       readonly witness_json: string;
-      readonly cwd: string;
+      readonly cwd: string | null;
     }>`
       SELECT witness.release_command_id AS command_id, release.command_type, witness.release_event_id, witness.witness_json,
         json_extract(scope.payload_json, '$.cwd') AS cwd
       FROM jones_prepared_start_checkouts AS witness
       JOIN orchestration_command_receipts AS release ON release.command_id = witness.release_command_id
-      JOIN orchestration_events AS scope INDEXED BY idx_orch_events_command_id
-        ON scope.command_id = release.command_id AND scope.stream_id = ${run.threadId}
-      JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id =
-        'effect:' || release.command_id || ':provider-turn.start:' || witness.run_id
-      WHERE witness.run_id = ${run.id} AND release.aggregate_kind = 'thread'
-        AND ((release.command_type = 'prepared-run.release' AND release.aggregate_id = ${run.threadId}
-          AND scope.sequence = release.result_sequence - 3)
-          OR release.command_type = 'delegated_task.request')
-        AND release.status = 'accepted' AND release.error IS NULL
+      JOIN orchestration_events AS start ON start.event_id = witness.release_event_id
+        AND start.command_id = release.command_id AND start.stream_id = ${run.threadId}
+        AND start.aggregate_kind = 'thread' AND start.application_event_version = 2
+        AND start.sequence <= release.result_sequence
+        AND json_extract(start.payload_json, '$.id') = witness.run_id
+        AND json_extract(start.payload_json, '$.status') = 'starting'
+      LEFT JOIN orchestration_events AS scope INDEXED BY idx_orch_events_command_id
+        ON release.command_type IN ('prepared-run.release', 'delegated_task.request')
+        AND scope.command_id = release.command_id AND scope.stream_id = ${run.threadId}
         AND scope.aggregate_kind = 'thread' AND scope.application_event_version = 2
         AND scope.event_type = 'checkpoint-scope.created'
         AND json_extract(scope.payload_json, '$.runId') = witness.run_id
+      JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id =
+        'effect:' || release.command_id || ':provider-turn.start:' || witness.run_id
+      WHERE witness.run_id = ${run.id} AND release.aggregate_kind = 'thread'
+        AND (
+          (release.command_type = 'prepared-run.release' AND release.aggregate_id = ${run.threadId}
+            AND start.event_type = 'run.updated' AND scope.sequence = release.result_sequence - 3)
+          OR (release.command_type = 'delegated_task.request' AND start.event_type = 'run.created'
+            AND scope.event_id IS NOT NULL)
+          OR (release.aggregate_id = ${run.threadId} AND (
+            (release.command_type IN ('message.dispatch', 'thread.create') AND start.event_type = 'run.created')
+            OR (release.command_type = 'queue.start' AND start.event_type = 'run.updated'
+              AND start.sequence = release.result_sequence)
+          ))
+        )
+        AND release.status = 'accepted' AND release.error IS NULL
         AND effect.thread_id = ${run.threadId} AND effect.command_id = release.command_id
         AND effect.effect_type = 'provider-turn.start' AND effect.status = 'cancelled'
         AND effect.attempt_count = 0 AND effect.lease_owner IS NULL AND effect.completed_at IS NOT NULL
@@ -178,15 +215,18 @@ const make = Effect.gen(function* () {
     const row = rows[0];
     const record = yield* decodeWitness(row.witness_json);
     const snapshot = yield* readSnapshot(run.threadId);
+    const ordinary = isOrdinaryStart(row.command_type);
+    const cwd = ordinary ? record.target.cwd : row.cwd;
     if (
+      cwd === null ||
       record.environmentId !== (yield* environment.getEnvironmentId) ||
       canonical(binding(record.target)) !== canonical(binding(snapshot)) ||
       record.runtimeMode !== snapshot.runtimeMode ||
       record.interactionMode !== snapshot.interactionMode ||
-      !supportsRecovery(record.target, row.cwd)
+      !supportsRecovery(record.target, cwd, ordinary)
     )
       return yield* unavailable();
-    return { row, record, snapshot };
+    return { row, record, snapshot, cwd };
   });
 
   const observe = Effect.fn("PreparedStartCheckout.observe")(function* (
@@ -225,11 +265,11 @@ const make = Effect.gen(function* () {
       if (recorded.row.command_type === "delegated_task.request") {
         const origins = yield* readImmediateBirth(run, recorded.row.command_id);
         if (origins.length === 1 && origins[0]?.event_id === recorded.row.release_event_id) return;
-      } else {
+      } else if (recorded.row.command_type === "prepared-run.release") {
         const origins = yield* readBirth(run, recorded.row.command_id);
         if (origins.length === 1 && origins[0]?.release_event_id === recorded.row.release_event_id)
           return;
-      }
+      } else if (isOrdinaryStart(recorded.row.command_type)) return;
       return yield* unavailable();
     });
     yield* assertBirth;
@@ -249,7 +289,7 @@ const make = Effect.gen(function* () {
       revalidate: Effect.fn("PreparedStartCheckout.revalidate")(
         function* (cwd) {
           yield* outsideTransaction;
-          if (cwd !== recorded.row.cwd) return yield* unavailable();
+          if (cwd !== recorded.cwd) return yield* unavailable();
           const current = yield* read(run);
           if (canonical(current.row) !== canonical(recorded.row)) return yield* unavailable();
           yield* observe(current);
@@ -260,10 +300,14 @@ const make = Effect.gen(function* () {
     } satisfies CheckedPreparedCheckout;
   }, holdOnError);
 
-  const captureWitness = Effect.fnUntraced(function* (snapshot: typeof Snapshot.Type, cwd: string) {
+  const captureWitness = Effect.fnUntraced(function* (
+    snapshot: typeof Snapshot.Type,
+    cwd: string,
+    ordinary = false,
+  ) {
     const { runtimeMode, interactionMode, ...targetInput } = snapshot;
     const target = yield* targets.capture(targetInput);
-    if (!supportsRecovery(target, cwd)) return;
+    if (!supportsRecovery(target, cwd, ordinary)) return;
     return canonical({
       version: 1,
       environmentId: yield* environment.getEnvironmentId,
@@ -350,11 +394,124 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.asVoid);
   });
 
+  const snapshotCreatedThread = Effect.fnUntraced(function* (thread: OrchestrationV2AppThread) {
+    const [project] = yield* sql`
+      SELECT workspace_root AS projectRoot, updated_at AS projectRevision
+      FROM projection_projects WHERE project_id = ${thread.projectId} AND deleted_at IS NULL
+    `;
+    return yield* decodeSnapshot({
+      ...project,
+      threadId: thread.id,
+      projectId: thread.projectId,
+      worktreePath: thread.worktreePath,
+      threadBranch: thread.branch,
+      threadRevision: DateTime.formatIso(thread.updatedAt),
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+    });
+  });
+
+  const captureOrdinary = Effect.fnUntraced(function* (input: Release) {
+    const starts = input.effects.filter(({ request }) => request.type === "provider-turn.start");
+    const [effect] = starts;
+    if (
+      starts.length !== 1 ||
+      effect?.request.type !== "provider-turn.start" ||
+      effect.commandId !== input.commandId ||
+      effect.threadId !== input.threadId ||
+      effect.nativeCreationExecutionReference !== undefined
+    )
+      return;
+    const { runId } = effect.request;
+    if (effect.id !== `effect:${input.commandId}:provider-turn.start:${runId}`) return;
+    const promoted = input.commandType === "queue.start";
+    const start = input.events.find(
+      (event) =>
+        (event.type === "run.created" || event.type === "run.updated") &&
+        event.payload.id === runId &&
+        event.threadId === input.threadId,
+    );
+    if (
+      start === undefined ||
+      (start.type !== "run.created" && start.type !== "run.updated") ||
+      start.type !== (promoted ? "run.updated" : "run.created") ||
+      start.payload.status !== "starting" ||
+      start.payload.workspacePreparation !== undefined
+    )
+      return;
+    const message = promoted
+      ? input.events.find(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === start.payload.userMessageId &&
+            event.runId === runId &&
+            event.threadId === input.threadId,
+        )?.payload
+      : input.events.find(
+          (event) =>
+            event.type === "message.updated" &&
+            event.payload.id === start.payload.userMessageId &&
+            event.runId === runId &&
+            event.threadId === input.threadId,
+        )?.payload;
+    if (
+      message === undefined ||
+      !("createdBy" in message) ||
+      !("creationSource" in message) ||
+      !(
+        ("scheduledTaskId" in message && message.scheduledTaskId !== undefined) ||
+        (message.createdBy === "agent" && message.creationSource === "mcp")
+      )
+    )
+      return;
+    const thread = input.events.find(
+      (event) => event.type === "thread.created" && event.threadId === input.threadId,
+    );
+    const snapshot =
+      thread?.type === "thread.created"
+        ? yield* snapshotCreatedThread(thread.payload)
+        : yield* readSnapshot(input.threadId);
+    const cwd = snapshot.worktreePath ?? snapshot.projectRoot;
+    const scope = input.events.find(
+      (event) =>
+        event.type === "checkpoint-scope.created" &&
+        event.payload.runId === runId &&
+        event.threadId === input.threadId,
+    );
+    if (scope?.type === "checkpoint-scope.created" && scope.payload.cwd !== cwd) return;
+    const witness = yield* captureWitness(snapshot, cwd, true);
+    if (witness === undefined) return;
+    return ({ receipt, storedEvents }: AcceptedRelease) =>
+      holdOnError(
+        Effect.gen(function* () {
+          if (
+            receipt.commandId !== input.commandId ||
+            receipt.threadId !== input.threadId ||
+            receipt.commandType !== input.commandType ||
+            receipt.status !== "accepted" ||
+            !storedEvents.some(({ event }) => event.id === start.id)
+          )
+            return;
+          const current = yield* readSnapshot(input.threadId);
+          if (
+            canonical(binding(current)) !== canonical(binding(snapshot)) ||
+            current.projectRevision !== snapshot.projectRevision ||
+            current.runtimeMode !== snapshot.runtimeMode ||
+            current.interactionMode !== snapshot.interactionMode
+          )
+            return;
+          yield* recordWitness(start.payload, input.commandId, start.id, witness);
+        }),
+      ).pipe(Effect.asVoid);
+  });
+
   return PreparedStartCheckout.of({
     captureStart: Effect.fn("PreparedStartCheckout.captureStart")(function* (input) {
       if (
         (input.commandType !== "prepared-run.release" &&
-          input.commandType !== "delegated_task.request") ||
+          input.commandType !== "delegated_task.request" &&
+          !isOrdinaryStart(input.commandType)) ||
         input.legacyBootstrap ||
         input.nativeCreation
       )
@@ -362,6 +519,7 @@ const make = Effect.gen(function* () {
       yield* outsideTransaction;
       if (!(yield* hasTable("jones_prepared_start_checkouts"))) return;
       if (input.commandType === "delegated_task.request") return yield* captureImmediate(input);
+      if (isOrdinaryStart(input.commandType)) return yield* captureOrdinary(input);
       const [scope, , , start] = input.events;
       if (
         input.events.length !== 4 ||

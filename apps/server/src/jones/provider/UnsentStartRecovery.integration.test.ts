@@ -107,12 +107,28 @@ const recoveryStores = Layer.mergeAll(
   Refusals.layer,
   Control.layer,
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
-const recoverySink = EventSink.layer.pipe(Layer.provideMerge(recoveryStores));
+const unattendedEnvironment = Layer.succeed(Environment.ServerEnvironmentIdentity, {
+  getEnvironmentId: Effect.succeed(EnvironmentId.make("recovery-regression")),
+});
+const unattendedCheckout = PreparedCheckout.layer.pipe(
+  Layer.provide(GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer))),
+  Layer.provide(
+    ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "unattended-checkout-" }),
+  ),
+  Layer.provide(unattendedEnvironment),
+  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+);
+const recoverySink = EventSink.layer.pipe(
+  Layer.provide(unattendedCheckout),
+  Layer.provideMerge(recoveryStores),
+);
 const unattendedRecoveryLayer = Layer.mergeAll(
   ProviderRuntimeRecovery.layer,
   NativeStartAdmission.layer,
 ).pipe(
   Layer.provide(UnattendedStartAdmission.layer),
+  Layer.provide(unattendedCheckout),
   Layer.provideMerge(
     Layer.mergeAll(
       recoverySink,
@@ -125,9 +141,8 @@ const unattendedRecoveryLayer = Layer.mergeAll(
         requirementFor: () =>
           Effect.succeed({ outcome: "absent", gate: { outcome: "clear", fenceRevision: "0" } }),
       }),
-      Layer.succeed(Environment.ServerEnvironmentIdentity, {
-        getEnvironmentId: Effect.succeed(EnvironmentId.make("recovery-regression")),
-      }),
+      unattendedEnvironment,
+      NodeServices.layer,
     ),
   ),
 );
@@ -1296,6 +1311,18 @@ const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "schedu
   yield* TestClock.setTime(initialTime);
   const now = yield* DateTime.now;
   const sink = yield* EventSink.EventSinkV2;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const projectRoot = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "recovery-cwd-" }),
+  );
+  const cwd = path.join(projectRoot, "workspace");
+  yield* fs.makeDirectory(cwd);
+  const projectId = ProjectId.make("project:unattended-recovery");
+  const sql = yield* SqlClient.SqlClient;
+  const timestamp = DateTime.formatIso(now);
+  yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+    VALUES(${projectId},'Recovery fixture',${cwd},'[]',${timestamp},${timestamp})`;
   const bornQueued = source === "scheduled";
   const threadId = ThreadId.make("thread:unattended-recovery");
   const runId = RunId.make("run:unattended-recovery");
@@ -1311,7 +1338,7 @@ const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "schedu
   const thread: OrchestrationV2AppThread = {
     ...actor,
     id: threadId,
-    projectId: ProjectId.make("project:unattended-recovery"),
+    projectId,
     title: "Unattended input",
     providerInstanceId,
     modelSelection,
@@ -1460,14 +1487,14 @@ const seedUnattendedStart = Effect.fnUntraced(function* (source: "mcp" | "schedu
       effects: [original],
     });
   }
-  return { run, attempt, message, providerThread, original, birth };
+  return { run, attempt, message, providerThread, original, birth, cwd };
 });
 
 it.effect.each(["mcp", "scheduled"] as const)(
   "delivers one %s start after two reconciliations that the worker never claimed",
   (source) =>
     Effect.gen(function* () {
-      const { run, attempt, message, providerThread, original } =
+      const { run, attempt, message, providerThread, original, cwd } =
         yield* seedUnattendedStart(source);
       const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -1503,6 +1530,8 @@ it.effect.each(["mcp", "scheduled"] as const)(
               attemptId: attempt.id,
               providerThread,
             });
+            assert.isDefined(claim.revalidateCheckout);
+            yield* claim.revalidateCheckout!(cwd);
             yield* claim.revalidate;
             const messages = yield* projections.getMessagesById(run.threadId, [run.userMessageId]);
             sends.push({ effectId: row.id, text: messages.get(run.userMessageId)!.text });
@@ -1528,6 +1557,85 @@ it.effect.each(["mcp", "scheduled"] as const)(
         attemptCount: 1,
       });
     }).pipe(Effect.provide(unattendedRecoveryLayer)),
+);
+
+it.effect.each(["mcp", "scheduled"] as const)(
+  "holds a recovered %s start when its original directory is replaced",
+  (source) =>
+    Effect.gen(function* () {
+      const { run, original, cwd } = yield* seedUnattendedStart(source);
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      yield* TestClock.setTime(initialTime + 1);
+      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+      const replacement = (yield* outbox.listByThreadId(run.threadId)).find(
+        (row) => row.status === "pending",
+      );
+      assert.isDefined(replacement);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.rename(cwd, `${cwd}-displaced`);
+      yield* fs.makeDirectory(cwd);
+
+      yield* TestClock.setTime(initialTime + 2);
+      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 1);
+      const rows = yield* outbox.listByThreadId(run.threadId);
+      assert.lengthOf(rows, 2);
+      for (const id of [original.id, replacement!.id])
+        assert.deepInclude(
+          rows.find((row) => row.id === id),
+          {
+            status: "cancelled",
+            attemptCount: 0,
+          },
+        );
+      const projection = yield* ProjectionStore.ProjectionStoreV2;
+      assert.equal((yield* projection.getRun(run.threadId, run.id))?.status, "cancelled");
+    }).pipe(Effect.provide(unattendedRecoveryLayer)),
+);
+
+it.effect("refuses native delivery when a recovered MCP start loses its checkout after claim", () =>
+  Effect.gen(function* () {
+    const { run, attempt, providerThread, cwd } = yield* seedUnattendedStart("mcp");
+    const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+    const admission = yield* StartAdmission;
+    const fs = yield* FileSystem.FileSystem;
+    yield* TestClock.setTime(initialTime + 1);
+    assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+    const refusals: string[] = [];
+    const executor = Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+      execute: (row) =>
+        Effect.gen(function* () {
+          const claim = yield* admission.capture({
+            threadId: run.threadId,
+            run,
+            attemptId: attempt.id,
+            providerThread,
+          });
+          assert.isDefined(claim.revalidateCheckout);
+          yield* claim.revalidateCheckout!(cwd);
+          yield* fs.rename(cwd, `${cwd}-displaced`);
+          yield* fs.makeDirectory(cwd);
+          const refusal = yield* Effect.flip(claim.revalidateCheckout!(cwd));
+          refusals.push(refusal.message);
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EffectWorker.OrchestrationEffectExecutionError({
+                effectId: row.id,
+                effectType: row.request.type,
+                cause,
+              }),
+          ),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      assert.isTrue(yield* worker.runOnce());
+      assert.isFalse(yield* worker.runOnce());
+    }).pipe(Effect.provide(EffectWorker.layer.pipe(Layer.provide(executor))));
+    assert.lengthOf(refusals, 1);
+    assert.include(refusals[0], "The checkout no longer matches the original start.");
+  }).pipe(Effect.provide(unattendedRecoveryLayer)),
 );
 
 it.effect.each([

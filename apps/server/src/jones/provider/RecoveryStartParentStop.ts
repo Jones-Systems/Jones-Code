@@ -177,19 +177,20 @@ export function recoveryStartParentAllowed(
 export function readChildrenBornAfterStop(
   sql: SqlClient.SqlClient,
   parentId: ThreadId,
+  stopThreadId: ThreadId,
   commandId: CommandId,
 ) {
   return sql<{ readonly child_id: ThreadId }>`
     SELECT birth.stream_id AS child_id
     FROM orchestration_command_receipts AS stopped
     JOIN orchestration_command_receipts AS admitted
-      ON admitted.aggregate_id = stopped.aggregate_id
+      ON admitted.aggregate_id = ${parentId}
         AND admitted.rowid > stopped.rowid AND admitted.result_sequence > stopped.result_sequence
     JOIN orchestration_events AS birth INDEXED BY idx_orch_events_command_id
       ON birth.command_id = admitted.command_id AND birth.sequence > stopped.result_sequence
         AND birth.sequence <= admitted.result_sequence
     WHERE stopped.command_id = ${commandId}
-      AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = ${parentId}
+      AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = ${stopThreadId}
       AND stopped.status = 'accepted' AND stopped.error IS NULL
       AND stopped.command_type IN ('thread.stop', 'run.interrupt')
       AND admitted.aggregate_kind = 'thread' AND admitted.command_type = 'delegated_task.request'
@@ -197,7 +198,7 @@ export function readChildrenBornAfterStop(
       AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
       AND birth.event_type = 'thread.created'
       AND json_extract(birth.payload_json, '$.id') = birth.stream_id
-      AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = stopped.aggregate_id
+      AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = admitted.aggregate_id
       AND json_extract(birth.payload_json, '$.lineage.relationshipToParent') = 'subagent'
   `;
 }

@@ -995,6 +995,30 @@ it.effect.each(["run.interrupt", "thread.stop"] as const)(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("replaying accepted Stop skips a grandchild born after that Stop", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const parentId = ThreadId.make("thread:stop-resumed-child-delegation");
+    yield* createWatchingThread(parentId, 29);
+    yield* send(parentId, "parent input", "start_immediately");
+    const childId = yield* delegate(parentId, "first child");
+    const earlierId = yield* delegate(childId, "earlier grandchild");
+    const commandId = CommandId.make("stop-resumed-child-delegation");
+    yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId: parentId });
+    const retry = threads.stopDelegatedTasks({ threadId: parentId, commandId, acceptedStop: true });
+    yield* retry;
+    assert.deepEqual((yield* threadState(childId)).runs, ["interrupted"]);
+    assert.deepEqual((yield* threadState(earlierId)).runs, ["interrupted"]);
+
+    yield* send(childId, "resume work", "start_immediately");
+    const laterId = yield* delegate(childId, "later grandchild");
+    yield* retry;
+    assert.deepEqual((yield* threadState(childId)).runs, ["interrupted", "starting"]);
+    assert.deepEqual((yield* threadState(laterId)).runs, ["starting"]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "stopDelegatedTasks skips idle completed children while still stopping active follow-ups and grandchildren",
   () =>
