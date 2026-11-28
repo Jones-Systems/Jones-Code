@@ -30,6 +30,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as NodeCrypto from "node:crypto";
+import * as NodeUtil from "node:util";
 import { ServiceLauncherClient } from "../../cloud/serviceLauncherClient.ts";
 import { ServerEnvironment } from "../../environment/ServerEnvironment.ts";
 import { ServerConfig } from "../../config.ts";
@@ -382,11 +383,28 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         return change(record);
       }),
     );
-  const save = (operation: FleetHostOperation, provedNoAcceptance = false) =>
+  const save = (
+    operation: FleetHostOperation,
+    options?: {
+      readonly provedNoAcceptance?: true;
+      readonly statusSnapshot?: FleetHostOperation;
+    },
+  ) =>
     storage(() =>
       store.editOperation(operation.input.operationId, (old) => {
         if (old !== null && !sameIntent(old.input, operation.input))
           throw fail("conflict", "The operation identifier already belongs to another update.");
+        if (options?.statusSnapshot !== undefined) {
+          if (old === null)
+            throw fail("conflict", "The operation receipt changed during status readback.");
+          // Status can overlap a mutation that settles or dispatches this operation.
+          if (
+            activeNative.has(operation.input.operationId) ||
+            !NodeUtil.isDeepStrictEqual(old, options.statusSnapshot)
+          )
+            return old;
+        }
+        const provedNoAcceptance = options?.provedNoAcceptance === true;
         if (
           old !== null &&
           (["current", "committed", "rolled-back", "blocked", "superseded"].includes(old.phase) ||
@@ -415,6 +433,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
       return operation;
     const native = readback ?? (yield* updates.reconcileOperation(operationId));
     if (nativeIsAbsent(operationId, native) && operation.phase !== "pending") return operation;
+    const observation = readback === undefined ? { statusSnapshot: operation } : {};
     const bound = native.operationId === operationId && nativeMatches(operation, native.binding);
     const provenFailure = native.state === "blocked" && bound && native.updateId === operationId;
     if (
@@ -427,15 +446,18 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           operation.updateId !== undefined ||
           operation.phase === "pending"))
     ) {
-      return yield* save({
-        ...operation,
-        phase: "reconciling",
-        ...(bound && native.updateId === operationId ? { updateId: operationId } : {}),
-        reason:
-          native.reason ??
-          operation.reason ??
-          "Native acceptance is uncertain. Status will be observed without repeating installation.",
-      });
+      return yield* save(
+        {
+          ...operation,
+          phase: "reconciling",
+          ...(bound && native.updateId === operationId ? { updateId: operationId } : {}),
+          reason:
+            native.reason ??
+            operation.reason ??
+            "Native acceptance is uncertain. Status will be observed without repeating installation.",
+        },
+        observation,
+      );
     }
     const { reason: _reason, ...previous } = operation;
     // The launcher proved this operation can never start; a new one may be staged.
@@ -446,15 +468,18 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           phase: "blocked",
           reason: native.reason ?? "The launcher refused this operation before accepting it.",
         },
-        true,
+        { ...observation, provedNoAcceptance: true },
       );
-    return yield* save({
-      ...previous,
-      phase: native.state,
-      ...(native.state === "pending" ? { updateId: native.operationId } : {}),
-      ...(native.updateId === undefined ? {} : { updateId: native.updateId }),
-      ...(native.reason === undefined ? {} : { reason: native.reason }),
-    });
+    return yield* save(
+      {
+        ...previous,
+        phase: native.state,
+        ...(native.state === "pending" ? { updateId: native.operationId } : {}),
+        ...(native.updateId === undefined ? {} : { updateId: native.updateId }),
+        ...(native.reason === undefined ? {} : { reason: native.reason }),
+      },
+      observation,
+    );
   });
   /** The current follower view, or a first one built from the durable record alone. */
   const followerStatus = (
@@ -542,26 +567,23 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         "This host needs explicit source-qualified service setup before enrollment.",
       );
     }
-    const prior = yield* storage(store.readEnrollment);
-    if (prior === null || !sameEnrollment(prior, input.enrollment)) {
-      if ((prior?.enrollmentId ?? null) !== input.expectedEnrollmentId)
-        return yield* fail("conflict", "Fleet enrollment changed; refresh before changing it.");
-      if (prior?.enabled === true) {
-        const retirement = yield* updates.guardAutomaticStageRetirementAuthority(
-          prior.enrollmentId,
-        );
-        if (!retirement.safe)
-          return yield* fail(
-            "conflict",
-            retirement.reason ?? "Waiting for the launcher to confirm an earlier stage retirement.",
-          );
-      }
-    }
     const saved = yield* storage(() =>
-      store.editEnrollment((old) => {
+      store.editEnrollment(async (old) => {
         if (old !== null && sameEnrollment(old, input.enrollment)) return old;
         if ((old?.enrollmentId ?? null) !== input.expectedEnrollmentId)
           throw fail("conflict", "Fleet enrollment changed; refresh before changing it.");
+        if (old?.enabled === true) {
+          // Keep the route locked between ordered proof and the durable authority change.
+          const retirement = await runPromise(
+            updates.guardAutomaticStageRetirementAuthority(old.enrollmentId),
+          );
+          if (!retirement.safe)
+            throw fail(
+              "conflict",
+              retirement.reason ??
+                "Waiting for the launcher to confirm an earlier stage retirement.",
+            );
+        }
         return input.enrollment;
       }),
     );
@@ -833,7 +855,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           : { phase: "blocked" as const }),
         reason,
       },
-      true,
+      { provedNoAcceptance: true },
     );
   });
   const needsDispatchProof = (operation: FleetHostOperation) =>

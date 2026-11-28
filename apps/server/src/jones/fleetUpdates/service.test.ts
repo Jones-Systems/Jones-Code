@@ -122,7 +122,7 @@ const fixture = (
     const operations = new Map<string, FleetHostOperation>();
     const store: FleetHostStore = options.store ?? {
       readEnrollment: async () => savedEnrollment,
-      editEnrollment: async (change) => (savedEnrollment = change(savedEnrollment)),
+      editEnrollment: async (change) => (savedEnrollment = await change(savedEnrollment)),
       readOperation: async (id) => operations.get(id) ?? null,
       editOperation: async (id, change) => {
         const next = change(operations.get(id) ?? null);
@@ -274,6 +274,41 @@ const fixture = (
   });
 
 describe("fleet host coordination", () => {
+  it.effect("serializes Off proof and write against reviewed retirement admission", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "jones-retirement-off-" });
+        const f = yield* fixture({ store: createFleetHostStore(home) });
+        const peer = createFleetHostStore(home);
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        const readback = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        f.guardAutomaticStageRetirementAuthority.mockReturnValueOnce(
+          Deferred.succeed(readback, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as({ safe: true }),
+          ),
+        );
+        const off = yield* f.service
+          .enroll({
+            enrollment: { ...enrollment, enabled: false },
+            expectedEnrollmentId: enrollment.enrollmentId,
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(readback);
+
+        // A reviewed replacement uses this store route before sending to the launcher.
+        const retirement = peer.withConfirmedOperationRoute(async (observed) =>
+          observed?.enabled === true ? "admitted" : "withdrawn",
+        );
+        yield* Deferred.succeed(release, undefined);
+        expect((yield* Fiber.join(off)).enrollment?.enabled).toBe(false);
+        expect(yield* Effect.promise(() => retirement)).toBe("withdrawn");
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.each(["switch off", "change consent", "replace enrollment"] as const)(
     "waits for ordered retirement proof before it can %s",
     (change) =>
@@ -716,6 +751,54 @@ describe("fleet failure and retirement reconciliation", () => {
         expect((yield* f.service.activate(input)).operation?.phase).toBe(phase);
         expect(f.install).toHaveBeenCalledTimes(1);
       }),
+  );
+
+  it.effect("preserves a settled refusal during an older unreadable status read", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.stage(input);
+      f.install.mockImplementationOnce((request) =>
+        Effect.sync(() => {
+          request.onBeforeDispatchRefusal?.({ ...request, kind: "before-dispatch" });
+          f.setNative({ state: "blocked", operationId: input.operationId });
+          return { ...f.snapshot(), phase: "blocked", message: "Before launcher dispatch." };
+        }),
+      );
+      expect((yield* f.service.activate(input)).operation?.phase).toBe("reconciling");
+
+      const readStarted = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      vi.spyOn(f.updates, "reconcileOperation").mockImplementationOnce((operationId) =>
+        Deferred.succeed(readStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as({
+            state: "blocked",
+            operationId,
+            reason: "Older unreadable receipt.",
+          } as const),
+        ),
+      );
+      const stale = yield* f.service.status(input.operationId).pipe(Effect.forkScoped);
+      yield* Deferred.await(readStarted);
+      f.setNative({ state: "absent", operationId: input.operationId });
+      f.quiet.set({ runningTerminals: 1 });
+      const retained = { phase: "install-blocked", dispatchNotAccepted: true };
+      expect((yield* f.service.activate(input)).operation).toMatchObject(retained);
+
+      yield* Deferred.succeed(release, undefined);
+      expect((yield* Fiber.join(stale)).operation).toMatchObject(retained);
+      const restarted = yield* f.create();
+      expect((yield* restarted.status(input.operationId)).operation).toMatchObject(retained);
+      expect(f.install).toHaveBeenCalledTimes(1);
+      yield* TestClock.adjust(AUTOMATIC_ACTIVATION_SPACING_MS);
+      f.quiet.set({ runningTerminals: 0 });
+      expect((yield* restarted.activate(input)).operation?.phase).toBe("pending");
+      expect(f.install.mock.calls.map(([request]) => request.operationId)).toEqual([
+        input.operationId,
+        input.operationId,
+      ]);
+    }),
   );
 
   it.effect.each(sourceBindingFailures)(

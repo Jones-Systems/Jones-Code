@@ -78,8 +78,9 @@ export type FleetFollowerRecord = typeof FleetFollowerRecord.Type;
 
 export interface FleetHostStore {
   readonly readEnrollment: () => Promise<FleetEnrollment | null>;
+  /** Runs an asynchronous change under the same lock as reviewed route admission. */
   readonly editEnrollment: (
-    change: (old: FleetEnrollment | null) => FleetEnrollment,
+    change: (old: FleetEnrollment | null) => FleetEnrollment | Promise<FleetEnrollment>,
   ) => Promise<FleetEnrollment>;
   readonly readOperation: (id: string) => Promise<FleetHostOperation | null>;
   readonly editOperation: (
@@ -229,7 +230,7 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
     readEnrollment: () => locked(() => read(enrollment, isEnrollment)),
     editEnrollment: (change) =>
       locked(async () => {
-        const next = change(await read(enrollment, isEnrollment));
+        const next = await change(await read(enrollment, isEnrollment));
         if (!isEnrollment(next)) throw new Error("Invalid fleet enrollment.");
         await replace(enrollment, next);
         return next;
