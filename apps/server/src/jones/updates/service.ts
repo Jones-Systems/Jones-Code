@@ -35,7 +35,7 @@ import type {
 } from "@t3tools/contracts/jones/jonesOperations";
 import { createOperationLedger } from "./operations/ledger.ts";
 import { createTargetOperations, unsupportedTargetOperations } from "./operations/operations.ts";
-import { followerTargetRefusal, type FollowerOrigin } from "./followerPolicy.ts";
+import type { FollowerOrigin } from "./followerPolicy.ts";
 import { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -49,11 +49,17 @@ import * as Stream from "effect/Stream";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
+import * as NodeUtil from "node:util";
 import packageJson from "../../../package.json" with { type: "json" };
 import {
+  admitStageReplacement,
+  confirmRetainedStagedSelection,
   replaceStagedSelection,
   retainStagedSelection,
   restoreStagedSelection,
+  stageReplacementAuthority,
+  type AutomaticStageReplacementAuthority,
+  type StageReplacementAuthority,
 } from "./stagedSelection.ts";
 import { assertStageNotRevoked, hasNativeStageRevocation } from "./stageRevocation.ts";
 import {
@@ -72,9 +78,12 @@ import { qualifiedServerCapability } from "./serverCapability.ts";
 import {
   isUpdateOperationId,
   operationBinding,
+  readOperationReservation,
   reconcileUpdateOperation,
+  sameOperationBinding,
   readUpdateOperationSettlement,
   readUpdateOperationCause,
+  type OperationBinding,
   type OperationReconciliation,
 } from "./launcherOperation.ts";
 import { parseServiceState } from "../../cloud/serviceProtocol.ts";
@@ -99,7 +108,7 @@ import {
 } from "./preparation/supervisor.ts";
 import { adoptPreparedStage, adoptVerifiedStage } from "./preparation/rebind.ts";
 import * as UpdateAdmissionFence from "./UpdateAdmissionFence.ts";
-import { awaitHandoffOutcome } from "./handoffOutcome.ts";
+import { awaitHandoffOutcome, correlatedLauncherRejection } from "./handoffOutcome.ts";
 import { createFleetHostStore, type FleetFollowerRecord } from "../fleetUpdates/store.ts";
 import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import * as ServerConfig from "../../config.ts";
@@ -108,6 +117,22 @@ import * as Launcher from "../../cloud/serviceLauncherClient.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import * as DesktopReceiver from "../../resourceTelemetry/DesktopTelemetryReceiver.ts";
+
+export interface RejectedStageAdoption extends OperationBinding {
+  readonly operationId: string;
+  readonly sourceTree: string;
+}
+
+const matchesOperationBinding = (
+  actual: OperationBinding | undefined,
+  expected: OperationBinding,
+) =>
+  actual !== undefined &&
+  actual.environmentId === expected.environmentId &&
+  actual.currentVersion === expected.currentVersion &&
+  actual.expectedInstalledSource === expected.expectedInstalledSource &&
+  actual.targetSource === expected.targetSource &&
+  actual.stagedHandle === expected.stagedHandle;
 
 export class JonesUpdates extends Context.Service<
   JonesUpdates,
@@ -151,11 +176,15 @@ export class JonesUpdates extends Context.Service<
     readonly recordRetired: (
       input: JonesUpdateRecordRetiredInput,
     ) => Effect.Effect<JonesUpdateState>;
-    /** Stages the build of one exact source for this host's own operator; no fleet operation. */
-    readonly downloadExact: (input: JonesUpdateExactInput) => Effect.Effect<JonesUpdateState>;
+    /** Only the internal follower supplies the authority it selected for an automatic replacement. */
+    readonly downloadExact: (
+      input: JonesUpdateExactInput,
+      authority?: AutomaticStageReplacementAuthority,
+    ) => Effect.Effect<JonesUpdateState>;
     readonly stageExact: (input: {
       readonly targetSource: string;
       readonly operationId: string;
+      readonly adoptRejectedStage?: RejectedStageAdoption;
     }) => Effect.Effect<JonesUpdateState>;
     readonly installForOperation: (
       input: JonesUpdateInstallInput & {
@@ -167,6 +196,7 @@ export class JonesUpdates extends Context.Service<
         readonly onBeforeDispatchRefusal?: NonNullable<
           JonesUpdaterInstallInput["onBeforeDispatchRefusal"]
         >;
+        readonly onLauncherRejection?: NonNullable<JonesUpdaterInstallInput["onLauncherRejection"]>;
         /** Rechecked just before the launcher handoff; a reason withdraws the activation. */
         readonly admit?: () => Promise<string | undefined>;
         readonly followerAdmission?: FollowerLauncherAdmission;
@@ -752,17 +782,11 @@ export const layer = Layer.effect(
     };
     const nativeHost = { platform, architecture };
     const verification = preparedVerificationOptions(preparation);
-    const admitReplacement = async (next: StagedQualifiedRuntime) => {
-      const policy = await fleetStore.withConfirmedOperationRoute(async (enrollment, follower) =>
-        enrolledHere(enrollment) ? followerPolicy(enrollment, follower) : undefined,
-      );
-      const refusal = followerTargetRefusal(
-        policy,
-        next.receipt.sourceSha,
-        next.receipt.sourceTree,
-      );
-      if (refusal !== undefined) throw new Error(refusal);
-    };
+    const admitReplacement = (
+      next: StagedQualifiedRuntime,
+      authority: StageReplacementAuthority,
+      dispatch?: () => Promise<void>,
+    ) => admitStageReplacement(fleetStore, next, authority, dispatch);
     const assertReplacementAvailable = (next: StagedQualifiedRuntime) =>
       assertStageNotRevoked(config.baseDir, next.stagedHandle);
     let restoreFailure: string | undefined;
@@ -1045,21 +1069,24 @@ export const layer = Layer.effect(
           ...(outcome.migrationPlan === undefined ? {} : { migrationPlan: outcome.migrationPlan }),
           publishSelection: async (replacement) => {
             if (replacement === undefined) {
-              await retainStagedSelection(selection);
+              await assertReplacementAvailable(selection);
+              await retainStagedSelection(selection, undefined, signal);
             } else {
+              if (replacement.authority === undefined)
+                throw new Error("The staged replacement has no exact source authority.");
               await replaceStagedSelection(
                 selection,
                 replacement.retirement,
                 nativeHost,
                 verification,
                 {
+                  authority: replacement.authority,
                   retire: retireStaged,
-                  admit: async () => {
-                    await admitReplacement(selection);
-                    await replacement.beforeRetirement();
-                  },
+                  admit: admitReplacement,
                   beforeIntent: replacement.beforeIntent,
+                  beforeRetirement: replacement.beforeRetirement,
                   assertAvailable: assertReplacementAvailable,
+                  confirmRetirementOrdering,
                   retirementRecorded: hasNativeStageRevocation,
                   onUnconfirmed: replacement.onUnconfirmed,
                 },
@@ -1073,6 +1100,16 @@ export const layer = Layer.effect(
         if (qualifiedSelfUpdate.installQualified === undefined)
           throw new Error("bootstrap-required: Qualified Install is unavailable.");
         const operationId = input.operationId;
+        const binding: OperationBinding | undefined =
+          input.expectedInstalledSource === undefined || input.targetSource === undefined
+            ? undefined
+            : {
+                environmentId: input.environmentId,
+                currentVersion: input.currentVersion,
+                expectedInstalledSource: input.expectedInstalledSource,
+                targetSource: input.targetSource,
+                stagedHandle: input.stagedHandle,
+              };
         const installQualified = qualifiedSelfUpdate.installQualified;
         const recoveryRefusal = () =>
           input.recovery === undefined
@@ -1104,6 +1141,7 @@ export const layer = Layer.effect(
               operationId,
               cause,
               reconcile: reconcileOperation,
+              ...(binding === undefined ? {} : { binding }),
               ...(launcher.qualifiedOutcomes === true && launcher.reconcileUpdate !== undefined
                 ? { query: launcher.reconcileUpdate }
                 : {}),
@@ -1169,7 +1207,23 @@ export const layer = Layer.effect(
               (step) => Effect.sync(() => reportStep?.(step)),
               () => Effect.sync(() => onPreparationRefused?.()),
             ),
-        }).pipe(Effect.provideService(FollowerLauncherAdmission, input.followerAdmission));
+        }).pipe(
+          Effect.provideService(FollowerLauncherAdmission, input.followerAdmission),
+          Effect.tapError((error) => {
+            const proof = correlatedLauncherRejection(operationId, error.cause);
+            const report = input.onLauncherRejection;
+            if (proof === undefined || binding === undefined || report === undefined)
+              return Effect.void;
+            return Effect.sync(() =>
+              report({
+                ...binding,
+                environmentId: input.environmentId,
+                ...proof,
+                kind: "launcher-rejected",
+              }),
+            );
+          }),
+        );
         const accepted = await run(
           input.recovery === undefined
             ? installEffect
@@ -1263,6 +1317,93 @@ export const layer = Layer.effect(
       }
       return yield* Effect.promise(() =>
         updater.install({ ...input, origin: input.origin ?? "fleet" }),
+      );
+    });
+    const stageExact: JonesUpdates["Service"]["stageExact"] = Effect.fn("JonesUpdates.stageExact")((
+      input: Parameters<JonesUpdates["Service"]["stageExact"]>[0],
+    ) => {
+      if (
+        !isUpdateOperationId(input.operationId) ||
+        launcher.qualifiedOperations !== true ||
+        launcher.qualifiedRetirement !== true
+      )
+        return Effect.succeed(
+          blocked("A UUID v4 operation ID and an operation-capable launcher are required."),
+        );
+      const predecessor = input.adoptRejectedStage;
+      if (predecessor === undefined)
+        return Effect.promise((signal) =>
+          updater.stageExact(input.targetSource, undefined, undefined, signal),
+        );
+      return Effect.tryPromise(async (signal) => {
+        if (
+          !fleetOperationsSupported ||
+          launcher.requiresQualifiedTrialGate ||
+          launcher.currentVersion !== predecessor.currentVersion ||
+          !isUpdateOperationId(predecessor.operationId) ||
+          predecessor.operationId === input.operationId ||
+          predecessor.targetSource !== input.targetSource
+        )
+          throw new Error("The successor does not match the rejected operation's binding.");
+        const old = await fleetStore.readOperation(predecessor.operationId);
+        if (
+          old === null ||
+          old.phase !== "blocked" ||
+          old.updateId !== undefined ||
+          old.input.operationId !== predecessor.operationId ||
+          old.stagedHandle === undefined ||
+          !matchesOperationBinding(
+            {
+              ...old.input,
+              currentVersion: old.currentVersion,
+              stagedHandle: old.stagedHandle,
+            },
+            predecessor,
+          )
+        )
+          throw new Error("The retained predecessor operation does not match this stage.");
+        const staged = await restoreStagedSelection(
+          config.baseDir,
+          predecessor.currentVersion,
+          nativeHost,
+          { ...verification, signal },
+        );
+        if (
+          staged === undefined ||
+          !matchesOperationBinding(operationBinding(staged), predecessor) ||
+          staged.receipt.sourceTree !== predecessor.sourceTree
+        )
+          throw new Error("The predecessor no longer owns the exact verified selection.");
+        const reservation = await readOperationReservation(
+          staged.binding.baseDir,
+          predecessor.operationId,
+        );
+        if (
+          reservation === undefined ||
+          !sameOperationBinding(reservation.binding, operationBinding(staged))
+        )
+          throw new Error("The native predecessor reservation belongs to a different binding.");
+        const successor = await run(reconcileOperation(input.operationId));
+        const native = await run(reconcileOperation(predecessor.operationId));
+        if (
+          successor.state !== "absent" ||
+          successor.operationId !== input.operationId ||
+          native.operationId !== predecessor.operationId ||
+          native.state !== "rejected" ||
+          native.updateId !== undefined ||
+          !matchesOperationBinding(native.binding, predecessor)
+        )
+          throw new Error("The launcher has no durable rejection for this exact predecessor.");
+        await confirmRetainedStagedSelection(staged, signal);
+        await assertReplacementAvailable(staged);
+        signal.throwIfAborted();
+        return updater.adoptRejectedStage(predecessor);
+      }).pipe(
+        Effect.orElseSucceed(() => ({
+          ...updater.snapshot(),
+          phase: "blocked" as const,
+          message: "The rejected operation's exact retained stage could not be proved.",
+        })),
       );
     });
     const targetOperations =
@@ -1416,15 +1557,7 @@ export const layer = Layer.effect(
       ),
       fleetOperationsSupported,
       operationReceiptReadsSupported,
-      stageExact: Effect.fn("JonesUpdates.stageExact")((input) =>
-        isUpdateOperationId(input.operationId) &&
-        launcher.qualifiedOperations === true &&
-        launcher.qualifiedRetirement === true
-          ? Effect.promise(() => updater.stageExact(input.targetSource))
-          : Effect.succeed(
-              blocked("A UUID v4 operation ID and an operation-capable launcher are required."),
-            ),
-      ),
+      stageExact,
       installForOperation,
       reconcileOperation,
       prepareNative: Effect.fn("JonesUpdates.prepareNative")(() =>
@@ -1454,21 +1587,60 @@ export const layer = Layer.effect(
       download: Effect.fn("JonesUpdates.download")((input) =>
         Effect.promise(() => updater.download(input)),
       ),
-      downloadExact: Effect.fn("JonesUpdates.downloadExact")((input) =>
-        updater.snapshot().capability.download &&
-        updater.snapshot().capability.exactSource === true &&
-        (input.replace === undefined || updater.snapshot().capability.replaceStaged === true)
-          ? input.replace === undefined
-            ? Effect.promise(() => updater.stageExact(input.targetSource))
-            : Effect.promise((signal) =>
-                updater.stageExact(input.targetSource, input.replace, undefined, signal),
-              )
-          : Effect.succeed({
+      downloadExact: Effect.fn("JonesUpdates.downloadExact")((input, automatic) => {
+        const { capability } = updater.snapshot();
+        if (
+          !capability.download ||
+          capability.exactSource !== true ||
+          (input.replace !== undefined && capability.replaceStaged !== true)
+        )
+          return Effect.succeed({
+            ...updater.snapshot(),
+            phase: "blocked" as const,
+            message: "Exact-source download is unavailable on this host.",
+          });
+        const replacement = input.replace;
+        if (replacement === undefined)
+          return Effect.promise(() => updater.stageExact(input.targetSource));
+        return Effect.promise(async (signal) => {
+          const route = await fleetStore
+            .withConfirmedOperationRoute(async (enrollment, follower) => ({ enrollment, follower }))
+            .catch(() => undefined);
+          if (route === undefined)
+            return {
               ...updater.snapshot(),
               phase: "blocked" as const,
-              message: "Exact-source download is unavailable on this host.",
-            }),
-      ),
+              message: "The host could not confirm authority for the exact staged replacement.",
+            };
+          return updater.stageExact(
+            input.targetSource,
+            replacement,
+            undefined,
+            signal,
+            (source, tree) => {
+              const authority = stageReplacementAuthority({
+                ...route,
+                origin: automatic === undefined ? "reviewed" : "automatic",
+                environmentId: replacement.environmentId,
+                source,
+                tree,
+              });
+              if (
+                authority === undefined ||
+                (automatic !== undefined &&
+                  !NodeUtil.isDeepStrictEqual(authority, {
+                    kind: "automatic-leader",
+                    ...automatic,
+                  }))
+              )
+                throw new Error(
+                  "The originally selected authority for this staged replacement changed.",
+                );
+              return authority;
+            },
+          );
+        });
+      }),
       install: Effect.fn("JonesUpdates.install")((input) =>
         Effect.promise(() => updater.install({ ...input, origin: "manual" })),
       ),

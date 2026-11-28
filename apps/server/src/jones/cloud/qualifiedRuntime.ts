@@ -272,13 +272,18 @@ const stagedPath = (baseDir: string, handle: string) => {
   return NodePath.join(baseDir, "runtime", "staged-updates", `${handle}.json`);
 };
 
-async function readRegularJson(file: string): Promise<unknown> {
+export function qualifiedRuntimeSelectionPath(binding: QualifiedRuntimeBinding): string {
+  const key = NodeCrypto.createHash("sha256").update(JSON.stringify(binding)).digest("hex");
+  return NodePath.join(binding.baseDir, "runtime", "jones-updates", "selections", `${key}.json`);
+}
+
+async function readRegularJson(file: string, privateFile = false): Promise<unknown> {
   const fd = await NodeFSP.open(file, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
   try {
     const stat = await fd.stat();
     if (
       !stat.isFile() ||
-      (stat.mode & 0o022) !== 0 ||
+      (stat.mode & (privateFile ? 0o077 : 0o022)) !== 0 ||
       stat.size > 64 * 1024 ||
       (typeof process.getuid === "function" && stat.uid !== process.getuid())
     )
@@ -880,6 +885,35 @@ export async function stageQualifiedRuntime(input: {
         }
       } finally {
         await removeQualifiedScratch(ownedScratch);
+      }
+    }
+    input.options?.signal?.throwIfAborted();
+    if (input.stagedHandle === undefined) {
+      const retained = await readRegularJson(qualifiedRuntimeSelectionPath(current), true).catch(
+        (cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return undefined;
+          throw cause;
+        },
+      );
+      const prior = decodeStagedQualifiedRuntime(retained);
+      if (retained !== undefined && prior === undefined)
+        return blocked("occupied-cache", "The retained selection is unknown; it was preserved.");
+      if (prior !== undefined && JSON.stringify(prior.binding) !== JSON.stringify(current))
+        return blocked("binding-mismatch", "The retained selection belongs to another binding.");
+      if (prior !== undefined && JSON.stringify(prior.receipt) === JSON.stringify(stagedReceipt)) {
+        // An earlier selection link can be visible after an fsync error. Keep its handle, but
+        // make this preparation validate the candidate and compute its own plan as usual.
+        const verified = await verifyStagedQualifiedRuntime(
+          current.baseDir,
+          current.activeVersion,
+          prior.stagedHandle,
+          input.host,
+          input.options,
+        );
+        if (JSON.stringify(verified) !== JSON.stringify(prior))
+          return blocked("occupied-cache", "The retained selection differs from its receipt.");
+        input.options?.signal?.throwIfAborted();
+        return verified;
       }
     }
     const staged: StagedQualifiedRuntime = {

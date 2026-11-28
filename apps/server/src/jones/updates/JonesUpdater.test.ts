@@ -10,6 +10,7 @@ import {
   readCurrentJonesBuildStartedAt,
   type JonesUpdaterHost,
   type JonesInstallBeforeDispatchRefusal,
+  type JonesInstallLauncherRejection,
 } from "./JonesUpdater.ts";
 import { AutomaticActivationWithdrawn } from "./followerPolicy.ts";
 
@@ -1708,6 +1709,73 @@ it("reports a typed exact refusal only before invoking the install adapter", asy
   expect((await f.updater.install(request)).phase).toBe("blocked");
   expect(native).toHaveBeenCalledOnce();
   expect(proof).not.toHaveBeenCalled();
+});
+
+it("passes correlated launcher refusal to the caller independently of pre-dispatch refusal", async () => {
+  const report = vi.fn<(proof: JonesInstallLauncherRejection) => void>();
+  const beforeDispatch = vi.fn<(proof: JonesInstallBeforeDispatchRefusal) => void>();
+  const request = {
+    operationId: "11111111-1111-4111-8111-111111111111",
+    stagedHandle: "fixed-handle",
+    environmentId: EnvironmentId.make("fixture"),
+    currentVersion: "0.0.0-preview.20261002.1",
+    expectedInstalledSource: candidate.installedSource,
+    targetSource: candidate.source,
+  };
+  const proof = { ...request, kind: "launcher-rejected" as const, reason: "Native refusal." };
+  const f = fixture({
+    install: async (input) => {
+      input.onLauncherRejection?.(proof);
+      throw new Error(proof.reason);
+    },
+  });
+  await f.updater.stageExact(candidate.source);
+  expect(
+    (
+      await f.updater.install({
+        ...request,
+        onLauncherRejection: report,
+        onBeforeDispatchRefusal: beforeDispatch,
+      })
+    ).message,
+  ).toContain(proof.reason);
+  expect(report).toHaveBeenCalledExactlyOnceWith(proof);
+  expect(beforeDispatch).not.toHaveBeenCalled();
+});
+
+it("respects cancellation before the first pointer and publishes only the retry's plan", async () => {
+  const first = new AbortController();
+  const firstPublish = vi.fn(async () => {});
+  const retryPublish = vi.fn(async () => {});
+  const prepare = vi
+    .fn<JonesUpdaterHost["prepare"]>()
+    .mockImplementationOnce(async () => {
+      first.abort(new Error("Preparation canceled before selection"));
+      return {
+        stagedHandle: "first-handle",
+        version: candidate.version,
+        payloadSha256: "e".repeat(64),
+        migrationPlan: { pendingUpstream: [15], pendingJones: [] },
+        publishSelection: firstPublish,
+      };
+    })
+    .mockResolvedValueOnce({
+      stagedHandle: "retry-handle",
+      version: candidate.version,
+      payloadSha256: "e".repeat(64),
+      migrationPlan: { pendingUpstream: [20], pendingJones: [5] },
+      publishSelection: retryPublish,
+    });
+  const f = fixture({ prepare });
+  await f.updater.stageExact(candidate.source, undefined, undefined, first.signal);
+  expect(firstPublish).not.toHaveBeenCalled();
+  expect(f.updater.snapshot().stagedHandle).toBeUndefined();
+  expect(await f.updater.stageExact(candidate.source)).toMatchObject({
+    phase: "staged",
+    stagedHandle: "retry-handle",
+    migrationPlan: { pendingUpstream: [20], pendingJones: [5] },
+  });
+  expect(retryPublish).toHaveBeenCalledOnce();
 });
 
 it("emits the exact bound refusal when its host proves preparation stopped before dispatch", async () => {

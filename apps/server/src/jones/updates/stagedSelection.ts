@@ -5,9 +5,13 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
+import type { FleetFollowerRecord, FleetHostStore } from "../fleetUpdates/store.ts";
 import {
   currentQualifiedRuntimeBinding,
   decodeStagedQualifiedRuntime,
+  qualifiedRuntimeSelectionPath,
   verifyStagedQualifiedRuntime,
   type QualifiedRuntimeBinding,
   type QualifiedDigestOptions,
@@ -17,16 +21,118 @@ import { isUpdateOperationId, type OperationBinding } from "./launcherOperation.
 
 type StageRetirement = OperationBinding & { readonly operationId: string };
 
-interface ReplacementIntent {
-  readonly schema: 1;
+export interface AutomaticStageReplacementAuthority {
+  readonly followerEnrollmentId: string;
+  readonly continueRunningThreads: boolean;
+  readonly leader: {
+    readonly committedSource: string;
+    readonly committedTree: string;
+    readonly publishedAt: string;
+    readonly revision?: string;
+  };
+}
+
+export type StageReplacementAuthority =
+  | { readonly kind: "local" }
+  | ({ readonly kind: "automatic-leader" | "reviewed-leader" } & AutomaticStageReplacementAuthority)
+  | {
+      readonly kind: "reviewed-directive";
+      readonly followerEnrollmentId: string;
+      readonly continueRunningThreads: boolean;
+      readonly directiveId: string;
+      readonly targetSource: string;
+      readonly targetTree: string;
+      readonly issuedAt: string;
+    };
+
+/** Selects the same authority that will be required when the predecessor is retired. */
+export function stageReplacementAuthority(input: {
+  readonly origin: "automatic" | "reviewed";
+  readonly environmentId: string;
+  readonly source: string;
+  readonly tree: string;
+  readonly enrollment: FleetEnrollment | null;
+  readonly follower: FleetFollowerRecord | null;
+}): StageReplacementAuthority | undefined {
+  const { origin, environmentId, source, tree, enrollment, follower } = input;
+  if (enrollment === null || !enrollment.enabled || enrollment.environmentId !== environmentId)
+    return origin === "reviewed" ? { kind: "local" } : undefined;
+  const { enrollmentId: followerEnrollmentId, continueRunningThreads } = enrollment;
+  const directive =
+    follower?.directive?.enrollmentId === followerEnrollmentId ? follower.directive : undefined;
+  if (origin === "reviewed" && directive?.targetSource === source && directive.targetTree === tree)
+    return {
+      kind: "reviewed-directive",
+      followerEnrollmentId,
+      continueRunningThreads,
+      directiveId: directive.directiveId,
+      targetSource: directive.targetSource,
+      targetTree: directive.targetTree,
+      issuedAt: directive.issuedAt,
+    };
+  const leader = follower?.leader;
+  if (
+    leader?.enrollmentId !== followerEnrollmentId ||
+    leader.committedSource !== source ||
+    leader.committedTree !== tree ||
+    (origin === "automatic" &&
+      directive !== undefined &&
+      (directive.targetSource === source ||
+        (directive.leaderAtIssue?.committedSource === source &&
+          directive.leaderAtIssue.publishedAt === leader.publishedAt)))
+  )
+    return undefined;
+  return {
+    kind: origin === "automatic" ? "automatic-leader" : "reviewed-leader",
+    followerEnrollmentId,
+    continueRunningThreads,
+    leader: {
+      committedSource: source,
+      committedTree: tree,
+      publishedAt: leader.publishedAt,
+      ...(leader.revision === undefined ? {} : { revision: leader.revision }),
+    },
+  };
+}
+
+export function admitStageReplacement(
+  store: Pick<FleetHostStore, "withConfirmedOperationRoute">,
+  next: StagedQualifiedRuntime,
+  authority: StageReplacementAuthority,
+  dispatch?: () => Promise<void>,
+): Promise<void> {
+  return store.withConfirmedOperationRoute(async (enrollment, follower) => {
+    const current = stageReplacementAuthority({
+      origin: authority.kind === "automatic-leader" ? "automatic" : "reviewed",
+      environmentId: next.binding.environmentId,
+      source: next.receipt.sourceSha,
+      tree: next.receipt.sourceTree,
+      enrollment,
+      follower,
+    });
+    if (!NodeUtil.isDeepStrictEqual(current, authority))
+      throw new Error("The authority for this exact staged replacement changed.");
+    await dispatch?.();
+  });
+}
+
+type ReplacementIntent = {
   readonly operationId: string;
   readonly previous: StagedQualifiedRuntime;
   readonly next: StagedQualifiedRuntime;
-}
+} & (
+  | { readonly schema: 1; readonly authority?: never }
+  | { readonly schema: 2; readonly authority: StageReplacementAuthority }
+);
 
 interface ReplacementRecovery {
   readonly retire: (retirement: StageRetirement) => Promise<void>;
-  readonly admit: (next: StagedQualifiedRuntime) => Promise<void>;
+  /** Runs the first dispatch while the confirmed route is locked against policy edits. */
+  readonly admit: (
+    next: StagedQualifiedRuntime,
+    authority: StageReplacementAuthority,
+    dispatch?: () => Promise<void>,
+  ) => Promise<void>;
   readonly assertAvailable: (next: StagedQualifiedRuntime) => Promise<void>;
   readonly confirmRetirementOrdering?: (operationId: string) => Promise<boolean>;
   readonly retirementRecorded: (
@@ -39,10 +145,7 @@ interface ReplacementRecovery {
 const sameSelection = (a: StagedQualifiedRuntime | undefined, b: StagedQualifiedRuntime) =>
   JSON.stringify(a) === JSON.stringify(b);
 
-export function selectionPath(binding: QualifiedRuntimeBinding): string {
-  const key = NodeCrypto.createHash("sha256").update(JSON.stringify(binding)).digest("hex");
-  return NodePath.join(binding.baseDir, "runtime", "jones-updates", "selections", `${key}.json`);
-}
+export const selectionPath = qualifiedRuntimeSelectionPath;
 
 async function readSelectionFile<A>(
   path: string,
@@ -104,10 +207,26 @@ async function syncSelection(path: string, syncDirectory: (directory: string) =>
   await syncDirectory(NodePath.dirname(path));
 }
 
+/** Establishes durability of a still-selected handle without republishing an absent pointer. */
+export async function confirmRetainedStagedSelection(
+  selection: StagedQualifiedRuntime,
+  signal?: AbortSignal,
+): Promise<void> {
+  const path = selectionPath(selection.binding);
+  if (!sameSelection(await readSelection(path), selection))
+    throw new Error("The verified stage is no longer the retained selection.");
+  signal?.throwIfAborted();
+  await syncSelection(path, syncSelectionHierarchy);
+  if (!sameSelection(await readSelection(path), selection))
+    throw new Error("The verified stage changed during durability confirmation.");
+}
+
 export async function retainStagedSelection(
   selection: StagedQualifiedRuntime,
-  syncDirectory: (directory: string) => Promise<void> = syncSelectionDirectory,
+  syncDirectory: (directory: string) => Promise<void> = syncSelectionHierarchy,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   const path = selectionPath(selection.binding);
   await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true, mode: 0o700 });
   const prior = await readSelection(path);
@@ -117,10 +236,11 @@ export async function retainStagedSelection(
         "This native binding already retains a different staged handle; it was preserved.",
       );
     // Replay may follow publication whose fsync reply was lost. Establish durability again.
+    signal?.throwIfAborted();
     await syncSelection(path, syncDirectory);
     return;
   }
-  await publishSelectionFile(path, selection);
+  await publishSelectionFile(path, selection, () => signal?.throwIfAborted());
   await syncDirectory(NodePath.dirname(path));
 }
 
@@ -136,12 +256,7 @@ export async function restoreStagedSelection(
     const intent = await readSelectionFile(replacementPath(binding), decodeReplacementIntent);
     if (intent !== undefined) {
       assertReplacementBinding(binding, intent);
-      await verifyReplacement(intent.next, host, options);
-      return finishReplacement(intent, recovery, () =>
-        admitReplacementReplay(intent, recovery, () =>
-          restoreStagedSelection(baseDir, activeVersion, host, options),
-        ),
-      );
+      return (await finishReplacement(intent, recovery, host, options)).selection;
     }
   }
   const stored = await readSelection(selectionPath(binding));
@@ -153,27 +268,75 @@ export async function restoreStagedSelection(
     host,
     options,
   );
-  if (JSON.stringify(verified) !== JSON.stringify(stored))
+  if (!sameSelection(verified, stored))
     throw new Error("The retained staged selection changed; native installation is held.");
+  // A prior process could see the pointer before its directory entry was durable.
+  if (recovery !== undefined) {
+    await recovery.assertAvailable(verified);
+    await confirmRetainedStagedSelection(verified, options.signal);
+  }
   return verified;
 }
 
 const replacementPath = (binding: QualifiedRuntimeBinding) =>
   `${selectionPath(binding)}.replacement`;
 
-function decodeReplacementIntent(value: unknown): ReplacementIntent | undefined {
-  if (value === null || typeof value !== "object") return undefined;
-  const row = value as Record<string, unknown>;
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+const exactSha = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+const timestamp = (value: unknown): value is string =>
+  typeof value === "string" && Number.isFinite(Date.parse(value));
+
+function isReplacementAuthority(value: unknown): value is StageReplacementAuthority {
+  const row = record(value);
+  if (row?.kind === "local") return Object.keys(row).length === 1;
   if (
-    row.schema !== 1 ||
-    typeof row.operationId !== "string" ||
-    !isUpdateOperationId(row.operationId)
+    row === undefined ||
+    typeof row.followerEnrollmentId !== "string" ||
+    !isUpdateOperationId(row.followerEnrollmentId) ||
+    typeof row.continueRunningThreads !== "boolean"
   )
+    return false;
+  if (row.kind === "reviewed-directive")
+    return (
+      Object.keys(row).length === 7 &&
+      typeof row.directiveId === "string" &&
+      isUpdateOperationId(row.directiveId) &&
+      exactSha(row.targetSource) &&
+      exactSha(row.targetTree) &&
+      timestamp(row.issuedAt)
+    );
+  const leader = record(row.leader);
+  return (
+    (row.kind === "automatic-leader" || row.kind === "reviewed-leader") &&
+    Object.keys(row).length === 4 &&
+    leader !== undefined &&
+    exactSha(leader.committedSource) &&
+    exactSha(leader.committedTree) &&
+    timestamp(leader.publishedAt) &&
+    (leader.revision === undefined
+      ? Object.keys(leader).length === 3
+      : Object.keys(leader).length === 4 &&
+        typeof leader.revision === "string" &&
+        /^[0-9a-f]{64}$/.test(leader.revision))
+  );
+}
+
+function decodeReplacementIntent(value: unknown): ReplacementIntent | undefined {
+  const row = record(value);
+  if (typeof row?.operationId !== "string" || !isUpdateOperationId(row.operationId))
     return undefined;
   const previous = decodeStagedQualifiedRuntime(row.previous);
   const next = decodeStagedQualifiedRuntime(row.next);
   if (previous === undefined || next === undefined) return undefined;
-  return { schema: 1, operationId: row.operationId, previous, next };
+  const binding = { operationId: row.operationId, previous, next };
+  if (row.schema === 1 && Object.keys(row).length === 4) return { schema: 1, ...binding };
+  if (row.schema === 2 && Object.keys(row).length === 5 && isReplacementAuthority(row.authority))
+    return { schema: 2, ...binding, authority: row.authority };
+  return undefined;
 }
 
 function assertReplacementBinding(binding: QualifiedRuntimeBinding, intent: ReplacementIntent) {
@@ -184,6 +347,14 @@ function assertReplacementBinding(binding: QualifiedRuntimeBinding, intent: Repl
     intent.previous.receipt.sourceSha === intent.next.receipt.sourceSha
   )
     throw new Error("The staged replacement does not match this exact native binding.");
+  const { authority, next } = intent;
+  if (authority === undefined || authority.kind === "local") return;
+  const [source, tree] =
+    authority.kind === "reviewed-directive"
+      ? [authority.targetSource, authority.targetTree]
+      : [authority.leader.committedSource, authority.leader.committedTree];
+  if (source !== next.receipt.sourceSha || tree !== next.receipt.sourceTree)
+    throw new Error("The staged replacement differs from its recorded source authority.");
 }
 
 function retirementFor(intent: ReplacementIntent): StageRetirement {
@@ -214,72 +385,95 @@ async function verifyReplacement(
     throw new Error("The prepared replacement no longer matches its verified receipt.");
 }
 
-async function admitReplacementReplay(
-  intent: ReplacementIntent,
-  recovery: ReplacementRecovery,
-  restorePrevious?: () => Promise<StagedQualifiedRuntime | undefined>,
-): Promise<StagedQualifiedRuntime | void> {
-  const { operationId, previous, next } = intent;
-  if (await recovery.retirementRecorded(operationId, previous)) return;
-  if (restorePrevious === undefined)
-    throw new Error("Native stage retirement has no matching receipt yet.");
-  try {
-    await recovery.admit(next);
-  } catch (cause) {
-    if (await recovery.confirmRetirementOrdering?.(operationId)) {
-      // The launcher drained earlier requests before the barrier reply. A late receipt
-      // still needs exact native replay, while absence allows discarding an unused intent.
-      if (await recovery.retirementRecorded(operationId, previous)) return;
-      const retained = await restorePrevious();
-      if (retained !== undefined && sameSelection(retained, previous)) {
-        await recovery.assertAvailable(retained);
-        const path = selectionPath(retained.binding);
-        if (sameSelection(await readSelection(path), retained)) {
-          await clearReplacementIntent(retained.binding, recovery.syncDirectory);
-          return retained;
-        }
-      }
-    }
-    const detail = cause instanceof Error ? cause.message : "Current admission is unavailable.";
-    throw new Error(
-      `Staged replacement is held pending current admission or exact native retirement proof. ${detail}`,
-      { cause },
-    );
-  }
-}
-
 async function finishReplacement(
   intent: ReplacementIntent,
   recovery: ReplacementRecovery,
-  beforeRetirement: () => Promise<StagedQualifiedRuntime | void>,
-): Promise<StagedQualifiedRuntime> {
-  const { previous, next } = intent;
-  const path = selectionPath(next.binding);
+  host: Parameters<typeof restoreStagedSelection>[2],
+  options: QualifiedDigestOptions,
+  attempt?: { readonly beforeRetirement?: () => Promise<void>; readonly replayOnly?: true },
+): Promise<{ readonly selection: StagedQualifiedRuntime; readonly refusal?: unknown }> {
+  const { operationId, previous, next, authority } = intent;
+  const binding = next.binding;
+  const path = selectionPath(binding);
   const selected = await readSelection(path);
-  if (
-    selected !== undefined &&
-    !sameSelection(selected, previous) &&
-    !sameSelection(selected, next)
-  )
+  const nextSelected = sameSelection(selected, next);
+  if (selected !== undefined && !sameSelection(selected, previous) && !nextSelected)
     throw new Error("Another staged selection occupies the replacement binding; it was preserved.");
-  const syncDirectory = recovery.syncDirectory ?? syncSelectionDirectory;
+  const syncDirectory = recovery.syncDirectory ?? syncSelectionHierarchy;
+  let recorded = await recovery.retirementRecorded(operationId, previous);
+  if (!recorded && attempt?.beforeRetirement === undefined) {
+    if (!(await recovery.confirmRetirementOrdering?.(operationId)))
+      throw new Error("Staged replacement is held pending ordered native retirement proof.");
+    // The barrier drained earlier launcher requests. An exact late receipt still owns replay.
+    recorded = await recovery.retirementRecorded(operationId, previous);
+  }
+  const discardUnused = async (refusal?: unknown) => {
+    // Callers have either ordered native absence or this attempt's positive pre-dispatch refusal.
+    const retained = await restoreStagedSelection(
+      binding.baseDir,
+      binding.activeVersion,
+      host,
+      options,
+    );
+    if (!sameSelection(retained, previous))
+      throw new Error("The unused replacement no longer retains its exact predecessor.");
+    await recovery.assertAvailable(previous);
+    await syncSelection(path, syncDirectory);
+    if (!sameSelection(await readSelection(path), previous))
+      throw new Error("The predecessor changed before the unused replacement could be cleared.");
+    await clearReplacementIntent(binding, syncDirectory);
+    return { selection: previous, refusal };
+  };
+  if (!recorded && !sameSelection(selected, previous))
+    throw new Error("The staged replacement has no matching native retirement receipt.");
+  if (!recorded && (authority === undefined || attempt?.replayOnly === true))
+    return discardUnused();
+
+  if (!recorded && authority !== undefined && attempt?.beforeRetirement === undefined) {
+    try {
+      // A withdrawn route can release its unused intent even if B can no longer be verified.
+      await recovery.admit(next, authority);
+    } catch (cause) {
+      return discardUnused(cause);
+    }
+  }
+  await verifyReplacement(next, host, options);
   await recovery.assertAvailable(next);
-  if (sameSelection(selected, next)) {
-    // A previous dispatch cleared the old pointer and published this exact replacement.
+  if (nextSelected) {
+    // The prior dispatch already retired A and published this exact B.
     await syncSelection(path, syncDirectory);
   } else {
-    const retained = await beforeRetirement();
-    if (retained !== undefined) return retained;
-    await recovery.retire(retirementFor(intent));
-    // The retirement is irreversible. Finish recording the selected stage even if the
-    // follower has since moved on; Install independently checks current follower policy.
+    if (recorded) {
+      await recovery.retire(retirementFor(intent));
+    } else if (authority !== undefined) {
+      await verifyReplacement(previous, host, options);
+      await recovery.assertAvailable(previous);
+      await syncSelection(replacementPath(binding), syncSelectionHierarchy);
+      let dispatched = false;
+      try {
+        await recovery.admit(next, authority, async () => {
+          if (!sameSelection(await readSelection(path), previous))
+            throw new Error("The exact predecessor changed before native retirement.");
+          await attempt?.beforeRetirement?.();
+          dispatched = true;
+          await recovery.retire(retirementFor(intent));
+        });
+        if (!dispatched)
+          throw new Error("Replacement admission did not dispatch native retirement.");
+      } catch (cause) {
+        if (dispatched) throw cause;
+        return discardUnused(cause);
+      }
+    }
+    // Retirement is irreversible. Complete its selected stage even after the route changes.
+    // A later Install still checks current follower policy and host consent.
     await recovery.assertAvailable(next);
     await retainStagedSelection(next, syncDirectory);
   }
   if (!sameSelection(await readSelection(path), next))
     throw new Error("The staged replacement could not be read back.");
-  await clearReplacementIntent(next.binding, syncDirectory);
-  return next;
+  await clearReplacementIntent(binding, syncDirectory);
+  return { selection: next };
 }
 
 async function clearReplacementIntent(
@@ -300,7 +494,9 @@ export async function replaceStagedSelection(
   host: Parameters<typeof restoreStagedSelection>[2],
   options: QualifiedDigestOptions,
   recovery: ReplacementRecovery & {
+    readonly authority: StageReplacementAuthority;
     readonly beforeIntent?: () => void;
+    readonly beforeRetirement?: () => Promise<void>;
     readonly onUnconfirmed: () => void;
   },
 ): Promise<void> {
@@ -318,49 +514,41 @@ export async function replaceStagedSelection(
   )
     throw new Error("The retained stage differs from the authorized replacement binding.");
   const intent: ReplacementIntent = {
-    schema: 1,
+    schema: 2,
     operationId: retirement.operationId,
     previous,
     next,
+    authority: recovery.authority,
   };
+  if (!isReplacementAuthority(intent.authority)) throw new Error("Invalid replacement authority.");
   assertReplacementBinding(binding, intent);
   await verifyReplacement(next, host, options);
   await recovery.assertAvailable(next);
-  await recovery.admit(next);
+  await recovery.admit(next, intent.authority);
   const path = replacementPath(binding);
-  let intentPublished = false;
+  let linked = false;
+  let outcome: Awaited<ReturnType<typeof finishReplacement>>;
   try {
     await publishSelectionFile(path, intent, recovery.beforeIntent);
-    intentPublished = true;
-    await syncSelectionDirectory(NodePath.dirname(path));
-    await finishReplacement(intent, recovery, async () => {
-      try {
-        await recovery.admit(next);
-      } catch (cause) {
-        // This transaction has never requested native retirement.
-        await NodeFSP.unlink(path);
-        await syncSelectionDirectory(NodePath.dirname(path));
-        intentPublished = false;
-        throw cause;
-      }
+    linked = true;
+    outcome = await finishReplacement(intent, recovery, host, options, {
+      beforeRetirement: recovery.beforeRetirement ?? (async () => {}),
     });
   } catch (cause) {
-    // Reconcile once in-process. A prior native reply may have been lost after
-    // retirement, or the exact pointer may already be visible after an fsync error.
     try {
       const retained = await readSelectionFile(path, decodeReplacementIntent);
-      if (retained !== undefined && JSON.stringify(retained) !== JSON.stringify(intent))
+      if (retained !== undefined && !NodeUtil.isDeepStrictEqual(retained, intent))
         throw new Error("Another staged replacement intent occupies this binding.", { cause });
-      if (retained !== undefined || intentPublished) {
-        await finishReplacement(intent, recovery, () => admitReplacementReplay(intent, recovery));
-        return;
-      }
-    } catch {
-      recovery.onUnconfirmed();
+      if (retained === undefined && !linked) throw cause;
+      outcome = await finishReplacement(intent, recovery, host, options, { replayOnly: true });
+    } catch (reconciliationFailure) {
+      if (reconciliationFailure !== cause || linked) recovery.onUnconfirmed();
       throw cause;
     }
-    throw cause;
+    if (!sameSelection(outcome.selection, next)) throw cause;
   }
+  if (!sameSelection(outcome.selection, next))
+    throw outcome.refusal ?? new Error("The replacement was withdrawn before native retirement.");
 }
 
 async function syncSelectionDirectory(directory: string): Promise<void> {
@@ -379,6 +567,14 @@ async function syncSelectionDirectory(directory: string): Promise<void> {
     await parent.sync();
   } finally {
     await parent.close();
+  }
+}
+
+async function syncSelectionHierarchy(directory: string): Promise<void> {
+  // First retention can create both selections and jones-updates under runtime.
+  for (let depth = 0; depth < 3; depth++) {
+    await syncSelectionDirectory(directory);
+    directory = NodePath.dirname(directory);
   }
 }
 

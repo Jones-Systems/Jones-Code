@@ -18,7 +18,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as UpdateAdmission from "../jones/updates/UpdateAdmissionFence.ts";
 import { guardFollowerLauncher } from "../jones/fleetUpdates/launcherAdmission.ts";
-import { AutomaticActivationWithdrawn } from "../jones/updates/followerPolicy.ts";
+import { isAutomaticActivationWithdrawn } from "../jones/updates/followerPolicy.ts";
 
 import packageJson from "../../package.json" with { type: "json" };
 import {
@@ -93,6 +93,8 @@ export class ServiceLauncherRejectedError extends Schema.TaggedError<ServiceLaun
   {
     targetVersion: Schema.String,
     reason: Schema.String,
+    /** Set only when the native launcher explicitly rejected this exact request. */
+    operationId: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -101,7 +103,7 @@ export class ServiceLauncherRejectedError extends Schema.TaggedError<ServiceLaun
   }
 }
 
-const isServiceLauncherRejected = Schema.is(ServiceLauncherRejectedError);
+export const isServiceLauncherRejected = Schema.is(ServiceLauncherRejectedError);
 const isUpdateAdmissionBusy = Schema.is(UpdateAdmission.UpdateAdmissionBusy);
 
 interface ServiceLauncherProcess {
@@ -606,6 +608,9 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
                             new ServiceLauncherRejectedError({
                               targetVersion: input.targetVersion,
                               reason: reply.reason,
+                              ...(input.operationId === undefined
+                                ? {}
+                                : { operationId: input.operationId }),
                             }),
                           )
                         : Effect.die("service launcher returned an impossible update response"),
@@ -618,7 +623,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
       .withLauncherHandoff(
         guardFollowerLauncher(requestUpdateUnfenced(input)).pipe(
           Effect.mapError((error) =>
-            error instanceof AutomaticActivationWithdrawn
+            isAutomaticActivationWithdrawn(error)
               ? new ServiceLauncherRejectedError({
                   targetVersion: input.targetVersion,
                   reason: error.message,

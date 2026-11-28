@@ -57,14 +57,23 @@ type NativeBinding = {
   readonly targetSource: string;
   readonly stagedHandle: string;
 };
+type NativeReconciliation = Effect.Success<ReturnType<FleetHostUpdater["reconcileOperation"]>>;
+type RejectedStageAdoption = NonNullable<
+  Parameters<FleetHostUpdater["stageExact"]>[0]["adoptRejectedStage"]
+>;
+type StagePreparation =
+  | {
+      readonly replace: NonNullable<JonesUpdateExactInput["replace"]>;
+      readonly authority: NonNullable<Parameters<FleetHostUpdater["downloadExact"]>[1]>;
+    }
+  | {
+      readonly adoptRejectedStage: RejectedStageAdoption;
+    };
 export interface FleetHostUpdater {
   readonly fleetOperationsSupported: boolean;
   readonly state: () => Effect.Effect<JonesUpdateState | null>;
-  readonly stageExact: (input: {
-    readonly targetSource: string;
-    readonly operationId: string;
-  }) => Effect.Effect<JonesUpdateState>;
-  readonly downloadExact: (input: JonesUpdateExactInput) => Effect.Effect<JonesUpdateState>;
+  readonly stageExact: JonesUpdates["Service"]["stageExact"];
+  readonly downloadExact: JonesUpdates["Service"]["downloadExact"];
   readonly installForOperation: JonesUpdates["Service"]["installForOperation"];
   readonly retireStagedOperation: (
     input: NativeBinding & { readonly operationId: string },
@@ -144,6 +153,18 @@ const nativeMatches = (operation: FleetHostOperation, binding: NativeBinding | u
   binding.expectedInstalledSource === operation.input.expectedInstalledSource &&
   binding.targetSource === operation.input.targetSource &&
   binding.stagedHandle === operation.stagedHandle;
+const nativeIsAbsent = (operationId: string, receipt: NativeReconciliation) =>
+  receipt.operationId === operationId &&
+  receipt.state === "absent" &&
+  receipt.updateId === undefined &&
+  receipt.binding === undefined;
+const retainsStage = (operation: FleetHostOperation, update: JonesUpdateState | null) =>
+  update?.environmentId === operation.input.environmentId &&
+  update.currentVersion === operation.currentVersion &&
+  update.installedSource?.sha === operation.input.expectedInstalledSource &&
+  update.provenance?.sourceSha === operation.input.targetSource &&
+  operation.stagedHandle !== undefined &&
+  update.stagedHandle === operation.stagedHandle;
 const emptyFollower: FleetFollowerRecord = {
   schema: 1,
   leader: null,
@@ -296,6 +317,8 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
   const wakeups = options.wakeups ?? (yield* Queue.sliding<void>(1));
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const activeNative = new Set<string>();
+  /** An exact legacy reply can await readable receipts in this server process. */
+  const reportedRejections = new Map<string, NativeBinding & { readonly reason: string }>();
   /** The follower's latest evaluation; status reads never repeat its work. */
   let followerView: FleetFollowerStatus | undefined;
   const stageAttempts = new Map<string, number>();
@@ -377,23 +400,34 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         return operation;
       }),
     );
-  const reconcile = Effect.fn("FleetUpdates.reconcile")(function* (operation: FleetHostOperation) {
+  const reconcile = Effect.fn("FleetUpdates.reconcile")(function* (
+    operation: FleetHostOperation,
+    readback?: NativeReconciliation,
+  ) {
+    const operationId = operation.input.operationId;
     if (
       !["dispatching", "install-blocked", "pending", "reconciling"].includes(operation.phase) ||
-      activeNative.has(operation.input.operationId)
+      (readback === undefined && activeNative.has(operationId))
     )
       return operation;
-    const native = yield* updates.reconcileOperation(operation.input.operationId);
-    if (native.state === "absent" && operation.phase !== "pending") return operation;
-    const bound =
-      native.operationId === operation.input.operationId &&
-      nativeMatches(operation, native.binding);
-    const provenFailure =
-      native.state === "blocked" && bound && native.updateId === operation.input.operationId;
-    if (!bound || native.state === "absent" || (native.state === "blocked" && !provenFailure)) {
+    const native = readback ?? (yield* updates.reconcileOperation(operationId));
+    if (nativeIsAbsent(operationId, native) && operation.phase !== "pending") return operation;
+    const bound = native.operationId === operationId && nativeMatches(operation, native.binding);
+    const provenFailure = native.state === "blocked" && bound && native.updateId === operationId;
+    if (
+      !bound ||
+      native.state === "absent" ||
+      (native.updateId !== undefined && native.updateId !== operationId) ||
+      (native.state === "blocked" && !provenFailure) ||
+      (native.state === "rejected" &&
+        (native.updateId !== undefined ||
+          operation.updateId !== undefined ||
+          operation.phase === "pending"))
+    ) {
       return yield* save({
         ...operation,
         phase: "reconciling",
+        ...(bound && native.updateId === operationId ? { updateId: operationId } : {}),
         reason:
           native.reason ??
           operation.reason ??
@@ -403,11 +437,14 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     const { reason: _reason, ...previous } = operation;
     // The launcher proved this operation can never start; a new one may be staged.
     if (native.state === "rejected")
-      return yield* save({
-        ...previous,
-        phase: "blocked",
-        reason: native.reason ?? "The launcher refused this operation before accepting it.",
-      });
+      return yield* save(
+        {
+          ...previous,
+          phase: "blocked",
+          reason: native.reason ?? "The launcher refused this operation before accepting it.",
+        },
+        true,
+      );
     return yield* save({
       ...previous,
       phase: native.state,
@@ -529,7 +566,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
   });
   const stage = Effect.fn("FleetUpdates.stage")(function* (
     input: FleetStageInput,
-    replacement?: JonesUpdateExactInput["replace"],
+    preparation?: StagePreparation,
   ) {
     const enrollment = yield* requireEnrollment(input);
     yield* refusePlanTarget(enrollment, input.targetSource);
@@ -553,20 +590,56 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         "bootstrap-required",
         "The native launcher is not qualified for automatic updates.",
       );
-    let operation = yield* save({
+    const selection = {
       input,
       currentVersion: update.currentVersion,
       continueRunningThreads: enrollment.continueRunningThreads,
+    };
+    if (preparation !== undefined && "adoptRejectedStage" in preparation) {
+      const { adoptRejectedStage } = preparation;
+      const operation = {
+        ...selection,
+        phase: "staged",
+        stagedHandle: adoptRejectedStage.stagedHandle,
+      } satisfies FleetHostOperation;
+      if (
+        !retainsStage(operation, update) ||
+        update.currentVersion !== adoptRejectedStage.currentVersion ||
+        update.provenance?.sourceTree !== adoptRejectedStage.sourceTree
+      )
+        return yield* fail("binding", "The verified rejected stage changed before adoption.");
+      const staged = yield* updates.stageExact({
+        operationId: input.operationId,
+        targetSource: input.targetSource,
+        adoptRejectedStage,
+      });
+      if (
+        staged.phase !== "staged" ||
+        !retainsStage(operation, staged) ||
+        staged.provenance?.sourceTree !== adoptRejectedStage.sourceTree
+      )
+        return yield* fail(
+          "binding",
+          staged.message ?? "The rejected stage could not be verified for another operation.",
+        );
+      yield* save(operation);
+      return yield* status(input.operationId);
+    }
+    let operation = yield* save({
+      ...selection,
       phase: input.targetSource === input.expectedInstalledSource ? "current" : "staging",
     });
     if (operation.phase !== "staging") return yield* status(input.operationId);
     const staged =
-      replacement === undefined
+      preparation === undefined
         ? yield* updates.stageExact({
             targetSource: input.targetSource,
             operationId: input.operationId,
           })
-        : yield* updates.downloadExact({ targetSource: input.targetSource, replace: replacement });
+        : yield* updates.downloadExact(
+            { targetSource: input.targetSource, replace: preparation.replace },
+            preparation.authority,
+          );
     operation = yield* save(
       staged.phase === "staged" &&
         staged.stagedHandle !== undefined &&
@@ -734,17 +807,10 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     reason: string,
   ) {
     const update = yield* updates.state();
-    const sameStage =
-      update?.environmentId === operation.input.environmentId &&
-      update.currentVersion === operation.currentVersion &&
-      update.installedSource?.sha === operation.input.expectedInstalledSource &&
-      update.provenance?.sourceSha === operation.input.targetSource &&
-      operation.stagedHandle !== undefined &&
-      update.stagedHandle === operation.stagedHandle;
     return yield* save(
       {
         ...operation,
-        ...(sameStage
+        ...(retainsStage(operation, update)
           ? { phase: "install-blocked" as const, dispatchNotAccepted: true as const }
           : { phase: "blocked" as const }),
         reason,
@@ -756,10 +822,36 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     operation.phase === "dispatching" ||
     operation.phase === "reconciling" ||
     (operation.phase === "install-blocked" && operation.dispatchNotAccepted !== true);
+  const reconcileDispatch = Effect.fn("FleetUpdates.reconcileDispatch")(function* (
+    operation: FleetHostOperation,
+    refusal?: string,
+  ) {
+    const operationId = operation.input.operationId;
+    const native = yield* updates.reconcileOperation(operationId);
+    const prior = yield* reconcile(operation, native);
+    if (!needsDispatchProof(prior) || prior.updateId !== undefined) {
+      reportedRejections.delete(operationId);
+      return prior;
+    }
+    const reported = reportedRejections.get(operationId);
+    const reason =
+      reported !== undefined && nativeMatches(prior, reported)
+        ? reported.reason
+        : (refusal ??
+          (prior.dispatchNotAccepted === true
+            ? (prior.reason ?? "The host already verified that the operation was not accepted.")
+            : undefined));
+    if (reason === undefined || !nativeIsAbsent(operationId, native)) return prior;
+    const settled = yield* settleUnacceptedDispatch(prior, reason);
+    reportedRejections.delete(operationId);
+    return settled;
+  });
   const recoverDispatch = Effect.fn("FleetUpdates.recoverDispatch")(function* (
     operation: FleetHostOperation,
   ) {
-    const prior = yield* reconcile(operation);
+    const prior = needsDispatchProof(operation)
+      ? yield* reconcileDispatch(operation)
+      : yield* reconcile(operation);
     if (
       !needsDispatchProof(prior) ||
       prior.updateId !== undefined ||
@@ -768,13 +860,10 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
       return prior;
     const operationId = prior.input.operationId;
     if ((yield* options.resolveDispatch(operationId)) !== "rejected") return prior;
-    const native = yield* updates.reconcileOperation(operationId);
-    return native.state === "absent" && native.operationId === operationId
-      ? yield* settleUnacceptedDispatch(
-          prior,
-          "The launcher confirmed it did not accept this automatic update.",
-        )
-      : yield* reconcile(prior);
+    return yield* reconcileDispatch(
+      prior,
+      "The launcher confirmed it did not accept this automatic update.",
+    );
   });
   /** Dispatches one staged operation. The caller has already admitted it. */
   const dispatch = Effect.fn("FleetUpdates.dispatch")(function* (
@@ -785,15 +874,15 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     const expectedTree =
       expectedLeader?.committedTree ?? (yield* updates.state())?.provenance?.sourceTree;
     const { dispatchNotAccepted: _proof, ...selection } = selectedOperation;
-    let operation = yield* save({ ...selection, phase: "dispatching" });
-    if (operation.phase !== "dispatching") return;
-    const selected = operation;
+    const selected = yield* save({ ...selection, phase: "dispatching" });
+    if (selected.phase !== "dispatching") return;
     // Status reads remain available while preparation runs, but cannot turn the
     // reservation-before-state interval of this invocation into a terminal result.
     activeNative.add(operationId);
-    let noDispatch = false;
-    const result = yield* updates
-      .installForOperation({
+    reportedRejections.delete(operationId);
+    yield* Effect.gen(function* () {
+      let noDispatch = false;
+      const result = yield* updates.installForOperation({
         operationId,
         environmentId,
         currentVersion: selected.currentVersion,
@@ -806,24 +895,29 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         onBeforeDispatchRefusal: (proof) => {
           noDispatch = proof.operationId === operationId && nativeMatches(selected, proof);
         },
-      })
-      .pipe(Effect.ensuring(Effect.sync(() => activeNative.delete(operationId))));
-    operation = yield* reconcile(selected);
-    if (!needsDispatchProof(operation) || operation.updateId !== undefined) return;
-    if (noDispatch) {
-      yield* settleUnacceptedDispatch(
-        operation,
-        result.message ?? "The host refused this automatic update before calling the launcher.",
-      );
-    } else if (operation.phase === "dispatching") {
-      yield* save({
-        ...operation,
-        phase: "reconciling",
-        reason:
-          (["blocked", "error", "staged"].includes(result.phase) ? result.message : undefined) ??
-          "Waiting for the launcher to confirm the original automatic install outcome.",
+        onLauncherRejection: (proof) => {
+          if (proof.operationId === operationId && nativeMatches(selected, proof))
+            reportedRejections.set(operationId, proof);
+        },
       });
-    }
+      const operation = yield* reconcileDispatch(
+        result.phase === "installing" && result.updateId === operationId
+          ? { ...selected, updateId: operationId }
+          : selected,
+        noDispatch
+          ? (result.message ??
+              "The host refused this automatic update before calling the launcher.")
+          : undefined,
+      );
+      if (operation.phase === "dispatching")
+        yield* save({
+          ...operation,
+          phase: "reconciling",
+          reason:
+            (["blocked", "error", "staged"].includes(result.phase) ? result.message : undefined) ??
+            "Waiting for the launcher to confirm the original automatic install outcome.",
+        });
+    }).pipe(Effect.ensuring(Effect.sync(() => activeNative.delete(operationId))));
   }, Effect.uninterruptible);
   const activate = Effect.fn("FleetUpdates.activate")(function* (input: FleetActivateInput) {
     const enrollment = yield* requireEnrollment(input);
@@ -1173,12 +1267,13 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         state: "unavailable",
         reason: "This host's launcher cannot run automatic updates.",
       });
-    if (leaderRecord === null)
+    if (leaderRecord?.committedTree === undefined)
       return show({
         state: "waiting-for-leader",
         reason: "Waiting for the laptop to report its installed build.",
       });
     const target = leaderRecord.committedSource;
+    const sourceTree = leaderRecord.committedTree;
     const update = yield* updates.state();
     const installed = update?.installedSource?.sha;
     if (
@@ -1241,6 +1336,37 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
             : (intended.reason ?? "The last automatic update for this build did not complete."),
       });
 
+    let adoptRejectedStage: RejectedStageAdoption | undefined;
+    if (operation?.phase === "blocked" && operation.input.targetSource === target) {
+      const native = yield* updates.reconcileOperation(operation.input.operationId);
+      if (
+        operation.updateId !== undefined ||
+        native.state !== "rejected" ||
+        native.operationId !== operation.input.operationId ||
+        native.updateId !== undefined ||
+        !nativeMatches(operation, native.binding) ||
+        operation.input.enrollmentId !== enrollment.enrollmentId ||
+        operation.continueRunningThreads !== enrollment.continueRunningThreads ||
+        operation.stagedHandle === undefined ||
+        !retainsStage(operation, update) ||
+        update.provenance?.sourceTree !== sourceTree
+      )
+        return show({
+          state: "prepare-blocked",
+          operationId: operation.input.operationId,
+          reason: operation.reason ?? "The retained operation cannot authorize another Install.",
+        });
+      adoptRejectedStage = {
+        operationId: operation.input.operationId,
+        environmentId,
+        currentVersion: operation.currentVersion,
+        expectedInstalledSource: installed,
+        targetSource: target,
+        stagedHandle: operation.stagedHandle,
+        sourceTree,
+      };
+    }
+
     const now = yield* Clock.currentTimeMillis;
 
     const input: FleetStageInput = {
@@ -1250,33 +1376,50 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
       targetSource: target,
       expectedInstalledSource: installed,
     };
-    if (intended === null)
-      yield* storage(() =>
-        store.editFollower((old) => ({
-          ...(old ?? emptyFollower),
-          operation: {
-            operationId: input.operationId,
-            targetSource: target,
-            expectedInstalledSource: installed,
-          },
-        })),
-      );
+    const followerOperation = {
+      operationId: input.operationId,
+      targetSource: target,
+      expectedInstalledSource: installed,
+    };
+    const retainOperation = storage(() =>
+      store.transactFollower((old, current) => {
+        if (adoptRejectedStage !== undefined) {
+          const leader = leaderFor(old, enrollment);
+          if (
+            current === null ||
+            !sameEnrollment(current, enrollment) ||
+            old?.operation?.operationId !== adoptRejectedStage.operationId ||
+            leader?.committedSource !== target ||
+            leader.committedTree !== sourceTree ||
+            directiveHoldsFollower(directiveFor(old, current.enrollmentId), leader)
+          )
+            throw fail("conflict", "Fleet authority changed before adopting the verified stage.");
+        }
+        return {
+          record: { ...(old ?? emptyFollower), operation: followerOperation },
+          result: undefined,
+        };
+      }),
+    );
+    // A failed adoption must leave the predecessor reachable for the next pass.
+    if (intended === null && adoptRejectedStage === undefined) yield* retainOperation;
     if (intended === null || ["staging", "stage-blocked"].includes(intended.phase)) {
       const attempted = stageAttempts.get(target);
       if (
-        intended?.phase === "stage-blocked" &&
+        (intended?.phase === "stage-blocked" || adoptRejectedStage !== undefined) &&
         attempted !== undefined &&
         now < attempted + FOLLOWER_STAGE_RETRY_MS
       )
         return show({
           state: "prepare-blocked",
-          operationId: input.operationId,
-          reason: intended.reason ?? "The laptop's build could not be prepared.",
+          operationId: adoptRejectedStage?.operationId ?? input.operationId,
+          reason: intended?.reason ?? "The laptop's build could not be prepared.",
           notBefore: isoAt(attempted + FOLLOWER_STAGE_RETRY_MS),
         });
       const previousHandle = update.stagedHandle;
       const previousSource = update.provenance?.sourceSha;
-      let replacement: JonesUpdateExactInput["replace"];
+      let preparation: StagePreparation | undefined =
+        adoptRejectedStage === undefined ? undefined : { adoptRejectedStage };
       if (previousHandle !== undefined && previousSource !== target) {
         if (previousSource === undefined)
           return show({
@@ -1285,30 +1428,47 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           });
         const replacementId = retirements.get(previousHandle) ?? newOperationId();
         retirements.set(previousHandle, replacementId);
-        replacement = {
-          operationId: replacementId,
-          environmentId,
-          currentVersion: update.currentVersion,
-          expectedInstalledSource: installed,
-          sourceSha: previousSource,
-          stagedHandle: previousHandle,
+        preparation = {
+          replace: {
+            operationId: replacementId,
+            environmentId,
+            currentVersion: update.currentVersion,
+            expectedInstalledSource: installed,
+            sourceSha: previousSource,
+            stagedHandle: previousHandle,
+          },
+          authority: {
+            followerEnrollmentId: enrollment.enrollmentId,
+            continueRunningThreads: enrollment.continueRunningThreads,
+            leader: {
+              committedSource: target,
+              committedTree: sourceTree,
+              publishedAt: leaderRecord.publishedAt,
+              ...(leaderRecord.revision === undefined ? {} : { revision: leaderRecord.revision }),
+            },
+          },
         };
       }
       stageAttempts.set(target, now);
       show({ state: "preparing", operationId: input.operationId });
-      const staged = yield* stage(input, replacement).pipe(Effect.result);
+      const staged = yield* stage(input, preparation).pipe(Effect.result);
       if (staged._tag === "Failure")
         return show({
           state: "prepare-blocked",
-          operationId: input.operationId,
+          operationId: adoptRejectedStage?.operationId ?? input.operationId,
           reason: staged.failure.message,
         });
       operation = staged.success.operation;
+      if (operation?.phase === "staged") {
+        stageAttempts.delete(target);
+        if (adoptRejectedStage !== undefined) yield* retainOperation;
+      }
       if (
-        replacement !== undefined &&
-        staged.success.update?.stagedHandle !== replacement.stagedHandle
+        preparation !== undefined &&
+        "replace" in preparation &&
+        staged.success.update?.stagedHandle !== preparation.replace.stagedHandle
       )
-        retirements.delete(replacement.stagedHandle);
+        retirements.delete(preparation.replace.stagedHandle);
     } else {
       operation = intended;
     }
@@ -1319,6 +1479,16 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         reason: operation?.reason ?? "The laptop's build could not be prepared.",
       });
 
+    const currentStage = yield* updates.state();
+    if (
+      !retainsStage(operation, currentStage) ||
+      currentStage?.provenance?.sourceTree !== sourceTree
+    )
+      return show({
+        state: "prepare-blocked",
+        operationId: operation.input.operationId,
+        reason: "The staged build no longer matches this host and the laptop's verified source.",
+      });
     const decision = yield* claimAutomaticActivation;
     if (!decision.ready)
       return show({

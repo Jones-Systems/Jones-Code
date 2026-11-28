@@ -148,10 +148,7 @@ const fixture = (
       environmentId,
       installedSource,
     };
-    let native: Effect.Success<ReturnType<FleetHostUpdater["reconcileOperation"]>> = {
-      state: "absent",
-      operationId: input.operationId,
-    };
+    let native: Effect.Success<ReturnType<FleetHostUpdater["reconcileOperation"]>> | undefined;
     const install = vi.fn<FleetHostUpdater["installForOperation"]>((request) =>
       Effect.sync(() => {
         expect(operations.get(request.operationId)).toMatchObject({
@@ -224,7 +221,8 @@ const fixture = (
       downloadExact: replaceExact,
       retireStagedOperation: retireStaged,
       installForOperation: install,
-      reconcileOperation: () => Effect.sync(() => native),
+      reconcileOperation: (operationId) =>
+        Effect.sync(() => native ?? { state: "absent", operationId }),
       refreshPolicy: Effect.sync(refreshPolicy),
     };
     let nextOperation = 0;
@@ -576,6 +574,96 @@ describe("fleet failure and retirement reconciliation", () => {
           input.operationId,
           input.operationId,
         ]);
+      }),
+  );
+
+  it.effect.each(["readable absence", "unreadable receipt"] as const)(
+    "reconciles a correlated legacy refusal with %s without repeating the handoff early",
+    (readback) =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.stage(input);
+        const reason = "The launcher declined the exact request before acceptance.";
+        f.install.mockImplementationOnce((request) =>
+          Effect.sync(() => {
+            request.onLauncherRejection?.({ ...request, kind: "launcher-rejected", reason });
+            if (readback === "unreadable receipt")
+              f.setNative({
+                state: "blocked",
+                operationId: input.operationId,
+                reason: "Unreadable",
+              });
+            f.setUpdate({ ...f.snapshot(), phase: "blocked", message: reason });
+            return f.snapshot();
+          }),
+        );
+        const first = (yield* f.service.activate(input)).operation;
+        expect(first).toMatchObject(
+          readback === "readable absence"
+            ? { phase: "install-blocked", dispatchNotAccepted: true, reason }
+            : { phase: "reconciling", reason: "Unreadable" },
+        );
+        expect(f.install).toHaveBeenCalledTimes(1);
+        yield* TestClock.adjust(AUTOMATIC_ACTIVATION_SPACING_MS);
+        if (readback === "unreadable receipt") {
+          expect((yield* f.service.activate(input)).operation?.phase).toBe("reconciling");
+          expect(f.install).toHaveBeenCalledTimes(1);
+          f.setNative({ state: "absent", operationId: input.operationId });
+          expect((yield* f.service.activate(input)).operation?.phase).toBe("pending");
+        } else {
+          f.setNative({ state: "blocked", operationId: input.operationId });
+          expect((yield* f.service.status(input.operationId)).operation?.phase).toBe("reconciling");
+          f.setNative({ state: "absent", operationId: input.operationId });
+          const restarted = yield* f.create();
+          expect((yield* restarted.activate(input)).operation?.phase).toBe("pending");
+        }
+        expect(f.install.mock.calls.map(([request]) => request.operationId)).toEqual([
+          input.operationId,
+          input.operationId,
+        ]);
+      }),
+  );
+
+  it.effect.each(["accepted", "different binding", "unrelated reply"] as const)(
+    "does not retry an explicit-reply dispatch with %s evidence",
+    (evidence) =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.stage(input);
+        f.install.mockImplementationOnce((request) =>
+          Effect.sync(() => {
+            request.onLauncherRejection?.({
+              ...request,
+              kind: "launcher-rejected",
+              operationId: evidence === "unrelated reply" ? "other-operation" : input.operationId,
+              reason: "The launcher returned a refusal.",
+            });
+            if (evidence === "accepted") {
+              f.setNative({
+                state: "pending",
+                operationId: request.operationId,
+                binding: request,
+                updateId: request.operationId,
+              });
+            } else if (evidence === "different binding") {
+              f.setNative({
+                state: "rejected",
+                operationId: request.operationId,
+                binding: { ...request, stagedHandle: "other-stage" },
+              });
+            }
+            return { ...f.snapshot(), phase: "blocked" };
+          }),
+        );
+        const phase = evidence === "accepted" ? "pending" : "reconciling";
+        const first = (yield* f.service.activate(input)).operation;
+        expect(first?.phase).toBe(phase);
+        expect(first?.dispatchNotAccepted).toBeUndefined();
+        yield* TestClock.adjust(AUTOMATIC_ACTIVATION_SPACING_MS);
+        expect((yield* f.service.activate(input)).operation?.phase).toBe(phase);
+        expect(f.install).toHaveBeenCalledTimes(1);
       }),
   );
 
@@ -1157,6 +1245,138 @@ describe("following host", () => {
       }),
   );
 
+  it.effect("keeps a rejected predecessor until its exact stage can be verified and adopted", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.leader(leaderInput);
+      f.install.mockImplementationOnce((request) =>
+        Effect.sync(() => {
+          f.setNative({
+            state: "rejected",
+            operationId: request.operationId,
+            binding: request,
+            reason: "The launcher retired the rejected reservation.",
+          });
+          f.setUpdate({ ...f.snapshot(), phase: "blocked" });
+          return f.snapshot();
+        }),
+      );
+      yield* f.service.follow;
+      const predecessor = f.follower()!.operation!.operationId;
+      const original = f.operations.get(predecessor)!;
+      expect(original.phase).toBe("blocked");
+
+      const adopt = vi
+        .spyOn(f.updates, "stageExact")
+        .mockReturnValueOnce(
+          Effect.succeed({ ...f.snapshot(), message: "The retained stage could not be read." }),
+        )
+        .mockImplementation(() =>
+          Effect.sync(() => {
+            f.setUpdate({ ...f.snapshot(), phase: "staged" });
+            return f.snapshot();
+          }),
+        );
+      yield* f.service.follow;
+      expect(f.follower()?.operation?.operationId).toBe(predecessor);
+      expect(f.operations.size).toBe(1);
+      expect((yield* f.service.status()).follower?.reason).toBe(
+        "The retained stage could not be read.",
+      );
+
+      yield* TestClock.adjust(FOLLOWER_STAGE_RETRY_MS);
+      f.quiet.set({ runningTerminals: 1 });
+      yield* f.service.follow;
+      const successor = f.follower()!.operation!.operationId;
+      expect(successor).not.toBe(predecessor);
+      expect(adopt).toHaveBeenLastCalledWith({
+        operationId: successor,
+        targetSource: input.targetSource,
+        adoptRejectedStage: {
+          operationId: predecessor,
+          environmentId,
+          currentVersion: original.currentVersion,
+          expectedInstalledSource: input.expectedInstalledSource,
+          targetSource: input.targetSource,
+          stagedHandle: original.stagedHandle,
+          sourceTree: leaderInput.committedTree,
+        },
+      });
+      expect(f.operations.get(successor)).toMatchObject({
+        phase: "staged",
+        stagedHandle: original.stagedHandle,
+        continueRunningThreads: enrollment.continueRunningThreads,
+      });
+      expect(f.operations.get(predecessor)).toEqual(original);
+
+      const verifiedStage = f.snapshot();
+      f.setUpdate({
+        ...verifiedStage,
+        provenance: { ...verifiedStage.provenance!, sourceTree: "0".repeat(40) },
+      });
+      f.quiet.set({ runningTerminals: 0 });
+      yield* f.service.follow;
+      expect(f.install).toHaveBeenCalledTimes(1);
+      expect((yield* f.service.status()).follower?.state).toBe("prepare-blocked");
+      f.setUpdate(verifiedStage);
+      yield* f.service.follow;
+      expect(f.install.mock.calls.map(([request]) => request.operationId)).toEqual([
+        predecessor,
+        successor,
+      ]);
+      expect(f.retireStaged).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect.each(["unreadable", "another binding", "accepted", "changed consent"] as const)(
+    "preserves a blocked stage without authorized durable rejection for %s",
+    (evidence) =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.leader(leaderInput);
+        yield* f.service.stage(input);
+        const original = f.operations.get(input.operationId)!;
+        f.operations.set(input.operationId, { ...original, phase: "blocked" });
+        f.setFollower({
+          ...f.follower()!,
+          operation: {
+            operationId: input.operationId,
+            targetSource: input.targetSource,
+            expectedInstalledSource: input.expectedInstalledSource,
+          },
+        });
+        f.setUpdate({ ...f.snapshot(), phase: "blocked" });
+        const binding = {
+          environmentId,
+          currentVersion: original.currentVersion,
+          expectedInstalledSource: input.expectedInstalledSource,
+          targetSource: input.targetSource,
+          stagedHandle: evidence === "another binding" ? "other-stage" : original.stagedHandle!,
+        };
+        f.setNative({
+          state: evidence === "accepted" || evidence === "unreadable" ? "blocked" : "rejected",
+          operationId: input.operationId,
+          ...(evidence === "unreadable" ? {} : { binding }),
+          ...(evidence === "accepted" ? { updateId: input.operationId } : {}),
+        });
+        if (evidence === "changed consent")
+          yield* f.service.enroll({
+            enrollment: { ...enrollment, continueRunningThreads: true },
+            expectedEnrollmentId: enrollment.enrollmentId,
+          });
+
+        const stage = vi.spyOn(f.updates, "stageExact");
+        yield* f.service.follow;
+        expect(f.follower()?.operation?.operationId).toBe(input.operationId);
+        expect(f.operations.size).toBe(1);
+        expect(stage).not.toHaveBeenCalled();
+        expect(f.install).not.toHaveBeenCalled();
+        expect((yield* f.service.status()).follower?.state).toBe("prepare-blocked");
+      }),
+  );
+
   it.effect("keeps the current stage while the next laptop source lacks a qualified package", () =>
     Effect.gen(function* () {
       const f = yield* fixture();
@@ -1165,15 +1385,31 @@ describe("following host", () => {
       f.replaceExact.mockReturnValue(
         Effect.succeed({ ...f.snapshot(), phase: "blocked", message: "Package not qualified." }),
       );
-      yield* f.service.leader({ ...leaderInput, committedSource: "c".repeat(40) });
-      yield* f.service.follow;
-      expect(f.replaceExact).toHaveBeenCalledWith({
-        targetSource: "c".repeat(40),
-        replace: expect.objectContaining({
-          stagedHandle: "staged-handle",
-          sourceSha: input.targetSource,
-        }),
+      const reported = yield* f.service.leader({
+        ...leaderInput,
+        committedSource: "c".repeat(40),
+        expectedLeaderRevision: null,
       });
+      yield* f.service.follow;
+      expect(f.replaceExact).toHaveBeenCalledWith(
+        {
+          targetSource: "c".repeat(40),
+          replace: expect.objectContaining({
+            stagedHandle: "staged-handle",
+            sourceSha: input.targetSource,
+          }),
+        },
+        {
+          followerEnrollmentId: enrollment.enrollmentId,
+          continueRunningThreads: enrollment.continueRunningThreads,
+          leader: {
+            committedSource: "c".repeat(40),
+            committedTree: leaderInput.committedTree,
+            publishedAt: reported.follower?.leaderPublishedAt,
+            revision: reported.follower?.leaderReport?.revision,
+          },
+        },
+      );
       expect(f.retireStaged).not.toHaveBeenCalled();
       expect(f.snapshot().stagedHandle).toBe("staged-handle");
       expect((yield* f.service.status()).follower?.reason).toBe("Package not qualified.");
@@ -2149,7 +2385,7 @@ describe("plan-managed follower targets", () => {
           enrollmentId: enrollment.enrollmentId,
           repository: "Jones-Systems/Jones-Code",
           committedSource: "f".repeat(40),
-          committedTree: "e".repeat(40),
+          committedTree: "c".repeat(40),
         });
         yield* restarted.follow;
         const laterOperationId = "33333333-3333-4333-8333-000000000001";

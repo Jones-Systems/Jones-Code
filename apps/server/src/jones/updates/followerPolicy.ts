@@ -215,11 +215,13 @@ export class AutomaticActivationWithdrawn extends Schema.TaggedError<AutomaticAc
   }
 }
 
+export const isAutomaticActivationWithdrawn = Schema.is(AutomaticActivationWithdrawn);
+
 /** The withdrawal anywhere in an error's cause chain. */
 export function findActivationWithdrawal(error: unknown): AutomaticActivationWithdrawn | undefined {
   let current = error;
   for (let depth = 0; depth < 6 && current !== null && typeof current === "object"; depth++) {
-    if (current instanceof AutomaticActivationWithdrawn) return current;
+    if (isAutomaticActivationWithdrawn(current)) return current;
     current = (current as { cause?: unknown }).cause;
   }
   return undefined;

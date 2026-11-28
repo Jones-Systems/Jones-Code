@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
@@ -311,6 +312,49 @@ it.effect("preserves a launcher rejection as a distinct error", () =>
   }),
 );
 
+it.effect.each(["explicit rejection", "timeout"] as const)(
+  "distinguishes a legacy launcher %s by exact request identity",
+  (outcome) =>
+    Effect.gen(function* () {
+      const host = new FakeLauncherProcess({
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        childVersion: "1.0.0",
+        qualifiedUpdatesProtocol: 1,
+        startupGateProtocol: 1,
+        updateOperationsProtocol: 1,
+      });
+      const operationId = "11111111-1111-4111-8111-111111111111";
+      const other = "22222222-2222-4222-8222-222222222222";
+      const client = yield* makeClient(host, "1.0.0");
+      const request = yield* client
+        .requestUpdate({
+          operationId,
+          targetVersion: "1.1.0",
+          stagedHandle: other,
+          dbPath: "/tmp/state.sqlite",
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => host.sentSignal.promise);
+      expect(client.qualifiedOutcomes).toBe(false);
+      host.emit({ type: "update-rejected", operationId: other, reason: "unrelated refusal" });
+      host.emit({ type: "update-rejected", reason: "unbound refusal" });
+      if (outcome === "explicit rejection") {
+        host.emit({ type: "update-rejected", operationId, reason: "declined before acceptance" });
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({
+          _tag: "ServiceLauncherRejectedError",
+          operationId,
+          reason: "declined before acceptance",
+        });
+      } else {
+        yield* TestClock.adjust("30 seconds");
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({
+          _tag: "ServiceLauncherClientError",
+          operation: "timeout",
+        });
+      }
+    }),
+);
+
 it.effect("withdraws an obsolete follower install before sending launcher IPC", () =>
   Effect.gen(function* () {
     const host = new FakeLauncherProcess({
@@ -330,6 +374,7 @@ it.effect("withdraws an obsolete follower install before sending launcher IPC", 
         Effect.flip,
       );
     expect(error).toMatchObject({ _tag: "ServiceLauncherRejectedError", reason });
+    expect(error).not.toHaveProperty("operationId");
     expect(findActivationWithdrawal(error)?.message).toBe(reason);
     expect(host.sent).toEqual([]);
   }),
