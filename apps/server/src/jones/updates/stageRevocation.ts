@@ -5,7 +5,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import type { ServiceUpdateRecord, ServiceUpdateRetirement } from "../../cloud/serviceProtocol.ts";
-import { verifyStagedQualifiedRuntime } from "../cloud/qualifiedRuntime.ts";
+import {
+  verifyStagedQualifiedRuntime,
+  type StagedQualifiedRuntime,
+} from "../cloud/qualifiedRuntime.ts";
 import { retireStagedSelection, restoreStagedSelection } from "./stagedSelection.ts";
 import {
   assertNoUnreconciledUpdateOperations,
@@ -124,6 +127,25 @@ export async function assertStageNotRevoked(
     throw new Error(
       "The staged handle was durably retired; stage a new selection before installing.",
     );
+}
+
+/** A matching visible receipt permits exact replay. The launcher still has to sync it. */
+export async function hasNativeStageRevocation(
+  operationId: string,
+  staged: StagedQualifiedRuntime,
+): Promise<boolean> {
+  if (!isUpdateOperationId(operationId)) throw new Error("Invalid stage retirement operation ID.");
+  const binding = operationBinding(staged);
+  const baseDir = await NodeFSP.realpath(binding.baseDir);
+  const { prior, conflictingHandle } = await readRevocations(
+    baseDir,
+    staged.stagedHandle,
+    operationId,
+    binding,
+  );
+  if (conflictingHandle || (prior !== undefined && !sameOperationBinding(prior.binding, binding)))
+    throw new Error("Stage revocation differs from the immutable replacement binding.");
+  return prior !== undefined;
 }
 
 /** Caller must hold the same launcher transition queue used for native acceptance. */

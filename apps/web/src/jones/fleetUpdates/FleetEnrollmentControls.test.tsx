@@ -103,6 +103,7 @@ afterEach(async () => {
   await act(() => tree?.unmount());
   tree = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 async function mount() {
   await act(async () => {
@@ -209,6 +210,7 @@ describe("fleet enrollment settings", () => {
   });
 
   it("clears an older host-unavailable state after background confirmation", async () => {
+    vi.setSystemTime(new Date("2026-11-28T17:00:00.000Z"));
     const savedOff = {
       environmentId,
       enrollmentId: "11111111-1111-4111-8111-111111111111",
@@ -223,7 +225,7 @@ describe("fleet enrollment settings", () => {
 
     h.disablements.set(environmentId, {
       enrollmentId: savedOff.enrollmentId,
-      observedAt: new Date().toISOString(),
+      observedAt: "2026-11-28T17:00:01.000Z",
       status: { ...status, enrollment: savedOff },
     });
     await act(async () => {

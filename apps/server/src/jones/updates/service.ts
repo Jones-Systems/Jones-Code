@@ -35,7 +35,7 @@ import type {
 } from "@t3tools/contracts/jones/jonesOperations";
 import { createOperationLedger } from "./operations/ledger.ts";
 import { createTargetOperations, unsupportedTargetOperations } from "./operations/operations.ts";
-import type { FollowerOrigin } from "./followerPolicy.ts";
+import { followerTargetRefusal, type FollowerOrigin } from "./followerPolicy.ts";
 import { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -50,7 +50,12 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import packageJson from "../../../package.json" with { type: "json" };
-import { retainStagedSelection, restoreStagedSelection } from "./stagedSelection.ts";
+import {
+  replaceStagedSelection,
+  retainStagedSelection,
+  restoreStagedSelection,
+} from "./stagedSelection.ts";
+import { assertStageNotRevoked, hasNativeStageRevocation } from "./stageRevocation.ts";
 import {
   NativePreparationRefusal,
   prepareNativeContinuationReceipt,
@@ -74,7 +79,10 @@ import {
 } from "./launcherOperation.ts";
 import { parseServiceState } from "../../cloud/serviceProtocol.ts";
 import { readQualifiedBackupReceipt, inspectQualifiedBackup } from "../cloud/qualifiedBackup.ts";
-import { decodeStagedQualifiedRuntime } from "../cloud/qualifiedRuntime.ts";
+import {
+  decodeStagedQualifiedRuntime,
+  type StagedQualifiedRuntime,
+} from "../cloud/qualifiedRuntime.ts";
 import { readBoundedJson } from "./preparation/protocol.ts";
 import { createRecoveryPreflights } from "./operations/recoveryPreflight.ts";
 import {
@@ -92,7 +100,8 @@ import {
 import { adoptPreparedStage, adoptVerifiedStage } from "./preparation/rebind.ts";
 import * as UpdateAdmissionFence from "./UpdateAdmissionFence.ts";
 import { awaitHandoffOutcome } from "./handoffOutcome.ts";
-import { createFleetHostStore } from "../fleetUpdates/store.ts";
+import { createFleetHostStore, type FleetFollowerRecord } from "../fleetUpdates/store.ts";
+import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import * as ServerConfig from "../../config.ts";
 import * as SelfUpdate from "../../cloud/selfUpdate.ts";
 import * as Launcher from "../../cloud/serviceLauncherClient.ts";
@@ -678,6 +687,84 @@ export const layer = Layer.effect(
     let terminalSettlement =
       terminal?.status === "failed" ? yield* readSettlement(terminal.id) : undefined;
     let settlementOperationId = terminal?.status === "failed" ? terminal.id : undefined;
+    const fleetStore = createFleetHostStore(config.baseDir);
+    const enrolledHere = (enrollment: FleetEnrollment | null): enrollment is FleetEnrollment =>
+      enrollment !== null && enrollment.enabled && enrollment.environmentId === environmentId;
+    const followerPolicy = (
+      enrollment: FleetEnrollment,
+      follower: FleetFollowerRecord | null,
+    ): JonesUpdatePolicy => {
+      const leader = follower?.leader;
+      const directive = follower?.directive;
+      const review =
+        directive?.enrollmentId === enrollment.enrollmentId
+          ? {
+              reviewTarget: {
+                source: directive.targetSource,
+                tree: directive.targetTree,
+                directiveId: directive.directiveId,
+              },
+            }
+          : {};
+      // A leader recorded without its tree is not provenance; the host waits for a new report.
+      return leader !== null &&
+        leader !== undefined &&
+        leader.enrollmentId === enrollment.enrollmentId &&
+        leader.committedTree !== undefined
+        ? {
+            ...review,
+            role: "follower",
+            leaderSource: leader.committedSource,
+            leaderTree: leader.committedTree,
+          }
+        : { role: "follower", leaderSource: null, ...review };
+    };
+    const readPolicy = async () => {
+      const enrollment = await fleetStore.readEnrollment();
+      return enrolledHere(enrollment)
+        ? followerPolicy(enrollment, await fleetStore.readFollower())
+        : undefined;
+    };
+    const retireStaged = async (input: JonesStagedRetirementInput) => {
+      if (launcher.qualifiedRetirement !== true || launcher.retireUpdate === undefined)
+        throw new Error("bootstrap-required: The launcher cannot revoke retired staged updates.");
+      const result = await run(launcher.retireUpdate(input));
+      if (!result.retired)
+        throw new Error(result.reason ?? "Native stage retirement remains held.");
+    };
+    const confirmRetirementOrdering = async (operationId: string): Promise<boolean> => {
+      if (
+        launcher.qualifiedRetirement !== true ||
+        launcher.qualifiedOutcomes !== true ||
+        launcher.reconcileUpdate === undefined ||
+        launcher.requiresQualifiedTrialGate ||
+        (await run(reconcileOperation(operationId))).state !== "absent"
+      )
+        return false;
+      // The launcher answers through its transition queue, which also serializes
+      // retiring a stage and replacing the active child. Retired children cannot
+      // dispatch after the replacement child has received this reply.
+      const reply = await run(launcher.reconcileUpdate(operationId)).catch(() => undefined);
+      return (
+        reply?.outcome === "rejected" &&
+        (await run(reconcileOperation(operationId))).state === "absent"
+      );
+    };
+    const nativeHost = { platform, architecture };
+    const verification = preparedVerificationOptions(preparation);
+    const admitReplacement = async (next: StagedQualifiedRuntime) => {
+      const policy = await fleetStore.withConfirmedOperationRoute(async (enrollment, follower) =>
+        enrolledHere(enrollment) ? followerPolicy(enrollment, follower) : undefined,
+      );
+      const refusal = followerTargetRefusal(
+        policy,
+        next.receipt.sourceSha,
+        next.receipt.sourceTree,
+      );
+      if (refusal !== undefined) throw new Error(refusal);
+    };
+    const assertReplacementAvailable = (next: StagedQualifiedRuntime) =>
+      assertStageNotRevoked(config.baseDir, next.stagedHandle);
     let restoreFailure: string | undefined;
     const restoreStarted = yield* Clock.currentTimeMillis;
     const restored = yield* Effect.tryPromise({
@@ -685,8 +772,15 @@ export const layer = Layer.effect(
         restoreStagedSelection(
           config.baseDir,
           launcher.currentVersion ?? packageJson.version,
-          { platform, architecture },
-          preparedVerificationOptions(preparation),
+          nativeHost,
+          verification,
+          {
+            retire: retireStaged,
+            admit: admitReplacement,
+            assertAvailable: assertReplacementAvailable,
+            confirmRetirementOrdering,
+            retirementRecorded: hasNativeStageRevocation,
+          },
         ),
       catch: (cause) =>
         cause instanceof Error ? cause.message : "Native staging requires reconciliation.",
@@ -938,7 +1032,6 @@ export const layer = Layer.effect(
           host: preparationHost,
           staged: outcome.staged,
         });
-        await retainStagedSelection(selection);
         if (outcome.leftover !== undefined)
           void run(
             Effect.logWarning("Qualified staging left its scratch directory in place.", {
@@ -950,15 +1043,32 @@ export const layer = Layer.effect(
           version: selection.receipt.version,
           payloadSha256: selection.receipt.archiveSha256,
           ...(outcome.migrationPlan === undefined ? {} : { migrationPlan: outcome.migrationPlan }),
+          publishSelection: async (replacement) => {
+            if (replacement === undefined) {
+              await retainStagedSelection(selection);
+            } else {
+              await replaceStagedSelection(
+                selection,
+                replacement.retirement,
+                nativeHost,
+                verification,
+                {
+                  retire: retireStaged,
+                  admit: async () => {
+                    await admitReplacement(selection);
+                    await replacement.beforeRetirement();
+                  },
+                  beforeIntent: replacement.beforeIntent,
+                  assertAvailable: assertReplacementAvailable,
+                  retirementRecorded: hasNativeStageRevocation,
+                  onUnconfirmed: replacement.onUnconfirmed,
+                },
+              );
+            }
+          },
         };
       },
-      retireStaged: async (input) => {
-        if (launcher.qualifiedRetirement !== true || launcher.retireUpdate === undefined)
-          throw new Error("bootstrap-required: The launcher cannot revoke retired staged updates.");
-        const result = await run(launcher.retireUpdate(input));
-        if (!result.retired)
-          throw new Error(result.reason ?? "Native stage retirement remains held.");
-      },
+      retireStaged,
       install: async (input, reportStep, onPreparationRefused) => {
         if (qualifiedSelfUpdate.installQualified === undefined)
           throw new Error("bootstrap-required: Qualified Install is unavailable.");
@@ -1081,37 +1191,6 @@ export const layer = Layer.effect(
       },
     });
     progressRecorder.persist(updater.snapshot());
-    const fleetStore = createFleetHostStore(config.baseDir);
-    const readPolicy = async (): Promise<JonesUpdatePolicy | undefined> => {
-      const enrollment = await fleetStore.readEnrollment();
-      if (enrollment === null || !enrollment.enabled || enrollment.environmentId !== environmentId)
-        return undefined;
-      const follower = await fleetStore.readFollower();
-      const leader = follower?.leader;
-      const directive = follower?.directive;
-      const review =
-        directive?.enrollmentId === enrollment.enrollmentId
-          ? {
-              reviewTarget: {
-                source: directive.targetSource,
-                tree: directive.targetTree,
-                directiveId: directive.directiveId,
-              },
-            }
-          : {};
-      // A leader recorded without its tree is not provenance; the host waits for a new report.
-      return leader !== null &&
-        leader !== undefined &&
-        leader.enrollmentId === enrollment.enrollmentId &&
-        leader.committedTree !== undefined
-        ? {
-            ...review,
-            role: "follower",
-            leaderSource: leader.committedSource,
-            leaderTree: leader.committedTree,
-          }
-        : { role: "follower", leaderSource: null, ...review };
-    };
     const refreshPolicy = Effect.tryPromise(readPolicy).pipe(
       Effect.map((policy) => updater.setPolicy(policy).policy),
       // An unreadable enrollment may be a follower's, so the host holds until it can read it.
@@ -1379,7 +1458,11 @@ export const layer = Layer.effect(
         updater.snapshot().capability.download &&
         updater.snapshot().capability.exactSource === true &&
         (input.replace === undefined || updater.snapshot().capability.replaceStaged === true)
-          ? Effect.promise(() => updater.stageExact(input.targetSource, input.replace))
+          ? input.replace === undefined
+            ? Effect.promise(() => updater.stageExact(input.targetSource))
+            : Effect.promise((signal) =>
+                updater.stageExact(input.targetSource, input.replace, undefined, signal),
+              )
           : Effect.succeed({
               ...updater.snapshot(),
               phase: "blocked" as const,

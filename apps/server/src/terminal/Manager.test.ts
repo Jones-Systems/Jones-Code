@@ -1,8 +1,15 @@
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import type { TerminalRestartInput } from "./Manager.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import { makeFleetQuietSignals } from "../jones/fleetUpdates/quietSignals.ts";
 import { TerminalCwdObservation } from "../jones/workspaceRetirement/TerminalCwdObservation.ts";
-import { findActivationWithdrawal } from "../jones/updates/followerPolicy.ts";
+import {
+  automaticActivationDecision,
+  findActivationWithdrawal,
+  QUIET_INPUT_IDLE_MS,
+} from "../jones/updates/followerPolicy.ts";
 import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import {
@@ -599,6 +606,81 @@ it.layer(
   ),
   { excludeTestServices: true },
 )("TerminalManager", (it) => {
+  it.effect.each(["write", "launch"] as const)(
+    "holds automatic handoff after a terminal %s completes before the fence rises",
+    (operation) =>
+      Effect.gen(function* () {
+        const fence = yield* UpdateAdmissionFence.make;
+        yield* fence.attach;
+        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
+          processKillGraceMs: 0,
+          processTable: Effect.succeed([]),
+          subprocessPollIntervalMs: 2 * QUIET_INPUT_IDLE_MS,
+        }).pipe(Effect.provideService(UpdateAdmissionFence.UpdateAdmissionFence, fence));
+        const idle = openInput({ cwd: baseDir });
+        yield* manager.open(idle);
+        const power = yield* HostPowerMonitor.make();
+        const background = yield* BackgroundPolicy.make().pipe(
+          Effect.provideService(HostPowerMonitor.HostPowerMonitor, power),
+        );
+        const quiet = yield* makeFleetQuietSignals.pipe(
+          Effect.provideService(TerminalManager.TerminalManager, manager),
+          Effect.provideService(BackgroundPolicy.BackgroundPolicy, background),
+        );
+        const decision = Effect.gen(function* () {
+          return automaticActivationDecision({
+            now: yield* Clock.currentTimeMillis,
+            lastInputAt: yield* quiet.lastInputAt,
+            runningTerminals: yield* quiet.runningTerminals,
+            lastAutomaticActivationAt: null,
+            work: yield* quiet.work,
+          });
+        });
+        yield* TestClock.adjust(QUIET_INPUT_IDLE_MS);
+        expect((yield* decision).ready).toBe(true);
+
+        if (operation === "write") {
+          yield* manager.write({
+            threadId: idle.threadId,
+            terminalId: idle.terminalId,
+            data: "work\n",
+          });
+          expect(ptyAdapter.processes[0]?.writes).toEqual(["work\n"]);
+        } else {
+          yield* manager.open(openInput({ cwd: baseDir, terminalId: "new" }));
+          expect(ptyAdapter.processes).toHaveLength(2);
+        }
+        expect(yield* quiet.runningTerminals).toBe(0);
+
+        let launcherCalled = false;
+        const result = yield* UpdateAdmissionFence.fencedInstall({
+          fence,
+          mode: "automatic",
+          finalCheck: decision.pipe(
+            Effect.map((result) => (result.ready ? undefined : result.reason)),
+          ),
+          handoffOutcome: () => Effect.succeed("rejected"),
+          install: (hooks) =>
+            hooks.onPrepared(Effect.void).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  launcherCalled = true;
+                }),
+              ),
+              Effect.andThen(hooks.onAccepted),
+            ),
+        }).pipe(Effect.result);
+        expect(launcherCalled).toBe(false);
+        expect(result._tag === "Failure" && findActivationWithdrawal(result.failure)).toBeTruthy();
+      }).pipe(
+        Effect.provide([
+          ServerSettings.layerTest(),
+          SqlitePersistence.layerMemory,
+          TestClock.layer(),
+        ]),
+      ),
+  );
+
   it.effect.each([
     { pausedAt: "the final work read", operation: "write" },
     { pausedAt: "the final work read", operation: "open" },

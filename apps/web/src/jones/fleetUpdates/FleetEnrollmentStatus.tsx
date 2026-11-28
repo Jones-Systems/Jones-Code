@@ -68,9 +68,9 @@ export function FleetEnrollmentStatus({
   const state = enrolled
     ? "On"
     : disabling
-      ? "Turning off"
+      ? gt("Turning off")
       : differentEnrollment
-        ? "Host on"
+        ? gt("Host on")
         : "Off";
   return (
     <Popover>
@@ -139,12 +139,16 @@ export function FleetEnrollmentStatus({
           ) : null}
           {disabling ? (
             <p role="status">
-              Laptop dispatch is off. The host may still update until it confirms. Jones Code
-              retries when it can reach this host.
+              <T>
+                Laptop dispatch is off. The host may still update until it confirms. Jones Code
+                retries when it can reach this host.
+              </T>
             </p>
           ) : null}
           {differentEnrollment ? (
-            <p role="status">The host is using a different automatic-update enrollment.</p>
+            <p role="status">
+              <T>The host is using a different automatic-update enrollment.</T>
+            </p>
           ) : null}
           {notice ? <p role="status">{notice}</p> : null}
           <DisclosureButton
@@ -171,8 +175,10 @@ export function FleetEnrollmentStatus({
                 apart.
               </p>
               <p>
-                Turning it off stops dispatch from this laptop first. Wait for the host to confirm
-                the shutoff. Host transactions already accepted still finish.
+                <T>
+                  Turning it off stops dispatch from this laptop first. Wait for the host to confirm
+                  the shutoff. Host transactions already accepted still finish.
+                </T>
               </p>
               {readiness === "setup-required" && !enrolled ? (
                 <p>Before enrolling, verify and adopt a source-qualified service on this host.</p>

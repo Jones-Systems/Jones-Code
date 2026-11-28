@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import {
   FleetEnrollment,
   FleetHostOperation,
+  FleetLeaderReportRevision,
   FleetOperationId,
   FleetSourceSha,
 } from "@t3tools/contracts/jones/fleet-updates";
@@ -41,6 +42,7 @@ export const FleetFollowerRecord = Schema.Struct({
       /** Absent on a record written before the laptop sent provenance; it waits for a new one. */
       committedTree: Schema.optionalKey(FleetSourceSha),
       publishedAt: Schema.String,
+      revision: Schema.optionalKey(FleetLeaderReportRevision),
     }),
   ),
   /** The follower's own operation, reused until it settles so a retry never mints another install. */
@@ -85,7 +87,6 @@ export interface FleetHostStore {
     change: (old: FleetHostOperation | null) => FleetHostOperation,
   ) => Promise<FleetHostOperation>;
   readonly readFollower: () => Promise<FleetFollowerRecord | null>;
-  readonly readConfirmedFollower: () => Promise<FleetFollowerRecord | null>;
   readonly withConfirmedOperationRoute: <A>(
     admit: (enrollment: FleetEnrollment | null, follower: FleetFollowerRecord | null) => Promise<A>,
   ) => Promise<A>;
@@ -244,13 +245,6 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
         return next;
       }),
     readFollower: () => locked(readFollower),
-    readConfirmedFollower: () =>
-      locked(async () => {
-        const record = await readFollower();
-        // A status reply can acknowledge an earlier rename whose directory sync failed.
-        if (record !== null) await syncDirectory(directory);
-        return record;
-      }),
     withConfirmedOperationRoute: (admit) =>
       locked(async () => {
         const enrollmentRecord = await read(enrollment, isEnrollment);

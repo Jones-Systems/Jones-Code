@@ -175,8 +175,12 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
         } else {
           setMessage(
             enrollment?.enabled
-              ? "The laptop could not confirm that it saved the shutoff. Refresh before retrying."
-              : "Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.",
+              ? gt(
+                  "The laptop could not confirm that it saved the shutoff. Refresh before retrying.",
+                )
+              : gt(
+                  "Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.",
+                ),
           );
         }
       })

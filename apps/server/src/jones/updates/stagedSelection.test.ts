@@ -11,12 +11,17 @@ import {
   type StagedQualifiedRuntime,
 } from "../cloud/qualifiedRuntime.ts";
 import {
+  replaceStagedSelection,
   retainStagedSelection,
   restoreStagedSelection,
   retireStagedSelection,
 } from "./stagedSelection.ts";
 
-import { assertStageNotRevoked, retireNativeStage } from "./stageRevocation.ts";
+import {
+  assertStageNotRevoked,
+  hasNativeStageRevocation,
+  retireNativeStage,
+} from "./stageRevocation.ts";
 import {
   operationBinding,
   publishUpdateOperationSettlement,
@@ -531,4 +536,299 @@ it("reestablishes pointer durability after publication succeeds but directory fs
   await retainStagedSelection(f.selection, syncDirectory);
   expect(attempts).toBe(3);
   expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(f.selection);
+});
+
+async function replacementFixture() {
+  const f = await fixture();
+  const previous = f.selection;
+  const version = "0.0.0-preview.20261002.3.1";
+  const runtime = NodePath.join(f.root, "runtime", "versions", version);
+  await NodeFSP.mkdir(runtime);
+  await NodeFSP.writeFile(NodePath.join(runtime, "t3"), "#!/bin/sh\necho replacement\n", {
+    mode: 0o700,
+  });
+  const receipt = {
+    ...previous.receipt,
+    sourceSha: "f".repeat(40),
+    version,
+    payloadSha256: await qualifiedPayloadDigest(
+      runtime,
+      previous.receipt.platform,
+      previous.receipt.workflow,
+    ),
+  };
+  await NodeFSP.writeFile(
+    NodePath.join(runtime, ".jones-runtime-receipt.json"),
+    JSON.stringify(receipt),
+    { mode: 0o600 },
+  );
+  const next = { ...previous, stagedHandle: NodeCrypto.randomUUID(), receipt };
+  await NodeFSP.writeFile(
+    NodePath.join(f.root, "runtime", "staged-updates", `${next.stagedHandle}.json`),
+    JSON.stringify(next),
+    { mode: 0o600 },
+  );
+  await retainStagedSelection(previous);
+  const retirement = {
+    operationId: NodeCrypto.randomUUID(),
+    environmentId: previous.binding.environmentId,
+    currentVersion: previous.binding.activeVersion,
+    expectedInstalledSource: previous.binding.activeSourceSha,
+    targetSource: previous.receipt.sourceSha,
+    stagedHandle: previous.stagedHandle,
+  };
+  const retire = (input: typeof retirement) =>
+    retireNativeStage(f.root, f.baseline, undefined, input);
+  const options = { mode: "receipt", retainVerification: false } as const;
+  const replay = {
+    retire,
+    admit: async () => {},
+    assertAvailable: (selection: StagedQualifiedRuntime) =>
+      assertStageNotRevoked(f.root, selection.stagedHandle),
+    retirementRecorded: hasNativeStageRevocation,
+  };
+  return { ...f, previous, next, retirement, retire, options, replay };
+}
+
+it("keeps the old selection when replacement verification fails before retirement", async () => {
+  const f = await replacementFixture();
+  await NodeFSP.appendFile(
+    NodePath.join(f.root, "runtime", "versions", f.next.receipt.version, "t3"),
+    "changed",
+  );
+  const retire = vi.fn(f.retire);
+  const admit = vi.fn(async () => {});
+  const onUnconfirmed = vi.fn();
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+      onUnconfirmed,
+    }),
+  ).rejects.toThrow();
+  expect(retire).not.toHaveBeenCalled();
+  expect(onUnconfirmed).not.toHaveBeenCalled();
+  expect(
+    await restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+    }),
+  ).toEqual(f.previous);
+  await assertStageNotRevoked(f.root, f.previous.stagedHandle);
+});
+
+it("settles a lost retirement reply in-process after exact native readback", async () => {
+  const f = await replacementFixture();
+  const onUnconfirmed = vi.fn();
+  let attempts = 0;
+  const retire = vi.fn(async (input: typeof f.retirement) => {
+    await f.retire(input);
+    if (++attempts === 1) throw new Error("Native reply lost");
+  });
+  await replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+    ...f.replay,
+    retire,
+    onUnconfirmed,
+  });
+  expect(onUnconfirmed).not.toHaveBeenCalled();
+  expect(retire.mock.calls).toEqual([[f.retirement], [f.retirement]]);
+  expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(f.next);
+});
+
+it("settles the exact retirement on startup even if the follower has moved on", async () => {
+  const f = await replacementFixture();
+  const onUnconfirmed = vi.fn();
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      onUnconfirmed,
+      retirementRecorded: async () => false,
+      retire: async (input) => {
+        await f.retire(input);
+        throw new Error("Native reply lost");
+      },
+    }),
+  ).rejects.toThrow("Native reply lost");
+  expect(onUnconfirmed).toHaveBeenCalledOnce();
+  expect(await restoreStagedSelection(f.root, f.baseline)).toBeUndefined();
+  expect(await hasNativeStageRevocation(NodeCrypto.randomUUID(), f.previous)).toBe(false);
+  await expect(hasNativeStageRevocation(f.retirement.operationId, f.next)).rejects.toThrow(
+    "immutable replacement binding",
+  );
+  const admit = vi.fn(async () => {
+    throw new Error("Follower moved to another source");
+  });
+  const retire = vi.fn(f.retire);
+  expect(
+    await restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+    }),
+  ).toEqual(f.next);
+  expect(admit).not.toHaveBeenCalled();
+  expect(retire).toHaveBeenCalledExactlyOnceWith(f.retirement);
+  await expect(assertStageNotRevoked(f.root, f.previous.stagedHandle)).rejects.toThrow(
+    "durably retired",
+  );
+});
+
+it("preserves A on startup when C supersedes B and prior retirement remains unproved", async () => {
+  const f = await replacementFixture();
+  const onUnconfirmed = vi.fn();
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      onUnconfirmed,
+      retire: async () => {
+        throw new Error("Native reply lost");
+      },
+    }),
+  ).rejects.toThrow("Native reply lost");
+  expect(onUnconfirmed).toHaveBeenCalledOnce();
+  const retire = vi.fn(f.retire);
+  await expect(
+    restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit: async () => {
+        throw new Error("Follower moved to another source");
+      },
+    }),
+  ).rejects.toThrow("Follower moved to another source");
+  expect(retire).not.toHaveBeenCalled();
+  expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(f.previous);
+  await assertStageNotRevoked(f.root, f.previous.stagedHandle);
+});
+
+it("releases an unused intent only after ordered native absence and fresh exact A readback", async () => {
+  const f = await replacementFixture();
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      onUnconfirmed: () => {},
+      retire: async () => {
+        throw new Error("Stopped before native dispatch");
+      },
+    }),
+  ).rejects.toThrow("Stopped before native dispatch");
+  const observations: string[] = [];
+  const retire = vi.fn(f.retire);
+  const confirmRetirementOrdering = vi.fn(async () => {
+    observations.push("launcher barrier");
+    return true;
+  });
+  const restored = await restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
+    ...f.replay,
+    retire,
+    confirmRetirementOrdering,
+    admit: async () => {
+      throw new Error("Follower moved to another source");
+    },
+    retirementRecorded: async (operationId, previous) => {
+      observations.push("revocation read");
+      return hasNativeStageRevocation(operationId, previous);
+    },
+  });
+  expect(restored).toEqual(f.previous);
+  expect(confirmRetirementOrdering).toHaveBeenCalledExactlyOnceWith(f.retirement.operationId);
+  expect(observations).toEqual(["revocation read", "launcher barrier", "revocation read"]);
+  expect(retire).not.toHaveBeenCalled();
+  expect(await restoreStagedSelection(f.root, f.baseline, undefined, f.options, f.replay)).toEqual(
+    f.previous,
+  );
+  await assertStageNotRevoked(f.root, f.previous.stagedHandle);
+});
+
+it("reads back the exact replacement published before fsync without another native retirement", async () => {
+  const f = await replacementFixture();
+  const retire = vi.fn(f.retire);
+  const admit = vi.fn(async () => {});
+  const onUnconfirmed = vi.fn();
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+      onUnconfirmed,
+      syncDirectory: async () => {
+        throw new Error("Replacement pointer fsync reply lost");
+      },
+    }),
+  ).rejects.toThrow("Replacement pointer fsync reply lost");
+  expect(onUnconfirmed).toHaveBeenCalledOnce();
+  expect(retire).toHaveBeenCalledExactlyOnceWith(f.retirement);
+  expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(f.next);
+  const replay = { ...f.replay, retire, admit };
+  expect(await restoreStagedSelection(f.root, f.baseline, undefined, f.options, replay)).toEqual(
+    f.next,
+  );
+  expect(await restoreStagedSelection(f.root, f.baseline, undefined, f.options, replay)).toEqual(
+    f.next,
+  );
+  expect(retire).toHaveBeenCalledTimes(1);
+  await assertStageNotRevoked(f.root, f.next.stagedHandle);
+});
+
+it("retains the old pointer if admission is withdrawn immediately before recording the intent", async () => {
+  const f = await replacementFixture();
+  const retire = vi.fn(f.retire);
+  const admit = vi.fn(async () => {});
+  const onUnconfirmed = vi.fn();
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+      onUnconfirmed,
+      beforeIntent: () => {
+        throw new Error("The replacement request was cancelled");
+      },
+    }),
+  ).rejects.toThrow("request was cancelled");
+  expect(retire).not.toHaveBeenCalled();
+  expect(onUnconfirmed).not.toHaveBeenCalled();
+  expect(
+    await restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+    }),
+  ).toEqual(f.previous);
+});
+
+it("holds instead of replacing an unrelated pointer found after an interrupted retirement", async () => {
+  const f = await replacementFixture();
+  const admit = vi.fn(async () => {});
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      admit,
+      retirementRecorded: async () => false,
+      onUnconfirmed: () => {},
+      retire: async (input) => {
+        await f.retire(input);
+        throw new Error("Native reply lost");
+      },
+    }),
+  ).rejects.toThrow("Native reply lost");
+  const other = { ...f.next, stagedHandle: NodeCrypto.randomUUID() };
+  await NodeFSP.writeFile(
+    NodePath.join(f.root, "runtime", "staged-updates", `${other.stagedHandle}.json`),
+    JSON.stringify(other),
+    { mode: 0o600 },
+  );
+  await retainStagedSelection(other);
+  const retire = vi.fn(f.retire);
+  await expect(
+    restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
+      ...f.replay,
+      retire,
+      admit,
+    }),
+  ).rejects.toThrow("Another staged selection occupies the replacement binding");
+  expect(retire).not.toHaveBeenCalled();
+  expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(other);
 });

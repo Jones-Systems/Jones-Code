@@ -325,14 +325,22 @@ follows its update channel and may offer a different source. Match laptop stays
 visible with an explanation when it cannot run, and disappears once the matching
 source is installed or downloaded. Older hosts may need an update before they
 can replace a download. If replacement is interrupted, check the host's current
-status and explicitly download again if the earlier download is gone.
+status to see which verified download it retained.
 Offline, unsupported, or newer servers show why the action is unavailable; the
 notice does not substitute the latest build.
 
 For an enrolled host, **Refresh** in its automatic update status checks what
 that host last recorded. When the laptop can publish a newer verified report,
-Refresh sends it and reads back the result. A retained manual-review directive
-keeps its own source and review requirement.
+Refresh sends it and reads back the result. A delayed report cannot overwrite a
+newer confirmed report once the laptop and host use report revisions. A
+retained manual-review directive keeps its own source and review requirement.
+
+An enrolled service downloads the qualified package for the last eligible
+laptop report it saved. It installs when the host has been quiet for at least
+30 minutes and a restart can preserve the work on that host. The host checks
+the report and enrollment again before handing the restart to its launcher.
+After an interruption, it uses the original launcher operation to confirm
+whether the install started.
 
 Turning **Auto-update** off stops the laptop from sending updates first. **Turning off**
 means the host has yet to confirm and can still act on its previous report. Jones Code retries
@@ -341,9 +349,10 @@ can finish.
 
 When a download is retained, **Check** in Connections or **Check for builds** on
 mobile can show a separate **Alternative**. **Replace download** asks you to
-confirm that exact pair, then retires the old download before downloading the
-alternative. Checking never replaces the retained download, and **Install**
-remains separate. If the offer changes or expires, check again before replacing.
+confirm that exact pair. On an updated host, the old download stays selected
+until the replacement package passes verification. Checking keeps the retained
+download, and **Install** remains separate. If the offer changes or expires,
+check again before replacing.
 
 ## Update a connected server
 

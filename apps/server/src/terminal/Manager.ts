@@ -383,6 +383,9 @@ export class TerminalManager extends Context.Service<
 
     readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
 
+    /** Epoch milliseconds of the latest successful PTY spawn or write on this server. */
+    readonly lastActivityAt: Effect.Effect<number | null>;
+
     readonly subscribe: (
       listener: (event: TerminalEvent) => Effect.Effect<void>,
       registerCleanup?: (stop: () => void) => void,
@@ -2335,6 +2338,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   yield* Effect.addFinalizer(() => Scope.close(workerScope, Exit.void));
 
   const clock = yield* Clock.Clock;
+  let lastActivityAt: number | null = null;
+  const notePtyActivity = () => {
+    lastActivityAt = clock.currentTimeMillisUnsafe();
+  };
+  const writePty = (process: PtyAdapter.PtyProcess, data: string | Buffer) => {
+    process.write(data);
+    notePtyActivity();
+  };
   const pasteIdleMillis = 15_000;
   const pasteEndOverlap = TERMINAL_BRACKETED_PASTE_END.length - 1;
   const exitedProcesses = new WeakSet<PtyAdapter.PtyProcess>();
@@ -3218,6 +3229,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
 
     if (attempt._tag === "Success") {
+      notePtyActivity();
       if (prompt.tracker) session.idlePrompt = prompt.tracker;
       else delete session.idlePrompt;
       return {
@@ -4816,7 +4828,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     };
     const writeSplitData = (data: string) => {
       noteInput();
-      process.write(PtyAdapter.ptyInput(data, undefined));
+      writePty(process, PtyAdapter.ptyInput(data, undefined));
     };
     if (
       phase &&
@@ -4947,7 +4959,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               physical: session.workspaceDutyIdentity,
               isCurrent,
             },
-            (data) => process.write(PtyAdapter.ptyInput(data, input.binary)),
+            (data) => writePty(process, PtyAdapter.ptyInput(data, input.binary)),
           );
         },
         catch: writeError,
@@ -5564,7 +5576,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             session.nativeSetupWriteEntered = true;
             session.inputCount += 1;
             yield* Effect.try({
-              try: () => session.nativeSetupProcess!.write(input.data),
+              try: () => writePty(session.nativeSetupProcess!, input.data),
               catch: () => nativeSetupFailure("write"),
             });
           }),
@@ -5675,6 +5687,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     withLegacyNoControlGuard,
     closeOnSettle,
     hasActiveSubprocess,
+    lastActivityAt: Effect.sync(() => lastActivityAt),
     subscribe,
     subscribeMetadata,
   });

@@ -171,6 +171,10 @@
       "to": "apps/server/src/jones/updates/followerPolicy.ts"
     },
     {
+      "from": "apps/server/src/terminal/Manager.test.ts",
+      "to": "apps/server/src/jones/fleetUpdates/quietSignals.ts"
+    },
+    {
       "from": "apps/server/src/cloud/serviceLauncherClient.ts",
       "to": "apps/server/src/jones/fleetUpdates/launcherAdmission.ts"
     },

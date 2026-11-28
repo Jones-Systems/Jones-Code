@@ -188,11 +188,12 @@ it("requires a directory sync before returning proof from a write with a failed 
       expect(syncAttempts).toBe(1);
 
       const restarted = createFleetHostStore(home);
-      await expect(restarted.readConfirmedFollower()).rejects.toThrow(failure);
+      const status = () => restarted.withConfirmedOperationRoute(async (_, record) => record);
+      await expect(status()).rejects.toThrow(failure);
       expect(syncAttempts).toBe(2);
 
       failSync = false;
-      expect((await restarted.readConfirmedFollower())?.directive).toEqual(directive);
+      expect((await status())?.directive).toEqual(directive);
       await expect(reconcile()).resolves.toBe(fence.directiveId);
       expect(syncAttempts).toBe(4);
 
@@ -209,5 +210,40 @@ it("requires a directory sync before returning proof from a write with a failed 
     } finally {
       open.mockRestore();
       rename.mockRestore();
+    }
+  }));
+
+it("does not confirm Off until the enrollment rename is durable even with no follower record", async () =>
+  fixture(async (home) => {
+    const store = createFleetHostStore(home);
+    await store.editEnrollment(() => enrollment);
+    const directory = NodePath.join(home, "runtime", "jones-fleet");
+    const failure = new Error("synthetic enrollment directory sync failure");
+    const off = { ...enrollment, enabled: false };
+    let failSync = true;
+    const originalOpen = NodeFSP.open;
+    const open = vi.spyOn(NodeFSP, "open").mockImplementation(async (...args) => {
+      const handle = await originalOpen(...args);
+      if (args[0] === directory && failSync) {
+        handle.sync = async () => {
+          throw failure;
+        };
+      }
+      return handle;
+    });
+    try {
+      await expect(store.editEnrollment(() => off)).rejects.toThrow(failure);
+      expect(await store.readEnrollment()).toEqual(off);
+      const observed = vi.fn(async (saved, follower) => ({ saved, follower }));
+      const restarted = createFleetHostStore(home);
+      await expect(restarted.withConfirmedOperationRoute(observed)).rejects.toThrow(failure);
+      expect(observed).not.toHaveBeenCalled();
+      failSync = false;
+      await expect(restarted.withConfirmedOperationRoute(observed)).resolves.toEqual({
+        saved: off,
+        follower: null,
+      });
+    } finally {
+      open.mockRestore();
     }
   }));
