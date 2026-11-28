@@ -5857,6 +5857,19 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-history-navigation-shortcuts",
+      "tests": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
+        "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx apps/web/src/components/UsageToggleShortcut.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/web/src/components/AppSidebarLayout.tsx apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
