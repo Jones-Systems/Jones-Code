@@ -64,6 +64,7 @@ export type PreparationJob =
   | {
       readonly kind: "stage";
       readonly candidate: JonesActionsCandidate;
+      readonly storage?: "private" | "legacy";
       readonly cacheRoot: string;
       readonly dbPath: string;
       readonly activeVersion: string;
@@ -193,10 +194,12 @@ function decodeJob(value: unknown): PreparationJob | undefined {
   return r.kind === "stage" &&
     candidate !== undefined &&
     absolute(r.cacheRoot) &&
+    (r.storage === undefined || r.storage === "private" || r.storage === "legacy") &&
     absolute(r.dbPath)
     ? {
         kind: "stage",
         candidate: candidate as unknown as JonesActionsCandidate,
+        ...(r.storage === undefined ? {} : { storage: r.storage }),
         cacheRoot: r.cacheRoot,
         dbPath: r.dbPath,
         activeVersion: r.activeVersion,

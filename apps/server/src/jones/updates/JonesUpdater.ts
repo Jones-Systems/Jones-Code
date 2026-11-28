@@ -69,6 +69,7 @@ export interface JonesPreparedStage {
   readonly migrationPlan?: JonesUpdateState["migrationPlan"];
   /** Publishes the verified selection. A replacement must retire its exact predecessor first. */
   readonly publishSelection?: (replacement?: JonesPreparedReplacement) => Promise<void>;
+  readonly release?: () => void;
 }
 
 export interface JonesUpdaterHost {
@@ -1102,6 +1103,7 @@ export class JonesUpdater {
     replace?: NonNullable<JonesUpdateExactInput["replace"]>,
     replacementAuthority?: ReplacementAuthorityFor,
   ): Promise<JonesUpdateState> {
+    let release: (() => void) | undefined;
     try {
       const refusal = followerTargetRefusal(this.state.policy, candidate.source, candidate.tree);
       if (refusal !== undefined) throw new Error(refusal);
@@ -1128,6 +1130,7 @@ export class JonesUpdater {
           }
         },
       });
+      release = staged.release;
       if (replace === undefined) {
         signal.throwIfAborted();
         await staged.publishSelection?.();
@@ -1265,6 +1268,8 @@ export class JonesUpdater {
         });
       }
       return this.fail(error, true);
+    } finally {
+      release?.();
     }
   }
 

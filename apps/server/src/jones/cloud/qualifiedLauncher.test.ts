@@ -48,6 +48,7 @@ import {
   type ServiceState,
 } from "../../cloud/serviceProtocol.ts";
 
+import { privateStagePath, reserveStageStorage } from "./stageStorage.ts";
 import { retainStagedSelection } from "../updates/stagedSelection.ts";
 import {
   bootstrapLauncherPointer,
@@ -89,6 +90,7 @@ async function runScenario(
     readonly backupAdapter?: QualifiedBackupAdapter;
     readonly stateRecovery?: "clone-required" | "clone-or-copy";
     readonly productionMain?: boolean;
+    readonly privateStage?: true;
     readonly startupGateProtocol?: 1 | "missing";
     readonly historicalReceipt?: "supported" | "missing-child" | "missing-target";
     readonly operationFailure?: "archive" | "reserve";
@@ -430,7 +432,23 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
         host: { platform: metadata.platform, architecture: metadata.architecture },
         validate: async () => {},
       });
+    const privateHandle = options.privateStage === true ? NodeCrypto.randomUUID() : undefined;
+    if (privateHandle !== undefined) {
+      const scratch = await NodeFSP.mkdtemp(NodePath.join(base, "fixture-reserve-"));
+      await reserveStageStorage(
+        base,
+        scratch,
+        1,
+        {
+          handle: privateHandle,
+          version: target,
+          mode: "private",
+        },
+        scratch,
+      );
+    }
     const staged = await stageQualifiedRuntime({
+      ...(privateHandle === undefined ? {} : { stagedHandle: privateHandle, privateStage: true }),
       artifact,
       binding: await currentQualifiedRuntimeBinding(base, baseline),
       validate: async () => {},
@@ -932,6 +950,7 @@ it("commits a qualified trial and retains the resume guard after snapshot cleanu
         launcherVersion: packageJson.version,
         launcherPid: process.pid,
         launcherProtocol: 4,
+        privateStageProtocol: 1,
         qualifiedUpdatesProtocol: 1,
         startupGateProtocol: 1,
         updateSettlementProtocol: 1,
@@ -1139,6 +1158,76 @@ it("reports a candidate's bound migration refusal before accepting or stopping t
     assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
     await NodeAssert.rejects(NodeFSP.access(NodePath.join(base, "runtime", "db-backup")));
   });
+});
+
+it("promotes a private stage only for an accepted Install, then commits the qualified trial", async () => {
+  await runScenario(
+    "commit",
+    async (base) => {
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.activeVersion, target);
+      assert.equal(state.update?.status, "committed");
+      assert.equal(state.update?.qualified?.privateStage, true);
+      await NodeFSP.access(NodePath.join(base, "runtime", "versions", target, ".install-complete"));
+      await NodeAssert.rejects(
+        NodeFSP.lstat(privateStagePath(base, state.update!.qualified!.stagedHandle)),
+        { code: "ENOENT" },
+      );
+    },
+    undefined,
+    {
+      privateStage: true,
+      beforeLaunch: async (base, staged) => {
+        await NodeAssert.rejects(
+          NodeFSP.lstat(NodePath.join(base, "runtime", "versions", target)),
+          {
+            code: "ENOENT",
+          },
+        );
+        await NodeFSP.access(
+          NodePath.join(privateStagePath(base, staged.stagedHandle), ".install-complete"),
+        );
+      },
+    },
+  );
+});
+
+it("leaves a rejected private candidate out of the public cache and keeps the active runtime", async () => {
+  await runScenario(
+    "blocked-candidate",
+    async (base) => {
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.update, undefined);
+      assert.equal(state.activeVersion, baseline);
+      await NodeAssert.rejects(NodeFSP.lstat(NodePath.join(base, "runtime", "versions", target)), {
+        code: "ENOENT",
+      });
+      const handle = await NodeFSP.readFile(NodePath.join(base, "runtime", "test-handle"), "utf8");
+      await NodeFSP.access(privateStagePath(base, handle));
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
+    },
+    undefined,
+    { privateStage: true },
+  );
+});
+
+it("rolls back an accepted private stage and preserves the previous runtime and database", async () => {
+  await runScenario(
+    "rollback",
+    async (base) => {
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.activeVersion, baseline);
+      assert.equal(state.update?.status, "rolled-back");
+      assert.equal(state.update?.qualified?.privateStage, true);
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
+      await NodeFSP.access(
+        NodePath.join(base, "runtime", "versions", baseline, ".install-complete"),
+      );
+      await NodeFSP.access(NodePath.join(base, "runtime", "versions", target, ".install-complete"));
+    },
+    undefined,
+    { privateStage: true },
+  );
 });
 
 it("F2 resumes an interrupted restore marker before starting the previous runtime", async () => {

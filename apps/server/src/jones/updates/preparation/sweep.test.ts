@@ -4,9 +4,21 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
+import {
+  listStageReservations,
+  privateStagePath,
+  reserveStageStorage,
+  stageOwnerLock,
+} from "../../cloud/stageStorage.ts";
+import { retainStagedSelection, selectionPath } from "../stagedSelection.ts";
 import { preparationJobLock, preparationJobsDirectory } from "./protocol.ts";
 import { RETAINED_COMPLETED_STAGES, sweepPreparationLeftovers } from "./sweep.ts";
-import { makePreparationHome, type PreparationHome } from "./Preparation.testkit.ts";
+import {
+  BASELINE,
+  makePreparationHome,
+  stageFixtureRuntime,
+  type PreparationHome,
+} from "./Preparation.testkit.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
 
 const homes: PreparationHome[] = [];
@@ -45,7 +57,175 @@ async function attempt(
   return NodePath.dirname(directory);
 }
 
+async function recordAllocation(
+  fixture: PreparationHome,
+  handle: string,
+  version: string,
+  mode: "private" | "legacy" = "private",
+) {
+  const scratch = NodePath.join(preparationJobsDirectory(fixture.base), handle);
+  await NodeFSP.mkdir(scratch, { recursive: true });
+  await file(
+    NodePath.join(fixture.base, "runtime", "jones-preparation", "lifecycle", `${handle}.json`),
+    JSON.stringify({
+      schema: 1,
+      jobId: handle,
+      kind: "stage",
+      state: "released",
+      worker: { pid: 54321, processGroup: 54321 },
+    }),
+  );
+  await withQualifiedRuntimeLock(fixture.base, "qualified-runtime-lock", () =>
+    reserveStageStorage(fixture.base, fixture.cacheRoot, 1, { handle, version, mode }, scratch),
+  );
+}
+
+async function recordService(fixture: PreparationHome) {
+  await file(
+    NodePath.join(fixture.base, "runtime", "service-state.json"),
+    JSON.stringify({ protocol: 4, activeVersion: BASELINE }),
+  );
+}
+
+function sweepStorage(fixture: PreparationHome) {
+  return sweepPreparationLeftovers({
+    baseDir: fixture.base,
+    cacheRoot: fixture.cacheRoot,
+    keepJob: NodeCrypto.randomUUID(),
+  });
+}
+
 describe("preparation sweep", () => {
+  it("keeps the ready stage and reuses the incoming slot across ten superseded preparations", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    const legacy = await stageFixtureRuntime(fixture);
+    const selected = {
+      ...legacy,
+      stagedHandle: NodeCrypto.randomUUID(),
+      privateStage: true as const,
+    };
+    await recordAllocation(fixture, selected.stagedHandle, selected.receipt.version);
+    const ready = privateStagePath(fixture.base, selected.stagedHandle);
+    await file(NodePath.join(ready, "t3"));
+    await retainStagedSelection(selected);
+
+    for (let index = 0; index < 10; index++) {
+      const handle = NodeCrypto.randomUUID();
+      await recordAllocation(fixture, handle, `0.0.0-preview.20261002.${200 + index}`);
+      const incoming = privateStagePath(fixture.base, handle);
+      await file(NodePath.join(incoming, "t3"));
+      expect(await listStageReservations(fixture.base)).toHaveLength(2);
+      await expect(recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE)).rejects.toThrow(
+        /Two server update allocations/,
+      );
+      await withQualifiedRuntimeLock(fixture.base, stageOwnerLock(handle), async () => {
+        await sweepStorage(fixture);
+        expect(await exists(incoming)).toBe(true);
+      });
+      await sweepStorage(fixture);
+      expect(await exists(incoming)).toBe(false);
+      expect(await exists(ready)).toBe(true);
+    }
+    await NodeFSP.unlink(selectionPath(selected.binding));
+    await sweepStorage(fixture);
+    expect(await listStageReservations(fixture.base)).toEqual([]);
+    expect(await exists(ready)).toBe(false);
+    expect(
+      await exists(NodePath.join(fixture.base, "runtime", "versions", legacy.receipt.version)),
+    ).toBe(true);
+  });
+
+  it("holds storage on an unknown allocation identity or selection record", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    const handle = NodeCrypto.randomUUID();
+    await recordAllocation(fixture, handle, BASELINE);
+    const payload = privateStagePath(fixture.base, handle);
+    await file(NodePath.join(payload, "t3"));
+    const unknown = NodePath.join(
+      fixture.base,
+      "runtime",
+      "jones-updates",
+      "selections",
+      "unknown",
+    );
+    await file(unknown);
+    expect((await sweepStorage(fixture)).failed).toBe(1);
+    expect(await exists(payload)).toBe(true);
+    await NodeFSP.unlink(unknown);
+    const allocation = NodePath.dirname(payload);
+    await NodeFSP.rename(allocation, NodePath.join(fixture.root, "displaced-allocation"));
+    await file(NodePath.join(payload, "foreign"));
+    expect((await sweepStorage(fixture)).failed).toBe(1);
+    expect(await exists(NodePath.join(payload, "foreign"))).toBe(true);
+    await expect(recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE)).rejects.toThrow(
+      /changed/,
+    );
+  });
+
+  it("still charges a failed trial that published its private build", async () => {
+    const fixture = await home();
+    // Model the launcher moving the payload into versions after accepting the handle.
+    const published = await stageFixtureRuntime(fixture);
+    const stage = { ...published, privateStage: true };
+    await recordAllocation(fixture, stage.stagedHandle, stage.receipt.version);
+    await file(
+      NodePath.join(fixture.base, "runtime", "staged-updates", `${stage.stagedHandle}.json`),
+      JSON.stringify(stage),
+    );
+    const statePath = NodePath.join(fixture.base, "runtime", "service-state.json");
+    const outcome = {
+      id: NodeCrypto.randomUUID(),
+      fromVersion: BASELINE,
+      targetVersion: stage.receipt.version,
+      qualified: stage,
+    };
+    await file(
+      statePath,
+      JSON.stringify({
+        protocol: 4,
+        activeVersion: BASELINE,
+        update: { ...outcome, status: "rolled-back" },
+      }),
+    );
+    await sweepStorage(fixture);
+    expect(await listStageReservations(fixture.base)).toHaveLength(1);
+
+    await file(
+      statePath,
+      JSON.stringify({
+        protocol: 4,
+        activeVersion: stage.receipt.version,
+        update: { ...outcome, status: "committed" },
+      }),
+    );
+    await sweepStorage(fixture);
+    expect(await listStageReservations(fixture.base)).toEqual([]);
+    expect(
+      await exists(NodePath.join(fixture.base, "runtime", "versions", stage.receipt.version)),
+    ).toBe(true);
+  });
+
+  it("charges abandoned legacy shared copies and allows a newer launcher to use private storage", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    for (const version of ["0.0.0-preview.20261002.201", "0.0.0-preview.20261002.202"]) {
+      await recordAllocation(fixture, NodeCrypto.randomUUID(), version, "legacy");
+      await file(NodePath.join(fixture.base, "runtime", "versions", version, "t3"));
+    }
+    await sweepStorage(fixture);
+    await expect(
+      recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE, "legacy"),
+    ).rejects.toThrow(/Two server update allocations/);
+    await recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE);
+    await sweepStorage(fixture);
+    expect((await listStageReservations(fixture.base)).map((entry) => entry.mode)).toEqual([
+      "legacy",
+      "legacy",
+    ]);
+  });
+
   it("skips thousands of released locks but locks unknown, unreaped and never-started history", async () => {
     const fixture = await home();
     const directory = NodePath.join(fixture.base, "runtime", "jones-preparation", "lifecycle");

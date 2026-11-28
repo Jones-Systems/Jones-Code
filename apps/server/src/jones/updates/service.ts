@@ -98,7 +98,9 @@ import { readQualifiedBackupReceipt, inspectQualifiedBackup } from "../cloud/qua
 import {
   decodeStagedQualifiedRuntime,
   type StagedQualifiedRuntime,
+  acquireQualifiedRuntimeLock,
 } from "../cloud/qualifiedRuntime.ts";
+import { stageOwnerLock } from "../cloud/stageStorage.ts";
 import { readBoundedJson } from "./preparation/protocol.ts";
 import { createRecoveryPreflights } from "./operations/recoveryPreflight.ts";
 import {
@@ -786,6 +788,7 @@ export const layer = Layer.effect(
       const result = await run(launcher.retireUpdate(input));
       if (!result.retired)
         throw new Error(result.reason ?? "Native stage retirement remains held.");
+      preparation?.requestSweep?.();
     };
     const confirmRetirementOrdering = async (operationId: string): Promise<boolean> => {
       if (
@@ -1115,73 +1118,89 @@ export const layer = Layer.effect(
           throw new Error(
             "This service requires an Actions artifact matching its native platform.",
           );
-        const job = preparation.start(
-          {
-            kind: "stage",
-            candidate,
-            cacheRoot,
+        const jobId = NodeCrypto.randomUUID();
+        const home = await NodeFSP.realpath(config.baseDir);
+        const unlock = await acquireQualifiedRuntimeLock(home, stageOwnerLock(jobId));
+        const release = () => {
+          unlock();
+          preparation.requestSweep?.();
+        };
+        try {
+          const job = preparation.start(
+            {
+              kind: "stage",
+              storage: launcher.qualifiedPrivateStaging === true ? "private" : "legacy",
+              candidate,
+              cacheRoot,
+              dbPath: config.dbPath,
+              activeVersion,
+              host: preparationHost,
+            },
+            {
+              jobId,
+              signal,
+              ...(onReserved === undefined ? {} : { onReserved }),
+              onPhase: (phase) => (phase === "verifying" ? onVerifying() : undefined),
+            },
+          );
+          onStarted?.(job.settled);
+          const outcome = await job.outcome;
+          await job.settled;
+          signal.throwIfAborted();
+          await onAdopting?.();
+          const selection = await adoptPreparedStage({
+            baseDir: config.baseDir,
             dbPath: config.dbPath,
             activeVersion,
+            candidate,
             host: preparationHost,
-          },
-          {
-            jobId: NodeCrypto.randomUUID(),
-            signal,
-            ...(onReserved === undefined ? {} : { onReserved }),
-            onPhase: (phase) => (phase === "verifying" ? onVerifying() : undefined),
-          },
-        );
-        onStarted?.(job.settled);
-        const outcome = await job.outcome;
-        await job.settled;
-        signal.throwIfAborted();
-        await onAdopting?.();
-        const selection = await adoptPreparedStage({
-          baseDir: config.baseDir,
-          dbPath: config.dbPath,
-          activeVersion,
-          candidate,
-          host: preparationHost,
-          staged: outcome.staged,
-        });
-        if (outcome.leftover !== undefined)
-          void run(
-            Effect.logWarning("Qualified staging left its scratch directory in place.", {
-              path: outcome.leftover,
-            }),
-          );
-        return {
-          stagedHandle: selection.stagedHandle,
-          version: selection.receipt.version,
-          payloadSha256: selection.receipt.archiveSha256,
-          ...(outcome.migrationPlan === undefined ? {} : { migrationPlan: outcome.migrationPlan }),
-          publishSelection: async (replacement) => {
-            if (replacement === undefined) {
-              await assertReplacementAvailable(selection);
-              await retainStagedSelection(selection, undefined, signal);
-            } else {
-              if (replacement.authority === undefined)
-                throw new Error("The staged replacement has no exact source authority.");
-              await replaceStagedSelection(
-                selection,
-                replacement.retirement,
-                nativeHost,
-                verification,
-                {
-                  authority: replacement.authority,
-                  retire: retireStaged,
-                  admit: admitReplacement,
-                  beforeIntent: replacement.beforeIntent,
-                  beforeRetirement: replacement.beforeRetirement,
-                  assertAvailable: assertReplacementAvailable,
-                  confirmRetirementOrdering,
-                  retirementRecorded: hasNativeStageRevocation,
-                  onUnconfirmed: replacement.onUnconfirmed,
-                },
-              );
-            }
-          },
-        };
+            staged: outcome.staged,
+          });
+          if (outcome.leftover !== undefined)
+            void run(
+              Effect.logWarning("Qualified staging left its scratch directory in place.", {
+                path: outcome.leftover,
+              }),
+            );
+          return {
+            release,
+            stagedHandle: selection.stagedHandle,
+            version: selection.receipt.version,
+            payloadSha256: selection.receipt.archiveSha256,
+            ...(outcome.migrationPlan === undefined
+              ? {}
+              : { migrationPlan: outcome.migrationPlan }),
+            publishSelection: async (replacement) => {
+              if (replacement === undefined) {
+                await assertReplacementAvailable(selection);
+                await retainStagedSelection(selection, undefined, signal);
+              } else {
+                if (replacement.authority === undefined)
+                  throw new Error("The staged replacement has no exact source authority.");
+                await replaceStagedSelection(
+                  selection,
+                  replacement.retirement,
+                  nativeHost,
+                  verification,
+                  {
+                    authority: replacement.authority,
+                    retire: retireStaged,
+                    admit: admitReplacement,
+                    beforeIntent: replacement.beforeIntent,
+                    beforeRetirement: replacement.beforeRetirement,
+                    assertAvailable: assertReplacementAvailable,
+                    confirmRetirementOrdering,
+                    retirementRecorded: hasNativeStageRevocation,
+                    onUnconfirmed: replacement.onUnconfirmed,
+                  },
+                );
+              }
+            },
+          };
+        } catch (cause) {
+          release();
+          throw cause;
+        }
       },
       retireStaged,
       install: async (input, reportStep, onPreparationRefused) => {
@@ -1536,7 +1555,12 @@ export const layer = Layer.effect(
     if (terminal === undefined && startupProgress?.operationId !== undefined) {
       // Route construction can precede qualified trial commit. Command readiness follows it.
       yield* startup.awaitCommandReady.pipe(
-        Effect.andThen(Effect.sync(() => updater.refreshStartupOutcome())),
+        Effect.andThen(
+          Effect.sync(() => {
+            updater.refreshStartupOutcome();
+            preparation?.requestSweep?.();
+          }),
+        ),
         Effect.ignore,
         Effect.forkScoped,
       );
