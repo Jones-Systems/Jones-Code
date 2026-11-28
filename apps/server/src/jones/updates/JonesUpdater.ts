@@ -37,6 +37,7 @@ import {
 import { lastCheckRecord, sanitizeCheckFailure } from "./checkRecord.ts";
 
 const isCheckClassification = Schema.is(JonesCheckClassification);
+const isServiceLauncherClientError = Schema.is(ServiceLauncherClientError);
 
 export interface JonesStagedRetirementInput {
   readonly operationId: string;
@@ -1324,7 +1325,7 @@ export class JonesUpdater {
       const unknownHandoff =
         operationId !== undefined &&
         this.state.progress?.stepKey === "launcher-handoff" &&
-        cause instanceof ServiceLauncherClientError &&
+        isServiceLauncherClientError(cause) &&
         ["send", "disconnect", "timeout"].includes(cause.operation);
       return this.fail(error, true, unknownHandoff ? "outcome-unavailable" : undefined);
     } finally {

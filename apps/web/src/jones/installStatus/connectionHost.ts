@@ -89,10 +89,8 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
   }
   const canRead = () =>
     readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted";
-  const operationIds = pendingJonesOperationIds(environmentId);
-  for (let offset = 0; offset < operationIds.length; offset += 32) {
-    if (!canRead()) return;
-    const batch = operationIds.slice(offset, offset + 32);
+  const readBatch = async (batch: readonly string[]) => {
+    if (!canRead()) return false;
     const result = await runAtomCommand(
       appAtomRegistry,
       jonesUpdates.operation,
@@ -106,17 +104,29 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
       },
       { reportFailure: false, reportDefect: false },
     );
-    if (result._tag !== "Success" || !("receipts" in result.value)) continue;
+    if (result._tag !== "Success" || !("receipts" in result.value)) return false;
     const { receipts } = result.value;
     if (
       receipts.length !== batch.length ||
       receipts.some((entry, index) => entry.operationId !== batch[index])
     )
-      continue;
+      return false;
     for (const exact of receipts) {
-      if (!canRead()) return;
+      if (!canRead()) return false;
       if (exact.receipt?.operationId === exact.operationId)
         await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
+    }
+    return true;
+  };
+
+  const operationIds = pendingJonesOperationIds(environmentId);
+  for (let offset = 0; offset < operationIds.length && canRead(); offset += 32) {
+    const batch = operationIds.slice(offset, offset + 32);
+    if ((await readBatch(batch)) || batch.length === 1) continue;
+    // One unreadable ledger entry can fail the entire batch. Read each ID independently.
+    for (const id of batch) {
+      if (!canRead()) return;
+      await readBatch([id]);
     }
   }
 }

@@ -587,84 +587,101 @@ describe("production web review authority", () => {
     },
   );
 
-  it("reads an older archived Stop even when the newer Stop still has no annotation", async () => {
-    await using _fixture = await fixture();
-    const { a } = hosts();
-    const updatedAt = "2026-10-27T04:00:00Z";
-    const operationIds = [
-      "10000001-1111-4111-8111-111111111111",
-      "10000002-1111-4111-8111-111111111111",
-    ];
-    const stopIds = [
-      "20000001-1111-4111-8111-111111111111",
-      "20000002-1111-4111-8111-111111111111",
-    ];
-    const completed = new Map<string, JonesOperationReceipt>();
-    await act(async () => {
-      for (const [index, operationId] of operationIds.entries()) {
-        const stopId = stopIds[index]!;
-        const running: JonesOperationReceipt = {
-          protocol: 1,
-          operationId,
-          environmentId: a,
-          expectedInstalledSource: old,
-          action: { kind: "download-exact", targetSource: source },
-          phase: "running",
-          acceptedAt: updatedAt,
-          updatedAt,
-        };
-        await webJonesJournal.reserve({
-          id: stopId,
-          environmentId: a,
-          kind: "stop",
-          action: "stop",
-          targetSource: source,
-          operationId,
-          stopId,
-          receipt: running,
+  it.each(["unannotated", "unreadable"] as const)(
+    "reads exact Stop results alongside an %s archived receipt",
+    async (scenario) => {
+      await using _fixture = await fixture();
+      const { a } = hosts();
+      const updatedAt = "2026-10-27T04:00:00Z";
+      const operationIds = [
+        "10000001-1111-4111-8111-111111111111",
+        "10000002-1111-4111-8111-111111111111",
+      ];
+      const stopIds = [
+        "20000001-1111-4111-8111-111111111111",
+        "20000002-1111-4111-8111-111111111111",
+      ];
+      if (scenario === "unreadable") {
+        operationIds.push("10000003-1111-4111-8111-111111111111");
+        stopIds.push("20000003-1111-4111-8111-111111111111");
+      }
+      const completed = new Map<string, JonesOperationReceipt>();
+      await act(async () => {
+        for (const [index, operationId] of operationIds.entries()) {
+          const stopId = stopIds[index]!;
+          const running: JonesOperationReceipt = {
+            protocol: 1,
+            operationId,
+            environmentId: a,
+            expectedInstalledSource: old,
+            action: { kind: "download-exact", targetSource: source },
+            phase: "running",
+            acceptedAt: updatedAt,
+            updatedAt,
+          };
+          await webJonesJournal.reserve({
+            id: stopId,
+            environmentId: a,
+            kind: "stop",
+            action: "stop",
+            targetSource: source,
+            operationId,
+            stopId,
+            receipt: running,
+          });
+          const terminal: JonesOperationReceipt = {
+            ...running,
+            phase: "completed",
+            updatedAt: "2026-10-27T04:01:00Z",
+            staged: { stagedHandle: "prepared", sourceSha: source, sourceTree: old, artifactId: 1 },
+          };
+          if (index !== 2) await webJonesJournal.reconcileReceipt(terminal, { ledgerRead: true });
+          completed.set(
+            operationId,
+            index !== 1
+              ? {
+                  ...terminal,
+                  updatedAt: "2026-10-27T04:02:00Z",
+                  stop: { stopId, requestedAt: terminal.updatedAt, result: "too-late" },
+                }
+              : terminal,
+          );
+        }
+      });
+      h.canRead.add(a);
+      h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) => {
+        if (input.action !== "operationRead") throw new Error("Unexpected operation");
+        const ids = input.input.operationIds;
+        if (scenario === "unreadable" && ids.includes(operationIds[1]!))
+          return { _tag: "Failure", cause: Cause.fail(new Error("Unreadable archived receipt")) };
+        return success({
+          receipts: ids.map((operationId) => ({
+            operationId,
+            receipt: completed.get(operationId) ?? null,
+          })),
         });
-        const terminal: JonesOperationReceipt = {
-          ...running,
-          phase: "completed",
-          updatedAt: "2026-10-27T04:01:00Z",
-          staged: { stagedHandle: "prepared", sourceSha: source, sourceTree: old, artifactId: 1 },
-        };
-        await webJonesJournal.reconcileReceipt(terminal, { ledgerRead: true });
-        completed.set(
-          operationId,
-          index === 0
-            ? {
-                ...terminal,
-                updatedAt: "2026-10-27T04:02:00Z",
-                stop: { stopId, requestedAt: terminal.updatedAt, result: "too-late" },
-              }
-            : terminal,
+      });
+      await draw("connections", a);
+      await click("Read operation status");
+      expect(webJonesJournal.getSnapshot().duties.filter((d) => d.environmentId === a)).toEqual([]);
+      const stopped = webJonesJournal.getSnapshot().history.filter((d) => d.environmentId === a);
+      expect(stopped.find((d) => d.operationId === operationIds[0])?.receipt?.stop).toMatchObject({
+        stopId: stopIds[0],
+        result: "too-late",
+      });
+      expect(stopped.find((d) => d.operationId === operationIds[1])?.receipt?.stop).toBeUndefined();
+      if (scenario === "unreadable") {
+        expect(stopped.find((d) => d.operationId === operationIds[2])?.receipt?.stop).toMatchObject(
+          {
+            stopId: stopIds[2],
+            result: "too-late",
+          },
         );
       }
-    });
-    h.canRead.add(a);
-    h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) =>
-      success({
-        receipts:
-          input.action === "operationRead"
-            ? input.input.operationIds.map((operationId) => ({
-                operationId,
-                receipt: completed.get(operationId) ?? null,
-              }))
-            : [],
-      }),
-    );
-    await draw("connections", a);
-    await click("Read operation status");
-    const stopped = webJonesJournal.getSnapshot().history.filter((d) => d.environmentId === a);
-    expect(stopped.find((d) => d.operationId === operationIds[0])?.receipt?.stop).toMatchObject({
-      stopId: stopIds[0],
-      result: "too-late",
-    });
-    expect(stopped.find((d) => d.operationId === operationIds[1])?.receipt?.stop).toBeUndefined();
-    expect(container.textContent).toContain("Read operation status");
-    expect(h.stop).not.toHaveBeenCalled();
-  });
+      expect(container.textContent).toContain("Read operation status");
+      expect(h.stop).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["remount", "own-late", "foreign-late"] as const)(
     "keeps one Stop through exact reads with %s",

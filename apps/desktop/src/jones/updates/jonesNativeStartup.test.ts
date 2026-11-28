@@ -586,6 +586,57 @@ it.skipIf(nativePlatform !== "darwin")(
     ),
 );
 
+it.skipIf(nativePlatform !== "darwin")(
+  "allows interrupted startup to finish after slow production signing checks",
+  async () =>
+    interruptedStartupFixture(
+      "preparing",
+      async ({ home, journal, transactionId, run }) => {
+        const verifier = String.raw`
+import runpy, subprocess, sys
+from types import SimpleNamespace
+
+budget = int(sys.argv[1])
+sys.argv = sys.argv[2:]
+commands = ['/usr/bin/codesign', '/usr/bin/xcrun', '/usr/sbin/spctl']
+elapsed = 0
+def slow_signing(command, **options):
+    global elapsed
+    assert command[0] == commands.pop(0)
+    assert options['timeout'] >= 119
+    elapsed += 119_000
+    if elapsed >= budget:
+        raise subprocess.TimeoutExpired(command, budget / 1000)
+    return SimpleNamespace(returncode=0)
+
+subprocess.run = slow_signing
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+finally:
+    assert not commands
+`;
+        const result = run(`
+          const { spawnSync } = process.getBuiltinModule('node:child_process');
+          m.settleInterruptedJonesActivation(
+            { home: ${JSON.stringify(home)}, transactionId: ${JSON.stringify(transactionId)}, env: input.env },
+            (command, args, options) => spawnSync(
+              command, ['-c', ${JSON.stringify(verifier)}, String(options.timeout), ...args], options,
+            ),
+          );
+          m.holdJonesDesktopNativeWriterFence(input);
+          assert.equal(typeof m.currentJonesDesktopOwner(), 'function');
+          assert.deepEqual(opened, []);
+        `);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(await NodeFSP.readFile(journal, "utf8"))).toMatchObject({
+          phase: "rolled-back",
+          legacySettlement: { basis: "interrupted-preparation" },
+        });
+      },
+      "com.jonessystems.jonescode",
+    ),
+);
+
 it("materializes the current embedded helper exclusively and bounds its exact invocation", async () =>
   settlementFixture(async (home) => {
     const transactionId = "c".repeat(64);
@@ -607,7 +658,7 @@ it("materializes the current embedded helper exclusively and bounds its exact in
         "--settle-interrupted-activation",
         transactionId,
       ]);
-      expect(options).toMatchObject({ env, encoding: "utf8", timeout: 10000, maxBuffer: 65536 });
+      expect(options).toMatchObject({ env, encoding: "utf8", timeout: 370_000, maxBuffer: 65536 });
       return { status: 0, signal: null, stdout: '{"protocol":1,"status":"settled"}' };
     };
     settleInterruptedJonesActivation({ home, transactionId, env }, run);

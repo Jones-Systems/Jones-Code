@@ -302,7 +302,10 @@ describe("restart reconciliation", () => {
             error: { code: "outcome-unavailable" },
           });
           if (failure === "legacy-timeout")
-            initial = { ...initial, error: { ...initial.error, code: "install-failed" } };
+            initial = {
+              ...initial,
+              error: { message: initial.error!.message, code: "install-failed" },
+            };
         }
         let outcome: ReturnType<NonNullable<JonesUpdaterHost["startupOutcome"]>>;
         const { updater } = fixture({
