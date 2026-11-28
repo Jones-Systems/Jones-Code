@@ -135,7 +135,7 @@ export async function confirmedPrivateStagePath(home: string, handle: string, ve
 /** Caller holds the qualified runtime lock. Unknown entries occupy admission until reconciled. */
 export async function listStageReservations(home: string): Promise<StageReservation[]> {
   const directory = rootPath(home);
-  const names = await ownedDirectory(directory)
+  const names: string[] = await ownedDirectory(directory)
     .then(() => NodeFSP.readdir(directory))
     .catch((error: unknown) => {
       if (!missing(error)) throw error;
