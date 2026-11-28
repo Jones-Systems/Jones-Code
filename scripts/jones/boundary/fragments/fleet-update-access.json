@@ -16,6 +16,7 @@
     "apps/server/src/jones/fleetUpdates/service.test.ts",
     "apps/server/src/jones/fleetUpdates/service.ts",
     "apps/server/src/jones/fleetUpdates/store.test.ts",
+    "apps/server/src/jones/fleetUpdates/stageReplacementAuthority.ts",
     "apps/server/src/jones/fleetUpdates/store.ts",
     "apps/web/src/jones/fleetUpdates/FleetController.tsx",
     "apps/web/src/jones/fleetUpdates/FleetEnrollmentControls.test.tsx",
@@ -32,6 +33,7 @@
     "apps/desktop/src/app/DesktopConnectionCompatibilityHintStore.fixture.ts",
     "apps/web/src/jones/fleetUpdates/JonesBlockedHostUpdates.browser.test.tsx",
     "apps/desktop/src/app/DesktopConnectionCustody.testFixtures.ts",
+    "apps/server/src/jones/fleetUpdates/launcherAdmission.ts",
     "apps/server/src/jones/fleetUpdates/quietSignals.ts",
     "apps/server/src/jones/updates/followerPolicy.ts",
     "apps/server/src/jones/updates/followerPolicy.test.ts",
@@ -156,6 +158,38 @@
     {
       "from": "apps/web/src/components/settings/SavedEnvironmentRows.tsx",
       "to": "apps/web/src/jones/fleetUpdates/JonesBlockedHostUpdates.tsx"
+    },
+    {
+      "from": "apps/server/src/terminal/Manager.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/terminal/Manager.test.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/terminal/Manager.test.ts",
+      "to": "apps/server/src/jones/updates/followerPolicy.ts"
+    },
+    {
+      "from": "apps/server/src/terminal/Manager.test.ts",
+      "to": "apps/server/src/jones/fleetUpdates/quietSignals.ts"
+    },
+    {
+      "from": "apps/server/src/cloud/serviceLauncherClient.ts",
+      "to": "apps/server/src/jones/fleetUpdates/launcherAdmission.ts"
+    },
+    {
+      "from": "apps/server/src/cloud/serviceLauncherClient.ts",
+      "to": "apps/server/src/jones/updates/followerPolicy.ts"
+    },
+    {
+      "from": "apps/server/src/cloud/serviceLauncherClient.test.ts",
+      "to": "apps/server/src/jones/fleetUpdates/launcherAdmission.ts"
+    },
+    {
+      "from": "apps/server/src/cloud/serviceLauncherClient.test.ts",
+      "to": "apps/server/src/jones/updates/followerPolicy.ts"
     }
   ]
 }

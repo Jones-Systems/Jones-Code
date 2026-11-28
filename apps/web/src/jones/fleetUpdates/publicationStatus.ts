@@ -42,20 +42,23 @@ export function selectPublicationReceipt(
     earlierFollower !== undefined &&
     receipt?.publicationAcknowledged === true &&
     follower.leaderSource === earlierFollower.leaderSource &&
-    follower.leaderPublishedAt === earlierFollower.leaderPublishedAt;
+    follower.leaderPublishedAt === earlierFollower.leaderPublishedAt &&
+    follower.leaderReport?.revision === earlierFollower.leaderReport?.revision;
   return {
     enrollment,
     observedAt: local.observedAt,
     outcome:
       local.unavailable || !bound
         ? "unknown"
-        : follower?.planDirective !== undefined
-          ? "directive-held"
-          : follower === undefined
-            ? "legacy"
-            : acknowledged
-              ? "following"
-              : "observed",
+        : receipt?.outcome === "plan-held"
+          ? "plan-held"
+          : follower?.planDirective !== undefined
+            ? "directive-held"
+            : follower === undefined
+              ? "legacy"
+              : acknowledged
+                ? "following"
+                : "observed",
     ...(local.unavailable || !bound
       ? {
           failure: local.unavailable ? "unreachable" : "unconfirmed",
@@ -139,6 +142,9 @@ export function describePublicationReceipt(
         }[receipt.outcome];
   const mismatch =
     receipt.outcome !== "unknown" &&
+    receipt.outcome !== "plan-held" &&
+    (receipt.outcome !== "directive-held" ||
+      follower?.planDirective?.targetSource !== runningSource) &&
     runningSource !== undefined &&
     follower?.leaderSource != null &&
     follower.leaderSource !== runningSource

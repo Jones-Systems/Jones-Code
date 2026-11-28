@@ -526,6 +526,36 @@ describe("hosts that follow the laptop themselves", () => {
     expect(leaders).toEqual([laptopSource]);
   });
 
+  it("binds publication to the host report it read and upgrades an existing receipt", async () => {
+    const f = fixture(true);
+    const legacy = f.driver.host.getMockImplementation()!;
+    const revision = "1".repeat(64);
+    let ordered = false;
+    f.driver.host.mockImplementation(async (id, request) => {
+      if (request.action === "leader") {
+        expect(request.input.expectedLeaderRevision).toBe(revision);
+        ordered = true;
+      }
+      return {
+        ...(await legacy(id, request)),
+        follower: {
+          protocol: 1,
+          leaderSource: laptopSource,
+          leaderReport: { revision: ordered ? "2".repeat(64) : revision, ordered },
+          state: "preparing",
+        },
+      };
+    });
+    await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
+    expect(
+      f.driver.host.mock.calls.filter(([, request]) => request.action === "leader"),
+    ).toHaveLength(1);
+    await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
+    expect(
+      f.driver.host.mock.calls.filter(([, request]) => request.action === "leader"),
+    ).toHaveLength(1);
+  });
+
   it("keeps settling an activation the campaign already dispatched", async () => {
     const f = fixture(true);
     followerHost(f, laptopSource);

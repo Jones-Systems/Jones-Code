@@ -1404,9 +1404,13 @@
         "apps/server/src/jones/updates/preparation/stage.test.ts",
         "apps/web/src/jones/fleetUpdates/publicationStatus.test.ts",
         "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
-        "apps/web/src/jones/fleetUpdates/followerStatus.test.ts"
+        "apps/web/src/jones/fleetUpdates/followerStatus.test.ts",
+        "apps/server/src/terminal/Manager.test.ts",
+        "apps/server/src/jones/updates/UpdateAdmissionFence.test.ts",
+        "apps/server/src/cloud/serviceLauncherClient.test.ts",
+        "apps/web/src/jones/fleetUpdates/runtime.test.ts"
       ],
-      "scope": "Publication observations validate source, environment, enrollment and autonomous-follow authority before campaign handoff. Directive-held or uncertain publication preserves accepted-operation reconciliation and blocks new dispatch. Native withheld reasons and independent per-host receipt observations remain visible, including stale or missing evidence; installed-source labels never authorize publication."
+      "scope": "Publication observations validate source, environment, enrollment and autonomous-follow authority before campaign handoff. Directive-held or uncertain publication preserves accepted-operation reconciliation and blocks new dispatch. Native withheld reasons and independent per-host receipt observations remain visible, including stale or missing evidence; installed-source labels never authorize publication. The launcher integration check binds update authority to native dispatch. The shared terminal tests use the PTY manager to exercise input and startup during automatic handoff."
     },
     {
       "id": "update-continuity",

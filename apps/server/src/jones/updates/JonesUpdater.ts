@@ -20,6 +20,7 @@ import type {
 } from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsClient, type JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
+import type { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 import {
   findActivationWithdrawal,
   followerTargetRefusal,
@@ -35,6 +36,8 @@ import {
   withOperationId,
 } from "./progress.ts";
 import { lastCheckRecord, sanitizeCheckFailure } from "./checkRecord.ts";
+import type { StageReplacementAuthority } from "./stagedSelection.ts";
+import type { OperationBinding } from "./launcherOperation.ts";
 
 const isCheckClassification = Schema.is(JonesCheckClassification);
 const isServiceLauncherClientError = Schema.is(ServiceLauncherClientError);
@@ -48,12 +51,24 @@ export interface JonesStagedRetirementInput {
   readonly stagedHandle: string;
 }
 
+interface JonesPreparedReplacement {
+  readonly retirement: JonesStagedRetirementInput;
+  readonly authority?: StageReplacementAuthority;
+  readonly beforeRetirement: () => Promise<void>;
+  readonly beforeIntent: () => void;
+  readonly onUnconfirmed: () => void;
+}
+
+type ReplacementAuthorityFor = (source: string, tree: string) => StageReplacementAuthority;
+
 /** One downloaded, verified and staged build, bound to this host. */
 export interface JonesPreparedStage {
   readonly stagedHandle: string;
   readonly version: string;
   readonly payloadSha256: string;
   readonly migrationPlan?: JonesUpdateState["migrationPlan"];
+  /** Publishes the verified selection. A replacement must retire its exact predecessor first. */
+  readonly publishSelection?: (replacement?: JonesPreparedReplacement) => Promise<void>;
 }
 
 export interface JonesUpdaterHost {
@@ -153,12 +168,19 @@ export type JonesInstallBeforeDispatchRefusal = JonesUpdateInstallInput & {
   readonly expectedInstalledSource: string;
 };
 
+export type JonesInstallLauncherRejection = Omit<JonesInstallBeforeDispatchRefusal, "kind"> & {
+  readonly kind: "launcher-rejected";
+  readonly reason: string;
+};
+
 export type JonesUpdaterInstallInput = JonesUpdateInstallInput & {
   readonly operationId?: string;
   readonly targetSource?: string;
   readonly expectedInstalledSource?: string;
   /** Private callback, invoked only with positive proof that launcher dispatch never began. */
   readonly onBeforeDispatchRefusal?: (proof: JonesInstallBeforeDispatchRefusal) => void;
+  /** Private proof of an exact, correlated native refusal. */
+  readonly onLauncherRejection?: (proof: JonesInstallLauncherRejection) => void;
   readonly recovery?: { readonly policy: JonesRecoveryPolicy; readonly preflightId: string };
   /** Who asked: a person on this host, or a fleet operation. Defaults to manual. */
   readonly origin?: FollowerOrigin;
@@ -167,6 +189,7 @@ export type JonesUpdaterInstallInput = JonesUpdateInstallInput & {
    * while it can still be refused, leaving the staged build ready.
    */
   readonly admit?: () => Promise<string | undefined>;
+  readonly followerAdmission?: FollowerLauncherAdmission;
 };
 
 export interface JonesPreparationOperation {
@@ -188,9 +211,6 @@ export class PreparationStopRequested extends Error {
 const FOLLOWER_WAITING = "Waiting for the laptop to report its installed build.";
 const OLDER_TARGET_REFUSAL =
   "The requested build is older than the build running on this host. Jones Code does not downgrade.";
-const RETIRED_WITHOUT_TARGET =
-  "The previous staged selection was retired, but the requested target was not staged. Start a fresh exact-source download without replacement.";
-
 /** A follower's laptop moved on; the unaccepted preparation of its earlier build is dropped. */
 class PreparationSuperseded extends Error {
   constructor() {
@@ -204,6 +224,7 @@ export class JonesUpdater {
   private state: JonesUpdateState;
   private revision = 0;
   private busy = false;
+  private replacementUnconfirmed = false;
   private checkAdmissions = 0;
   private candidate: JonesActionsCandidate | undefined;
   private candidateBuildStartedAt: string | undefined;
@@ -229,7 +250,11 @@ export class JonesUpdater {
   }
   /** Read-only discovery can be joined; mutations and unproved worker exit still hold admission. */
   admissionHeld(): boolean {
-    return this.heldJobs.size > 0 || (this.busy && this.inflight === undefined);
+    return (
+      this.replacementUnconfirmed ||
+      this.heldJobs.size > 0 ||
+      (this.busy && this.inflight === undefined)
+    );
   }
   /** Reserve the gap between a read-only check and durable operation admission. */
   reserveCheckAdmission(): { readonly ready: Promise<void>; readonly release: () => void } {
@@ -418,6 +443,7 @@ export class JonesUpdater {
     }
     const idle =
       this.state.stagedHandle === undefined &&
+      !this.replacementUnconfirmed &&
       !this.busy &&
       !["preparing", "installing"].includes(this.state.phase);
     // A policy refresh must not replace a retained startup failure with a generic waiting state.
@@ -449,7 +475,9 @@ export class JonesUpdater {
   private publish(patch: Partial<JonesUpdateState>): JonesUpdateState {
     if (
       (patch.phase !== undefined &&
-        ["downloading", "verifying", "preparing", "installing"].includes(patch.phase)) ||
+        (["preparing", "installing"].includes(patch.phase) ||
+          (this.state.stagedHandle === undefined &&
+            ["downloading", "verifying"].includes(patch.phase)))) ||
       patch.operation !== undefined ||
       patch.stagedHandle !== undefined ||
       patch.installedSource !== undefined ||
@@ -731,6 +759,8 @@ export class JonesUpdater {
     targetSource: string,
     replace?: JonesUpdateExactInput["replace"],
     operation?: JonesPreparationOperation,
+    signal = operation?.signal,
+    replacementAuthority?: ReplacementAuthorityFor,
   ): Promise<JonesUpdateState> {
     if (this.checkAdmissions > 0 && operation === undefined) return this.snapshot();
     if (this.heldJobs.size > 0)
@@ -739,7 +769,7 @@ export class JonesUpdater {
         phase: "blocked",
         message: "An earlier preparation has not proved its exit.",
       };
-    if (operation?.signal.aborted) return this.snapshot();
+    if (signal?.aborted) return this.snapshot();
     const refusal = followerTargetRefusal(
       this.state.policy,
       targetSource,
@@ -772,7 +802,7 @@ export class JonesUpdater {
     const running = this.preparation;
     if (running?.controller.signal.aborted === true) await running.done;
     const run = await this.checkRun(targetSource, operation);
-    if (operation?.signal.aborted) return this.snapshot();
+    if (signal?.aborted) return this.snapshot();
     if (run.downgradeFrom !== undefined) {
       operation?.onDowngradeRefusal?.(run.downgradeFrom, OLDER_TARGET_REFUSAL);
       return replace === undefined
@@ -806,7 +836,7 @@ export class JonesUpdater {
     }
     // Another request may have claimed the host while this one waited for its turn.
     while (this.inflight !== undefined) await this.inflight.promise.catch(() => undefined);
-    if (operation?.signal.aborted) return this.snapshot();
+    if (signal?.aborted) return this.snapshot();
     const latestRefusal = followerTargetRefusal(
       this.state.policy,
       candidate.source,
@@ -835,47 +865,18 @@ export class JonesUpdater {
           message: "The qualified alternative changed. Check again; the download was retained.",
         };
       }
-      const retired = await this.retireStagedOperation(
-        {
-          operationId: replace.operationId,
-          environmentId: replace.environmentId,
-          currentVersion: replace.currentVersion,
-          expectedInstalledSource: replace.expectedInstalledSource,
-          targetSource: replace.sourceSha,
-          stagedHandle: replace.stagedHandle,
-        },
-        () =>
-          followerTargetRefusal(this.state.policy, candidate.source, candidate.tree) ??
-          this.alternativeRefusal(replace.alternative),
+      return this.stageCandidate(
+        candidate,
+        run.buildStartedAt,
+        operation,
+        replace,
+        signal,
+        replacementAuthority,
       );
-      if (!retired.retired)
-        return {
-          ...this.snapshot(),
-          phase: "blocked",
-          message: retired.reason ?? "The staged selection could not be retired safely.",
-        };
-      const afterRetirement = followerTargetRefusal(
-        this.state.policy,
-        candidate.source,
-        candidate.tree,
-      );
-      if (
-        afterRetirement !== undefined ||
-        this.busy ||
-        ["preparing", "installing"].includes(this.state.phase) ||
-        this.state.stagedHandle !== undefined ||
-        !this.state.capability.download
-      )
-        return {
-          ...this.snapshot(),
-          phase: "blocked",
-          message: `${RETIRED_WITHOUT_TARGET} ${afterRetirement ?? "The host's update state changed."}`,
-        };
-      return this.stageCandidate(candidate, run.buildStartedAt, true);
     }
     return (
       this.stagedOutcome(targetSource) ??
-      this.stageCandidate(candidate, run.buildStartedAt, false, operation)
+      this.stageCandidate(candidate, run.buildStartedAt, operation, undefined, signal)
     );
   }
 
@@ -893,11 +894,7 @@ export class JonesUpdater {
       this.heldJobs.size > 0 ||
       this.busy ||
       ["preparing", "installing"].includes(this.state.phase) ||
-      (this.state.operation !== undefined &&
-        (this.state.operation.code === "launcher-unconfirmed" ||
-          ["accepted", "running", "stop-requested", "adopting", "handed-off", "held"].includes(
-            this.state.operation.phase,
-          )))
+      this.activeReplacementOperation()
     )
       return "An update operation is still active.";
     // An empty slot cannot prove that this replacement completed in an earlier server lifetime.
@@ -912,6 +909,17 @@ export class JonesUpdater {
     )
       return "The retained stage belongs to another immutable binding.";
     return this.alternativeRefusal(replace.alternative);
+  }
+
+  private activeReplacementOperation(): boolean {
+    const operation = this.state.operation;
+    return (
+      operation !== undefined &&
+      (operation.code === "launcher-unconfirmed" ||
+        ["accepted", "running", "stop-requested", "adopting", "handed-off", "held"].includes(
+          operation.phase,
+        ))
+    );
   }
 
   private alternativeRefusal(
@@ -942,6 +950,41 @@ export class JonesUpdater {
               ? "Another source is already staged."
               : `Another source (${staged.slice(0, 12)}) is already staged and was not replaced.`,
         };
+  }
+
+  /** Exposes a stage only after the service has reread the predecessor and native proof. */
+  adoptRejectedStage(
+    binding: OperationBinding & { readonly sourceTree: string },
+  ): JonesUpdateState {
+    const state = this.snapshot();
+    if (
+      !state.capability.download ||
+      !state.capability.install ||
+      this.replacementUnconfirmed ||
+      this.heldJobs.size > 0 ||
+      this.busy ||
+      this.checkAdmissions > 0 ||
+      ["preparing", "installing"].includes(state.phase) ||
+      this.activeReplacementOperation() ||
+      state.environmentId !== binding.environmentId ||
+      state.currentVersion !== binding.currentVersion ||
+      state.installedSource?.sha !== binding.expectedInstalledSource ||
+      state.stagedHandle !== binding.stagedHandle ||
+      state.provenance?.sourceSha !== binding.targetSource ||
+      state.provenance.sourceTree !== binding.sourceTree
+    )
+      return {
+        ...state,
+        phase: "blocked",
+        message: "The rejected operation's exact stage changed.",
+      };
+    const refusal = followerTargetRefusal(state.policy, binding.targetSource, binding.sourceTree);
+    if (refusal !== undefined) return { ...state, phase: "blocked", message: refusal };
+    this.clearOutcome();
+    return this.publish({
+      phase: "staged",
+      message: "The exact verified stage is ready to install.",
+    });
   }
 
   async download(
@@ -977,15 +1020,17 @@ export class JonesUpdater {
         message: "The selected build changed. Check for updates again.",
       });
     }
-    return this.stageCandidate(candidate, this.candidateBuildStartedAt, false, operation);
+    return this.stageCandidate(candidate, this.candidateBuildStartedAt, operation);
   }
 
   /** Downloads and stages exactly `candidate` under the busy latch; the caller has chosen it. */
   private stageCandidate(
     candidate: JonesActionsCandidate,
     buildStartedAt: string | undefined,
-    retiredSelection = false,
     operation?: JonesPreparationOperation,
+    replace?: NonNullable<JonesUpdateExactInput["replace"]>,
+    signal = operation?.signal,
+    replacementAuthority?: ReplacementAuthorityFor,
   ): Promise<JonesUpdateState> {
     const refusal = followerTargetRefusal(this.state.policy, candidate.source, candidate.tree);
     if (refusal !== undefined)
@@ -995,16 +1040,16 @@ export class JonesUpdater {
       this.busy ||
       (this.checkAdmissions > 0 && operation === undefined) ||
       !this.state.capability.download ||
-      this.state.stagedHandle !== undefined
+      (replace === undefined && this.state.stagedHandle !== undefined)
     )
       return Promise.resolve(this.snapshot());
     this.busy = true;
     const controller = new AbortController();
     let settle!: (state: JonesUpdateState) => void;
     const done = new Promise<JonesUpdateState>((resolve) => (settle = resolve));
-    const forwardStop = () => controller.abort(operation?.signal.reason);
-    operation?.signal.addEventListener("abort", forwardStop, { once: true });
-    if (operation?.signal.aborted) forwardStop();
+    const forwardStop = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", forwardStop, { once: true });
+    if (signal?.aborted) forwardStop();
     this.preparation = {
       source: candidate.source,
       controller,
@@ -1022,10 +1067,12 @@ export class JonesUpdater {
     this.publish({
       phase: "downloading",
       message: "Downloading the selected main build…",
-      provenance: candidateProvenance(candidate, buildStartedAt),
+      ...(replace === undefined
+        ? { provenance: candidateProvenance(candidate, buildStartedAt) }
+        : {}),
     });
     const finish = (state: JonesUpdateState) => {
-      operation?.signal.removeEventListener("abort", forwardStop);
+      signal?.removeEventListener("abort", forwardStop);
       this.preparation = undefined;
       this.busy = false;
       settle(state);
@@ -1034,8 +1081,9 @@ export class JonesUpdater {
       candidate,
       buildStartedAt,
       controller.signal,
-      retiredSelection,
       operation,
+      replace,
+      replacementAuthority,
     )
       .then(async (state) => {
         await this.preparation?.join;
@@ -1050,13 +1098,15 @@ export class JonesUpdater {
     candidate: JonesActionsCandidate,
     buildStartedAt: string | undefined,
     signal: AbortSignal,
-    retiredSelection: boolean,
     operation?: JonesPreparationOperation,
+    replace?: NonNullable<JonesUpdateExactInput["replace"]>,
+    replacementAuthority?: ReplacementAuthorityFor,
   ): Promise<JonesUpdateState> {
     try {
       const refusal = followerTargetRefusal(this.state.policy, candidate.source, candidate.tree);
       if (refusal !== undefined) throw new Error(refusal);
       signal.throwIfAborted();
+      const authority = replacementAuthority?.(candidate.source, candidate.tree);
       const staged = await this.host.prepare(candidate, {
         signal,
         ...(operation === undefined ? {} : { onReserved: operation.onReserved }),
@@ -1078,6 +1128,49 @@ export class JonesUpdater {
           }
         },
       });
+      if (replace === undefined) {
+        signal.throwIfAborted();
+        await staged.publishSelection?.();
+      } else {
+        signal.throwIfAborted();
+        if (staged.publishSelection === undefined)
+          throw new Error("Publishing a verified replacement is unavailable on this host.");
+        const beforeIntent = () => {
+          const refusal = followerTargetRefusal(
+            this.state.policy,
+            candidate.source,
+            candidate.tree,
+          );
+          if (refusal !== undefined) throw new Error(refusal);
+          signal.throwIfAborted();
+          const alternative = this.alternativeRefusal(replace.alternative);
+          if (alternative !== undefined) throw new Error(alternative);
+          if (this.checkAdmissions > 0 || this.activeReplacementOperation())
+            throw new Error("An update operation is still active.");
+        };
+        await staged.publishSelection({
+          ...(authority === undefined ? {} : { authority }),
+          retirement: {
+            operationId: replace.operationId,
+            environmentId: replace.environmentId,
+            currentVersion: replace.currentVersion,
+            expectedInstalledSource: replace.expectedInstalledSource,
+            targetSource: replace.sourceSha,
+            stagedHandle: replace.stagedHandle,
+          },
+          beforeRetirement: async () => {
+            if ((await this.host.installedSource()) !== replace.expectedInstalledSource)
+              throw new Error("The installed source changed before staged retirement.");
+            beforeIntent();
+          },
+          beforeIntent,
+          onUnconfirmed: () => {
+            this.replacementUnconfirmed = true;
+          },
+        });
+        const { migrationPlan: _oldPlan, ...rest } = this.state;
+        this.state = rest;
+      }
       this.clearOutcome();
       this.setProgress((progress, now) => completeProgress(progress, now));
       return this.publish({
@@ -1113,6 +1206,43 @@ export class JonesUpdater {
             "Stop not confirmed: preparation exit or native cleanup is unproved. Nothing new starts until release is proved.",
         });
       }
+      if (replace !== undefined) {
+        const detail = error instanceof Error ? error.message : "Preparation failed.";
+        const stopped = signal.reason instanceof PreparationStopRequested;
+        const superseded = signal.reason instanceof PreparationSuperseded;
+        const message = this.replacementUnconfirmed
+          ? `Staged replacement requires reconciliation after server restart. ${detail}`
+          : `${superseded ? signal.reason.message : detail} The staged selection was retained.`;
+        this.setProgress((progress, now) =>
+          failProgress(
+            progress,
+            now,
+            message,
+            stopped ? "stopped" : superseded ? "superseded" : undefined,
+          ),
+        );
+        if (this.replacementUnconfirmed) {
+          const {
+            stagedHandle: _oldHandle,
+            provenance: _oldSource,
+            migrationPlan: _oldPlan,
+            ...rest
+          } = this.state;
+          this.state = rest;
+          return this.publish({
+            phase: "blocked",
+            message,
+            capability: {
+              check: false,
+              download: false,
+              install: false,
+              reason: "blocked",
+              ...(rest.capability.operations === 1 ? { operationReceipts: 1 as const } : {}),
+            },
+          });
+        }
+        return { ...this.publish({ phase: "staged", message }), phase: "blocked" };
+      }
       if (signal.reason instanceof PreparationStopRequested && preparation?.adopting !== true) {
         this.setProgress((progress, now) =>
           failProgress(progress, now, "Download stopped. Nothing was installed.", "stopped"),
@@ -1131,27 +1261,18 @@ export class JonesUpdater {
         if (this.candidate?.source === candidate.source) this.candidate = undefined;
         return this.publish({
           phase: "no-new",
-          message: retiredSelection
-            ? RETIRED_WITHOUT_TARGET
-            : "The laptop reported a different source. Checking for it…",
+          message: "The laptop reported a different source. Checking for it…",
         });
       }
-      return this.fail(
-        retiredSelection
-          ? new Error(
-              `${RETIRED_WITHOUT_TARGET} ${error instanceof Error ? error.message : "Preparation failed."}`,
-            )
-          : error,
-        true,
-      );
+      return this.fail(error, true);
     }
   }
 
   async retireStagedOperation(
     input: JonesStagedRetirementInput,
-    admit?: () => string | undefined,
   ): Promise<{ retired: boolean; reason?: string }> {
     if (
+      this.replacementUnconfirmed ||
       this.heldJobs.size > 0 ||
       this.busy ||
       this.checkAdmissions > 0 ||
@@ -1172,8 +1293,6 @@ export class JonesUpdater {
     try {
       if ((await this.host.installedSource()) !== input.expectedInstalledSource)
         return { retired: false, reason: "The installed source changed before staged retirement." };
-      const refusal = admit?.();
-      if (refusal !== undefined) return { retired: false, reason: refusal };
       // The host rechecks authoritative native absence before removing only the pointer.
       // Payload and operation evidence remain available for reconciliation.
       await this.host.retireStaged(input);
@@ -1206,12 +1325,15 @@ export class JonesUpdater {
   }
 
   async install(input: JonesUpdaterInstallInput): Promise<JonesUpdateState> {
+    let provedRefusal = false;
     const proveRefusal = () => {
       if (
+        !provedRefusal &&
         input.operationId !== undefined &&
         input.targetSource !== undefined &&
         input.expectedInstalledSource !== undefined
-      )
+      ) {
+        provedRefusal = true;
         input.onBeforeDispatchRefusal?.({
           kind: "before-dispatch",
           operationId: input.operationId,
@@ -1221,6 +1343,7 @@ export class JonesUpdater {
           environmentId: input.environmentId,
           currentVersion: input.currentVersion,
         });
+      }
     };
     const refused = (state: JonesUpdateState) => {
       proveRefusal();
@@ -1313,6 +1436,7 @@ export class JonesUpdater {
     } catch (error) {
       const withdrawn = findActivationWithdrawal(error);
       if (withdrawn !== undefined) {
+        proveRefusal();
         this.setProgress((progress, now) =>
           failProgress(progress, now, withdrawn.message, "withdrawn"),
         );

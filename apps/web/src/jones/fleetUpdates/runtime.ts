@@ -2,6 +2,8 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   FleetDesktopRequest,
   FleetDesktopState,
+  FleetEnrollment,
+  FleetHostStatus,
 } from "@t3tools/contracts/jones/fleet-updates";
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
@@ -17,6 +19,14 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 
 export const fleetDesktopState = Atom.make<FleetDesktopState | null>(null);
 export const fleetStatusError = Atom.make<string | null>(null);
+interface FleetDisablementObservation {
+  readonly enrollmentId: string;
+  readonly observedAt: string;
+  readonly status: FleetHostStatus;
+}
+export const fleetDisablements = Atom.make<ReadonlyMap<EnvironmentId, FleetDisablementObservation>>(
+  new Map(),
+);
 let desktopRequestVersion = 0;
 
 export async function fleetDesktop(request: FleetDesktopRequest, cancelled = () => false) {
@@ -60,6 +70,60 @@ export async function fleetHost(environmentId: EnvironmentId, request: FleetHost
   );
   if (result._tag !== "Success") throw new Error("Fleet host request could not be completed.");
   return result.value;
+}
+
+const pendingDisablements = new Map<string, Promise<FleetHostStatus | undefined>>();
+
+/** Finish a persisted Off request against its original host enrollment. */
+export function reconcileFleetDisablement(
+  enrollment: FleetEnrollment,
+  cancelled = () => false,
+): Promise<FleetHostStatus | undefined> {
+  if (enrollment.enabled || cancelled()) return Promise.resolve(undefined);
+  const key = JSON.stringify([enrollment.environmentId, enrollment.enrollmentId]);
+  const pending = pendingDisablements.get(key);
+  if (pending !== undefined) return pending;
+  const attempt = reconcileFleetDisablementOnce(enrollment, cancelled).finally(() => {
+    pendingDisablements.delete(key);
+  });
+  pendingDisablements.set(key, attempt);
+  return attempt;
+}
+
+async function reconcileFleetDisablementOnce(
+  enrollment: FleetEnrollment,
+  cancelled: () => boolean,
+): Promise<FleetHostStatus | undefined> {
+  const { environmentId, enrollmentId } = enrollment;
+  let status = await fleetHost(environmentId, { action: "status" });
+  if (cancelled() || status.environmentId !== environmentId) return;
+  if (status.enrollment?.enabled && status.enrollment.enrollmentId === enrollmentId) {
+    status = await fleetHost(environmentId, {
+      action: "enroll",
+      input: {
+        expectedEnrollmentId: enrollmentId,
+        enrollment: { ...status.enrollment, enabled: false },
+      },
+      beforeSend: async () => {
+        if (cancelled()) return false;
+        const current = await fleetDesktop({ action: "read" }, cancelled);
+        return (
+          !cancelled() &&
+          current.enrollments.some(
+            (entry) =>
+              entry.environmentId === environmentId &&
+              entry.enrollmentId === enrollmentId &&
+              !entry.enabled,
+          )
+        );
+      },
+    });
+    if (cancelled() || status.environmentId !== environmentId) return;
+  }
+  const observations = new Map(appAtomRegistry.get(fleetDisablements));
+  observations.set(environmentId, { enrollmentId, observedAt: new Date().toISOString(), status });
+  appAtomRegistry.set(fleetDisablements, observations);
+  return status;
 }
 
 export async function refreshFleetDesktopState() {

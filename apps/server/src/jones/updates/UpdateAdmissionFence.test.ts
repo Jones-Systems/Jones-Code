@@ -1090,3 +1090,42 @@ describe("native use participation in the actual update fence", () => {
     }),
   );
 });
+
+describe("terminal work admission", () => {
+  const terminalRefusal = (fence: FenceService) =>
+    fence.terminalUse.pipe(
+      Effect.scoped,
+      Effect.match({ onSuccess: () => undefined, onFailure: (error) => error.phase }),
+    );
+
+  it.effect("withdraws a ticket raised while a terminal launch or write is in flight", () =>
+    Effect.gen(function* () {
+      const fence = yield* Fence.make;
+      const operation = yield* Scope.make();
+      yield* fence.terminalUse.pipe(Scope.provide(operation));
+      const ticket = yield* fence.raise("automatic");
+      // Finishing the request does not make the earlier quiet check current again.
+      yield* Scope.close(operation, Exit.void);
+      assert.isFalse(yield* ticket.handOff);
+      yield* ticket.release;
+
+      const retry = yield* fence.raise("automatic");
+      assert.isTrue(yield* retry.handOff);
+      assert.strictEqual(yield* terminalRefusal(fence), "handing-off");
+      yield* retry.release;
+      assert.isUndefined(yield* terminalRefusal(fence));
+    }),
+  );
+
+  it.effect("manual recovery can hand off with an existing terminal operation", () =>
+    Effect.gen(function* () {
+      const fence = yield* Fence.make;
+      yield* fence.terminalUse;
+      const ticket = yield* fence.raise("manual");
+      assert.strictEqual(yield* terminalRefusal(fence), "installing");
+      assert.isTrue(yield* ticket.handOff);
+      yield* ticket.accept;
+      assert.strictEqual(yield* terminalRefusal(fence), "accepted");
+    }),
+  );
+});
