@@ -2421,10 +2421,9 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const admitOpen = revalidatePreparedCheckout().pipe(
-        Effect.andThen(assertAdmission(providerThread)),
-      );
-      yield* admitOpen;
+      const admitOpen = () =>
+        revalidatePreparedCheckout().pipe(Effect.andThen(assertAdmission(providerThread)));
+      yield* admitOpen();
       const brokenNativeThread =
         providerThread.status === "error" &&
         !keepWarm &&
@@ -2456,7 +2455,7 @@ export const layer: Layer.Layer<
           : providerSessions.open({
               threadId: projection.thread.id,
               providerSessionId,
-              revalidateStartAdmission: admitOpen,
+              revalidateStartAdmission: admitOpen(),
               ...(capturedAdmission.nativeCreationGuard === undefined
                 ? {}
                 : {
@@ -2505,7 +2504,7 @@ export const layer: Layer.Layer<
           return rawSession.providerSession;
         },
         ensureThread: (value: Parameters<typeof rawSession.ensureThread>[0]) =>
-          assertAdmission(providerThread).pipe(
+          admitOpen().pipe(
             Effect.andThen(
               rawSession.ensureThread({
                 ...value,
@@ -2514,26 +2513,17 @@ export const layer: Layer.Layer<
                   : { nativeCreationGuard: capturedAdmission.nativeCreationGuard }),
               }),
             ),
-            Effect.provideService(
-              StartAdmission.CurrentRevalidation,
-              assertAdmission(providerThread),
-            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
           ),
         resumeThread: (value: Parameters<typeof rawSession.resumeThread>[0]) =>
-          assertAdmission(providerThread).pipe(
+          admitOpen().pipe(
             Effect.andThen(rawSession.resumeThread(value)),
-            Effect.provideService(
-              StartAdmission.CurrentRevalidation,
-              assertAdmission(providerThread),
-            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
           ),
         forkThread: (value: Parameters<typeof rawSession.forkThread>[0]) =>
-          assertAdmission(providerThread).pipe(
+          admitOpen().pipe(
             Effect.andThen(rawSession.forkThread(value)),
-            Effect.provideService(
-              StartAdmission.CurrentRevalidation,
-              assertAdmission(providerThread),
-            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
           ),
       };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;

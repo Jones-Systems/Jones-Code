@@ -94,7 +94,7 @@ import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPrun
 import * as Refusals from "../startRefusal/Store.ts";
 import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
-import { StartAdmission } from "./StartAdmission.ts";
+import { CurrentRevalidation, StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
 
@@ -136,7 +136,7 @@ const initialTime = Date.parse("2026-11-18T15:00:00.000Z");
 const parentId = ThreadId.make("prepared-release-parent");
 const delegatedText = "Deliver the original prepared input";
 const parentStopId = CommandId.make("prepared-release-parent-stop");
-type StopTiming = "before birth" | "between birth and release";
+type StopTiming = "before birth" | "after birth";
 
 const fixtureGit = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -177,6 +177,7 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
   readonly model: string;
   readonly stop?: StopTiming;
   readonly newWorktree?: boolean;
+  readonly immediate?: true;
 }) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -337,33 +338,43 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
   }
   const threadId = yield* invoke({
     task: delegatedText,
-    workspaceStrategy: fixture.newWorktree
-      ? { type: "worktree", baseRef: "main", branch: "prepared-branch", startFromOrigin: false }
-      : { type: "existing_worktree", worktreePath: fixture.cwd, branch: "prepared-branch" },
+    ...(fixture.immediate
+      ? {}
+      : {
+          workspaceStrategy: fixture.newWorktree
+            ? {
+                type: "worktree",
+                baseRef: "main",
+                branch: "prepared-branch",
+                startFromOrigin: false,
+              }
+            : { type: "existing_worktree", worktreePath: fixture.cwd, branch: "prepared-branch" },
+        }),
     clientRequestId: "prepared-child",
     mode: "async",
   });
-  yield* Effect.raceFirst(
-    Deferred.await(setupReached),
-    orchestrator
-      .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
-      .pipe(
-        Stream.filter(
-          ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+  if (!fixture.immediate)
+    yield* Effect.raceFirst(
+      Deferred.await(setupReached),
+      orchestrator
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+          ),
+          Stream.runHead,
+          Effect.flatMap(() =>
+            orchestrator
+              .getThreadRecords(threadId, ["turnItems"])
+              .pipe(
+                Effect.flatMap(({ turnItems }) => Effect.die(new Error(JSON.stringify(turnItems)))),
+              ),
+          ),
         ),
-        Stream.runHead,
-        Effect.flatMap(() =>
-          orchestrator
-            .getThreadRecords(threadId, ["turnItems"])
-            .pipe(
-              Effect.flatMap(({ turnItems }) => Effect.die(new Error(JSON.stringify(turnItems)))),
-            ),
-        ),
-      ),
-  );
+    );
   const { runs, messages } = yield* orchestrator.getThreadRecords(threadId, ["runs", "messages"]);
   const run = runs[0]!;
-  assert.equal(run.status, "preparing");
+  assert.equal(run.status, fixture.immediate ? "starting" : "preparing");
   assert.equal(messages[0]?.text, delegatedText);
   const events = yield* sql<{ command_id: string }>`
     SELECT command_id FROM orchestration_events WHERE stream_id = ${threadId} AND event_type = 'run.created'
@@ -375,7 +386,9 @@ const delegatePrepared = Effect.fnUntraced(function* (fixture: {
     threadId: parentId,
     status: "accepted",
   });
-  if (fixture.stop === "between birth and release") yield* stopParent;
+  if (fixture.stop === "after birth") yield* stopParent;
+  if (fixture.immediate)
+    return { threadId, run, birthCommandId, releaseId: birthCommandId, messageId: messages[0]!.id };
   yield* Deferred.succeed(releaseSetup, undefined);
   const releaseId = CommandId.make(`${birthCommandId}:release`);
   yield* orchestrator
@@ -392,8 +405,10 @@ const launchPreparedInput = Effect.fnUntraced(function* (
   options: {
     readonly stop?: StopTiming;
     readonly newWorktree?: true;
+    readonly immediate?: true;
     readonly auto?: true;
     readonly swapAtNativeBoundary?: true;
+    readonly swapAtLoadBoundary?: true;
   } = {},
 ) {
   yield* TestClock.setTime(initialTime);
@@ -429,6 +444,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
   const sends: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
   const opens: string[] = [];
   const beforeNative: string[] = [];
+  const nativeLoads: string[] = [];
   const unsupported = () => Effect.die("Unexpected provider operation");
   const database = SqlitePersistence.layerMemory;
   const configLayer = Layer.succeed(ServerConfig.ServerConfig, config);
@@ -471,14 +487,23 @@ const launchPreparedInput = Effect.fnUntraced(function* (
               lastError: null,
             },
             events: Stream.never,
-            ensureThread: ({ existingProviderThread }) =>
-              existingProviderThread === undefined
-                ? Effect.die("Expected the original provider thread")
-                : Effect.succeed({
-                    ...existingProviderThread,
-                    nativeThreadRef: { driver, nativeId: "native:prepared", strength: "strong" },
-                    status: "idle",
-                  }),
+            ensureThread: ({ existingProviderThread, runtimePolicy }) =>
+              Effect.gen(function* () {
+                if (existingProviderThread === undefined)
+                  return yield* Effect.die("Expected the original provider thread");
+                if (options.swapAtLoadBoundary)
+                  yield* replacePreparedDirectory(cwd).pipe(
+                    Effect.provide(NodeServices.layer),
+                    Effect.orDie,
+                  );
+                yield* (yield* CurrentRevalidation) ?? Effect.void;
+                nativeLoads.push(runtimePolicy.cwd ?? "");
+                return {
+                  ...existingProviderThread,
+                  nativeThreadRef: { driver, nativeId: "native:prepared", strength: "strong" },
+                  status: "idle",
+                } as const;
+              }),
             resumeThread: unsupported,
             startTurn: (turn) =>
               Effect.gen(function* () {
@@ -591,8 +616,8 @@ const launchPreparedInput = Effect.fnUntraced(function* (
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
-      branch: null,
-      worktreePath: null,
+      branch: options.immediate ? "prepared-branch" : null,
+      worktreePath: options.immediate ? cwd : null,
       ...actor,
       ...(source === "scheduled" ? { initialMessage: { ...input, workspaceStrategy } } : {}),
     });
@@ -629,6 +654,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
         sends,
         opens,
         beforeNative,
+        nativeLoads,
         originalId,
         input: { ...input, messageId: delegated.messageId },
         release: undefined,
@@ -705,6 +731,7 @@ const launchPreparedInput = Effect.fnUntraced(function* (
       sends,
       opens,
       beforeNative,
+      nativeLoads,
       originalId,
       releaseId,
       release,
@@ -724,6 +751,16 @@ it.effect.each([
   { name: "scheduled root", source: "scheduled", options: {} },
   { name: "MCP with attachment", source: "mcp", options: {} },
   { name: "MCP delegation to an existing worktree", source: "delegated", options: {} },
+  {
+    name: "MCP delegation sharing its parent's checkout",
+    source: "delegated",
+    options: { immediate: true },
+  },
+  {
+    name: "MCP delegation sharing its parent's checkout after a retained Stop",
+    source: "delegated",
+    options: { immediate: true, stop: "before birth" },
+  },
   {
     name: "MCP delegation to a new worktree after a retained parent Stop",
     source: "delegated",
@@ -966,13 +1003,19 @@ it.effect.each([
 );
 
 it.effect.each([
-  { name: "at startup when Stop fell between birth and release", at: "startup" },
-  { name: "at claim when Stop fell between birth and release", at: "claim" },
-  { name: "at claim when the earlier Stop event was pruned", at: "pruned" },
-] as const)("blocks a prepared delegated input $name", ({ at }) =>
+  {
+    name: "at startup when Stop fell between birth and release",
+    at: "startup",
+    immediate: undefined,
+  },
+  { name: "at claim when Stop fell between birth and release", at: "claim", immediate: undefined },
+  { name: "at claim when Stop followed an immediate birth", at: "claim", immediate: true },
+  { name: "at claim when the earlier Stop event was pruned", at: "pruned", immediate: undefined },
+] as const)("blocks a delegated input $name", ({ at, immediate }) =>
   Effect.gen(function* () {
     const prepared = yield* launchPreparedInput("delegated", {
-      stop: at === "pruned" ? "before birth" : "between birth and release",
+      stop: at === "pruned" ? "before birth" : "after birth",
+      ...(immediate === undefined ? {} : { immediate }),
     });
     yield* Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -1045,14 +1088,59 @@ it.effect.each([
 );
 
 it.effect.each([
+  "wrong parent receipt",
+  "missing task birth",
+  "changed inherited checkout",
+] as const)("holds an immediate delegation with %s", (scenario) =>
+  Effect.gen(function* () {
+    const child = yield* launchPreparedInput("delegated", { immediate: true });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      if (scenario === "wrong parent receipt") {
+        yield* sql`UPDATE orchestration_command_receipts SET aggregate_id = ${child.run.threadId}
+            WHERE command_id = ${child.birthCommandId}`;
+      } else if (scenario === "missing task birth") {
+        yield* sql`DELETE FROM orchestration_events
+            WHERE command_id = ${child.birthCommandId} AND event_type = 'subagent.updated'`;
+      } else {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("immediate-start-changed-branch"),
+          threadId: child.run.threadId,
+          branch: "other-branch",
+        });
+      }
+      yield* reconcilePrepared(1);
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const starts = (yield* outbox.listByThreadId(child.run.threadId)).filter(
+        ({ request }) => request.type === "provider-turn.start",
+      );
+      assert.lengthOf(starts, 1);
+      assert.deepInclude(starts[0], {
+        id: child.originalId,
+        status: "cancelled",
+        attemptCount: 0,
+      });
+      assert.isEmpty(child.opens);
+    }).pipe(Effect.provide(child.context));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
   "after enqueue",
   "at the adapter boundary",
+  "at the native thread-load boundary",
   "when the witness disappears",
 ] as const)("holds a prepared replacement %s", (scenario) =>
   Effect.gen(function* () {
     const prepared = yield* launchPreparedInput(
       "mcp",
-      scenario === "at the adapter boundary" ? { swapAtNativeBoundary: true } : {},
+      scenario === "at the adapter boundary"
+        ? { swapAtNativeBoundary: true }
+        : scenario === "at the native thread-load boundary"
+          ? { swapAtLoadBoundary: true }
+          : {},
     );
     yield* Effect.gen(function* () {
       yield* reconcilePrepared(1);
@@ -1079,7 +1167,9 @@ it.effect.each([
         "failed",
       );
       const adapterWasReached = scenario === "at the adapter boundary";
-      assert.lengthOf(prepared.opens, adapterWasReached ? 1 : 0);
+      const openWasReached = adapterWasReached || scenario === "at the native thread-load boundary";
+      assert.lengthOf(prepared.opens, openWasReached ? 1 : 0);
+      assert.lengthOf(prepared.nativeLoads, adapterWasReached ? 1 : 0);
       assert.lengthOf(prepared.beforeNative, adapterWasReached ? 1 : 0);
     }).pipe(Effect.provide(prepared.context));
   }).pipe(Effect.provide(NodeServices.layer)),

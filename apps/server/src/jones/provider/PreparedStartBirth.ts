@@ -10,6 +10,124 @@ export interface PreparedStartBirth {
   readonly release_event_id: string;
 }
 
+// Both types of launch need the same parent receipt and live task ownership.
+function delegatedBirthOwner(
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: Statement.Fragment;
+    readonly parentId: Statement.Fragment;
+    readonly taskId: Statement.Fragment;
+    readonly child: Statement.Fragment;
+    readonly message: Statement.Fragment;
+  },
+) {
+  return sql`(
+    accepted.aggregate_id = ${input.parentId} AND ${input.parentId} <> ${input.threadId}
+    AND json_extract(${input.child}, '$.lineage.relationshipToParent') = 'subagent'
+    AND json_extract(${input.child}, '$.forkedFrom.type') = 'node'
+    AND json_extract(${input.message}, '$.senderThreadId') = ${input.parentId}
+    AND json_extract(${input.message}, '$.creationSource') = 'mcp'
+    AND json_extract(${input.message}, '$.createdBy') = 'agent'
+    AND json_extract(birth.payload_json, '$.ordinal') = 1
+    AND json_extract(birth.payload_json, '$.delegatedTaskId') IS NULL
+    AND EXISTS (
+      SELECT 1 FROM orchestration_events AS created INDEXED BY idx_orch_events_command_id
+      WHERE created.command_id = accepted.command_id AND created.stream_id = ${input.threadId}
+        AND created.event_type = 'thread.created' AND created.sequence < birth.sequence
+        AND json_extract(created.payload_json, '$.id') = ${input.threadId}
+        AND json_extract(created.payload_json, '$.lineage') = json_extract(${input.child}, '$.lineage')
+        AND json_extract(created.payload_json, '$.forkedFrom') = json_extract(${input.child}, '$.forkedFrom')
+        AND json_extract(created.payload_json, '$.projectId') = json_extract(${input.child}, '$.projectId')
+        AND (json_extract(birth.payload_json, '$.status') = 'preparing' OR (
+          json_extract(created.payload_json, '$.worktreePath') IS json_extract(${input.child}, '$.worktreePath')
+          AND json_extract(created.payload_json, '$.branch') IS json_extract(${input.child}, '$.branch')
+        ))
+    )
+    AND EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_subagents AS task
+      JOIN orchestration_v2_projection_runs AS owner
+        ON owner.run_id = task.run_id AND owner.thread_id = ${input.parentId}
+      JOIN orchestration_events AS requested INDEXED BY idx_orch_events_command_id
+        ON requested.command_id = accepted.command_id AND requested.stream_id = ${input.parentId}
+      WHERE task.subagent_id = ${input.taskId} AND task.origin = 'app_owned'
+        AND task.thread_id = ${input.parentId} AND task.child_thread_id = ${input.threadId}
+        AND json_extract(owner.payload_json, '$.rootNodeId') = task.parent_node_id
+        AND task.status IN ('pending', 'running', 'waiting')
+        AND json_type(task.payload_json, '$.result') = 'null'
+        AND json_extract(task.payload_json, '$.cancelledRunId') IS NULL
+        AND requested.event_type = 'subagent.updated' AND requested.sequence < birth.sequence
+        AND json_extract(requested.payload_json, '$.origin') = 'app_owned'
+        AND json_extract(requested.payload_json, '$.id') = task.subagent_id
+        AND json_extract(requested.payload_json, '$.threadId') = task.thread_id
+        AND json_extract(requested.payload_json, '$.childThreadId') = task.child_thread_id
+        AND json_extract(requested.payload_json, '$.runId') = owner.run_id
+        AND json_extract(requested.payload_json, '$.parentNodeId') = task.parent_node_id
+        AND json_extract(requested.payload_json, '$.prompt') = json_extract(${input.message}, '$.text')
+    )
+  )`;
+}
+
+export function immediateDelegatedStartBirth(
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: Statement.Fragment;
+    readonly runId: Statement.Fragment;
+    readonly commandId: Statement.Fragment;
+  },
+) {
+  return sql<{ readonly parent_id: string; readonly sequence: number }>`
+    SELECT accepted.aggregate_id AS parent_id, birth.sequence
+    FROM orchestration_command_receipts AS accepted
+    JOIN orchestration_events AS birth INDEXED BY idx_orch_events_command_id
+      ON birth.command_id = accepted.command_id
+    JOIN orchestration_v2_projection_runs AS run ON run.run_id = ${input.runId}
+      AND run.thread_id = ${input.threadId}
+    JOIN orchestration_v2_projection_threads AS child ON child.thread_id = run.thread_id
+    JOIN orchestration_v2_projection_messages AS message
+      ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
+      AND message.thread_id = child.thread_id AND message.run_id = run.run_id AND message.role = 'user'
+    WHERE accepted.command_id = ${input.commandId} AND accepted.aggregate_kind = 'thread'
+      AND accepted.command_type = 'delegated_task.request' AND accepted.status = 'accepted'
+      AND accepted.error IS NULL AND accepted.result_sequence >= birth.sequence
+      AND birth.stream_id = child.thread_id AND birth.event_type = 'run.created'
+      AND json_extract(birth.payload_json, '$.id') = run.run_id
+      AND json_extract(birth.payload_json, '$.threadId') = child.thread_id
+      AND json_extract(birth.payload_json, '$.status') = 'starting'
+      AND json_extract(birth.payload_json, '$.workspacePreparation') IS NULL
+      AND json_type(birth.payload_json, '$.startedAt') = 'null'
+      AND json_type(birth.payload_json, '$.completedAt') = 'null'
+      AND json_extract(birth.payload_json, '$.activeAttemptId') = json_extract(run.payload_json, '$.activeAttemptId')
+      AND json_extract(birth.payload_json, '$.userMessageId') = message.message_id
+      AND json_extract(birth.payload_json, '$.rootNodeId') = json_extract(run.payload_json, '$.rootNodeId')
+      AND json_extract(birth.payload_json, '$.providerThreadId') = json_extract(run.payload_json, '$.providerThreadId')
+      AND (
+        SELECT count(*) = max(sequence) - min(sequence) + 1
+          AND max(sequence) = accepted.result_sequence
+          AND min(sequence) > COALESCE((
+            SELECT last_sequence FROM orchestration_v2_projection_metadata
+            WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}
+          ), 0)
+          AND min(application_event_version IS 2 AND aggregate_kind = 'thread'
+            AND (stream_id = child.thread_id OR stream_id = accepted.aggregate_id))
+        FROM orchestration_events INDEXED BY idx_orch_events_command_id
+        WHERE command_id = accepted.command_id
+      )
+      AND EXISTS (
+        SELECT 1 FROM orchestration_events AS original_input INDEXED BY idx_orch_events_command_id
+        WHERE original_input.command_id = accepted.command_id AND original_input.stream_id = child.thread_id
+          AND original_input.event_type = 'message.updated' AND original_input.payload_json = message.payload_json
+      )
+      AND ${delegatedBirthOwner(sql, {
+        threadId: sql`child.thread_id`,
+        parentId: sql`json_extract(child.payload_json, '$.lineage.parentThreadId')`,
+        taskId: sql`json_extract(child.payload_json, '$.forkedFrom.nodeId')`,
+        child: sql`child.payload_json`,
+        message: sql`message.payload_json`,
+      })}
+    LIMIT 2
+  `;
+}
+
 // ThreadLaunch releases under the launch key plus ":release". Use that key to
 // find the original command directly, including the parent's multi-thread
 // delegation receipt. The release's sequence cannot date the child's input.
@@ -120,44 +238,14 @@ export function preparedStartBirth(
         (accepted.command_type IN ('message.dispatch', 'thread.create') AND accepted.aggregate_id = ${input.threadId})
         OR (
           accepted.command_type = 'delegated_task.request' AND accepted.command_id = released.launch_id
-          AND accepted.aggregate_id = released.parent_id AND released.parent_id <> ${input.threadId}
-          AND json_extract(released.child, '$.lineage.relationshipToParent') = 'subagent'
-          AND json_extract(released.child, '$.forkedFrom.type') = 'node'
-          AND json_extract(released.message, '$.senderThreadId') = released.parent_id
-          AND json_extract(released.message, '$.creationSource') = 'mcp'
-          AND json_extract(released.message, '$.createdBy') = 'agent'
-          AND json_extract(birth.payload_json, '$.ordinal') = 1
-          AND json_extract(birth.payload_json, '$.delegatedTaskId') IS NULL
           AND json_extract(birth.payload_json, '$.workspacePreparation.type') IN ('worktree', 'existing_worktree')
-          AND EXISTS (
-            SELECT 1 FROM orchestration_events AS created INDEXED BY idx_orch_events_command_id
-            WHERE created.command_id = accepted.command_id AND created.stream_id = ${input.threadId}
-              AND created.event_type = 'thread.created' AND created.sequence < birth.sequence
-              AND json_extract(created.payload_json, '$.id') = ${input.threadId}
-              AND json_extract(created.payload_json, '$.lineage') = json_extract(released.child, '$.lineage')
-              AND json_extract(created.payload_json, '$.forkedFrom') = json_extract(released.child, '$.forkedFrom')
-          )
-          AND EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_subagents AS task
-            JOIN orchestration_v2_projection_runs AS owner
-              ON owner.run_id = task.run_id AND owner.thread_id = released.parent_id
-            JOIN orchestration_events AS requested INDEXED BY idx_orch_events_command_id
-              ON requested.command_id = accepted.command_id AND requested.stream_id = released.parent_id
-            WHERE task.subagent_id = released.task_id AND task.origin = 'app_owned'
-              AND task.thread_id = released.parent_id AND task.child_thread_id = ${input.threadId}
-              AND json_extract(owner.payload_json, '$.rootNodeId') = task.parent_node_id
-              AND task.status IN ('pending', 'running', 'waiting')
-              AND json_type(task.payload_json, '$.result') = 'null'
-              AND json_extract(task.payload_json, '$.cancelledRunId') IS NULL
-              AND requested.event_type = 'subagent.updated' AND requested.sequence < birth.sequence
-              AND json_extract(requested.payload_json, '$.origin') = 'app_owned'
-              AND json_extract(requested.payload_json, '$.id') = task.subagent_id
-              AND json_extract(requested.payload_json, '$.threadId') = task.thread_id
-              AND json_extract(requested.payload_json, '$.childThreadId') = task.child_thread_id
-              AND json_extract(requested.payload_json, '$.runId') = owner.run_id
-              AND json_extract(requested.payload_json, '$.parentNodeId') = task.parent_node_id
-              AND json_extract(requested.payload_json, '$.prompt') = json_extract(released.message, '$.text')
-          )
+          AND ${delegatedBirthOwner(sql, {
+            threadId: input.threadId,
+            parentId: sql`released.parent_id`,
+            taskId: sql`released.task_id`,
+            child: sql`released.child`,
+            message: sql`released.message`,
+          })}
         )
       )
     LIMIT 2

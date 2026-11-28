@@ -3,7 +3,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPruneBoundary.ts";
-import { preparedStartBirth } from "./PreparedStartBirth.ts";
+import { immediateDelegatedStartBirth, preparedStartBirth } from "./PreparedStartBirth.ts";
 
 const recoveryStartCommandPrefix = "command:restart-resend:";
 
@@ -50,12 +50,23 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
       AND json_extract(original.payload_json, '$.runId') = target.run_id
       AND original.status = 'cancelled' AND original.attempt_count = 0
       AND original.lease_owner IS NULL AND original.completed_at IS NOT NULL
-      AND accepted.aggregate_kind = 'thread' AND accepted.aggregate_id = target.child_id
+      AND accepted.aggregate_kind = 'thread'
       AND accepted.status = 'accepted' AND accepted.error IS NULL
       AND original.rowid > stop.rowid
       AND (
-        accepted.command_type IN ('message.dispatch', 'thread.create')
-        OR (accepted.command_type = 'queue.start' AND EXISTS (
+        (accepted.aggregate_id = target.child_id AND accepted.command_type IN ('message.dispatch', 'thread.create'))
+        OR (accepted.command_type = 'delegated_task.request'
+          AND original.payload_json = json_object('type', 'provider-turn.start', 'runId', target.run_id)
+          AND 1 = (
+            SELECT count(*) FROM (${immediateDelegatedStartBirth(sql, {
+              threadId: sql`target.child_id`,
+              runId: sql`target.run_id`,
+              commandId: sql`original.command_id`,
+            })}) AS birth
+            HAVING min(birth.parent_id = target.parent_id)
+          )
+        )
+        OR (accepted.aggregate_id = target.child_id AND accepted.command_type = 'queue.start' AND EXISTS (
           SELECT 1 FROM orchestration_events AS stop_event
           JOIN orchestration_events AS birth
             ON birth.stream_id = target.child_id

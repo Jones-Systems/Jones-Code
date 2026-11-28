@@ -22,7 +22,7 @@ import type * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import type * as Sink from "../../orchestration-v2/EventSink.ts";
 import type * as Refusals from "../startRefusal/Store.ts";
 import type { CheckedPreparedCheckout } from "../workspaceLifecycle/PreparedStartCheckout.ts";
-import { preparedStartBirth } from "./PreparedStartBirth.ts";
+import { immediateDelegatedStartBirth, preparedStartBirth } from "./PreparedStartBirth.ts";
 
 interface UnsentStartPorts {
   readonly outbox: Pick<Outbox.EffectOutboxV2Shape, "listByThreadId" | "get">;
@@ -293,7 +293,9 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
           receipt.error !== null ||
           receipt.commandId !== commandId ||
           receipt.threadId !== (parentId ?? run.threadId) ||
-          (parentId !== undefined && receipt.commandType !== "delegated_task.request")
+          (parentId === undefined
+            ? receipt.commandType === "delegated_task.request"
+            : receipt.commandType !== "delegated_task.request")
         )
           return;
         const events = yield* ports.sink.readByCommandId({ commandId }).pipe(Stream.runCollect);
@@ -324,7 +326,16 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
         event.providerInstanceId === run.providerInstanceId &&
         sameOperationRequest(event.payload, expected);
 
-      const accepted = yield* readRetainedAcceptance(original.commandId);
+      let accepted = yield* readRetainedAcceptance(original.commandId);
+      if (accepted === undefined && run.workspacePreparation === undefined) {
+        const births = yield* immediateDelegatedStartBirth(sql, {
+          threadId: sql`${run.threadId}`,
+          runId: sql`${run.id}`,
+          commandId: sql`${original.commandId}`,
+        });
+        if (births.length === 1)
+          accepted = yield* readRetainedAcceptance(original.commandId, births[0]!.parent_id);
+      }
       if (accepted === undefined) return false;
       const [witness, anotherRunEvent] = accepted.events.filter(
         ({ event }) =>
@@ -410,7 +421,7 @@ export function makeRecoveryUnsentStartProof(sql: SqlClient.SqlClient, ports: Un
           birth === undefined ||
           (birth.receipt.commandType !== "message.dispatch" &&
             birth.receipt.commandType !== "thread.create" &&
-            !(prepared && birth.receipt.commandType === "delegated_task.request")) ||
+            birth.receipt.commandType !== "delegated_task.request") ||
           (prepared && birth.receipt.resultSequence >= accepted.firstSequence)
         )
           return false;
