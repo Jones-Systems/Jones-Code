@@ -79,9 +79,11 @@ outbox effect finishes after capturing that obligation, so unrelated destination
 normal preparation and manager admission still fence destinations sharing the native history
 (and unknown destinations). A retired runtime remains unusable for that thread even after
 cancellation, so returning to that account requires a fresh logical session behind the same
-proof barrier. If idle unload clears the manager's load slot first, transfer can join the exact
-retirement tracked by the attached Codex producer. Sources without that live match use ordinary
-rejoin. Foreign writers remain subject to native writer exclusion.
+proof barrier. If idle unload clears the manager's load slot first, transfer checks each captured
+writer against the attached Codex producer, including earlier conversations in the same pool.
+It can join the exact idle retirement or retire a writer still attached after a rejected unload.
+The destination still waits for exact retirement proof. Foreign writers remain subject to native
+writer exclusion.
 
 Codex control and startup uncertainty belongs to the affected conversation.
 Known native conversations remain fenced across account and runtime changes;

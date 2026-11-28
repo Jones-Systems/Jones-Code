@@ -203,6 +203,8 @@ const scenario = (
     | "direct"
     | "idle-before-transfer"
     | "idle-during-transfer"
+    | "idle-after-fresh-context"
+    | "idle-after-rejected-unsubscribe"
     | "queued"
     | "failover"
     | "cancel-return"
@@ -230,13 +232,19 @@ const scenario = (
     const realNode = yield* fs.realPath(process.execPath);
     const delimiter = (yield* HostProcess.Platform) === "win32" ? ";" : ":";
     const held = mode === "queued" || mode === "failover";
-    const idleTransfer = mode === "idle-before-transfer" || mode === "idle-during-transfer";
+    const freshContext = mode === "idle-after-fresh-context";
+    const rejectedIdle = mode === "idle-after-rejected-unsubscribe";
+    const idleTransfer =
+      freshContext ||
+      rejectedIdle ||
+      mode === "idle-before-transfer" ||
+      mode === "idle-during-transfer";
     const threadId = ThreadId.make(`synthetic-account-transfer-${mode}`);
     const entries = yield* Effect.forEach(accounts, (account) =>
       decodeSettings({
         binaryPath: peerPath,
         homePath,
-        launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode chain${account !== "A" || mode !== "failover" ? " --outcome success" : ""}${account === "A" ? `${held ? " --hold" : ""} --defer-close${idleTransfer ? " --hold-marker SYNTHETIC_SIBLING" : mode === "exclusive" ? "" : " --shared-producer"}` : ""}`,
+        launchArgs: `--state-dir ${JSON.stringify(stateDir)} --account ${account} --mode chain${account !== "A" || mode !== "failover" ? " --outcome success" : ""}${account === "A" ? `${held ? " --hold" : ""}${freshContext ? "" : " --defer-close"}${rejectedIdle ? " --reject-first-unsubscribe" : ""}${idleTransfer ? " --hold-marker SYNTHETIC_SIBLING" : mode === "exclusive" ? "" : " --shared-producer"}` : ""}`,
       }).pipe(Effect.map((settings) => ({ account, settings }))),
     );
     const clientFactory = yield* Codex.CodexAppServerClientFactory.pipe(
@@ -468,6 +476,7 @@ const scenario = (
         selection?: ModelSelection,
         queued = false,
         id = threadId,
+        fresh = false,
       ) =>
         orchestrator.dispatch({
           type: "message.dispatch",
@@ -482,6 +491,7 @@ const scenario = (
           createdBy: "user",
           creationSource: "web",
           dispatchMode: { type: queued ? "queue_after_active" : "start_immediately" },
+          ...(fresh ? { freshContext: true } : {}),
         });
       const select = (account: string, key: string) =>
         orchestrator.dispatch({
@@ -491,7 +501,7 @@ const scenario = (
           modelSelection: { ...initialSelection, instanceId: instanceId(account) },
         });
       yield* dispatch("SYNTHETIC_INITIAL");
-      const source = yield* awaitProjection(threadId, after, (projection) =>
+      let source = yield* awaitProjection(threadId, after, (projection) =>
         held
           ? projection.providerTurns.some(
               (turn) => turn.status === "running" && turn.nativeTurnRef?.nativeId != null,
@@ -503,13 +513,28 @@ const scenario = (
         // Dispatch treats the completed source as active until its capture settles.
         yield* outbox.awaitSettled(`effect:checkpoint.capture:${sourceRunId}`);
       }
+      const previousContext = source.providerThreads.find(
+        (row) => row.id === source.thread.activeProviderThreadId,
+      );
+      if (freshContext) {
+        yield* dispatch("SYNTHETIC_FRESH", undefined, false, threadId, true);
+        source = yield* awaitProjection(
+          threadId,
+          after,
+          (projection) => projection.runs.length === 2 && isIdle(projection),
+          "fresh context completed",
+        );
+        sourceRunId = source.runs.at(-1)!.id;
+        assert.equal(source.runs.at(-1)?.status, "completed");
+        yield* outbox.awaitSettled(`effect:checkpoint.capture:${sourceRunId}`);
+      }
       const sourceThread = source.providerThreads.find(
         (row) => row.id === source.thread.activeProviderThreadId,
       )!;
       const nativeId = sourceThread.nativeThreadRef!.nativeId!;
       assert.equal(sourceThread.providerInstanceId, instanceId("A"));
       const sourceProcess = (yield* readTraces()).find(
-        (trace) => trace.method === "thread/start",
+        (trace) => trace.method === "thread/start" && trace.nativeThreadId === nativeId,
       )!.processId;
       if (mode === "speed") {
         assert.equal(source.runs[0]!.status, "completed");
@@ -587,8 +612,27 @@ const scenario = (
               trace.processId === sourceProcess,
           ),
         );
-        if (mode === "idle-before-transfer") {
-          yield* awaitIdleUnsubscribe;
+        if (mode !== "idle-during-transfer") {
+          if (freshContext) {
+            assert.equal(previousContext?.providerSessionId, sourceThread.providerSessionId);
+            assert.notEqual(previousContext?.nativeThreadRef?.nativeId, nativeId);
+            yield* awaitTrace("both source contexts closed", (traces) =>
+              [previousContext?.nativeThreadRef?.nativeId, nativeId].every((id) =>
+                traces.some(
+                  (trace) => trace.method === "synthetic/closed" && trace.nativeThreadId === id,
+                ),
+              ),
+            );
+          } else if (rejectedIdle) {
+            yield* awaitTrace("idle unsubscribe rejected", (traces) =>
+              traces.some(
+                (trace) =>
+                  trace.method === "thread/unsubscribe" && trace.nativeThreadId === nativeId,
+              ),
+            );
+          } else {
+            yield* awaitIdleUnsubscribe;
+          }
           assert.include(yield* sessions.readCurrentThreadRuntimeAttachment!(threadId), {
             status: "unknown",
             reason: "runtime_not_loaded",
@@ -624,17 +668,20 @@ const scenario = (
           "the idle predecessor must still have an exact retirement fence",
         );
         assert.equal(Option.getOrThrow(yield* outbox.get(detach!.id)).attemptCount, 1);
-        assert.isFalse(
-          (yield* readTraces()).some(
-            (trace) => trace.instance === "B" && trace.method === "synthetic/resume-request",
-          ),
-        );
-        yield* fs.writeFileString(path.join(stateDir, `close-${nativeId}`), "SYNTHETIC_CLOSE\n");
+        if (!freshContext) {
+          assert.isFalse(
+            (yield* readTraces()).some(
+              (trace) => trace.instance === "B" && trace.method === "synthetic/resume-request",
+            ),
+          );
+          if (rejectedIdle) yield* awaitIdleUnsubscribe;
+          yield* fs.writeFileString(path.join(stateDir, `close-${nativeId}`), "SYNTHETIC_CLOSE\n");
+        }
         assert.deepEqual(yield* retirement!.awaitRetired, { binding, evidence: "thread_closed" });
         const finished = yield* awaitProjection(
           threadId,
           after,
-          (projection) => projection.runs.length === 2 && isIdle(projection),
+          (projection) => projection.runs.length === source.runs.length + 1 && isIdle(projection),
         );
         assert.equal(
           finished.runs.at(-1)?.status,
@@ -652,7 +699,7 @@ const scenario = (
           traces.filter(
             (trace) => trace.method === "thread/unsubscribe" && trace.nativeThreadId === nativeId,
           ),
-          1,
+          rejectedIdle ? 2 : 1,
         );
         assert.lengthOf(
           traces.filter(
@@ -1031,10 +1078,12 @@ const scenario = (
   );
 
 describe("Codex account transfer with synthetic producers and a shared writer registry", () => {
-  it.live.each(["idle-before-transfer", "idle-during-transfer"] as const)(
-    "%s reuses exact idle retirement behind the writer fence",
-    (mode) => scenario(mode),
-  );
+  it.live.each([
+    "idle-before-transfer",
+    "idle-during-transfer",
+    "idle-after-fresh-context",
+    "idle-after-rejected-unsubscribe",
+  ] as const)("%s reuses exact idle retirement behind the writer fence", (mode) => scenario(mode));
   it.live("changes Codex speed on the original conversation and producer", () => scenario("speed"));
   it.live.each([
     "selection",

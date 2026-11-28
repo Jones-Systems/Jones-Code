@@ -28,8 +28,8 @@ import {
   makeCodexThreadRetirements,
 } from "../../jones/provider/codex/CodexRetirement.ts";
 import {
-  HasIdleWriterRetirement,
-  type IdleWriterRetirementRuntime,
+  CanCaptureWriterRetirement,
+  type WriterRetirementRuntime,
 } from "../../jones/providerRetirement/accountTransferRetirement.ts";
 import {
   makeCodexHandoffCompaction,
@@ -121,6 +121,7 @@ import {
   parseGoalCommand,
   ProviderDriverKind,
   ProviderMcpSignInError,
+  ProviderRuntimeBinding,
   ProviderSetupError,
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
@@ -1297,6 +1298,7 @@ function providerGoalFromCodex(goal: CodexThreadGoal): OrchestrationV2ProviderGo
 }
 
 const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
+const providerRuntimeBindingsEqual = Schema.toEquivalence(ProviderRuntimeBinding);
 
 function describeCodexGoal(goal: OrchestrationV2ProviderGoal): string {
   return `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;
@@ -14089,19 +14091,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           string,
           Map<ProviderThreadId, ProviderAdapter.CapturedRuntimeStop>
         >();
-        const guardedRuntime: ManagedHandoffRuntime & IdleWriterRetirementRuntime = {
+        const guardedRuntime: ManagedHandoffRuntime & WriterRetirementRuntime = {
           ...runtime,
           [AuthorManagedHandoff]: sourceHandoffs.author,
           [RetainManagedHandoffSource]: sourceHandoffs.retains,
-          [HasIdleWriterRetirement]: (binding) => {
+          [CanCaptureWriterRetirement]: (binding) => {
             const producer = currentProducer;
             const bound = producer.bindings.get(binding.nativeThreadId);
+            const captured =
+              bound === undefined ? undefined : runtimeBinding(bound, producer.generation);
             return (
               producer.active &&
-              producer.generation === binding.runtimeGeneration &&
-              bound?.id === binding.providerThreadId &&
-              bound.appThreadId === binding.threadId &&
-              threadRetirements.hasIdleWriterRetirement(producer, binding)
+              captured !== undefined &&
+              providerRuntimeBindingsEqual(binding, captured) &&
+              threadRetirements.canCaptureWriterRetirement(
+                producer,
+                binding,
+                !producer.unloadedThreads.has(binding.nativeThreadId),
+              )
             );
           },
           resumeTurn: (value) => guardedRuntime.startTurn(ProviderAdapter.resumeTurnInput(value)),

@@ -252,9 +252,15 @@ export function makeCodexThreadRetirements<Producer extends object>() {
   };
   return {
     find,
-    hasIdleWriterRetirement: (producer: Producer, binding: ProviderRuntimeBinding) => {
+    canCaptureWriterRetirement: (
+      producer: Producer,
+      binding: ProviderRuntimeBinding,
+      nativeLoaded: boolean,
+    ) => {
       const load = findLoad(producer, binding.nativeThreadId);
-      if (load === undefined || load.reloading > 0) return false;
+      if ((load?.reloading ?? 0) > 0) return false;
+      if (nativeLoaded) return true;
+      if (load === undefined) return false;
       const archiveProof = archiveProofFor(load, binding);
       return (
         (!load.closureAmbiguous && idleClosureFor(load, binding) !== undefined) ||

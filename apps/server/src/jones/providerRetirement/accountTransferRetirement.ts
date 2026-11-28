@@ -14,22 +14,26 @@ import type * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.t
 export const SELECTION_CHANGED = "Provider or model selection changed.";
 export const ACCOUNT_CONTINUED = "Provider account changed; continuing the native thread.";
 
-export const HasIdleWriterRetirement = Symbol("Jones/HasIdleWriterRetirement");
-export type IdleWriterRetirementRuntime = {
-  readonly [HasIdleWriterRetirement]: (binding: ProviderRuntimeBinding) => boolean;
+export const CanCaptureWriterRetirement = Symbol("Jones/CanCaptureWriterRetirement");
+export type WriterRetirementRuntime = {
+  readonly [CanCaptureWriterRetirement]: (binding: ProviderRuntimeBinding) => boolean;
 };
 const sameBinding = Schema.toEquivalence(ProviderRuntimeBinding);
 
-export function matchesIdleWriterRetirement(
-  runtime: ProviderAdapterV2SessionRuntime & Partial<IdleWriterRetirementRuntime>,
-  expected: ProviderRuntimeBinding | undefined,
+export function matchesCapturedWriters(
+  runtime: ProviderAdapterV2SessionRuntime & Partial<WriterRetirementRuntime>,
+  expected: ReadonlyArray<ProviderRuntimeBinding> | undefined,
   selected: ReadonlyArray<ProviderRuntimeBinding>,
 ): boolean {
   return (
     expected !== undefined &&
-    selected.length === 1 &&
-    sameBinding(expected, selected[0]!) &&
-    runtime[HasIdleWriterRetirement]?.(expected) === true
+    selected.length > 0 &&
+    selected.length === expected.length &&
+    selected.every(
+      (binding, index) =>
+        sameBinding(binding, expected[index]!) &&
+        runtime[CanCaptureWriterRetirement]?.(binding) === true,
+    )
   );
 }
 
@@ -90,7 +94,6 @@ export function decideAccountTransfer(facts: {
   readonly supportsRetirement: boolean;
   readonly attached: boolean;
   readonly loadedKey: string | undefined;
-  readonly idleBinding: ProviderRuntimeBinding | undefined;
   readonly complete: boolean;
   readonly sourceMetadata: Metadata | undefined;
   readonly destinationMetadata: Metadata | undefined;
@@ -115,7 +118,6 @@ export function decideAccountTransfer(facts: {
     facts.sourceDriver !== "codex" ||
     !facts.supportsRetirement ||
     !facts.attached ||
-    (facts.loadedKey === undefined && facts.idleBinding === undefined) ||
     !facts.complete ||
     accountTransferDestination(projection) === facts.sourceInstanceId ||
     facts.sourceMetadata?.driver !== "codex" ||

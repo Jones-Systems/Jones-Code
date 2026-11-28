@@ -5455,7 +5455,7 @@ export const layerWithOptions = (
           options?: {
             readonly source: Pick<LiveSessionEntry, "runtime" | "scope">;
             readonly expectedLoadedKey: string | undefined;
-            readonly expectedIdleBinding: ProviderRuntimeBinding | undefined;
+            readonly expectedBindings: ReadonlyArray<ProviderRuntimeBinding> | undefined;
             readonly conversationKey: string;
           },
         ) {
@@ -5560,12 +5560,13 @@ export const layerWithOptions = (
                 return [undefined, current];
               const currentLoadedKey = latest.loadedProviderThreadKeyByThread.get(input.threadId);
               if (options !== undefined && currentLoadedKey === undefined) {
-                // Idle unload holds this lock while clearing the key and registering its observer.
+                // Idle unload holds this lock while clearing the key and settling its request.
+                // The captured producer must still own every selected binding.
                 if (
                   !complete ||
-                  !AccountTransfer.matchesIdleWriterRetirement(
+                  !AccountTransfer.matchesCapturedWriters(
                     latest.runtime,
-                    options.expectedIdleBinding,
+                    options.expectedBindings,
                     bindings,
                   )
                 )
@@ -6600,11 +6601,10 @@ export const layerWithOptions = (
                     projection.value.providerThreads,
                   );
               const loadedKey = currentEntry.loadedProviderThreadKeyByThread.get(input.threadId);
-              const idleBinding =
+              const expectedBindings =
                 selected?.complete === true &&
-                selected.bindings.length === 1 &&
-                isLoadKeyFor(loadedKey, selected.providerThreads[0]!)
-                  ? selected.bindings[0]
+                selected.providerThreads.some((thread) => isLoadKeyFor(loadedKey, thread))
+                  ? selected.bindings
                   : undefined;
               const decision = AccountTransfer.decideAccountTransfer({
                 optedIn: input.retireOnAccountTransfer === true,
@@ -6615,7 +6615,6 @@ export const layerWithOptions = (
                 supportsRetirement: currentEntry.runtime.retireThreadForTransfer !== undefined,
                 attached: currentEntry.attachedThreadIds.has(input.threadId),
                 loadedKey,
-                idleBinding,
                 complete: selected?.complete === true,
                 sourceMetadata,
                 destinationMetadata,
@@ -6625,7 +6624,7 @@ export const layerWithOptions = (
                 (yield* detachForTransfer(input, {
                   source: currentEntry,
                   expectedLoadedKey: decision.loadedKey,
-                  expectedIdleBinding: idleBinding,
+                  expectedBindings,
                   conversationKey: decision.conversationKey,
                 }))
               )
