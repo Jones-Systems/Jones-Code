@@ -242,10 +242,17 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     deadline,
     revalidateReplacement,
   );
-  // A new conversation can reserve a shared session ID previously used by the
-  // same app thread. That reservation does not identify the retired writer.
+  // Immediate admission marks the first run's reservation active before the provider opens it.
+  const activeReservation =
+    provider.status === "active" &&
+    provider.id === run.providerThreadId &&
+    provider.appThreadId === run.threadId &&
+    provider.firstRunOrdinal === run.ordinal &&
+    provider.nativeConversationHeadRef === null &&
+    run.startedAt === null;
+  // A reservation can name a pooled session that still fences a previous conversation.
   const unboundDestination =
-    provider.status === "not_loaded" &&
+    (provider.status === "not_loaded" || activeReservation) &&
     provider.nativeThreadRef === null &&
     provider.runtimeIdentity?.runtimeGeneration === undefined;
   const retiredSession =

@@ -140,7 +140,7 @@ function makeFixture(
     readonly marked: boolean;
     readonly wait: Effect.Effect<void>;
     readonly stoppedBinding?: ProviderRuntimeBinding;
-    readonly stoppedProvider?: OrchestrationV2ProviderThread;
+    readonly provider?: OrchestrationV2ProviderThread;
     readonly stopped?: boolean;
   },
   recoverySession?: "idle" | "busy" | "unloaded",
@@ -157,6 +157,9 @@ function makeFixture(
       {
         id: RunId.make("retirement-run"),
         threadId: ThreadId.make("retirement-thread"),
+        ordinal: 2,
+        startedAt: null,
+        providerThreadId: retirement?.provider?.id ?? ProviderThreadId.make("target-provider"),
         activeAttemptId: RunAttemptId.make("retirement-attempt"),
         providerInstanceId: ProviderInstanceId.make("target"),
         modelSelection: { instanceId: ProviderInstanceId.make("target"), model: "synthetic" },
@@ -164,7 +167,7 @@ function makeFixture(
       },
     ],
     providerThreads: [
-      retirement?.stoppedProvider ?? {
+      retirement?.provider ?? {
         id: ProviderThreadId.make("target-provider"),
         appThreadId: ThreadId.make("retirement-thread"),
         providerInstanceId: ProviderInstanceId.make("target"),
@@ -422,6 +425,78 @@ it.effect("an unmarked reusable runtime keeps its logical session and writes no 
   }),
 );
 
+function pooledDestination(
+  status: OrchestrationV2ProviderThread["status"],
+  firstRunOrdinal: number,
+): OrchestrationV2ProviderThread {
+  return {
+    id: ProviderThreadId.make("target-provider"),
+    appThreadId: ThreadId.make("retirement-thread"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("target"),
+    providerSessionId: ProviderSessionId.make("target-pool"),
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status,
+    firstRunOrdinal,
+    lastRunOrdinal: 2,
+  } as OrchestrationV2ProviderThread;
+}
+
+it.effect.each(["active", "not_loaded"] as const)(
+  "a fresh %s handoff reservation gets a new key when its pool has a retired writer",
+  (status) =>
+    Effect.gen(function* () {
+      const provider = pooledDestination(status, 2);
+      const fixture = makeFixture("create_with_handoff", undefined, false, {
+        marked: true,
+        wait: Effect.void,
+        provider,
+      });
+      const result = yield* fixture.start;
+      assert.equal(result.providerSessionId, "self-configure:retirement-run:retirement-attempt");
+      assert.equal(result.nativeThreadRef, null);
+      assert.deepEqual(fixture.order, ["detach", "persist", "open"]);
+      assert.deepEqual(
+        fixture.writes[0]!.events.map((event) => event.type),
+        ["provider-session.detached", "provider-thread.updated"],
+      );
+      assert.equal(fixture.writes[0]!.runtimeIdentityBoundary?.expectedGeneration, null);
+      assert.equal(
+        fixture.writes[0]!.runtimeIdentityBoundary?.expectedProviderThreadIdentity
+          ?.providerSessionId,
+        provider.providerSessionId,
+      );
+    }),
+);
+
+it.effect.each(["prior reservation", "native reference"] as const)(
+  "an active destination with a %s still needs exact retirement proof",
+  (evidence) =>
+    Effect.gen(function* () {
+      const provider =
+        evidence === "prior reservation"
+          ? pooledDestination("active", 1)
+          : {
+              ...pooledDestination("active", 2),
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("codex"),
+                nativeId: "unknown-writer",
+                strength: "strong" as const,
+              },
+            };
+      const fixture = makeFixture("reuse", undefined, false, {
+        marked: true,
+        wait: Effect.void,
+        provider,
+      });
+      const error = yield* Effect.flip(fixture.start);
+      assert.isTrue(isRevalidationError(error));
+      assert.deepEqual(fixture.order, []);
+      assert.deepEqual(fixture.writes, []);
+    }),
+);
+
 it.effect.each(["exact", "wrong-session", "wrong-native", "unknown", "new-generation"] as const)(
   "ordinary send after Stop requires exact completed proof: %s",
   (mode) =>
@@ -453,7 +528,7 @@ it.effect.each(["exact", "wrong-session", "wrong-native", "unknown", "new-genera
       const fixture = makeFixture("reuse", undefined, false, {
         marked: false,
         wait: Effect.void,
-        stoppedProvider: provider,
+        provider,
         stopped: mode !== "unknown" && mode !== "new-generation",
         stoppedBinding: {
           ...binding,
