@@ -165,7 +165,9 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
       },
     },
     {
-      when: (event) => !isKeybindingCaptureTarget(event),
+      // Thread entry focuses the composer, which handles Command-arrow for caret movement.
+      capture: true,
+      when: (event) => !event.isComposing && !isKeybindingCaptureTarget(event),
       context: () => ({
         ...readRoutePanelsOpen(router),
         usagePageOpen: readUsagePageOpen(router),
