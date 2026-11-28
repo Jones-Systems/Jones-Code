@@ -2,7 +2,10 @@ import type * as CodexErrors from "effect-codex-app-server/errors";
 import type { ProviderRuntimeBinding } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { isNonApplyingStartupRejection } from "./CodexStartup.ts";
 
 interface CodexRetirementReceipt {
   readonly binding: ProviderRuntimeBinding;
@@ -178,6 +181,18 @@ interface ThreadRetirement {
   readonly wait: Effect.Effect<CodexRetirementReceipt>;
 }
 
+interface IdleThreadClosure {
+  readonly binding: ProviderRuntimeBinding | undefined;
+  readonly closed: Deferred.Deferred<void>;
+}
+
+interface ThreadLoad {
+  idleClosure: IdleThreadClosure | undefined;
+  retirement: ThreadRetirement | undefined;
+  reloading: number;
+  closureAmbiguous: boolean;
+}
+
 const sameBinding = (left: ProviderRuntimeBinding, right: ProviderRuntimeBinding) =>
   left.driver === right.driver &&
   left.providerInstanceId === right.providerInstanceId &&
@@ -188,21 +203,87 @@ const sameBinding = (left: ProviderRuntimeBinding, right: ProviderRuntimeBinding
   left.nativeThreadId === right.nativeThreadId;
 
 export function makeCodexThreadRetirements<Producer extends object>() {
-  const producers = new WeakMap<Producer, Map<string, ThreadRetirement>>();
+  const loads = new WeakMap<Producer, Map<string, ThreadLoad>>();
+  const findLoad = (producer: Producer, nativeThreadId: string) =>
+    loads.get(producer)?.get(nativeThreadId);
   const find = (producer: Producer, nativeThreadId: string) =>
-    producers.get(producer)?.get(nativeThreadId);
+    findLoad(producer, nativeThreadId)?.retirement;
+  const captureLoad = (producer: Producer, nativeThreadId: string) => {
+    const existing = findLoad(producer, nativeThreadId);
+    if (existing !== undefined) return existing;
+    const load: ThreadLoad = {
+      idleClosure: undefined,
+      retirement: undefined,
+      reloading: 0,
+      closureAmbiguous: false,
+    };
+    const threads = loads.get(producer) ?? new Map<string, ThreadLoad>();
+    threads.set(nativeThreadId, load);
+    loads.set(producer, threads);
+    return load;
+  };
   return {
     find,
     // A committed transfer permanently fences this producer/thread incarnation.
     // Codex thread/closed carries no incarnation ID with which to distinguish a rejoin.
     owns: (producer: Producer, nativeThreadId: string) =>
       find(producer, nativeThreadId) !== undefined,
-    observeClosed: (producer: Producer, nativeThreadId: string) =>
+    beginIdleUnload: (
+      producer: Producer,
+      nativeThreadId: string,
+      binding: ProviderRuntimeBinding | undefined,
+    ) =>
+      Effect.sync(() => {
+        if (find(producer, nativeThreadId) !== undefined) return false;
+        const load = captureLoad(producer, nativeThreadId);
+        load.idleClosure ??= { binding, closed: Deferred.makeUnsafe<void>() };
+        return true;
+      }),
+    awaitIdleClose: (producer: Producer, nativeThreadId: string) =>
       Effect.suspend(() => {
-        const pending = find(producer, nativeThreadId);
-        return pending === undefined
-          ? Effect.void
-          : Deferred.succeed(pending.closed, undefined).pipe(Effect.asVoid);
+        const closure = findLoad(producer, nativeThreadId)?.idleClosure;
+        return closure === undefined ? Effect.void : Deferred.await(closure.closed);
+      }),
+    trackReload: <A, E, R>(
+      producer: Producer,
+      nativeThreadId: string,
+      request: Effect.Effect<A, E, R>,
+    ) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.suspend(() => {
+          const load = captureLoad(producer, nativeThreadId);
+          load.reloading++;
+          return restore(request).pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                load.reloading--;
+                if (
+                  Option.exists(Exit.findErrorOption(exit), (error) =>
+                    isNonApplyingStartupRejection(error, "thread/resume"),
+                  )
+                )
+                  return;
+                // After reload, a close with only the native ID could describe the old load.
+                // If that close was still outstanding, this producer can only prove exit.
+                load.closureAmbiguous ||=
+                  Exit.isFailure(exit) ||
+                  (load.idleClosure !== undefined &&
+                    !Deferred.isDoneUnsafe(load.idleClosure.closed));
+                load.idleClosure = undefined;
+              }),
+            ),
+          );
+        }),
+      ),
+    observeClosed: (producer: Producer, nativeThreadId: string, onClose?: () => void) =>
+      Effect.suspend(() => {
+        const load = findLoad(producer, nativeThreadId);
+        if (load?.closureAmbiguous) return Effect.succeed(false);
+        onClose?.();
+        const closed = load?.idleClosure?.closed ?? load?.retirement?.closed;
+        return closed === undefined
+          ? Effect.succeed(true)
+          : Deferred.succeed(closed, undefined).pipe(Effect.as(true));
       }),
     begin: Effect.fn("CodexThreadRetirements.begin")(function* (input: {
       readonly producer: Producer;
@@ -210,11 +291,17 @@ export function makeCodexThreadRetirements<Producer extends object>() {
       readonly dispatch: Effect.Effect<"thread" | "producer", CodexErrors.CodexAppServerError>;
       readonly processExit: Effect.Effect<void, CodexErrors.CodexAppServerError> | undefined;
     }) {
-      const existing = find(input.producer, input.binding.nativeThreadId);
+      const { nativeThreadId } = input.binding;
+      const load = captureLoad(input.producer, nativeThreadId);
+      const existing = load.retirement;
       if (existing !== undefined)
         return sameBinding(existing.binding, input.binding) ? existing : undefined;
-      const closed = yield* Deferred.make<void>();
-      const done = yield* Deferred.make<CodexRetirementReceipt>();
+      if (load.reloading > 0) return undefined;
+      const idle = load.idleClosure;
+      const closure =
+        idle?.binding !== undefined && sameBinding(idle.binding, input.binding) ? idle : undefined;
+      const closed = closure?.closed ?? Deferred.makeUnsafe<void>();
+      const done = Deferred.makeUnsafe<CodexRetirementReceipt>();
       const request: ThreadRetirement = {
         binding: input.binding,
         closed,
@@ -235,14 +322,15 @@ export function makeCodexThreadRetirements<Producer extends object>() {
                 ),
               ),
       };
-      const threads = producers.get(input.producer) ?? new Map<string, ThreadRetirement>();
-      threads.set(input.binding.nativeThreadId, request);
-      producers.set(input.producer, threads);
+      load.retirement = request;
       yield* Effect.gen(function* () {
         // Install the record before dispatch. A closure can precede the unsubscribe ACK.
-        const mode = yield* input.dispatch.pipe(Effect.orElseSucceed(() => "thread" as const));
+        const mode =
+          closure === undefined
+            ? yield* input.dispatch.pipe(Effect.orElseSucceed(() => "thread" as const))
+            : "thread";
         const evidence = yield* Effect.race(
-          mode === "producer"
+          mode === "producer" || load.closureAmbiguous
             ? Effect.never
             : Deferred.await(closed).pipe(Effect.as("thread_closed" as const)),
           input.processExit === undefined

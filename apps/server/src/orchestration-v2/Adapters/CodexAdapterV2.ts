@@ -2353,7 +2353,6 @@ interface CodexRuntimeProducer {
   readonly resolvedRuntime: CodexEffectiveRuntime | undefined;
   readonly bindings: Map<string, OrchestrationV2ProviderThread>;
   readonly unloadedThreads: Set<string>;
-  readonly threadClosings: Map<string, Deferred.Deferred<void>>;
   readonly pendingReroutes: Map<string, ReadonlyArray<string>>;
   readonly termination: Deferred.Deferred<
     CodexErrors.CodexAppServerError | CodexAppServerUnresponsiveError
@@ -2651,7 +2650,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     resolvedRuntime,
                     bindings: new Map<string, OrchestrationV2ProviderThread>(),
                     unloadedThreads: new Set<string>(),
-                    threadClosings: new Map<string, Deferred.Deferred<void>>(),
                     pendingReroutes: new Map<string, ReadonlyArray<string>>(),
                     active: true,
                   } satisfies CodexRuntimeProducer;
@@ -2697,6 +2695,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           makeCodexPendingStartNotifications<
             Effect.Effect<void, CodexErrors.CodexAppServerError>
           >();
+        const requestThreadResume = (
+          producer: CodexRuntimeProducer,
+          threadId: string,
+          params: Record<string, unknown>,
+        ) =>
+          Effect.suspend(() =>
+            threadRetirements.owns(producer, threadId)
+              ? CodexErrors.CodexAppServerRequestError.invalidRequest(
+                  "This Codex conversation is committed to writer transfer.",
+                )
+              : threadRetirements.trackReload(
+                  producer,
+                  threadId,
+                  producer.client.raw.request("thread/resume", { threadId, ...params }),
+                ),
+          );
         const handleServerNotification: CodexRuntimeProducer["client"]["handleServerNotification"] =
           (method, handler) => {
             const install = (producer: CodexRuntimeProducer) =>
@@ -2710,11 +2724,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ) {
                     const nativeId = Reflect.get(payload, "threadId");
                     if (typeof nativeId === "string") {
-                      producer.unloadedThreads.add(nativeId);
-                      yield* threadRetirements.observeClosed(producer, nativeId);
-                      const closing = producer.threadClosings.get(nativeId);
-                      producer.threadClosings.delete(nativeId);
-                      if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
+                      const observed = yield* threadRetirements.observeClosed(
+                        producer,
+                        nativeId,
+                        () => void producer.unloadedThreads.add(nativeId),
+                      );
+                      if (!observed) return;
                     }
                   }
                   return yield* producer.active && producer === currentProducer
@@ -5319,12 +5334,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.filterOrElse(
                     (response) => !(response === null),
                     (_response) =>
-                      client.raw
-                        .request("thread/resume", {
-                          threadId: input.nativeThreadId,
-                          excludeTurns: true,
-                        })
-                        .pipe(Effect.flatMap(decodeCodexChildModel)),
+                      requestThreadResume(metadataProducer, input.nativeThreadId, {
+                        excludeTurns: true,
+                      }).pipe(Effect.flatMap(decodeCodexChildModel)),
                   ),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) =>
@@ -10634,9 +10646,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const producer = (yield* CodexProducerContext) ?? currentProducer;
           const resume = startup.observe(
             producer,
-            producer.client.raw
-              .request("thread/resume", { threadId, ...params })
-              .pipe(Effect.flatMap(decodeCodexResumeMetadata)),
+            requestThreadResume(producer, threadId, params).pipe(
+              Effect.flatMap(decodeCodexResumeMetadata),
+            ),
             "binding",
             "thread/resume",
           );
@@ -10656,12 +10668,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     .pipe(Effect.andThen(resume));
                 }
                 if (/\bthread \S+ is closing\b/i.test(cause.errorMessage)) {
-                  const closing = producer.threadClosings.get(threadId);
-                  return (
-                    closing === undefined
-                      ? Effect.void
-                      : Deferred.await(closing).pipe(Effect.timeoutOption("10 seconds"))
-                  ).pipe(Effect.andThen(resume));
+                  return threadRetirements
+                    .awaitIdleClose(producer, threadId)
+                    .pipe(Effect.timeoutOption("10 seconds"), Effect.andThen(resume));
                 }
                 return Effect.fail(cause);
               },
@@ -11595,10 +11604,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (unloadInput.archive === true) {
                 yield* producer.client.request("thread/archive", { threadId: nativeThreadId });
               } else {
-                // A resume may already wait on the pending entry; replacing it would strand that wait.
-                if (!producer.threadClosings.has(nativeThreadId)) {
-                  producer.threadClosings.set(nativeThreadId, yield* Deferred.make<void>());
-                }
+                const thread = unloadInput.providerThread;
+                const binding =
+                  thread.runtimeIdentity?.runtimeGeneration === producer.generation
+                    ? runtimeBinding(thread, producer.generation)
+                    : undefined;
+                if (!(yield* threadRetirements.beginIdleUnload(producer, nativeThreadId, binding)))
+                  return;
                 yield* producer.client.request("thread/unsubscribe", { threadId: nativeThreadId });
               }
               // No turn/completed arrives for an unloaded thread, so a Stop Codex never

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderRuntimeBinding } from "@t3tools/contracts";
+import { ProviderRuntimeBinding, ProviderThreadId } from "@t3tools/contracts";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -130,6 +130,105 @@ describe("retained Codex producer retirement", () => {
 });
 
 describe("captured native thread retirement", () => {
+  it.effect.each([false, true])(
+    "joins the exact idle unsubscribe with closure already observed=%s",
+    (closedBeforeRetirement) =>
+      Effect.gen(function* () {
+        const state = makeCodexThreadRetirements<object>();
+        const producer = {};
+        const { nativeThreadId } = binding;
+        assert.isTrue(yield* state.beginIdleUnload(producer, nativeThreadId, binding));
+        if (closedBeforeRetirement) yield* state.observeClosed(producer, nativeThreadId);
+        const request = yield* state.begin({
+          producer,
+          binding,
+          processExit: undefined,
+          dispatch: Effect.die("idle retirement must join the original unsubscribe"),
+        });
+        assert.isDefined(request);
+        const waiting = yield* request!.wait.pipe(Effect.forkChild);
+        if (!closedBeforeRetirement) {
+          yield* state.observeClosed({}, nativeThreadId);
+          yield* state.observeClosed(producer, "sibling-thread");
+          yield* TestClock.adjust("10 seconds");
+          assert.isUndefined(waiting.pollUnsafe());
+          yield* state.observeClosed(producer, nativeThreadId);
+        }
+        assert.deepEqual(yield* Fiber.join(waiting), { binding, evidence: "thread_closed" });
+      }),
+  );
+
+  it.effect("does not reuse an idle close for a different binding on the same producer", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      yield* state.beginIdleUnload(producer, nativeThreadId, {
+        ...binding,
+        providerThreadId: ProviderThreadId.make("other-provider-thread"),
+      });
+      const request = yield* state.begin({
+        producer,
+        binding,
+        processExit: undefined,
+        dispatch: Effect.succeed("thread" as const),
+      });
+      const waiting = yield* request!.wait.pipe(Effect.forkChild);
+      yield* state.observeClosed(producer, nativeThreadId);
+      yield* TestClock.adjust("10 seconds");
+      assert.isUndefined(waiting.pollUnsafe());
+      yield* Fiber.interrupt(waiting);
+    }),
+  );
+
+  it.effect("requires a fresh close after native resume of a previously closed binding", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      const dispatched = yield* Deferred.make<void>();
+      yield* state.beginIdleUnload(producer, nativeThreadId, binding);
+      yield* state.observeClosed(producer, nativeThreadId);
+      yield* state.trackReload(producer, nativeThreadId, Effect.void);
+      const request = yield* state.begin({
+        producer,
+        binding,
+        processExit: undefined,
+        dispatch: Deferred.succeed(dispatched, undefined).pipe(Effect.as("thread" as const)),
+      });
+      const waiting = yield* request!.wait.pipe(Effect.forkChild);
+      yield* Deferred.await(dispatched);
+      assert.isUndefined(waiting.pollUnsafe());
+      yield* state.observeClosed(producer, nativeThreadId);
+      assert.equal((yield* Fiber.join(waiting)).evidence, "thread_closed");
+    }),
+  );
+
+  it.effect("a late close crossing native reload cannot retire the new live load", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      const dispatched = yield* Deferred.make<void>();
+      const exited = yield* Deferred.make<void>();
+      yield* state.beginIdleUnload(producer, nativeThreadId, binding);
+      yield* state.trackReload(producer, nativeThreadId, Effect.void);
+      const request = yield* state.begin({
+        producer,
+        binding,
+        processExit: Deferred.await(exited),
+        dispatch: Deferred.succeed(dispatched, undefined).pipe(Effect.as("thread" as const)),
+      });
+      const waiting = yield* request!.wait.pipe(Effect.forkChild);
+      yield* Deferred.await(dispatched);
+      assert.isFalse(yield* state.observeClosed(producer, nativeThreadId));
+      yield* TestClock.adjust("10 seconds");
+      assert.isUndefined(waiting.pollUnsafe());
+      yield* Deferred.succeed(exited, undefined);
+      assert.equal((yield* Fiber.join(waiting)).evidence, "producer_exited");
+    }),
+  );
+
   it.effect("retains matching closure and never redispatches a duplicate unsubscribe", () =>
     Effect.gen(function* () {
       const state = makeCodexThreadRetirements<object>();

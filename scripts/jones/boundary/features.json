@@ -8,13 +8,14 @@
       "tests": [
         "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
         "apps/server/src/jones/provider/codex/AuthoredHandoff.integration.test.ts",
+        "apps/server/src/jones/provider/codex/CodexRetirement.test.ts",
         "apps/server/src/provider/CodexManagedRuntime.test.ts",
         "apps/server/src/provider/CodexChatGptAuth.test.ts",
         "apps/server/src/provider/ProviderInstanceRegistry.test.ts",
         "apps/server/src/textGeneration/jones/CodexRemoteRequestEvaluation.test.ts",
         "packages/provider-core/src/server/providerAuthFlow.test.ts"
       ],
-      "scope": "Managed Codex handoff custody follows the outgoing producer send, native acknowledgement, and completed root turn. The projection store serializes the last source visibility check with the fetch invocation. The driver registry supplies exact registration and the provider auth flow reports credential changes at admission. Immediate and queued portable switches use a bounded tool-free request on a verified launch profile before source retirement. A pooled source without local custody follows ordinary detach. Structured delivery checks captured local history after a rewind, records intact items, and preserves inherited fork snapshots. Compatible native account transfers retain exact writer retirement."
+      "scope": "Managed Codex handoff custody follows the outgoing producer send, native acknowledgement, and completed root turn. The projection store serializes the last source visibility check with the fetch invocation. The driver registry supplies exact registration and the provider auth flow reports credential changes at admission. Immediate and queued portable switches use a bounded tool-free request on a verified launch profile before source retirement. A pooled source without local custody at acceptance follows ordinary detach. If the source idles out after acceptance, the adapter's unsubscribe, native resume and close notification hooks let CodexRetirement join the exact idle closure and invalidate it on reload. The held-start integration case verifies one fallback delivery while a pooled sibling remains running. Structured delivery checks captured local history after a rewind, records intact items, and preserves inherited fork snapshots. Compatible native account transfers retain exact writer retirement."
     },
     {
       "id": "mobile-orchestrator",

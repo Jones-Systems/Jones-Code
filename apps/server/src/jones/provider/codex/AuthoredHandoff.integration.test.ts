@@ -102,7 +102,8 @@ const scenario = (
     | "deleted-before-fetch"
     | "changed-before-fetch"
     | "rollback-pending"
-    | "idle-unloaded",
+    | "idle-unloaded"
+    | "idle-unloaded-after-acceptance",
 ) =>
   Effect.gen(function* () {
     const fx = yield* FileSystem.FileSystem;
@@ -121,6 +122,15 @@ const scenario = (
     const revertReached = Promise.withResolvers<void>();
     const releaseRevert = Promise.withResolvers<void>();
     const idleUnloaded = Promise.withResolvers<void>();
+    const sourceClosed = Promise.withResolvers<void>();
+    const releaseIdleUnload = Promise.withResolvers<void>();
+    const startReached = Promise.withResolvers<void>();
+    const releaseStart = Promise.withResolvers<void>();
+    const duplicateUnsubscribe = Promise.withResolvers<void>();
+    const holdStart = outcome === "idle-unloaded-after-acceptance";
+    const pooledIdle = outcome === "idle-unloaded" || holdStart;
+    let sourceNativeId: string | undefined;
+    let sourceUnsubscribes = 0;
     const raceAtTransport =
       outcome === "deleted-before-fetch" || outcome === "changed-before-fetch";
     let currentProfile = profile;
@@ -182,7 +192,7 @@ const scenario = (
           binaryPath: NodeURL.fileURLToPath(peer),
           homePath: config.baseDir,
           setupMode: "managed",
-          launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}${outcome === "idle-unloaded" ? " --hold-marker SYNTHETIC_SIBLING" : ""}`,
+          launchArgs: `--state-dir ${JSON.stringify(config.baseDir)} --account ${account} --mode chain --outcome success${account === "A" && delivery === "queued" ? " --hold" : ""}${pooledIdle ? " --hold-marker SYNTHETIC_SIBLING" : ""}`,
         });
         return yield* Codex.createCodexAdapterV2(
           {
@@ -225,7 +235,7 @@ const scenario = (
             ? Effect.fail(new Adapters.ProviderAdapterRegistryLookupError({ instanceId: id }))
             : Effect.succeed(
                 adapter === outgoing
-                  ? outcome !== "idle-unloaded"
+                  ? !pooledIdle
                     ? adapter
                     : {
                         ...adapter,
@@ -236,14 +246,12 @@ const scenario = (
                               unloadThread: (
                                 value: Parameters<NonNullable<typeof runtime.unloadThread>>[0],
                               ) =>
-                                runtime.unloadThread!(value).pipe(
-                                  Effect.tap(() =>
-                                    Effect.sync(() => {
-                                      if (value.providerThread.appThreadId === ThreadId.make(name))
-                                        idleUnloaded.resolve();
-                                    }),
-                                  ),
-                                ),
+                                value.providerThread.appThreadId !== ThreadId.make(name)
+                                  ? runtime.unloadThread!(value)
+                                  : Effect.promise(() => releaseIdleUnload.promise).pipe(
+                                      Effect.andThen(runtime.unloadThread!(value)),
+                                      Effect.tap(() => Effect.sync(() => idleUnloaded.resolve())),
+                                    ),
                             })),
                           ),
                       }
@@ -281,10 +289,29 @@ const scenario = (
           open: (input) =>
             clientFactory.open(input).pipe(
               Effect.map((client) =>
-                input.instanceId !== nativeSuccessor.instanceId && outcome !== "rollback-pending"
+                input.instanceId !== nativeSuccessor.instanceId &&
+                outcome !== "rollback-pending" &&
+                !pooledIdle
                   ? client
                   : {
                       ...client,
+                      handleServerNotification: (method, handler) =>
+                        client.handleServerNotification(method, (payload) =>
+                          handler(payload).pipe(
+                            Effect.tap(() =>
+                              Effect.sync(() => {
+                                if (
+                                  method === "thread/closed" &&
+                                  typeof payload === "object" &&
+                                  payload !== null &&
+                                  sourceNativeId !== undefined &&
+                                  Reflect.get(payload, "threadId") === sourceNativeId
+                                )
+                                  sourceClosed.resolve();
+                              }),
+                            ),
+                          ),
+                        ),
                       raw: {
                         ...client.raw,
                         request: (method, params) =>
@@ -295,6 +322,15 @@ const scenario = (
                       request: (method, params) =>
                         Effect.sync(() => {
                           nativeRequests.push({ method, params });
+                          if (
+                            method === "thread/unsubscribe" &&
+                            typeof params === "object" &&
+                            params !== null &&
+                            sourceNativeId !== undefined &&
+                            Reflect.get(params, "threadId") === sourceNativeId &&
+                            ++sourceUnsubscribes > 1
+                          )
+                            duplicateUnsubscribe.resolve();
                         }).pipe(
                           Effect.andThen(client.request(method, params)),
                           Effect.tap(() =>
@@ -343,7 +379,16 @@ const scenario = (
       {
         serverConfigLayer: Layer.succeed(ServerConfig, config),
         runEffectWorker: true,
-        ...(outcome === "idle-unloaded" ? { idleTimeoutMs: 1_000 } : {}),
+        ...(pooledIdle ? { idleTimeoutMs: 1_000 } : {}),
+        beforeEffectExecution: (effect) =>
+          holdStart &&
+          effect.commandId === CommandId.make("SYNTHETIC_TARGET") &&
+          effect.request.type === "provider-turn.start"
+            ? Effect.promise(async () => {
+                startReached.resolve();
+                await releaseStart.promise;
+              })
+            : Effect.void,
         onSessionDetached: () => Effect.sync(() => void order.push("source detached")),
       },
     ).pipe(
@@ -479,23 +524,35 @@ const scenario = (
           });
         });
       if (outcome === "rewound") yield* rollBackRoot();
-      if (outcome === "idle-unloaded") {
+      const sibling = ThreadId.make(`${name}-sibling`);
+      const sourceWriter = prior.providerThreads.find(
+        ({ id }) => id === prior.runs[0]?.providerThreadId,
+      );
+      const assertSiblingRunning = Effect.gen(function* () {
         const sessions = yield* ProviderSessionManagerV2;
-        const sibling = ThreadId.make(`${name}-sibling`);
+        const state = yield* orchestrator.getThreadProjection(sibling);
+        const writer = state.providerThreads.find(
+          ({ id }) => id === state.runs[0]?.providerThreadId,
+        );
+        expect(writer?.providerSessionId).toBe(sourceWriter?.providerSessionId);
+        expect(yield* sessions.isLive(writer!.providerSessionId!)).toBe(true);
+        expect(state.runs[0]?.status).toBe("running");
+      });
+      const awaitIdleClose = Effect.promise(async () => {
+        releaseIdleUnload.resolve();
+        await Promise.all([idleUnloaded.promise, sourceClosed.promise]);
+      }).pipe(Effect.timeout("10 seconds"));
+      if (pooledIdle) {
+        sourceNativeId = sourceWriter?.nativeThreadRef?.nativeId ?? undefined;
+        expect(sourceNativeId).toBeDefined();
         yield* create(sibling);
         yield* dispatch("SYNTHETIC_SIBLING", source, false, false, sibling);
         const start = (yield* outbox.listByCommandId(CommandId.make("SYNTHETIC_SIBLING"))).find(
           ({ request }) => request.type === "provider-turn.start",
         )!;
         yield* outbox.awaitSettled(start.id);
-        const siblingProjection = yield* orchestrator.getThreadProjection(sibling);
-        const siblingWriter = siblingProjection.providerThreads.find(
-          ({ id }) => id === siblingProjection.runs[0]?.providerThreadId,
-        );
-        expect(siblingWriter?.providerSessionId).toBe(prior.providerThreads[0]?.providerSessionId);
-        yield* Effect.promise(() => idleUnloaded.promise);
-        expect(yield* sessions.isLive(siblingWriter!.providerSessionId!)).toBe(true);
-        expect((yield* orchestrator.getThreadProjection(sibling)).runs[0]?.status).toBe("running");
+        yield* assertSiblingRunning;
+        if (!holdStart) yield* awaitIdleClose;
       }
       if (outcome === "rollback-pending") {
         const first = prior.runs[0]!;
@@ -514,6 +571,23 @@ const scenario = (
       const send = dispatch("SYNTHETIC_TARGET", target, queued);
       if (outcome === "reconnected") currentProfile = "replacement-profile";
       yield* send;
+      if (holdStart) {
+        yield* Effect.promise(() => startReached.promise).pipe(Effect.timeout("10 seconds"));
+        const accepted = yield* read;
+        expect(accepted.runs.at(-1)?.status).toBe("starting");
+        expect(accepted.contextHandoffs[0]?.strategy).toBe("full_thread_summary");
+        expect(
+          (yield* outbox.listByCommandId(CommandId.make("SYNTHETIC_TARGET"))).map(
+            ({ request }) => request.type,
+          ),
+        ).toEqual(["provider-turn.start"]);
+        expect(order).not.toContain("source detached");
+        expect(sourceUnsubscribes).toBe(0);
+        yield* awaitIdleClose;
+        expect(sourceUnsubscribes).toBe(1);
+        yield* assertSiblingRunning;
+        releaseStart.resolve();
+      }
       if (raceAtTransport) {
         yield* Effect.promise(() => transportReached.promise);
         if (outcome === "deleted-before-fetch") {
@@ -573,11 +647,20 @@ const scenario = (
         currentProfile = "replacement-profile";
         releaseResponse.resolve();
       }
-      const result = yield* awaitProjection(
+      const terminal = awaitProjection(
         (value) =>
           value.runs.length === runCount &&
           ["completed", "failed", "cancelled"].includes(value.runs.at(-1)!.status),
       );
+      const result = yield* holdStart
+        ? terminal.pipe(
+            Effect.raceFirst(
+              Effect.promise(() => duplicateUnsubscribe.promise).pipe(
+                Effect.andThen(Effect.die("The exact source was unsubscribed twice")),
+              ),
+            ),
+          )
+        : terminal;
       expect(
         result.runs.at(-1)?.status,
         JSON.stringify(result.turnItems.filter(({ type }) => type === "error")),
@@ -601,10 +684,11 @@ const scenario = (
       }
       const started = (yield* Ref.get(targetState)).started;
       expect(started).toHaveLength(1);
-      if (outcome === "idle-unloaded") {
-        const siblingProjection = yield* orchestrator.getThreadProjection(
-          ThreadId.make(`${name}-sibling`),
-        );
+      if (holdStart) expect(sourceUnsubscribes).toBe(1);
+      if (pooledIdle) {
+        expect((yield* Ref.get(targetState)).opened).toHaveLength(1);
+        yield* assertSiblingRunning;
+        const siblingProjection = yield* orchestrator.getThreadProjection(sibling);
         const active = siblingProjection.providerTurns.find(({ status }) => status === "running")!;
         yield* fx.writeFileString(
           path.join(config.baseDir, `release-${active.nativeTurnRef!.nativeId}`),
@@ -713,6 +797,9 @@ describe("managed outgoing Codex portable switches", () => {
   );
   it.live("opens a portable successor after an idle unload if a pooled sibling survives", () =>
     scenario("immediate", "idle-unloaded"),
+  );
+  it.live("joins the idle close after switch acceptance while a pooled sibling runs", () =>
+    scenario("immediate", "idle-unloaded-after-acceptance"),
   );
   it.live("legacy launch credentials cannot create handoff custody", () =>
     scenario("immediate", "legacy"),
