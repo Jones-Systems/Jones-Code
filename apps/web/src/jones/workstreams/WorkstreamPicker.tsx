@@ -52,35 +52,36 @@ export function WorkstreamPicker({
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const assignToWorkstream = async (id: string | null, create: boolean) => {
+    if (bulk) {
+      let destinationId = id;
+      if (create) {
+        const result = await controller.create({ name: query.trim() });
+        if (!result.ok) {
+          showPersonalFailure(result.failure);
+          return;
+        }
+        destinationId = result.value.id;
+        setQuery("");
+      }
+      if (await assignPersonalThreads({ controller, threads, id: destinationId, canOperate }))
+        onClose();
+      return;
+    }
+    const result = create
+      ? await controller.createAndAssign(thread, query.trim())
+      : await controller.assign(thread, id);
+    if (result.ok) onClose();
+    else showPersonalFailure(result.failure);
+  };
   const choose = async (id: string | null, create = false) => {
     if (pending.current || !canAssign()) return;
     pending.current = true;
     setBusy(true);
-    try {
-      if (bulk) {
-        let destinationId = id;
-        if (create) {
-          const result = await controller.create({ name: query.trim() });
-          if (!result.ok) {
-            showPersonalFailure(result.failure);
-            return;
-          }
-          destinationId = result.value.id;
-          setQuery("");
-        }
-        if (await assignPersonalThreads({ controller, threads, id: destinationId, canOperate }))
-          onClose();
-        return;
-      }
-      const result = create
-        ? await controller.createAndAssign(thread, query.trim())
-        : await controller.assign(thread, id);
-      if (result.ok) onClose();
-      else showPersonalFailure(result.failure);
-    } finally {
+    await assignToWorkstream(id, create).finally(() => {
       pending.current = false;
       setBusy(false);
-    }
+    });
   };
   return (
     <Dialog
