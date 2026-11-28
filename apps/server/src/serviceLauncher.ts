@@ -33,6 +33,9 @@ import {
 } from "./jones/cloud/qualifiedCommitAttempt.ts";
 import {
   verifyStagedQualifiedRuntime,
+  readStagedQualifiedReceipt,
+  stagedRuntimeDirectory,
+  promotePrivateStagedRuntime,
   readQualifiedRuntimeReceipt,
   withQualifiedRuntimeLock,
   QUALIFIED_UPDATES_PROTOCOL,
@@ -89,6 +92,7 @@ import {
   type UpdateOperationSettlement,
 } from "./jones/updates/launcherOperation.ts";
 
+import { confirmRetainedStagedSelection } from "./jones/updates/stagedSelection.ts";
 import { assertStageNotRevoked, retireNativeStage } from "./jones/updates/stageRevocation.ts";
 import * as NodeUtil from "node:util";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
@@ -182,15 +186,15 @@ const runtimePaths = (baseDir: string, version: string) => {
 class QualifiedCandidatePreflightError extends Error {}
 
 const preflightQualifiedCandidate = async (
-  baseDir: string,
   staged: StagedQualifiedRuntime,
 ): Promise<MigrationPlan | undefined> => {
   const env = { ...process.env };
   delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
+  const entryPath = NodePath.join(await stagedRuntimeDirectory(staged), "t3");
   const result = await new Promise<{ readonly code: number | null; readonly stdout: string }>(
     (resolve, reject) => {
       NodeChildProcess.execFile(
-        runtimePaths(baseDir, staged.receipt.version).entryPath,
+        entryPath,
         [
           "__service-preflight",
           "--database-path",
@@ -2027,6 +2031,12 @@ export class Launcher {
         throw new Error(
           "Selected runtime source no longer matches its native installation transaction.",
         );
+      if (
+        update.qualified.privateStage === true &&
+        version === update.qualified.receipt.version &&
+        JSON.stringify(receipt) !== JSON.stringify(update.qualified.receipt)
+      )
+        throw new Error("Published runtime differs from the accepted private stage.");
     }
     const paths = runtimePaths(this.#baseDir, version);
     const pointer =
@@ -2037,6 +2047,7 @@ export class Launcher {
       childVersion: version,
       launcherVersion: this.#launcherVersion,
       qualifiedUpdatesProtocol: QUALIFIED_UPDATES_PROTOCOL,
+      privateStageProtocol: 1,
       qualifiedRecoveryProtocol: QUALIFIED_RECOVERY_PROTOCOL,
       stateRecoveryPolicyProtocol: 1,
       updateOperationsProtocol: 1,
@@ -2260,6 +2271,7 @@ export class Launcher {
       launcherPid: process.pid,
       launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
       qualifiedUpdatesProtocol: QUALIFIED_UPDATES_PROTOCOL,
+      privateStageProtocol: 1,
       startupGateProtocol: 1,
       updateSettlementProtocol: 1,
       childPid: child.process.pid,
@@ -2594,8 +2606,16 @@ export class Launcher {
       return;
     }
     if (!(await runtimeExists(this.#baseDir, message.targetVersion))) {
-      await reject("The requested target runtime is missing or incomplete.");
-      return;
+      const stage =
+        message.stagedHandle === undefined
+          ? undefined
+          : await readStagedQualifiedReceipt(this.#baseDir, message.stagedHandle).catch(
+              () => undefined,
+            );
+      if (stage?.privateStage !== true || stage.receipt.version !== message.targetVersion) {
+        await reject("The requested target runtime is missing or incomplete.");
+        return;
+      }
     }
     if (message.stagedHandle !== undefined && this.#startupGateProtocol !== 1) {
       await reject("bootstrap-required: The qualified startup gate is not bound on this launcher.");
@@ -2649,7 +2669,10 @@ export class Launcher {
           throw new QualifiedCandidatePreflightError(
             "qualified-recovery-unsupported: The current server cannot read historical enrollment receipts.",
           );
-        migrationPlan = await preflightQualifiedCandidate(this.#baseDir, qualified);
+        if (qualified.privateStage === true) {
+          await confirmRetainedStagedSelection(qualified);
+        }
+        migrationPlan = await preflightQualifiedCandidate(qualified);
         await preflightQualifiedBackup(this.#baseDir, message.dbPath, this.#backupAdapter, {
           cloneRequired: message.stateRecovery === "clone-required",
         });
@@ -2784,6 +2807,18 @@ export class Launcher {
       return;
     }
     this.#timer = undefined;
+    if (pending.qualified?.privateStage === true) {
+      try {
+        await promotePrivateStagedRuntime(
+          pending.qualified,
+          this.#digestOptions(pending.id, "receipt", "launcher-activation"),
+        );
+      } catch (cause) {
+        await this.#recordPretrialCause(pending, "reverify", cause);
+        await this.#finishWithoutTrial(pending, "stage-promotion-failed", false);
+        return;
+      }
+    }
     // Anything thrown outside its own fallback still leaves the offline backup to run.
     const finishOnlineBackup =
       pending.qualified !== undefined

@@ -162,6 +162,7 @@ export interface ServiceLauncherContext {
   /** The running launcher's own version; absence does not imply it matches the child. */
   readonly launcherVersion?: string;
   readonly qualifiedUpdatesProtocol?: 1;
+  readonly privateStageProtocol?: 1;
   readonly qualifiedRecoveryProtocol?: 1;
   readonly stateRecoveryPolicyProtocol?: 1;
   readonly updateOperationsProtocol?: 1;
@@ -546,6 +547,7 @@ export function decodeServiceLauncherContext(value: string): ServiceLauncherCont
       ? { launcherVersion: parsed.launcherVersion }
       : {}),
     ...(parsed.qualifiedUpdatesProtocol === 1 ? { qualifiedUpdatesProtocol: 1 as const } : {}),
+    ...(parsed.privateStageProtocol === 1 ? { privateStageProtocol: 1 as const } : {}),
     ...(parsed.qualifiedRecoveryProtocol === 1 ? { qualifiedRecoveryProtocol: 1 as const } : {}),
     ...(parsed.stateRecoveryPolicyProtocol === 1
       ? { stateRecoveryPolicyProtocol: 1 as const }

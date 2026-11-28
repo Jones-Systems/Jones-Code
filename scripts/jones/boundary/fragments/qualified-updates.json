@@ -35,6 +35,7 @@
     "apps/server/src/jones/cloud/qualifiedLauncher.test.ts",
     "apps/server/src/jones/cloud/qualifiedRuntime.test.ts",
     "apps/server/src/jones/cloud/qualifiedRuntime.ts",
+    "apps/server/src/jones/cloud/stageStorage.ts",
     "apps/server/src/jones/cloud/qualifiedStartup.test.ts",
     "apps/server/src/jones/cloud/qualifiedStartup.ts",
     "apps/server/src/jones/updates/JonesUpdater.test.ts",
@@ -390,6 +391,10 @@
     {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/qualifiedStartup.ts"
+    },
+    {
+      "from": "apps/server/src/serviceLauncher.ts",
+      "to": "apps/server/src/jones/updates/stagedSelection.ts"
     },
     {
       "from": "apps/web/src/components/ServerUpdateAction.tsx",
