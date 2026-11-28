@@ -4533,6 +4533,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly nativeTurnId: string;
           readonly startedAt: DateTime.Utc;
           readonly waitForNativeStart?: boolean;
+          readonly hasObservedNativeTerminal?: () => boolean;
           readonly prepareQueuedRoot?: (turn: ActiveCodexTurnContext) => Effect.Effect<void>;
         }) {
           const existing = (yield* Ref.get(activeTurns)).get(input.nativeTurnId);
@@ -4597,6 +4598,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           beginTurnTokenUsage(context);
           endSessionApprovalsOnModeChange(context);
           yield* Ref.update(activeTurns, (current) => {
+            // Before the reader can address this context, the dispatch owns its terminal evidence.
+            if (input.hasObservedNativeTerminal?.()) observedNativeTerminals.add(context);
             const updated = new Map(current);
             updated.set(input.nativeTurnId, context);
             return updated;
@@ -10716,6 +10719,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeTurnId: started.turn.id,
             startedAt: codexTimestamp(started.turn.startedAt),
             waitForNativeStart: started.turn.startedAt === null,
+            hasObservedNativeTerminal: () => dispatch.acknowledgedTurnCompleted === true,
             ...(retryOrdinal !== 0 || started.turn.startedAt !== null
               ? {}
               : {
@@ -10732,8 +10736,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         ...stop,
                         ready: turn.nativeStartReady,
                       });
-                      // A terminal captured before registration already closes this send path.
-                      if (dispatch.acknowledgedTurnCompleted) settleQueuedRootStop(turn);
                     }
                   }),
                 }),

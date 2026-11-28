@@ -23555,125 +23555,212 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     (entry) => entry.type === "emit_inbound" && entry.label === "turn/interrupt/root",
   );
 
-  it.effect("does not retain a late Stop after the native terminal reaches the reader", () =>
-    Effect.gen(function* () {
-      const writingTerminal = yield* Deferred.make<void>();
-      const allowTerminalWrite = yield* Deferred.make<void>();
-      const followUpTurn = "after-late-stop-terminal";
-      const followUpPrompt = "Continue after the settled turn.";
-      const entries = interruptSubagentCommandTranscript.entries;
-      const followUp = codexReplayPreamble({
-        nativeThreadId: INTERRUPT_NATIVE_THREAD,
-        nativeTurnId: followUpTurn,
-        prompt: followUpPrompt,
-      });
-      let rootInterrupts = 0;
-      const harness = yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario: "late-stop-with-terminal-write-pending",
-          entries: [
-            // Exclude the child's command process, which has a separate cleanup exchange.
-            ...entries.slice(0, childInterruptResponseIndex - 2),
-            entries[childInterruptResponseIndex - 1]!,
-            {
-              type: "emit_inbound",
-              frame: {
-                method: "turn/completed",
-                params: {
-                  threadId: INTERRUPT_NATIVE_THREAD,
-                  turn: makeCodexReplayTurn({ id: INTERRUPT_NATIVE_TURN, status: "failed" }),
+  it.effect.each(["before ACK", "after registration"] as const)(
+    "does not retain a late Stop after the native terminal reaches the reader %s",
+    (terminalTiming) =>
+      Effect.gen(function* () {
+        const writingTerminal = yield* Deferred.make<void>();
+        const allowTerminalWrite = yield* Deferred.make<void>();
+        const firstItem = {
+          replaying: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+        };
+        const secondItem = {
+          replaying: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+        };
+        const appId = `com.example.${"fixture".repeat(70)}`;
+        const digest = yield* Digest.Digest;
+        const followUpTurn = "after-late-stop-terminal";
+        const followUpPrompt = "Continue after the settled turn.";
+        const entries = interruptSubagentCommandTranscript.entries;
+        const terminalBeforeAck = terminalTiming === "before ACK";
+        const preAckItem = (ordinal: 1 | 2) =>
+          ({
+            type: "emit_inbound",
+            frame: {
+              method: "item/completed",
+              params: {
+                threadId: INTERRUPT_NATIVE_THREAD,
+                turnId: INTERRUPT_NATIVE_TURN,
+                completedAtMs: 1782622445000,
+                item: {
+                  type: "mcpToolCall",
+                  id: `pre-ack-tool-${ordinal}`,
+                  server: "synthetic-mcp",
+                  tool: "fixture",
+                  arguments: {},
+                  status: "completed",
+                  result: {
+                    content: [],
+                    _meta: {
+                      "codex/toolSurface": {
+                        kind: "computerUse",
+                        app: { kind: "appId", appId: `${appId}${ordinal}` },
+                      },
+                    },
+                  },
+                  error: null,
+                  durationMs: null,
                 },
               },
             },
-            producerCompletion(INTERRUPT_CHILD_NATIVE_THREAD, INTERRUPT_CHILD_NATIVE_TURN),
-            ...followUp.slice(5, 7).map((entry) => withReplayRequestId(entry, 5)),
-            followUp[7]!,
-            producerCompletion(INTERRUPT_NATIVE_THREAD, followUpTurn),
-          ],
-        }),
-        undefined,
-        (method, params) => {
-          if (
-            method !== "turn/interrupt" ||
-            !Predicate.isObject(params) ||
-            Reflect.get(params, "turnId") !== INTERRUPT_NATIVE_TURN
-          )
-            return Effect.void;
-          return Effect.sync(() => {
-            rootInterrupts++;
-          }).pipe(Effect.andThen(Effect.never));
-        },
-        undefined,
-        {
-          failoverEvidence: {
-            record: () =>
-              Deferred.succeed(writingTerminal, undefined).pipe(
-                Effect.andThen(Deferred.await(allowTerminalWrite)),
-              ),
+          }) satisfies CodexReplay.CodexAppServerReplayEntry;
+        const rootTerminal = {
+          type: "emit_inbound",
+          frame: {
+            method: "turn/completed",
+            params: {
+              threadId: INTERRUPT_NATIVE_THREAD,
+              turn: makeCodexReplayTurn({ id: INTERRUPT_NATIVE_TURN, status: "failed" }),
+            },
           },
-        },
-      );
-      yield* harness.runtime.startTurn(
-        makeCodexTestTurnInput({
-          threadId: harness.threadId,
-          providerThread: harness.providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("late-stop-with-terminal-write-pending"),
-          text: INTERRUPT_PROMPT,
-        }),
-      );
-      yield* harness.until(
-        () =>
-          harness.events.some(
-            (event) =>
-              event.type === "provider_turn.updated" &&
-              event.providerTurn.nativeTurnRef?.nativeId === INTERRUPT_CHILD_NATIVE_TURN,
-          ),
-        "running child turn",
-      );
-      const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
-        nativeTurnId: INTERRUPT_NATIVE_TURN,
-      });
-      const stopping = yield* harness.runtime
-        .interruptTurn({
-          providerThread: harness.providerThread,
-          providerTurnId,
-          retainStopAfterCallerTimeout: true,
-        })
-        .pipe(Effect.forkChild({ startImmediately: true }));
+        } satisfies CodexReplay.CodexAppServerReplayEntry;
+        const followUp = codexReplayPreamble({
+          nativeThreadId: INTERRUPT_NATIVE_THREAD,
+          nativeTurnId: followUpTurn,
+          prompt: followUpPrompt,
+        });
+        let rootInterrupts = 0;
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "late-stop-with-terminal-write-pending",
+            entries: [
+              ...(terminalBeforeAck
+                ? [...entries.slice(0, 6), preAckItem(1), preAckItem(2), rootTerminal, entries[6]!]
+                : [
+                    // Exclude the child's command process, which has a separate cleanup exchange.
+                    ...entries.slice(0, childInterruptResponseIndex - 2),
+                    entries[childInterruptResponseIndex - 1]!,
+                    rootTerminal,
+                    producerCompletion(INTERRUPT_CHILD_NATIVE_THREAD, INTERRUPT_CHILD_NATIVE_TURN),
+                  ]),
+              ...followUp
+                .slice(5, 7)
+                .map((entry) => withReplayRequestId(entry, terminalBeforeAck ? 4 : 5)),
+              followUp[7]!,
+              producerCompletion(INTERRUPT_NATIVE_THREAD, followUpTurn),
+            ],
+          }),
+          undefined,
+          (method, params) => {
+            if (
+              method !== "turn/interrupt" ||
+              !Predicate.isObject(params) ||
+              Reflect.get(params, "turnId") !== INTERRUPT_NATIVE_TURN
+            )
+              return Effect.void;
+            return Effect.sync(() => {
+              rootInterrupts++;
+            }).pipe(Effect.andThen(Effect.never));
+          },
+          undefined,
+          {
+            failoverEvidence: {
+              record: () =>
+                Deferred.succeed(writingTerminal, undefined).pipe(
+                  Effect.andThen(Deferred.await(allowTerminalWrite)),
+                ),
+            },
+          },
+        ).pipe(
+          Effect.provideService(Digest.Digest, {
+            ...digest,
+            digest: (algorithm, data) => {
+              const key = new TextDecoder().decode(data);
+              const gate =
+                key === `native-app:${appId}1`
+                  ? firstItem
+                  : key === `native-app:${appId}2`
+                    ? secondItem
+                    : undefined;
+              const hash = digest.digest(algorithm, data);
+              return gate === undefined
+                ? hash
+                : Deferred.succeed(gate.replaying, undefined).pipe(
+                    Effect.andThen(Deferred.await(gate.release)),
+                    Effect.andThen(hash),
+                  );
+            },
+          }),
+        );
+        const starting = yield* harness.runtime
+          .startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("late-stop-with-terminal-write-pending"),
+              text: INTERRUPT_PROMPT,
+            }),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        if (terminalBeforeAck) {
+          yield* Deferred.await(firstItem.replaying);
+        } else {
+          yield* Fiber.join(starting);
+          yield* harness.until(
+            () =>
+              harness.events.some(
+                (event) =>
+                  event.type === "provider_turn.updated" &&
+                  event.providerTurn.nativeTurnRef?.nativeId === INTERRUPT_CHILD_NATIVE_TURN,
+              ),
+            "running child turn",
+          );
+        }
+        const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          nativeTurnId: INTERRUPT_NATIVE_TURN,
+        });
+        const stopping = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId,
+            retainStopAfterCallerTimeout: true,
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
 
-      yield* Deferred.await(writingTerminal);
-      yield* TestClock.adjust("4 seconds");
-      assert.equal(rootInterrupts, 0, "the native terminal disqualifies a new root interrupt");
-      yield* Deferred.succeed(allowTerminalWrite, undefined);
-      yield* Fiber.join(stopping);
-      assert.deepEqual(
-        harness.terminalEvents().map((event) => event.status),
-        ["failed"],
-      );
-      assert.isFalse(yield* harness.hasPendingBackgroundWork);
-      assert.isFalse(
-        yield* harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread),
-      );
+        if (terminalBeforeAck) {
+          // Let Stop resolve the goal and capture the running root between buffered projections.
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(firstItem.release, undefined);
+          yield* Deferred.await(secondItem.replaying);
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(secondItem.release, undefined);
+        }
+        yield* Deferred.await(writingTerminal);
+        yield* TestClock.adjust("4 seconds");
+        assert.equal(rootInterrupts, 0, "the native terminal disqualifies a new root interrupt");
+        yield* Deferred.succeed(allowTerminalWrite, undefined);
+        yield* Fiber.join(starting);
+        yield* Fiber.join(stopping);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["failed"],
+        );
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        assert.isFalse(
+          yield* harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread),
+        );
 
-      yield* harness.runtime.startTurn(
-        makeCodexTestTurnInput({
-          threadId: harness.threadId,
-          providerThread: harness.providerThread,
-          now: yield* DateTime.now,
-          attemptId: RunAttemptId.make("after-late-stop-terminal"),
-          text: followUpPrompt,
-        }),
-      );
-      yield* harness.until(() => harness.terminalEvents().length === 2, "follow-up terminal");
-      assert.equal(harness.terminalEvents()[1]?.status, "completed");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("after-late-stop-terminal"),
+            text: followUpPrompt,
+          }),
+        );
+        yield* harness.until(() => harness.terminalEvents().length === 2, "follow-up terminal");
+        assert.equal(harness.terminalEvents()[1]?.status, "completed");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
       ),
-    ),
   );
 
   const interruptSubagentRequestFailureTranscript = makeCodexReplayTranscript({
