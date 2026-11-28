@@ -4,6 +4,15 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "source-handoff-custody",
+      "tests": [
+        "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
+        "apps/server/src/provider/CodexChatGptAuth.test.ts",
+        "apps/server/src/textGeneration/jones/CodexRemoteRequestEvaluation.test.ts"
+      ],
+      "scope": "Private, single-attempt custody for source-authored managed Codex handoffs. Exact send binding, native acknowledgement and terminal gate a bounded one-shot tool-free request using the captured model and original launch profile. Recorded root assistant responses require matching turn and item identities. The small shared auth edit makes the existing locked profile check available to an existing auth owner, with renewal and replacement evidence from its existing synthetic harness. The primitive has no live switch or delivery hook."
+    },
+    {
       "id": "mobile-orchestrator",
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",

@@ -804,15 +804,12 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         ),
       )
       .pipe(Effect.map(Hex.encode), Effect.orDie);
-  const access = Effect.gen(function* () {
+  function* readAccess(expectedProfileKey: string | undefined) {
     const saved = yield* read;
     if (Option.isNone(saved))
       return yield* failure("access", "Sign in with ChatGPT to use managed Codex.");
     let record = saved.value;
-    if (
-      options.expectedProfileKey !== undefined &&
-      (yield* profileKey(record)) !== options.expectedProfileKey
-    )
+    if (expectedProfileKey !== undefined && (yield* profileKey(record)) !== expectedProfileKey)
       return yield* failure("access", "The ChatGPT connection changed. Start a new session.");
     if (!record.scopes.includes(REQUIRED_SCOPE))
       return yield* failure(
@@ -866,7 +863,18 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         "ChatGPT token sharing is no longer enabled. Sign in again.",
       );
     return record;
-  }).pipe(Effect.uninterruptible, withSessionLock, lock.withPermit);
+  }
+  const acquireAccess = Effect.fn("CodexChatGptAuth.acquireAccess")(
+    readAccess,
+    Effect.uninterruptible,
+    withSessionLock,
+    lock.withPermit,
+  );
+  const access = acquireAccess(options.expectedProfileKey);
+  const accessForProfile = (expectedProfileKey: string) =>
+    options.expectedProfileKey !== undefined && options.expectedProfileKey !== expectedProfileKey
+      ? Effect.fail(failure("access", "The ChatGPT connection changed. Start a new session."))
+      : acquireAccess(expectedProfileKey);
   const logout = Effect.gen(function* () {
     const credentials = Option.getOrUndefined(yield* read);
     let confirmed = !credentials?.refreshToken;
@@ -1103,6 +1111,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     controller: { ...controller, reconnectProfile, importProfile },
     read,
     access,
+    accessForProfile,
     profileKey,
     exportProfile,
     revoke: lock.withPermit(withSessionLock(remove)),

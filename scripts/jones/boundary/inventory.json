@@ -2760,6 +2760,7 @@
     "scripts/jones/boundary/fragments/connection-diagnostics.json": "jones-owned",
     "scripts/jones/boundary/fragments/connection-rpc-isolation.json": "jones-owned",
     "scripts/jones/boundary/fragments/context-handoff-recovery.json": "jones-owned",
+    "scripts/jones/boundary/fragments/source-handoff-custody.json": "jones-owned",
     "scripts/jones/boundary/fragments/cross-environment-model-selection.json": "jones-owned",
     "scripts/jones/boundary/fragments/deletion-worktree-removal.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-background-preparation.json": "jones-owned",

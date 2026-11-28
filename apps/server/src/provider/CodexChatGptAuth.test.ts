@@ -1746,7 +1746,7 @@ it.effect("a running session renews its bound profile but refuses a replacement 
       const first = yield* h.bindProfile(profileKey);
       const second = yield* h.bindProfile(profileKey);
       yield* h.seedExpired;
-      const renewed = yield* Effect.all([first.access, second.access], {
+      const renewed = yield* Effect.all([first.access, h.auth.accessForProfile(profileKey)], {
         concurrency: "unbounded",
       });
       assert.equal(h.refreshes(), 1);
@@ -1760,8 +1760,18 @@ it.effect("a running session renews its bound profile but refuses a replacement 
       const replacement = Option.getOrThrow(yield* h.auth.read);
       assert.equal(replacement.clientId, renewed[0].clientId);
       assert.equal(replacement.subject, renewed[0].subject);
+      const replacementProfileKey = yield* h.auth.profileKey(replacement);
+      assert.notEqual(replacementProfileKey, profileKey);
       yield* h.seedExpired;
       assert.equal((yield* first.access.pipe(Effect.flip)).operation, "access");
+      assert.equal(
+        (yield* first.accessForProfile(replacementProfileKey).pipe(Effect.flip)).operation,
+        "access",
+      );
+      assert.equal(
+        (yield* h.auth.accessForProfile(profileKey).pipe(Effect.flip)).operation,
+        "access",
+      );
       assert.equal(h.refreshes(), 1);
       yield* h.auth.revoke;
       assert.equal((yield* second.access.pipe(Effect.flip)).operation, "access");

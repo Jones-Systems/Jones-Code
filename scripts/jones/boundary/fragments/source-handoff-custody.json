@@ -1,0 +1,14 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "source-handoff-custody",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/codex/SourceHandoffCustody.ts",
+    "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts"
+  ],
+  "hookPaths": [
+    "apps/server/src/provider/CodexChatGptAuth.ts",
+    "apps/server/src/provider/CodexChatGptAuth.test.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}
