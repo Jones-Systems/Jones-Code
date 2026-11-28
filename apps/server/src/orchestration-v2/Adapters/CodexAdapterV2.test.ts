@@ -19900,6 +19900,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         });
         let receiveTerminal: ((payload: unknown) => Effect.Effect<unknown>) | undefined;
         let terminalCount = 0;
+        const testServices = yield* Effect.context<never>();
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario: `queued-stop-terminal-before-registration-${earlyCompletionCount}`,
@@ -19946,7 +19947,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             Effect.provideService(CodexQueuedStartStop, () => {
               // Deliver through the reader after the ACK owns replay and before Stop is retained.
               assert.isDefined(receiveTerminal);
-              Effect.runSync(receiveTerminal!(completion(nativeTurnId)));
+              Effect.runSyncWith(testServices)(receiveTerminal!(completion(nativeTurnId)));
               terminalCount++;
               return { wasStopped: Effect.succeed(true), awaitStop: Effect.succeed(true) };
             }),
