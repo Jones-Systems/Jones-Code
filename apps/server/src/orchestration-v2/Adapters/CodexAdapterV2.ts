@@ -12785,15 +12785,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }
                   if ((yield* Ref.get(activeTurns)).get(activeTurn.nativeTurnId) === activeTurn) {
                     const nativeThreadId = yield* getNativeThreadId(activeTurn.providerThread);
-                    // A started ACK can win the application Stop race. Give its root
-                    // request the same producer ownership as a Stop on a queued ACK.
-                    const producer = (yield* CodexProducerContext) ?? currentProducer;
+                    // The first native turn can register after the app has already accepted Stop.
+                    const retainRootRequest =
+                      requestedInput.retainStopAfterCallerTimeout === true &&
+                      activeTurn.subagent === null &&
+                      activeTurn.providerTurnId === requestedInput.providerTurnId &&
+                      activeTurn.providerThread.id === requestedInput.providerThread.id;
                     const stop =
                       activeTurn.queuedRootStop ??
-                      (activeTurn.subagent === null
-                        ? yield* retainRootStop(activeTurn, producer, nativeThreadId)
+                      (retainRootRequest
+                        ? yield* retainRootStop(
+                            activeTurn,
+                            (yield* CodexProducerContext) ?? currentProducer,
+                            nativeThreadId,
+                          )
                         : undefined);
-                    if (stop === undefined && activeTurn.subagent === null)
+                    if (stop === undefined && retainRootRequest)
                       return yield* toProtocolError(
                         "Codex Stop no longer matches its native turn binding.",
                       );
