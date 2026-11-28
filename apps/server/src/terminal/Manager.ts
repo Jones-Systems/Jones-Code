@@ -2068,10 +2068,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const workspaceDuty = yield* WorkspaceDuty.hooks;
   const terminalWorkspaceObservation = yield* TerminalWorkspaceObservation;
   const updateAdmission = yield* Effect.serviceOption(UpdateAdmissionFence.UpdateAdmissionFence);
-  const terminalUse = Option.match(updateAdmission, {
-    onNone: () => Effect.void,
-    onSome: (fence) => fence.terminalUse,
-  });
+  const terminalUse: UpdateAdmissionFence.UpdateAdmissionFence["Service"]["terminalUse"] =
+    Option.isSome(updateAdmission) ? updateAdmission.value.terminalUse : Effect.void;
   const admitTerminalWrite = (input: TerminalWriteInput, terminalPid: number) =>
     terminalUse.pipe(
       Effect.mapError(

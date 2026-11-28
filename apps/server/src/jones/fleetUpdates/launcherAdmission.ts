@@ -24,7 +24,7 @@ export const guardFollowerLauncher = Effect.fn("FleetUpdates.guardFollowerLaunch
   return yield* admission.publicationGate.withPermits(1)(
     Effect.gen(function* () {
       const reason = yield* admission.check;
-      if (reason !== undefined) return yield* Effect.fail(new AutomaticActivationWithdrawn(reason));
+      if (reason !== undefined) return yield* new AutomaticActivationWithdrawn({ reason });
       return yield* request;
     }),
   );

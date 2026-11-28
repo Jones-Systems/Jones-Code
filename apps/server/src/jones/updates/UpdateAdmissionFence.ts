@@ -414,7 +414,7 @@ export const holdScheduledDispatch = <A, E, R>(
 const withdrawn = (reason: string) =>
   new ServerSelfUpdateError({
     reason: `The automatic update was withdrawn: ${reason}`,
-    cause: new AutomaticActivationWithdrawn(reason),
+    cause: new AutomaticActivationWithdrawn({ reason }),
   });
 
 /**

@@ -132,7 +132,7 @@ describe("follower target refusal", () => {
 
 describe("activation withdrawal", () => {
   it("is found through the self-update error that carries it", () => {
-    const withdrawn = new AutomaticActivationWithdrawn("input arrived");
+    const withdrawn = new AutomaticActivationWithdrawn({ reason: "input arrived" });
     const error = new ServerSelfUpdateError({ reason: "withdrawn", cause: withdrawn });
     expect(findActivationWithdrawal(error)).toBe(withdrawn);
     expect(findActivationWithdrawal(new Error("other"))).toBeUndefined();

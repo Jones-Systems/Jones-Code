@@ -1615,7 +1615,7 @@ describe("follower policy on the host updater", () => {
         if (!withdraw) return;
         withdraw = false;
         throw new Error("launcher not contacted", {
-          cause: new AutomaticActivationWithdrawn("Input arrived."),
+          cause: new AutomaticActivationWithdrawn({ reason: "Input arrived." }),
         });
       },
     });

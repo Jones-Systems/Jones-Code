@@ -206,10 +206,12 @@ export function followerTargetRefusal(
 }
 
 /** Ends an automatic activation before the launcher accepts it; the stage stays ready. */
-export class AutomaticActivationWithdrawn extends Error {
-  constructor(reason: string) {
-    super(reason);
-    this.name = "AutomaticActivationWithdrawn";
+export class AutomaticActivationWithdrawn extends Schema.TaggedError<AutomaticActivationWithdrawn>()(
+  "AutomaticActivationWithdrawn",
+  { reason: Schema.String },
+) {
+  override get message() {
+    return this.reason;
   }
 }
 
