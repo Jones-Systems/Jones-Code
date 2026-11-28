@@ -2709,6 +2709,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.Effect<void, CodexErrors.CodexAppServerError>
           >();
         const queuedRootStops = new Map<ActiveCodexTurnContext, QueuedCodexRootStop>();
+        const observedNativeTerminals = new WeakSet<ActiveCodexTurnContext>();
         const settleQueuedRootStop = (turn: ActiveCodexTurnContext) => {
           const stop = queuedRootStops.get(turn);
           if (stop === undefined) return;
@@ -3261,6 +3262,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const producer = stop.producer;
               const ownsStop = () =>
                 queuedRootStops.get(turn) === stop &&
+                !observedNativeTerminals.has(turn) &&
                 ownsNativeBinding(producer, nativeThreadId, turn.providerThread.id) &&
                 !producer.unloadedThreads.has(nativeThreadId) &&
                 Ref.getUnsafe(activeTurns).get(turn.nativeTurnId) === turn;
@@ -3313,6 +3315,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const closed = yield* Deferred.make<void>();
           if (turn.queuedRootStop !== undefined) return turn.queuedRootStop;
           if (
+            observedNativeTerminals.has(turn) ||
             Ref.getUnsafe(activeTurns).get(turn.nativeTurnId) !== turn ||
             turn.providerThread.runtimeIdentity?.runtimeGeneration !== producer.generation ||
             !ownsNativeBinding(producer, nativeThreadId, turn.providerThread.id) ||
@@ -3556,6 +3559,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               !handoffCompaction.ownsTurn(binding, completion.turn.id) &&
               (status === "completed" || status === "failed" || status === "interrupted")
             ) {
+              const registeredTurn = Ref.getUnsafe(activeTurns).get(completion.turn.id);
+              if (
+                registeredTurn?.providerThread.nativeThreadRef?.nativeId === completion.threadId &&
+                registeredTurn.providerThread.runtimeIdentity?.runtimeGeneration ===
+                  producer.generation
+              ) {
+                // The reader can observe the terminal before persistence releases the active turn.
+                observedNativeTerminals.add(registeredTurn);
+              }
               const stoppedTurn = findQueuedRootStopTurn(
                 producer,
                 completion.threadId,
@@ -12800,17 +12812,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                             nativeThreadId,
                           )
                         : undefined);
-                    if (stop === undefined && retainRootRequest)
+                    // Leave an already-ended root to its in-progress terminal settlement.
+                    const terminalObserved = observedNativeTerminals.has(activeTurn);
+                    if (!terminalObserved && stop === undefined && retainRootRequest)
                       return yield* toProtocolError(
                         "Codex Stop no longer matches its native turn binding.",
                       );
                     yield* (
-                      stop === undefined
-                        ? client.request("turn/interrupt", {
-                            threadId: nativeThreadId,
-                            turnId: activeTurn.nativeTurnId,
-                          })
-                        : sendQueuedRootStop(activeTurn, stop, nativeThreadId)
+                      terminalObserved
+                        ? Effect.void
+                        : stop === undefined
+                          ? client.request("turn/interrupt", {
+                              threadId: nativeThreadId,
+                              turnId: activeTurn.nativeTurnId,
+                            })
+                          : sendQueuedRootStop(activeTurn, stop, nativeThreadId)
                     ).pipe(
                       Effect.timeoutOrElse({
                         duration: STOP_REQUEST_BUDGET_MS,
@@ -12837,7 +12853,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       }),
                     );
                     rootInterruptAcknowledged =
-                      stop === undefined || stop.delivery === "acknowledged";
+                      !terminalObserved && (stop === undefined || stop.delivery === "acknowledged");
                     rootAcknowledgementUnknown ||= !rootInterruptAcknowledged;
                   }
                 }
