@@ -3712,6 +3712,14 @@
       "id": "remote-file-links",
       "tests": ["apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx"],
       "scope": "Computer-qualified Markdown file references open in the web and desktop Files sidebar. The preview uses the destination client connection and its existing filesystem read permission and asset viewer."
+    },
+    {
+      "id": "history-navigation-shortcuts",
+      "tests": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
+        "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
+      ],
+      "scope": "The app shell dispatches matching history shortcuts before the composer can consume Command-arrow. Keybinding conditions, shortcut recording and active IME composition retain priority. The shared shell owns dispatch and the existing composer integration harness checks consecutive commands and caret movement."
     }
   ]
 }

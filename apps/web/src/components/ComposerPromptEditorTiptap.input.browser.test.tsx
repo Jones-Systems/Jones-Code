@@ -31,6 +31,7 @@ import { act, fakeTimers, render } from "../../test/render";
 import { flatToMarkdown, pmToFlat, serializeEditorDoc } from "~/composer-rich-text-doc";
 import { isMacPlatform } from "~/lib/utils";
 import { registerCommands } from "~/shortcuts/dispatcher";
+import { registerNavigationHistoryCommands } from "./AppSidebarLayout";
 import {
   ComposerPromptEditorTiptap as ComposerPromptEditor,
   type ComposerPromptEditorHandle,
@@ -48,6 +49,9 @@ vi.mock(import("../state/server"), async (original) => {
         ...DEFAULT_KEYBINDINGS,
         { key: "mod+arrowup", command: "thread.previous" },
         { key: "mod+arrowdown", command: "thread.next" },
+        { key: "mod+arrowleft", command: "navigation.back", when: "!terminalFocus" },
+        { key: "mod+arrowright", command: "navigation.forward", when: "!terminalFocus" },
+        { key: "mod+shift+arrowleft", command: "navigation.back", when: "!editableFocus" },
       ]),
     ),
   };
@@ -348,6 +352,29 @@ it("leaves Command-arrow thread navigation bindings to the app on macOS", async 
   await userEvent.keyboard("{Meta>}{ArrowUp}{ArrowDown}{/Meta}");
 
   expect(reachedApp).toEqual(["ArrowUp", "ArrowDown"]);
+});
+
+it("runs consecutive history shortcuts while the macOS composer has focus", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  using back = vi.spyOn(window.history, "back").mockImplementation(() => undefined);
+  using forward = vi.spyOn(window.history, "forward").mockImplementation(() => undefined);
+  await using screen = await mountEditor("draft");
+  using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+  const { editor } = screen;
+  await focusAt(editor, 3);
+
+  await userEvent.keyboard("{Meta>}{ArrowLeft}{ArrowLeft}{ArrowRight}{ArrowRight}{/Meta}");
+
+  expect(back).toHaveBeenCalledTimes(2);
+  expect(forward).toHaveBeenCalledTimes(2);
+  expect(editor.state.selection.from).toBe(3);
+  expect(editor.state.selection.empty).toBe(true);
+
+  await userEvent.keyboard("{Meta>}{Shift>}{ArrowLeft}{/Shift}{/Meta}");
+
+  expect(back).toHaveBeenCalledTimes(2);
+  expect(editor.state.selection.from).toBe(1);
+  expect(editor.state.selection.to).toBe(3);
 });
 
 it.each([
