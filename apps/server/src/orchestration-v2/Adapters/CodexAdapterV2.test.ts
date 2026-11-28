@@ -23555,6 +23555,48 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     (entry) => entry.type === "emit_inbound" && entry.label === "turn/interrupt/root",
   );
 
+  // The app ID is valid, but the prefixed source key requires hashing.
+  const replayGateAppId = (key: string) => `com.example.${key}`.padEnd(503, "x");
+
+  const makeReplayGate = Effect.gen(function* () {
+    return {
+      replaying: yield* Deferred.make<void>(),
+      release: yield* Deferred.make<void>(),
+    };
+  });
+
+  const bufferedToolCompletion = (threadId: string, turnId: string, key: string) =>
+    ({
+      type: "emit_inbound",
+      frame: {
+        method: "item/completed",
+        params: {
+          threadId,
+          turnId,
+          completedAtMs: 1782622445000,
+          item: {
+            type: "mcpToolCall",
+            id: `buffered-tool-${key}`,
+            server: "synthetic-mcp",
+            tool: "fixture",
+            arguments: {},
+            status: "completed",
+            result: {
+              content: [],
+              _meta: {
+                "codex/toolSurface": {
+                  kind: "computerUse",
+                  app: { kind: "appId", appId: replayGateAppId(key) },
+                },
+              },
+            },
+            error: null,
+            durationMs: null,
+          },
+        },
+      },
+    }) satisfies CodexReplay.CodexAppServerReplayEntry;
+
   it.effect.each([
     { timing: "before ACK", status: "failed" },
     { timing: "before ACK", status: "completed" },
@@ -23566,22 +23608,15 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       Effect.gen(function* () {
         const writingTerminal = yield* Deferred.make<void>();
         const allowTerminalWrite = yield* Deferred.make<void>();
-        const makeReplayGate = Effect.gen(function* () {
-          return {
-            replaying: yield* Deferred.make<void>(),
-            release: yield* Deferred.make<void>(),
-          };
-        });
         const [firstItem, secondItem, thirdItem] = yield* Effect.all([
           makeReplayGate,
           makeReplayGate,
           makeReplayGate,
         ] as const);
-        const appId = `com.example.${"fixture".repeat(70)}`;
         const replayGates = new Map([
-          [`native-app:${appId}1`, firstItem],
-          [`native-app:${appId}2`, secondItem],
-          [`native-app:${appId}3`, thirdItem],
+          [`native-app:${replayGateAppId("1")}`, firstItem],
+          [`native-app:${replayGateAppId("2")}`, secondItem],
+          [`native-app:${replayGateAppId("3")}`, thirdItem],
         ]);
         const digest = yield* Digest.Digest;
         const followUpTurn = "after-late-stop-terminal";
@@ -23589,36 +23624,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         const entries = interruptSubagentCommandTranscript.entries;
         const terminalBeforeAck = timing === "before ACK";
         const preAckItem = (ordinal: number) =>
-          ({
-            type: "emit_inbound",
-            frame: {
-              method: "item/completed",
-              params: {
-                threadId: INTERRUPT_NATIVE_THREAD,
-                turnId: INTERRUPT_NATIVE_TURN,
-                completedAtMs: 1782622445000,
-                item: {
-                  type: "mcpToolCall",
-                  id: `pre-ack-tool-${ordinal}`,
-                  server: "synthetic-mcp",
-                  tool: "fixture",
-                  arguments: {},
-                  status: "completed",
-                  result: {
-                    content: [],
-                    _meta: {
-                      "codex/toolSurface": {
-                        kind: "computerUse",
-                        app: { kind: "appId", appId: `${appId}${ordinal}` },
-                      },
-                    },
-                  },
-                  error: null,
-                  durationMs: null,
-                },
-              },
-            },
-          }) satisfies CodexReplay.CodexAppServerReplayEntry;
+          bufferedToolCompletion(INTERRUPT_NATIVE_THREAD, INTERRUPT_NATIVE_TURN, String(ordinal));
         const rootTerminal = {
           type: "emit_inbound",
           frame: {
@@ -27708,6 +27714,140 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             ),
           ),
         ),
+    );
+
+    it.effect("preserves a goal successor terminal buffered before Stop", () =>
+      Effect.gen(function* () {
+        const gates = yield* Effect.all({
+          predecessor: makeReplayGate,
+          first: makeReplayGate,
+          second: makeReplayGate,
+          third: makeReplayGate,
+        });
+        const replayGates = new Map(
+          Object.entries(gates).map(([key, gate]) => [`native-app:${replayGateAppId(key)}`, gate]),
+        );
+        const digest = yield* Digest.Digest;
+        const firstTurn = "goal-buffered-predecessor";
+        const successorTurn = "goal-buffered-successor";
+        const prompt = "Work";
+        const handlers = new Map<string, (payload: unknown) => Effect.Effect<unknown>>();
+        let interrupts = 0;
+        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId: firstTurn, prompt });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "goal-terminal-buffered-before-stop",
+            entries: [
+              ...preamble.slice(0, 6),
+              bufferedToolCompletion(nativeThreadId, firstTurn, "predecessor"),
+              ...preamble.slice(6),
+            ],
+          }),
+          undefined,
+          (method) =>
+            method === "turn/interrupt"
+              ? Effect.sync(() => {
+                  interrupts++;
+                }).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+          undefined,
+          {
+            onNotification: (method, handler) => {
+              handlers.set(method, handler);
+            },
+          },
+        ).pipe(
+          Effect.provideService(Digest.Digest, {
+            ...digest,
+            digest: (algorithm, data) => {
+              const gate = replayGates.get(new TextDecoder().decode(data));
+              const hash = digest.digest(algorithm, data);
+              return gate === undefined
+                ? hash
+                : Deferred.succeed(gate.replaying, undefined).pipe(
+                    Effect.andThen(Deferred.await(gate.release)),
+                    Effect.andThen(hash),
+                  );
+            },
+          }),
+        );
+        const firstInput = yield* goalTurnInput(harness, prompt);
+        const starting = yield* harness.runtime.startTurn(firstInput).pipe(Effect.forkScoped);
+        yield* Deferred.await(gates.predecessor.replaying);
+
+        // The reader can receive the whole successor while the first turn is replaying.
+        yield* handlers.get("thread/goal/updated")!({
+          threadId: nativeThreadId,
+          turnId: firstTurn,
+          goal: codexGoal("active", 0),
+        });
+        yield* handlers.get("turn/completed")!({
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: firstTurn, status: "completed" }),
+        });
+        yield* handlers.get("turn/started")!({
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: successorTurn, status: "inProgress" }),
+        });
+        yield* handlers.get("thread/goal/updated")!({
+          threadId: nativeThreadId,
+          turnId: successorTurn,
+          goal: codexGoal("complete", 1),
+        });
+        for (const key of ["first", "second", "third"]) {
+          const { frame } = bufferedToolCompletion(nativeThreadId, successorTurn, key);
+          yield* handlers.get("item/completed")!(frame.params);
+        }
+        yield* handlers.get("turn/completed")!({
+          threadId: nativeThreadId,
+          turn: makeCodexReplayTurn({ id: successorTurn, status: "completed" }),
+        });
+        yield* Deferred.succeed(gates.predecessor.release, undefined);
+        yield* Deferred.await(gates.first.replaying);
+
+        const stopping = yield* harness.runtime
+          .interruptTurn({
+            providerThread: harness.providerThread,
+            providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+              driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+              nativeTurnId: successorTurn,
+            }),
+          })
+          .pipe(Effect.forkScoped);
+
+        // Allow Stop to resolve the goal and capture the registered successor.
+        for (const [gate, next] of [
+          [gates.first, gates.second],
+          [gates.second, gates.third],
+        ] as const) {
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(gate.release, undefined);
+          yield* Deferred.await(next.replaying);
+        }
+        yield* TestClock.adjust(0);
+        assert.equal(interrupts, 0, "the already observed successor terminal disqualifies Stop");
+        yield* Deferred.succeed(gates.third.release, undefined);
+        yield* Fiber.join(starting);
+        yield* Fiber.join(stopping);
+        yield* harness.firstTerminal;
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => ({
+            status: event.status,
+            evidenceKind: event.evidenceKind,
+            nativeTurnId: event.providerTurn?.nativeTurnRef?.nativeId,
+          })),
+          [{ status: "completed", evidenceKind: "provider_result", nativeTurnId: successorTurn }],
+        );
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        assert.isFalse(
+          yield* harness.runtime.hasPendingBackgroundWorkForThread!(harness.providerThread),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
+      ),
     );
 
     it.effect("keeps retry UI settled after an autonomous goal successor", () =>

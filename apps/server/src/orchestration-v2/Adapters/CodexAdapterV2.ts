@@ -2383,6 +2383,11 @@ class CodexProducerContext extends Context.Reference<CodexRuntimeProducer | unde
   { defaultValue: () => undefined },
 ) {}
 
+class CodexStartReplayDispatch extends Context.Reference<CodexStartDispatch | undefined>(
+  "t3/CodexAdapterV2/StartReplayDispatch",
+  { defaultValue: () => undefined },
+) {}
+
 class CodexAdmissionTargetContext extends Context.Reference<
   ControlAdmission.ControlAdmissionTarget | undefined
 >("t3/CodexAdapterV2/AdmissionTarget", { defaultValue: () => undefined }) {}
@@ -3546,6 +3551,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* confirmQueuedInlineDelivery(stoppedTurn, producer, notification.threadId);
             }
           }
+          let observedTerminal = false;
           if (method === "turn/completed") {
             // The client has decoded this method's payload. Reconciliation facts
             // must survive overflow or cancellation of the replayable effects.
@@ -3561,6 +3567,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               !handoffCompaction.ownsTurn(binding, completion.turn.id) &&
               (status === "completed" || status === "failed" || status === "interrupted")
             ) {
+              observedTerminal = true;
               const registeredTurn = Ref.getUnsafe(activeTurns).get(completion.turn.id);
               if (
                 registeredTurn?.providerThread.nativeThreadRef?.nativeId === completion.threadId &&
@@ -3599,6 +3606,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             method === "hook/completed" ? "item/completed" : method,
             payload,
             replay,
+            observedTerminal,
           );
           if (captured === undefined) return yield* replay;
           if (captured.status === "overflow") {
@@ -4542,6 +4550,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (existing !== undefined) {
             return existing;
           }
+          const replayDispatch = yield* CodexStartReplayDispatch;
           const openingNativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
           if (openingNativeThreadId != null && startingMcpServers.delete(openingNativeThreadId)) {
             yield* reportStartupPhase();
@@ -4600,8 +4609,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           beginTurnTokenUsage(context);
           endSessionApprovalsOnModeChange(context);
           yield* Ref.update(activeTurns, (current) => {
-            // Before the reader can address this context, the dispatch owns its terminal evidence.
-            if (input.hasObservedNativeTerminal?.()) observedNativeTerminals.add(context);
+            // Transfer terminal evidence before exposing the new context to Stop.
+            if (
+              input.hasObservedNativeTerminal?.() ||
+              (replayDispatch !== undefined &&
+                replayDispatch.nativeThreadId === nativeThreadId &&
+                replayDispatch.runtimeGeneration ===
+                  context.providerThread.runtimeIdentity?.runtimeGeneration &&
+                pendingStartNotifications.hasObservedTerminal(replayDispatch, input.nativeTurnId))
+            ) {
+              observedNativeTerminals.add(context);
+            }
             const updated = new Map(current);
             updated.set(input.nativeTurnId, context);
             return updated;
@@ -10771,11 +10789,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             producer === currentProducer &&
             !dispatch.unknown &&
             (currentCapacityBinding(request) || request.terminalEmitted);
-          while (canReplayPendingStart()) {
-            const replay = pendingStartNotifications.take(dispatch);
-            if (replay === undefined) break;
-            yield* replay;
-          }
+          yield* Effect.gen(function* () {
+            while (canReplayPendingStart()) {
+              const replay = pendingStartNotifications.take(dispatch);
+              if (replay === undefined) break;
+              yield* replay;
+            }
+          }).pipe(Effect.provideService(CodexStartReplayDispatch, dispatch));
           pendingStartNotifications.clear(dispatch);
           if (!canReplayPendingStart())
             return yield* toProtocolError(

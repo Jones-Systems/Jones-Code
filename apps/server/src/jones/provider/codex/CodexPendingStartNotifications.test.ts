@@ -73,6 +73,36 @@ describe("Codex pending-start notifications", () => {
     expect(buffer.take(next)).toBeUndefined();
   });
 
+  it("exposes observed terminals only to the dispatch that buffered them", () => {
+    const buffer = makeCodexPendingStartNotifications<string>();
+    const ledger = makeCodexLateStartRecovery();
+    const dispatch = ledger.begin(binding, []);
+    const terminal = { threadId: binding.nativeThreadId, turn: { id: "successor" } };
+    buffer.begin(dispatch);
+    buffer.acknowledge(dispatch, "turn");
+    buffer.capture("old-producer", "turn/completed", terminal, "stale", true);
+    buffer.capture(
+      "producer",
+      "turn/completed",
+      { ...terminal, threadId: "another-conversation" },
+      "other",
+      true,
+    );
+    buffer.capture("producer", "turn/completed", terminal, "unconfirmed");
+    expect(buffer.hasObservedTerminal(dispatch, "successor")).toBe(false);
+    buffer.capture("producer", "turn/completed", terminal, "observed", true);
+
+    const replacement = ledger.begin(binding, ["turn"]);
+    buffer.begin(replacement);
+    buffer.acknowledge(replacement, "replacement");
+    expect(buffer.hasObservedTerminal(dispatch, "successor")).toBe(true);
+    expect(buffer.hasObservedTerminal(dispatch, "turn")).toBe(false);
+    expect(buffer.hasObservedTerminal(replacement, "successor")).toBe(false);
+    expect(buffer.take(dispatch)).toBe("unconfirmed");
+    expect(buffer.take(dispatch)).toBe("observed");
+    expect(buffer.hasObservedTerminal(dispatch, "successor")).toBe(false);
+  });
+
   it.each(["before-ack", "during-replay"] as const)(
     "orders a goal successor after its %s terminal",
     (terminalTiming) => {
