@@ -5753,9 +5753,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.filterOrElse(
                     (response) => !(response === null),
                     (_response) =>
-                      requestThreadResume(metadataProducer, input.nativeThreadId, {
-                        excludeTurns: true,
-                      }).pipe(Effect.flatMap(decodeCodexChildModel)),
+                      requestAdmission(
+                        "thread/resume",
+                        { threadId: input.nativeThreadId },
+                        metadataProducer,
+                      ).pipe(
+                        Effect.andThen(
+                          requestThreadResume(metadataProducer, input.nativeThreadId, {
+                            excludeTurns: true,
+                          }),
+                        ),
+                        Effect.flatMap(decodeCodexChildModel),
+                      ),
                   ),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) =>

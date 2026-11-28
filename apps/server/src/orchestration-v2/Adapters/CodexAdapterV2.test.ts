@@ -24414,6 +24414,63 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     ],
   });
 
+  it.effect.each([false, true])(
+    "checks native admission after a model-less child metadata read (held=%s)",
+    (held) =>
+      Effect.gen(function* () {
+        const readStarted = yield* Deferred.make<void>();
+        const releaseRead = yield* Deferred.make<void>();
+        let resumes = 0;
+        const harness = yield* makeCodexReplayHarness(
+          resumeSubagentTranscript,
+          undefined,
+          undefined,
+          (threadId, method) =>
+            method === "thread/read"
+              ? Deferred.succeed(readStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseRead)),
+                  Effect.as({ thread: { id: threadId } }),
+                )
+              : Effect.sync(() => {
+                  resumes++;
+                  return { thread: { id: threadId }, model: "gpt-6-astra" };
+                }),
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-child-metadata-admission"),
+            text: RESUME_PROMPT,
+          }),
+        );
+        yield* Deferred.await(readStarted);
+        const startup = held
+          ? yield* harness.controlAdmission.holdStartup({
+              ...codexControlTarget(harness.providerThread),
+              threadId: ThreadId.make("unresolved-start-on-child-metadata-producer"),
+              nativeThreadId: null,
+            })
+          : undefined;
+        yield* Deferred.succeed(releaseRead, undefined);
+        yield* TestClock.adjust("100 millis");
+        yield* harness.awaitTerminal(1);
+        assert.equal(resumes, held ? 0 : 1);
+        if (startup !== undefined)
+          yield* harness.controlAdmission.resolveStartup(startup, { kind: "not_applied" });
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            layerNodeServicesWithCrypto,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   const codexReplayThreadResult = (input: {
     readonly nativeThreadId: string;
     readonly forkedFromId: string | null;

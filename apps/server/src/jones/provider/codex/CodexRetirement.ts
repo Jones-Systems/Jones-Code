@@ -1,4 +1,4 @@
-import type * as CodexErrors from "effect-codex-app-server/errors";
+import * as CodexErrors from "effect-codex-app-server/errors";
 import type { ProviderRuntimeBinding } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -205,6 +205,8 @@ interface ThreadLoad {
 // Only the pinned local store excludes live rollout writers when archiving.
 export const CODEX_LOCAL_THREAD_STORE_OVERRIDE = 'experimental_thread_store={type="local"}';
 
+const isCodexRequestError = Schema.is(CodexErrors.CodexAppServerRequestError);
+
 const sameBinding = (left: ProviderRuntimeBinding, right: ProviderRuntimeBinding) =>
   left.driver === right.driver &&
   left.providerInstanceId === right.providerInstanceId &&
@@ -323,9 +325,23 @@ export function makeCodexThreadRetirements<Producer extends object>() {
           yield* restore(request).pipe(
             Effect.onExit((exit) =>
               Effect.sync(() => {
-                if (load.idleArchive !== archive || !Exit.isSuccess(exit)) return;
-                archive.acknowledged = true;
-                if (archive.notified) Deferred.doneUnsafe(archive.proven, Effect.void);
+                if (load.idleArchive !== archive) return;
+                if (Exit.isSuccess(exit)) {
+                  archive.acknowledged = true;
+                  if (archive.notified) Deferred.doneUnsafe(archive.proven, Effect.void);
+                } else if (
+                  exit.cause.reasons.length === 1 &&
+                  Option.exists(
+                    Exit.findErrorOption(exit),
+                    (error) =>
+                      isCodexRequestError(error) &&
+                      error.operation === "receive-response" &&
+                      error.method === "thread/archive",
+                  )
+                ) {
+                  // The native handler sends archive events only on success.
+                  load.idleArchive = undefined;
+                }
               }),
             ),
           );
