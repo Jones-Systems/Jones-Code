@@ -268,8 +268,17 @@ it.effect(
     }).pipe(Effect.provide(testLayer)),
 );
 
-it.effect.each(["exact", "changed-session", "changed-native", "installed-generation"] as const)(
-  "stopped-runtime replacement atomically revalidates the old identity: %s",
+const replacementModes = [
+  "exact",
+  "changed-session",
+  "changed-native",
+  "installed-generation",
+  "predecessor-cleanup",
+  "rebound-reservation",
+] as const;
+
+it.effect.each(replacementModes)(
+  "session replacement atomically revalidates its owning provider thread: %s",
   (mode) =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
@@ -281,6 +290,8 @@ it.effect.each(["exact", "changed-session", "changed-native", "installed-generat
       const driver = ProviderDriverKind.make("codex");
       const runId = RunId.make(`stop-run:${mode}`);
       const attemptId = RunAttemptId.make(`stop-attempt:${mode}`);
+      const fresh = mode === "predecessor-cleanup" || mode === "rebound-reservation";
+      const predecessorId = ProviderThreadId.make("preceding-provider");
       const provider: OrchestrationV2ProviderThread = {
         id: providerThreadId,
         appThreadId: threadId,
@@ -288,11 +299,11 @@ it.effect.each(["exact", "changed-session", "changed-native", "installed-generat
         providerInstanceId: instanceId,
         providerSessionId: ProviderSessionId.make("stopped-session"),
         ownerNodeId: null,
-        nativeThreadRef: { driver, nativeId: "native-original", strength: "strong" },
+        nativeThreadRef: fresh ? null : { driver, nativeId: "native-original", strength: "strong" },
         nativeConversationHeadRef: null,
-        status: "idle",
-        firstRunOrdinal: null,
-        lastRunOrdinal: null,
+        status: fresh ? "active" : "idle",
+        firstRunOrdinal: fresh ? 1 : null,
+        lastRunOrdinal: fresh ? 1 : null,
         handoffIds: [],
         forkedFrom: null,
         createdAt: now,
@@ -393,19 +404,38 @@ it.effect.each(["exact", "changed-session", "changed-native", "installed-generat
             type: "provider-thread.updated",
             threadId,
             occurredAt: now,
-            payload: changed,
+            payload: fresh ? { ...changed, id: predecessorId, status: "idle" } : changed,
           },
+          ...(mode === "rebound-reservation"
+            ? [
+                {
+                  id: EventId.make("run-rebound"),
+                  type: "run.updated" as const,
+                  threadId,
+                  runId,
+                  occurredAt: now,
+                  payload: { ...run, providerThreadId: predecessorId },
+                },
+              ]
+            : []),
         ],
       });
+      if (fresh) {
+        assert.equal(
+          (yield* projections.getThread(threadId)).activeProviderThreadId,
+          predecessorId,
+        );
+      }
       const before = yield* sink.latestSequence({ threadId });
       const result = yield* sink.writeIfRunCurrent({
         threadId,
         runId,
         activeAttemptId: attemptId,
         expectedStatus: "starting",
+        ...(fresh ? { expectedProviderThreadId: providerThreadId } : {}),
         runtimeIdentityBoundary: {
           expectedGeneration: null,
-          expectedActiveProviderThreadId: providerThreadId,
+          ...(fresh ? {} : { expectedActiveProviderThreadId: providerThreadId }),
           expectedProviderThreadIdentity: {
             id: provider.id,
             appThreadId: provider.appThreadId,
@@ -433,8 +463,14 @@ it.effect.each(["exact", "changed-session", "changed-native", "installed-generat
           },
         ],
       });
-      assert.equal(result.committed, mode === "exact");
-      if (mode !== "exact") {
+      const committed = mode === "exact" || mode === "predecessor-cleanup";
+      assert.equal(result.committed, committed);
+      if (committed) {
+        assert.equal(
+          (yield* projections.getThread(threadId)).activeProviderThreadId,
+          providerThreadId,
+        );
+      } else {
         assert.equal(yield* sink.latestSequence({ threadId }), before);
         assert.equal(
           (yield* projections.getThreadRecords(threadId, ["runs"])).runs[0]!.status,

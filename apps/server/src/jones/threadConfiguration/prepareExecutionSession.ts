@@ -242,10 +242,17 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     deadline,
     revalidateReplacement,
   );
-  // A new conversation can reserve a shared session ID previously used by the
-  // same app thread. That reservation does not identify the retired writer.
+  // Immediate admission marks the first run's reservation active before the provider opens it.
+  const activeReservation =
+    provider.status === "active" &&
+    provider.id === run.providerThreadId &&
+    provider.appThreadId === run.threadId &&
+    provider.firstRunOrdinal === run.ordinal &&
+    provider.nativeConversationHeadRef === null &&
+    run.startedAt === null;
+  // A reservation can name a pooled session that still fences a previous conversation.
   const unboundDestination =
-    provider.status === "not_loaded" &&
+    (provider.status === "not_loaded" || activeReservation) &&
     provider.nativeThreadRef === null &&
     provider.runtimeIdentity?.runtimeGeneration === undefined;
   const retiredSession =
@@ -350,17 +357,24 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     });
   }
   if (events.length === 0) return provider;
+  const replacingFreshReservation = activeReservation && unboundDestination && retiredSession;
   const result = yield* sink.writeIfRunCurrent({
     threadId: run.threadId,
     runId: run.id,
     activeAttemptId: run.activeAttemptId,
     expectedStatus: "starting",
+    ...(replacingFreshReservation ? { expectedProviderThreadId: provider.id } : {}),
     ...((stoppedRuntime && generation === undefined) ||
     (provider.providerSessionId !== replacement.providerSessionId && provider.id !== undefined)
       ? {
           runtimeIdentityBoundary: {
             expectedGeneration: generation ?? null,
-            expectedActiveProviderThreadId: projection.thread.activeProviderThreadId ?? provider.id,
+            ...(replacingFreshReservation
+              ? {}
+              : {
+                  expectedActiveProviderThreadId:
+                    projection.thread.activeProviderThreadId ?? provider.id,
+                }),
             expectedProviderThreadIdentity: {
               id: provider.id,
               appThreadId: provider.appThreadId,
