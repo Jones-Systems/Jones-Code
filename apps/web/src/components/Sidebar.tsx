@@ -2165,15 +2165,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+    if (
+      workstreamsEnabled &&
+      searchResultsListRef.current === null &&
+      contextDragKeysRef.current.length > 1 &&
+      !pointerOutsideThreadList(point)
+    ) {
+      workstreamExternalDropRef.current?.moveSelection?.(point, contextDragKeysRef.current, true);
+      return true;
+    }
     if (!pointerOutsideThreadList(point)) {
-      if (
-        workstreamsEnabled &&
-        searchResultsListRef.current === null &&
-        contextDragKeysRef.current.length > 1
-      ) {
-        workstreamExternalDropRef.current?.moveSelection?.(point, contextDragKeysRef.current, true);
-        return true;
-      }
       return dropPinnedWorkstreamThread(point, contextDragKeyRef.current);
     }
     restoreDragScroll();
