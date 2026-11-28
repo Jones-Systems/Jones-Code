@@ -1555,7 +1555,12 @@ export const layer = Layer.effect(
     if (terminal === undefined && startupProgress?.operationId !== undefined) {
       // Route construction can precede qualified trial commit. Command readiness follows it.
       yield* startup.awaitCommandReady.pipe(
-        Effect.andThen(Effect.sync(() => updater.refreshStartupOutcome())),
+        Effect.andThen(
+          Effect.sync(() => {
+            updater.refreshStartupOutcome();
+            preparation?.requestSweep?.();
+          }),
+        ),
         Effect.ignore,
         Effect.forkScoped,
       );

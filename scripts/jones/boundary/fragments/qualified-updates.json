@@ -337,6 +337,10 @@
       "to": "apps/server/src/jones/cloud/qualifiedRuntime.ts"
     },
     {
+      "from": "apps/server/src/cloud/selfUpdate.test.ts",
+      "to": "apps/server/src/jones/cloud/stageStorage.ts"
+    },
+    {
       "from": "apps/server/src/cloud/selfUpdate.ts",
       "to": "apps/server/src/jones/cloud/qualifiedArchive.ts"
     },
