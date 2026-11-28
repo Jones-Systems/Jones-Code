@@ -61,6 +61,8 @@ interface ReplacementRecovery {
     dispatch?: () => Promise<void>,
   ) => Promise<void>;
   readonly assertAvailable: (next: StagedQualifiedRuntime) => Promise<void>;
+  /** Checks availability or completes an already-revoked retained selection through the launcher. */
+  readonly restoreRetired?: (selection: StagedQualifiedRuntime) => Promise<boolean>;
   readonly confirmRetirementOrdering?: (operationId: string) => Promise<boolean>;
   readonly retirementRecorded: (
     operationId: string,
@@ -180,13 +182,12 @@ export async function restoreStagedSelection(
 ): Promise<StagedQualifiedRuntime | undefined> {
   const binding = await currentQualifiedRuntimeBinding(baseDir, activeVersion, host, options);
   if (recovery !== undefined) {
-    const intent = await readSelectionFile(replacementPath(binding), decodeReplacementIntent);
-    if (intent !== undefined) {
-      assertReplacementBinding(binding, intent);
+    const intent = await readReplacementIntent(binding);
+    if (intent !== undefined)
       return (await finishReplacement(intent, recovery, host, options)).selection;
-    }
   }
-  const stored = await readSelection(selectionPath(binding));
+  const path = selectionPath(binding);
+  const stored = await readSelection(path);
   if (stored === undefined) return undefined;
   const verified = await verifyStagedQualifiedRuntime(
     baseDir,
@@ -199,7 +200,13 @@ export async function restoreStagedSelection(
     throw new Error("The retained staged selection changed; native installation is held.");
   // A prior process could see the pointer before its directory entry was durable.
   if (recovery !== undefined) {
-    await recovery.assertAvailable(verified);
+    if (recovery.restoreRetired === undefined) {
+      await recovery.assertAvailable(verified);
+    } else if (await recovery.restoreRetired(verified)) {
+      if ((await readSelection(path)) !== undefined)
+        throw new Error("The retired selection pointer could not be confirmed absent.");
+      return undefined;
+    }
     await confirmRetainedStagedSelection(verified, options.signal);
   }
   return verified;
@@ -284,6 +291,38 @@ function assertReplacementBinding(binding: QualifiedRuntimeBinding, intent: Repl
     throw new Error("The staged replacement differs from its recorded source authority.");
 }
 
+async function readReplacementIntent(binding: QualifiedRuntimeBinding) {
+  const intent = await readSelectionFile(replacementPath(binding), decodeReplacementIntent);
+  if (intent !== undefined) assertReplacementBinding(binding, intent);
+  return intent;
+}
+
+/** Called with automatic replacement admission held across the enrollment write. */
+export async function stageRetirementAuthoritySettled(
+  baseDir: string,
+  activeVersion: string,
+  priorEnrollmentId: string,
+  host: Parameters<typeof restoreStagedSelection>[2],
+  options: QualifiedDigestOptions,
+  proof: Pick<ReplacementRecovery, "retirementRecorded" | "confirmRetirementOrdering">,
+): Promise<boolean> {
+  const binding = await currentQualifiedRuntimeBinding(baseDir, activeVersion, host, options);
+  const intent = await readReplacementIntent(binding);
+  if (intent === undefined) return true;
+  const { authority, operationId, previous } = intent;
+  // Older or local intents lack an enrollment ID, so their unresolved dispatch also holds.
+  if (
+    authority !== undefined &&
+    authority.kind !== "local" &&
+    authority.followerEnrollmentId !== priorEnrollmentId
+  )
+    return true;
+  if (await proof.retirementRecorded(operationId, previous)) return true;
+  const ordered = await proof.confirmRetirementOrdering?.(operationId);
+  // The launcher may have published the receipt while the query was pending.
+  return (await proof.retirementRecorded(operationId, previous)) || ordered === true;
+}
+
 function retirementFor(intent: ReplacementIntent): StageRetirement {
   const { binding, receipt, stagedHandle } = intent.previous;
   return {
@@ -353,7 +392,12 @@ async function finishReplacement(
   };
   if (!recorded && !sameSelection(selected, previous))
     throw new Error("The staged replacement has no matching native retirement receipt.");
-  if (!recorded && (authority === undefined || attempt?.replayOnly === true))
+  if (
+    !recorded &&
+    (authority === undefined ||
+      attempt?.replayOnly === true ||
+      (attempt === undefined && authority.kind !== "automatic-leader"))
+  )
     return discardUnused();
 
   if (!recorded && authority !== undefined && attempt?.beforeRetirement === undefined) {
@@ -452,6 +496,13 @@ export async function replaceStagedSelection(
   await verifyReplacement(next, host, options);
   await recovery.assertAvailable(next);
   await recovery.admit(next, intent.authority);
+  // Older launchers may accept retirement but cannot drain an unanswered request.
+  if (
+    intent.authority.kind === "automatic-leader" &&
+    !(await recovery.retirementRecorded(intent.operationId, previous)) &&
+    !(await recovery.confirmRetirementOrdering?.(intent.operationId))
+  )
+    throw new Error("Automatic staged replacement requires ordered native retirement proof.");
   const path = replacementPath(binding);
   let linked = false;
   let outcome: Awaited<ReturnType<typeof finishReplacement>>;

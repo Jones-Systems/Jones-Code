@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Synthetic receipt fixtures hash their exact retained bytes.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
@@ -13,6 +14,7 @@ import {
   EnvironmentId,
   type AuthEnvironmentScope,
   type JonesUpdateState,
+  type ServerSelfUpdateOutcome,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -24,7 +26,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import { describe, expect, it as test } from "vite-plus/test";
+import { describe, expect, it as test, vi } from "vite-plus/test";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../../auth/http.ts";
@@ -52,11 +54,20 @@ import {
   currentQualifiedRuntimeBinding,
   type QualifiedRuntimeReceipt,
 } from "../cloud/qualifiedRuntime.ts";
+import { assertStageNotRevoked, retireNativeStage } from "./stageRevocation.ts";
 import {
+  operationBinding,
+  rejectUpdateOperation,
   reserveUpdateOperation,
+  resolveUpdateOperation,
   publishUpdateOperationSettlement,
   writeUpdateOperationCause,
 } from "./launcherOperation.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof NodeFSP>();
+  return { ...original, unlink: vi.fn(original.unlink) };
+});
 
 class JonesUpdatesTestApi extends HttpApi.make("environment").add(
   EnvironmentHttpApi.groups.jonesUpdates,
@@ -462,6 +473,7 @@ it.layer(NodeServices.layer)("settlement service and native evidence", (it) => {
             const updates = yield* JonesUpdates.JonesUpdates;
             expect(updates.fleetOperationsSupported).toBe(false);
             expect((yield* updates.state())?.capability.operationReceipts).toBe(1);
+            expect((yield* updates.state())?.capability.abandonStage).toBeUndefined();
             expect(yield* updates.operationRead(read)).toEqual(outcome);
             expect(yield* updates.operationStart(newInstall)).toMatchObject({
               phase: "refused",
@@ -570,6 +582,383 @@ it.layer(NodeServices.layer)("settlement service and native evidence", (it) => {
           expect(next?.cause).toBeUndefined();
           expect(next?.settlementRefusal).toBeUndefined();
         }).pipe(Effect.provide(JonesUpdates.layer.pipe(Layer.provide(dependencies))));
+      }),
+  );
+});
+
+const nativeRecoveryFixture = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const architecture = yield* HostProcess.Architecture;
+  if (
+    !(
+      (platform === "darwin" && architecture === "arm64") ||
+      (platform === "linux" && (architecture === "arm64" || architecture === "x64"))
+    )
+  )
+    throw new Error("Native recovery fixture requires a qualified host.");
+  const host = { platform, architecture };
+  const workflow =
+    platform === "darwin"
+      ? ".github/workflows/artifact-cli-mac.yml"
+      : ".github/workflows/artifact-cli-linux.yml";
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "jones-native-recovery-" });
+  const baseDir = yield* fs.realPath(root);
+  const config = yield* ServerConfig.ServerConfig.pipe(
+    Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+  );
+  const environmentId = EnvironmentId.make("synthetic-native-recovery");
+  const version = "0.1.0-preview.20261126.1.1";
+  const active = `${baseDir}/runtime/versions/${version}`;
+  const candidate = `${baseDir}/candidate`;
+  yield* fs.makeDirectory(active, { recursive: true });
+  yield* fs.makeDirectory(candidate);
+  for (const directory of [active, candidate]) {
+    yield* fs.writeFileString(`${directory}/t3`, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  }
+  yield* fs.makeDirectory(`${baseDir}/userdata`, { recursive: true });
+  yield* fs.writeFileString(config.dbPath, "synthetic unused database");
+  yield* fs.writeFileString(config.environmentIdPath, environmentId);
+  const activeMetadata = {
+    repository: "Jones-Systems/Jones-Code",
+    channel: "jones-main",
+    platform,
+    architecture,
+    workflow,
+    version,
+    sourceSha: "a".repeat(40),
+    sourceTree: "b".repeat(40),
+    installedSourceSha: "c".repeat(40),
+    runId: 1,
+    runAttempt: 1,
+    artifactId: 2,
+    artifactDigest: `sha256:${"d".repeat(64)}`,
+    archiveSha256: "e".repeat(64),
+  } as const;
+  const receipt: QualifiedRuntimeReceipt = {
+    ...activeMetadata,
+    protocol: 1,
+    payloadSha256: yield* Effect.promise(() => qualifiedPayloadDigest(active, platform, workflow)),
+  };
+  yield* fs.writeFileString(`${active}/${QUALIFIED_RUNTIME_RECEIPT}`, JSON.stringify(receipt), {
+    mode: 0o600,
+  });
+  const binding = yield* Effect.promise(() =>
+    currentQualifiedRuntimeBinding(baseDir, version, host, {
+      mode: "receipt",
+      retainVerification: true,
+    }),
+  );
+  const stage = (targetVersion: string, sourceSha: string) =>
+    Effect.promise(() =>
+      stageQualifiedRuntime({
+        artifact: {
+          ...activeMetadata,
+          version: targetVersion,
+          sourceSha,
+          sourceTree: "e".repeat(40),
+          installedSourceSha: activeMetadata.sourceSha,
+          payloadDirectory: candidate,
+        },
+        binding,
+        host,
+        validate: async () => {},
+      }),
+    );
+  const selection = yield* stage("0.1.0-preview.20261127.1.1", "f".repeat(40));
+  yield* Effect.promise(() => retainStagedSelection(selection));
+  yield* fs.writeFileString(
+    `${baseDir}/runtime/service-state.json`,
+    JSON.stringify({ protocol: 4, activeVersion: version }),
+  );
+  const layer = (
+    launcher: Partial<Launcher.ServiceLauncherClient["Service"]> = {},
+    getOutcome: () => ServerSelfUpdateOutcome | undefined = () => undefined,
+  ) =>
+    JonesUpdates.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ServerConfig.layer({ ...config, mode: "web" }),
+          UpdateAdmissionFence.layer,
+          Layer.succeed(HostProcess.IsExecutable, true),
+          Layer.mock(SelfUpdate.ServerSelfUpdate)({
+            update: () => Effect.die("Unexpected release install"),
+            installQualified: () => Effect.die("Recovery must not dispatch Install"),
+          }),
+          Layer.mock(Startup.ServerRuntimeStartup)({}),
+          Layer.mock(DesktopReceiver.DesktopTelemetryReceiver)({}),
+          Layer.succeed(Launcher.ServiceLauncherClient, {
+            managed: true,
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            currentVersion: version,
+            requiresQualifiedTrialGate: false,
+            qualifiedOperations: true,
+            qualifiedRetirement: true,
+            qualifiedStaging: true,
+            qualifiedUpdates: true,
+            qualifiedOutcomes: true,
+            prepareTrial: () => Effect.undefined,
+            prepareQualifiedTrial: () => Effect.die("Unexpected trial preparation"),
+            requestUpdate: () => Effect.die("Unexpected launcher Install"),
+            reconcileUpdate: () => Effect.die("Unexpected launcher query"),
+            retireUpdate: () => Effect.die("Unexpected retirement"),
+            ...launcher,
+            get qualifiedStartupOutcome() {
+              return getOutcome();
+            },
+          }),
+        ),
+      ),
+    );
+  return { baseDir, environmentId, version, selection, stage, layer };
+});
+
+it.layer(NodeServices.layer)("native stage recovery", (it) => {
+  it.effect("holds enrollment through ambiguous ordered readback on a promoted child", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const f = yield* nativeRecoveryFixture;
+      const next = yield* f.stage("0.1.0-preview.20261128.1.1", "9".repeat(40));
+      const operationId = NodeCrypto.randomUUID();
+      const enrollmentId = NodeCrypto.randomUUID();
+      let outcome: ServerSelfUpdateOutcome | undefined;
+      let blocked = true;
+      const reconcileUpdate = vi.fn((id: string) =>
+        blocked
+          ? Effect.fail(new Launcher.ServiceLauncherClientError({ operation: "timeout" }))
+          : Effect.promise(() => resolveUpdateOperation(f.baseDir, id, undefined)),
+      );
+      yield* Effect.gen(function* () {
+        const updates = yield* JonesUpdates.JonesUpdates;
+        const pendingPath = `${selectionPath(f.selection.binding)}.replacement`;
+        yield* fs.writeFileString(
+          pendingPath,
+          JSON.stringify({
+            schema: 2,
+            operationId,
+            previous: f.selection,
+            next,
+            authority: {
+              kind: "automatic-leader",
+              followerEnrollmentId: enrollmentId,
+              continueRunningThreads: false,
+              leader: {
+                committedSource: next.receipt.sourceSha,
+                committedTree: next.receipt.sourceTree,
+                publishedAt: "2026-11-28T18:00:00.000Z",
+              },
+            },
+          }),
+          { mode: 0o600 },
+        );
+        const guard = updates.guardAutomaticStageRetirementAuthority(enrollmentId);
+        expect(yield* guard).toMatchObject({ safe: false });
+        expect(reconcileUpdate).not.toHaveBeenCalled();
+        outcome = {
+          id: NodeCrypto.randomUUID(),
+          fromVersion: "0.1.0-preview.20261125.1.1",
+          targetVersion: f.version,
+          status: "committed",
+        };
+        expect(yield* guard).toMatchObject({ safe: false });
+        blocked = false;
+        expect(yield* guard).toEqual({ safe: true });
+        expect(reconcileUpdate.mock.calls).toEqual([[operationId], [operationId]]);
+        expect(yield* fs.exists(pendingPath)).toBe(true);
+        expect(yield* fs.exists(selectionPath(f.selection.binding))).toBe(true);
+      }).pipe(
+        Effect.provide(
+          f.layer({ requiresQualifiedTrialGate: true, reconcileUpdate }, () => outcome),
+        ),
+      );
+    }),
+  );
+
+  it.effect("adopts the exact rejected stage only after the qualified trial commits", () =>
+    Effect.gen(function* () {
+      const f = yield* nativeRecoveryFixture;
+      const operationId = NodeCrypto.randomUUID();
+      const successorId = NodeCrypto.randomUUID();
+      const binding = operationBinding(f.selection);
+      const fleet = createFleetHostStore(f.baseDir);
+      yield* Effect.promise(async () => {
+        await fleet.editOperation(operationId, () => ({
+          input: {
+            operationId,
+            enrollmentId: NodeCrypto.randomUUID(),
+            environmentId: f.environmentId,
+            targetSource: binding.targetSource,
+            expectedInstalledSource: binding.expectedInstalledSource,
+          },
+          phase: "blocked",
+          currentVersion: f.version,
+          continueRunningThreads: false,
+          stagedHandle: binding.stagedHandle,
+        }));
+        await reserveUpdateOperation(f.baseDir, operationId, binding);
+        await rejectUpdateOperation(f.baseDir, operationId, undefined, "Synthetic refusal");
+      });
+      let outcome: ServerSelfUpdateOutcome | undefined;
+      const adoptRejectedStage = {
+        ...binding,
+        operationId,
+        sourceTree: f.selection.receipt.sourceTree,
+      };
+      const input = {
+        operationId: successorId,
+        targetSource: binding.targetSource,
+        adoptRejectedStage,
+      };
+      yield* Effect.gen(function* () {
+        const updates = yield* JonesUpdates.JonesUpdates;
+        expect(yield* updates.stageExact(input)).toMatchObject({ phase: "blocked" });
+        outcome = {
+          id: NodeCrypto.randomUUID(),
+          fromVersion: "0.1.0-preview.20261125.1.1",
+          targetVersion: f.version,
+          status: "committed",
+        };
+        expect(
+          yield* updates.stageExact({
+            ...input,
+            adoptRejectedStage: { ...adoptRejectedStage, sourceTree: "b".repeat(40) },
+          }),
+        ).toMatchObject({ phase: "blocked" });
+        expect(yield* updates.stageExact(input)).toMatchObject({
+          phase: "staged",
+          stagedHandle: binding.stagedHandle,
+          message: "The exact verified stage is ready to install.",
+        });
+        expect(yield* updates.reconcileOperation(operationId)).toMatchObject({
+          state: "rejected",
+          operationId,
+        });
+        expect(yield* updates.reconcileOperation(successorId)).toEqual({
+          state: "absent",
+          operationId: successorId,
+        });
+      }).pipe(Effect.provide(f.layer({ requiresQualifiedTrialGate: true }, () => outcome)));
+    }),
+  );
+
+  it.effect.each(["owned", "unowned"] as const)(
+    "restores only a plan-owned Abandon after a crash before pointer unlink (%s)",
+    (ownership) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const f = yield* nativeRecoveryFixture;
+        const operationId = NodeCrypto.randomUUID();
+        const planId = NodeCrypto.randomUUID();
+        const binding = operationBinding(f.selection);
+        const ledger = createOperationLedger(f.baseDir);
+        const pointer = selectionPath(f.selection.binding);
+        const input = {
+          operationId,
+          planId,
+          environmentId: f.environmentId,
+          stagedHandle: binding.stagedHandle,
+          confirmed: true,
+        } as const;
+        const receipt = yield* Effect.promise(async () => {
+          await ledger.accept({
+            operationId,
+            environmentId: f.environmentId,
+            expectedInstalledSource: binding.expectedInstalledSource,
+            action: { kind: "download-exact", targetSource: binding.targetSource },
+            correlation: { planId, deviceKey: f.environmentId },
+          });
+          await ledger.transition(operationId, (r) => ({ ...r, phase: "running" }));
+          await ledger.transition(operationId, (r) => ({ ...r, phase: "adopting" }));
+          return ledger.transition(operationId, (r) => ({
+            ...r,
+            phase: "completed",
+            staged: {
+              stagedHandle: binding.stagedHandle,
+              sourceSha: binding.targetSource,
+              sourceTree: f.selection.receipt.sourceTree,
+              artifactId: f.selection.receipt.artifactId,
+              version: f.selection.receipt.version,
+              createdByOperation: true,
+            },
+          }));
+        });
+        const retireUpdate: NonNullable<
+          Launcher.ServiceLauncherClient["Service"]["retireUpdate"]
+        > = (request) =>
+          Effect.tryPromise({
+            try: () => retireNativeStage(f.baseDir, f.version, undefined, request),
+            catch: () => new Launcher.ServiceLauncherClientError({ operation: "timeout" }),
+          }).pipe(Effect.as({ retired: true }));
+        const retire = vi.fn(retireUpdate);
+        const original = yield* Effect.promise(() =>
+          vi.importActual<typeof NodeFSP>("node:fs/promises"),
+        );
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() =>
+            vi
+              .mocked(NodeFSP.unlink)
+              .mockImplementation((path) =>
+                path === pointer
+                  ? Promise.reject(new Error("Stopped before unlinking the retired pointer"))
+                  : original.unlink(path),
+              ),
+          ),
+          () =>
+            Effect.gen(function* () {
+              const updates = yield* JonesUpdates.JonesUpdates;
+              expect(yield* updates.abandonStage(input)).toMatchObject({ receipt: null });
+              expect(retire).toHaveBeenCalledTimes(1);
+            }).pipe(Effect.provide(f.layer({ retireUpdate: retire }))),
+          () => Effect.sync(() => vi.mocked(NodeFSP.unlink).mockImplementation(original.unlink)),
+        );
+        const retained = yield* fs.readFileString(pointer);
+        yield* Effect.promise(async () => {
+          await expect(assertStageNotRevoked(f.baseDir, f.selection.stagedHandle)).rejects.toThrow(
+            "durably retired",
+          );
+          expect(await ledger.read(operationId)).toEqual(receipt);
+        });
+        if (ownership === "unowned")
+          yield* fs.writeFileString(
+            `${f.baseDir}/runtime/jones-operations/${operationId}.json`,
+            JSON.stringify({ ...receipt, correlation: undefined }),
+          );
+
+        yield* Effect.gen(function* () {
+          const updates = yield* JonesUpdates.JonesUpdates;
+          const state = yield* updates.state();
+          const install = {
+            environmentId: f.environmentId,
+            stagedHandle: binding.stagedHandle,
+            currentVersion: f.version,
+          };
+          expect(yield* updates.install(install)).toMatchObject({ phase: "blocked" });
+          if (ownership === "unowned") {
+            expect(state?.capability.install).toBe(false);
+            expect(state?.capability.abandonStage).toBeUndefined();
+            expect(yield* updates.abandonStage(input)).toMatchObject({ receipt: null });
+            expect(yield* fs.readFileString(pointer)).toBe(retained);
+            expect(retire).toHaveBeenCalledTimes(1);
+            return;
+          }
+          expect(state?.stagedHandle).toBeUndefined();
+          expect(state?.capability.abandonStage).toBe(1);
+          expect(yield* fs.exists(pointer)).toBe(false);
+          expect(retire).toHaveBeenCalledTimes(2);
+          expect(retire.mock.calls[1]).toEqual(retire.mock.calls[0]);
+          expect(
+            yield* updates.abandonStage({ ...input, planId: NodeCrypto.randomUUID() }),
+          ).toMatchObject({ receipt: null });
+          expect(yield* updates.abandonStage(input)).toMatchObject({
+            receipt: {
+              ...receipt,
+              stageRetiredAt: expect.any(String),
+              updatedAt: expect.any(String),
+            },
+          });
+          expect(retire).toHaveBeenCalledTimes(3);
+          expect(retire.mock.calls[2]).toEqual(retire.mock.calls[0]);
+        }).pipe(Effect.provide(f.layer({ retireUpdate: retire })));
       }),
   );
 });
@@ -777,6 +1166,7 @@ function fixture(
     operationReceiptReadsSupported: true,
     refreshPolicy: Effect.undefined,
     retireStagedOperation: () => Effect.succeed({ retired: false }),
+    guardAutomaticStageRetirementAuthority: () => Effect.succeed({ safe: true }),
     state: (after) => record("state", after),
     check: record("check"),
     download: (input) => record("download", input),

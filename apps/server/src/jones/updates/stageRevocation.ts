@@ -93,8 +93,10 @@ async function readRevocations(
   let prior: Revocation | undefined;
   let revoked = false;
   let conflictingHandle = false;
+  const uid = NodeOS.userInfo().uid;
   try {
-    if (!(await NodeFSP.lstat(path)).isDirectory())
+    const stat = await NodeFSP.lstat(path);
+    if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0)
       throw new Error("Invalid stage revocation directory.");
     directory = await NodeFSP.opendir(path);
   } catch (cause) {
@@ -102,22 +104,22 @@ async function readRevocations(
       return { prior, revoked, conflictingHandle };
     throw cause;
   }
-  const uid = NodeOS.userInfo().uid;
   for await (const entry of directory) {
     const name = entry.name;
     const id = String(name).replace(/\.json$/, "");
     if (!entry.isFile() || name !== `${id}.json` || !isUpdateOperationId(id))
       throw new Error("Unknown stage revocation entry.");
     const row = await readRevocation(path, id, baseDir, uid);
+    const sameHandle = row.binding.stagedHandle === stagedHandle;
+    if (sameHandle && binding !== undefined) {
+      if (!sameOperationBinding(row.binding, binding)) conflictingHandle = true;
+      if (operationId === undefined) {
+        if (prior !== undefined) conflictingHandle = true;
+        prior = row;
+      }
+    }
     if (row.operationId === operationId) prior = row;
-    if (row.binding.stagedHandle === stagedHandle || row.operationId === operationId)
-      revoked = true;
-    if (
-      row.binding.stagedHandle === stagedHandle &&
-      binding !== undefined &&
-      !sameOperationBinding(row.binding, binding)
-    )
-      conflictingHandle = true;
+    if (sameHandle || row.operationId === operationId) revoked = true;
   }
   return { prior, revoked, conflictingHandle };
 }
@@ -166,12 +168,9 @@ export async function assertStageNotRevoked(
     );
 }
 
-/** A matching visible receipt permits exact replay. The launcher still has to sync it. */
-export async function hasNativeStageRevocation(
-  operationId: string,
-  staged: StagedQualifiedRuntime,
-): Promise<boolean> {
-  if (!isUpdateOperationId(operationId)) throw new Error("Invalid stage retirement operation ID.");
+async function readMatchingStageRevocation(staged: StagedQualifiedRuntime, operationId?: string) {
+  if (operationId !== undefined && !isUpdateOperationId(operationId))
+    throw new Error("Invalid stage retirement operation ID.");
   const binding = operationBinding(staged);
   const baseDir = await NodeFSP.realpath(binding.baseDir);
   const { prior, conflictingHandle } = await readRevocations(
@@ -182,7 +181,37 @@ export async function hasNativeStageRevocation(
   );
   if (conflictingHandle || (prior !== undefined && !sameOperationBinding(prior.binding, binding)))
     throw new Error("Stage revocation differs from the immutable replacement binding.");
-  return prior !== undefined;
+  return { baseDir, binding, prior };
+}
+
+async function confirmRevocation(
+  baseDir: string,
+  operationId: string,
+  binding: NativeOperationBinding,
+): Promise<void> {
+  const directory = directoryPath(baseDir);
+  await readRevocation(directory, operationId, baseDir, NodeOS.userInfo().uid, binding);
+  await syncDirectory(directory);
+  await syncDirectory(NodePath.dirname(directory));
+}
+
+/** A matching visible receipt permits exact replay. The launcher still has to sync it. */
+export async function hasNativeStageRevocation(
+  operationId: string,
+  staged: StagedQualifiedRuntime,
+): Promise<boolean> {
+  return (await readMatchingStageRevocation(staged, operationId)).prior !== undefined;
+}
+
+/** A visible link can precede directory fsync. Only confirmed durability settles the first revoke. */
+export async function confirmNativeStageRevocation(
+  staged: StagedQualifiedRuntime,
+  operationId?: string,
+): Promise<string | undefined> {
+  const { baseDir, binding, prior } = await readMatchingStageRevocation(staged, operationId);
+  if (prior === undefined) return undefined;
+  await confirmRevocation(baseDir, prior.operationId, binding);
+  return prior.operationId;
 }
 
 /** Caller must hold the same launcher transition queue used for native acceptance. */
@@ -234,18 +263,17 @@ export async function retireNativeStage(
   if (prior !== undefined && !sameOperationBinding(prior.binding, binding))
     throw new Error("Retirement operation ID already names another immutable binding.");
   if (conflictingHandle) throw new Error("Retired stage binding differs; reconciliation required.");
-  const directory = directoryPath(baseDir);
-  const confirm = async () => {
-    await readRevocation(directory, input.operationId, baseDir, NodeOS.userInfo().uid, binding);
-    await syncDirectory(directory);
-    await syncDirectory(NodePath.dirname(directory));
-  };
+  const confirm = () => confirmRevocation(baseDir, input.operationId, binding);
   // An ambiguous publication may be replayed only after exact readback and fsync.
   if (prior !== undefined) {
     await confirm();
   } else {
     try {
-      await publishRevocation(directory, { schema: 1, operationId: input.operationId, binding });
+      await publishRevocation(directoryPath(baseDir), {
+        schema: 1,
+        operationId: input.operationId,
+        binding,
+      });
     } catch (cause) {
       await confirm().catch(() => {
         throw cause;

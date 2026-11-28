@@ -21,12 +21,14 @@ import {
   restoreStagedSelection,
   retireStagedSelection,
   selectionPath,
+  stageRetirementAuthoritySettled,
   type StageReplacementAuthority,
 } from "./stagedSelection.ts";
 import { createFleetHostStore } from "../fleetUpdates/store.ts";
 
 import {
   assertStageNotRevoked,
+  confirmNativeStageRevocation,
   hasNativeStageRevocation,
   retireNativeStage,
 } from "./stageRevocation.ts";
@@ -647,7 +649,7 @@ async function replacementFixture() {
     { mode: 0o600 },
   );
   await retainStagedSelection(previous);
-  const retirement = {
+  const retirement: Parameters<typeof replaceStagedSelection>[1] = {
     operationId: NodeCrypto.randomUUID(),
     environmentId: previous.binding.environmentId,
     currentVersion: previous.binding.activeVersion,
@@ -703,6 +705,7 @@ async function automaticReplacementFixture() {
   const replay = {
     ...f.replay,
     authority,
+    confirmRetirementOrdering: async () => true,
     admit: (
       next: StagedQualifiedRuntime,
       selected: StageReplacementAuthority,
@@ -712,6 +715,82 @@ async function automaticReplacementFixture() {
   return { ...f, store, enrollment, leader, follower, replay, authority };
 }
 
+it("keeps a timed-out automatic retirement fenced until the queued native revoke is durable", async () => {
+  const f = await automaticReplacementFixture();
+  const pendingPath = `${selectionPath(f.previous.binding)}.replacement`;
+  const release = Promise.withResolvers<void>();
+  let queued: Promise<void> | undefined;
+  const confirmRetirementOrdering = vi.fn(async () => queued === undefined);
+  const cause = new Error("Native retirement reply timed out");
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...f.replay,
+      confirmRetirementOrdering,
+      onUnconfirmed: () => {},
+      retire: async (input) => {
+        queued = release.promise.then(() => f.retire(input));
+        throw cause;
+      },
+    }),
+  ).rejects.toBe(cause);
+  expect(confirmRetirementOrdering).toHaveBeenCalledTimes(2);
+  expect(await NodeFSP.lstat(pendingPath)).toBeDefined();
+
+  const settled = () =>
+    stageRetirementAuthoritySettled(
+      f.root,
+      f.baseline,
+      f.enrollment.enrollmentId,
+      undefined,
+      f.options,
+      {
+        confirmRetirementOrdering,
+        retirementRecorded: async (operationId, previous) =>
+          (await confirmNativeStageRevocation(previous, operationId)) !== undefined,
+      },
+    );
+  expect(await settled()).toBe(false);
+  expect((await f.store.readEnrollment())?.enabled).toBe(true);
+  expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(f.previous);
+
+  expect(queued).toBeDefined();
+  release.resolve();
+  await queued;
+  const original = await vi.importActual<typeof NodeFSP>("node:fs/promises");
+  const revocationDirectory = NodePath.join(f.root, "runtime", "jones-update-revocations");
+  vi.mocked(NodeFSP.open).mockImplementation(async (...args) => {
+    const file = await original.open(...args);
+    if (args[0] === revocationDirectory)
+      vi.spyOn(file, "sync").mockRejectedValue(new Error("Unconfirmed revocation directory"));
+    return file;
+  });
+  await expect(settled()).rejects.toThrow("Unconfirmed revocation directory");
+  vi.mocked(NodeFSP.open).mockImplementation(original.open);
+  expect(await settled()).toBe(true);
+  expect(confirmRetirementOrdering).toHaveBeenCalledTimes(3);
+  expect(await NodeFSP.lstat(pendingPath)).toBeDefined();
+});
+
+it("keeps the predecessor with a retirement-capable launcher that cannot prove ordering", async () => {
+  const f = await automaticReplacementFixture();
+  const retire = vi.fn(f.retire);
+  const { confirmRetirementOrdering: _ignored, ...legacy } = f.replay;
+  await expect(
+    replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
+      ...legacy,
+      retire,
+      onUnconfirmed: () => {},
+    }),
+  ).rejects.toThrow("ordered native retirement proof");
+  expect(retire).not.toHaveBeenCalled();
+  expect(await restoreStagedSelection(f.root, f.baseline)).toEqual(f.previous);
+  await expect(
+    NodeFSP.lstat(`${selectionPath(f.previous.binding)}.replacement`),
+  ).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+});
+
 it.each(["off", "re-enrolled", "consent changed", "leader replaced", "review required"])(
   "discards an unused automatic replacement after %s only with ordered native absence",
   async (change) => {
@@ -720,6 +799,7 @@ it.each(["off", "re-enrolled", "consent changed", "leader replaced", "review req
     await expect(
       replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
         ...f.replay,
+        confirmRetirementOrdering: vi.fn(async () => false).mockResolvedValueOnce(true),
         retire: async () => {
           throw new Error("interrupted native dispatch");
         },
@@ -893,6 +973,7 @@ it("resumes a first automatic retirement only when the original authority still 
   await expect(
     replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
       ...f.replay,
+      confirmRetirementOrdering: vi.fn(async () => false).mockResolvedValueOnce(true),
       onUnconfirmed: () => {},
       retire: async () => {
         throw new Error("launcher reply unknown");
@@ -1025,7 +1106,7 @@ it("preserves A on startup when C supersedes B and prior retirement remains unpr
   await assertStageNotRevoked(f.root, f.previous.stagedHandle);
 });
 
-it("releases an unused intent only after ordered native absence and fresh exact A readback", async () => {
+it("discards an unused manual intent after ordered absence without a first retirement", async () => {
   const f = await replacementFixture();
   await expect(
     replaceStagedSelection(f.next, f.retirement, undefined, f.options, {
@@ -1038,6 +1119,7 @@ it("releases an unused intent only after ordered native absence and fresh exact 
   ).rejects.toThrow("Stopped before native dispatch");
   const observations: string[] = [];
   const retire = vi.fn(f.retire);
+  const admit = vi.fn(admitReplacement);
   const confirmRetirementOrdering = vi.fn(async () => {
     observations.push("launcher barrier");
     return true;
@@ -1045,10 +1127,8 @@ it("releases an unused intent only after ordered native absence and fresh exact 
   const restored = await restoreStagedSelection(f.root, f.baseline, undefined, f.options, {
     ...f.replay,
     retire,
+    admit,
     confirmRetirementOrdering,
-    admit: async () => {
-      throw new Error("Follower moved to another source");
-    },
     retirementRecorded: async (operationId, previous) => {
       observations.push("revocation read");
       return hasNativeStageRevocation(operationId, previous);
@@ -1057,6 +1137,7 @@ it("releases an unused intent only after ordered native absence and fresh exact 
   expect(restored).toEqual(f.previous);
   expect(confirmRetirementOrdering).toHaveBeenCalledExactlyOnceWith(f.retirement.operationId);
   expect(observations).toEqual(["revocation read", "launcher barrier", "revocation read"]);
+  expect(admit).not.toHaveBeenCalled();
   expect(retire).not.toHaveBeenCalled();
   expect(await restoreStagedSelection(f.root, f.baseline, undefined, f.options, f.replay)).toEqual(
     f.previous,

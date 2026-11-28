@@ -75,6 +75,9 @@ export interface FleetHostUpdater {
   readonly stageExact: JonesUpdates["Service"]["stageExact"];
   readonly downloadExact: JonesUpdates["Service"]["downloadExact"];
   readonly installForOperation: JonesUpdates["Service"]["installForOperation"];
+  readonly guardAutomaticStageRetirementAuthority: (
+    priorEnrollmentId: string,
+  ) => Effect.Effect<{ readonly safe: boolean; readonly reason?: string }>;
   readonly retireStagedOperation: (
     input: NativeBinding & { readonly operationId: string },
   ) => Effect.Effect<{ readonly retired: boolean; readonly reason?: string }>;
@@ -317,8 +320,8 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
   const wakeups = options.wakeups ?? (yield* Queue.sliding<void>(1));
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
   const activeNative = new Set<string>();
-  /** An exact legacy reply can await readable receipts in this server process. */
-  const reportedRejections = new Map<string, NativeBinding & { readonly reason: string }>();
+  /** Exact refusals can await readable receipts in this server process. */
+  const reportedRefusals = new Map<string, NativeBinding & { readonly reason: string }>();
   /** The follower's latest evaluation; status reads never repeat its work. */
   let followerView: FleetFollowerStatus | undefined;
   const stageAttempts = new Map<string, number>();
@@ -538,6 +541,21 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         "bootstrap-required",
         "This host needs explicit source-qualified service setup before enrollment.",
       );
+    }
+    const prior = yield* storage(store.readEnrollment);
+    if (prior === null || !sameEnrollment(prior, input.enrollment)) {
+      if ((prior?.enrollmentId ?? null) !== input.expectedEnrollmentId)
+        return yield* fail("conflict", "Fleet enrollment changed; refresh before changing it.");
+      if (prior?.enabled === true) {
+        const retirement = yield* updates.guardAutomaticStageRetirementAuthority(
+          prior.enrollmentId,
+        );
+        if (!retirement.safe)
+          return yield* fail(
+            "conflict",
+            retirement.reason ?? "Waiting for the launcher to confirm an earlier stage retirement.",
+          );
+      }
     }
     const saved = yield* storage(() =>
       store.editEnrollment((old) => {
@@ -830,10 +848,10 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     const native = yield* updates.reconcileOperation(operationId);
     const prior = yield* reconcile(operation, native);
     if (!needsDispatchProof(prior) || prior.updateId !== undefined) {
-      reportedRejections.delete(operationId);
+      reportedRefusals.delete(operationId);
       return prior;
     }
-    const reported = reportedRejections.get(operationId);
+    const reported = reportedRefusals.get(operationId);
     const reason =
       reported !== undefined && nativeMatches(prior, reported)
         ? reported.reason
@@ -843,7 +861,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
             : undefined));
     if (reason === undefined || !nativeIsAbsent(operationId, native)) return prior;
     const settled = yield* settleUnacceptedDispatch(prior, reason);
-    reportedRejections.delete(operationId);
+    reportedRefusals.delete(operationId);
     return settled;
   });
   const recoverDispatch = Effect.fn("FleetUpdates.recoverDispatch")(function* (
@@ -879,9 +897,9 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     // Status reads remain available while preparation runs, but cannot turn the
     // reservation-before-state interval of this invocation into a terminal result.
     activeNative.add(operationId);
-    reportedRejections.delete(operationId);
+    reportedRefusals.delete(operationId);
     yield* Effect.gen(function* () {
-      let noDispatch = false;
+      let beforeDispatchRefusal: NativeBinding | undefined;
       const result = yield* updates.installForOperation({
         operationId,
         environmentId,
@@ -893,21 +911,24 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         admit,
         followerAdmission: followerLaunchAdmission(selected, expectedTree),
         onBeforeDispatchRefusal: (proof) => {
-          noDispatch = proof.operationId === operationId && nativeMatches(selected, proof);
+          if (proof.operationId === operationId && nativeMatches(selected, proof))
+            beforeDispatchRefusal = proof;
         },
         onLauncherRejection: (proof) => {
           if (proof.operationId === operationId && nativeMatches(selected, proof))
-            reportedRejections.set(operationId, proof);
+            reportedRefusals.set(operationId, proof);
         },
       });
+      if (beforeDispatchRefusal !== undefined && !reportedRefusals.has(operationId))
+        reportedRefusals.set(operationId, {
+          ...beforeDispatchRefusal,
+          reason:
+            result.message ?? "The host refused this automatic update before calling the launcher.",
+        });
       const operation = yield* reconcileDispatch(
         result.phase === "installing" && result.updateId === operationId
           ? { ...selected, updateId: operationId }
           : selected,
-        noDispatch
-          ? (result.message ??
-              "The host refused this automatic update before calling the launcher.")
-          : undefined,
       );
       if (operation.phase === "dispatching")
         yield* save({

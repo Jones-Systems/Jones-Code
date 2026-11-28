@@ -169,6 +169,9 @@ const fixture = (
     const retireStaged = vi.fn<FleetHostUpdater["retireStagedOperation"]>(() =>
       Effect.succeed({ retired: true }),
     );
+    const guardAutomaticStageRetirementAuthority = vi.fn<
+      FleetHostUpdater["guardAutomaticStageRetirementAuthority"]
+    >(() => Effect.succeed({ safe: true }));
     const refreshPolicy = vi.fn(() => undefined);
     const replaceExact = vi.fn<FleetHostUpdater["downloadExact"]>(({ targetSource, replace }) =>
       Effect.gen(function* () {
@@ -219,6 +222,7 @@ const fixture = (
             }),
         ),
       downloadExact: replaceExact,
+      guardAutomaticStageRetirementAuthority,
       retireStagedOperation: retireStaged,
       installForOperation: install,
       reconcileOperation: (operationId) =>
@@ -249,6 +253,7 @@ const fixture = (
       updates,
       quiet,
       retireStaged,
+      guardAutomaticStageRetirementAuthority,
       replaceExact,
       follower: () => follower,
       setFollower: (next: FleetFollowerRecord | null) => {
@@ -269,6 +274,39 @@ const fixture = (
   });
 
 describe("fleet host coordination", () => {
+  it.effect.each(["switch off", "change consent", "replace enrollment"] as const)(
+    "waits for ordered retirement proof before it can %s",
+    (change) =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        const replacement =
+          change === "switch off"
+            ? { ...enrollment, enabled: false }
+            : change === "change consent"
+              ? { ...enrollment, continueRunningThreads: true }
+              : { ...enrollment, enrollmentId: "77777777-7777-4777-8777-777777777777" };
+        const request = { enrollment: replacement, expectedEnrollmentId: enrollment.enrollmentId };
+        const reason = "The launcher has not settled the earlier stage retirement.";
+        f.guardAutomaticStageRetirementAuthority.mockReturnValueOnce(
+          Effect.succeed({ safe: false, reason }),
+        );
+
+        expect(yield* f.service.enroll(request).pipe(Effect.flip)).toMatchObject({
+          reason: "conflict",
+          message: reason,
+        });
+        expect((yield* f.service.status()).enrollment).toEqual(enrollment);
+        expect(f.guardAutomaticStageRetirementAuthority).toHaveBeenCalledExactlyOnceWith(
+          enrollment.enrollmentId,
+        );
+
+        expect((yield* f.service.enroll(request)).enrollment).toEqual(replacement);
+        expect((yield* f.service.enroll(request)).enrollment).toEqual(replacement);
+        expect(f.guardAutomaticStageRetirementAuthority).toHaveBeenCalledTimes(2);
+      }),
+  );
+
   it.effect("rejects staging when the installed source SHA changed or is unavailable", () =>
     Effect.gen(function* () {
       for (const sha of ["d".repeat(40), undefined]) {
@@ -577,52 +615,65 @@ describe("fleet failure and retirement reconciliation", () => {
       }),
   );
 
-  it.effect.each(["readable absence", "unreadable receipt"] as const)(
-    "reconciles a correlated legacy refusal with %s without repeating the handoff early",
-    (readback) =>
-      Effect.gen(function* () {
-        const f = yield* fixture();
-        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
-        yield* f.service.stage(input);
-        const reason = "The launcher declined the exact request before acceptance.";
-        f.install.mockImplementationOnce((request) =>
-          Effect.sync(() => {
+  it.effect.each([
+    ["correlated legacy refusal", "readable absence"],
+    ["correlated legacy refusal", "unreadable receipt"],
+    ["bound pre-dispatch refusal", "readable absence"],
+    ["bound pre-dispatch refusal", "unreadable receipt"],
+  ] as const)("reconciles a %s with %s without repeating the handoff early", ([proof, readback]) =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.stage(input);
+      const reason = "The launcher declined the exact request before acceptance.";
+      f.install.mockImplementationOnce((request) =>
+        Effect.sync(() => {
+          if (proof === "correlated legacy refusal")
             request.onLauncherRejection?.({ ...request, kind: "launcher-rejected", reason });
-            if (readback === "unreadable receipt")
-              f.setNative({
-                state: "blocked",
-                operationId: input.operationId,
-                reason: "Unreadable",
-              });
-            f.setUpdate({ ...f.snapshot(), phase: "blocked", message: reason });
-            return f.snapshot();
-          }),
-        );
-        const first = (yield* f.service.activate(input)).operation;
-        expect(first).toMatchObject(
-          readback === "readable absence"
-            ? { phase: "install-blocked", dispatchNotAccepted: true, reason }
-            : { phase: "reconciling", reason: "Unreadable" },
-        );
+          else request.onBeforeDispatchRefusal?.({ ...request, kind: "before-dispatch" });
+          if (readback === "unreadable receipt")
+            f.setNative({
+              state: "blocked",
+              operationId: input.operationId,
+              reason: "Unreadable",
+            });
+          f.setUpdate({ ...f.snapshot(), phase: "blocked", message: reason });
+          return f.snapshot();
+        }),
+      );
+      const first = (yield* f.service.activate(input)).operation;
+      expect(first).toMatchObject(
+        readback === "readable absence"
+          ? { phase: "install-blocked", dispatchNotAccepted: true, reason }
+          : { phase: "reconciling", reason: "Unreadable" },
+      );
+      expect(f.install).toHaveBeenCalledTimes(1);
+      yield* TestClock.adjust(AUTOMATIC_ACTIVATION_SPACING_MS);
+      if (readback === "unreadable receipt") {
+        expect((yield* f.service.activate(input)).operation?.phase).toBe("reconciling");
         expect(f.install).toHaveBeenCalledTimes(1);
-        yield* TestClock.adjust(AUTOMATIC_ACTIVATION_SPACING_MS);
-        if (readback === "unreadable receipt") {
-          expect((yield* f.service.activate(input)).operation?.phase).toBe("reconciling");
-          expect(f.install).toHaveBeenCalledTimes(1);
-          f.setNative({ state: "absent", operationId: input.operationId });
-          expect((yield* f.service.activate(input)).operation?.phase).toBe("pending");
-        } else {
-          f.setNative({ state: "blocked", operationId: input.operationId });
-          expect((yield* f.service.status(input.operationId)).operation?.phase).toBe("reconciling");
-          f.setNative({ state: "absent", operationId: input.operationId });
-          const restarted = yield* f.create();
-          expect((yield* restarted.activate(input)).operation?.phase).toBe("pending");
-        }
-        expect(f.install.mock.calls.map(([request]) => request.operationId)).toEqual([
-          input.operationId,
-          input.operationId,
-        ]);
-      }),
+        f.setNative({ state: "absent", operationId: input.operationId });
+        // Settle without immediately sending, then restart and verify the settled proof.
+        f.quiet.set({ runningTerminals: 1 });
+        expect((yield* f.service.activate(input)).operation).toMatchObject({
+          phase: "install-blocked",
+          dispatchNotAccepted: true,
+        });
+        f.quiet.set({ runningTerminals: 0 });
+        const restarted = yield* f.create();
+        expect((yield* restarted.activate(input)).operation?.phase).toBe("pending");
+      } else {
+        f.setNative({ state: "blocked", operationId: input.operationId });
+        expect((yield* f.service.status(input.operationId)).operation?.phase).toBe("reconciling");
+        f.setNative({ state: "absent", operationId: input.operationId });
+        const restarted = yield* f.create();
+        expect((yield* restarted.activate(input)).operation?.phase).toBe("pending");
+      }
+      expect(f.install.mock.calls.map(([request]) => request.operationId)).toEqual([
+        input.operationId,
+        input.operationId,
+      ]);
+    }),
   );
 
   it.effect.each(["accepted", "different binding", "unrelated reply"] as const)(

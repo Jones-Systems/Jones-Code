@@ -60,10 +60,15 @@ import {
   replaceStagedSelection,
   retainStagedSelection,
   restoreStagedSelection,
+  stageRetirementAuthoritySettled,
   type AutomaticStageReplacementAuthority,
   type StageReplacementAuthority,
 } from "./stagedSelection.ts";
-import { assertStageNotRevoked, hasNativeStageRevocation } from "./stageRevocation.ts";
+import {
+  assertStageNotRevoked,
+  confirmNativeStageRevocation,
+  hasNativeStageRevocation,
+} from "./stageRevocation.ts";
 import {
   NativePreparationRefusal,
   prepareNativeContinuationReceipt,
@@ -207,6 +212,10 @@ export class JonesUpdates extends Context.Service<
     readonly retireStagedOperation: (
       input: JonesStagedRetirementInput,
     ) => Effect.Effect<{ readonly retired: boolean; readonly reason?: string }>;
+    /** Internal Fleet enrollment fence for a retirement that may still reach the launcher. */
+    readonly guardAutomaticStageRetirementAuthority: (
+      priorEnrollmentId: string,
+    ) => Effect.Effect<{ readonly safe: boolean; readonly reason?: string }>;
     readonly reconcileOperation: (operationId: string) => Effect.Effect<OperationReconciliation>;
     /**
      * Rereads this host's fleet enrollment and its laptop's published source, and applies them to
@@ -392,6 +401,7 @@ export const layer = Layer.effect(
           retired: false,
           reason: "Caller-bound native updates are unavailable on this host.",
         }),
+      guardAutomaticStageRetirementAuthority: () => Effect.succeed({ safe: true }),
       fleetOperationsSupported: false,
       operationReceiptReadsSupported: false,
       stageExact: () =>
@@ -757,8 +767,21 @@ export const layer = Layer.effect(
         ? followerPolicy(enrollment, await fleetStore.readFollower())
         : undefined;
     };
+    const activeLauncherChild = () => {
+      // A promoted child keeps the trial flag for its whole lifetime.
+      const outcome = launcher.qualifiedStartupOutcome;
+      return (
+        !launcher.requiresQualifiedTrialGate ||
+        (outcome?.status === "committed" && outcome.targetVersion === launcher.currentVersion)
+      );
+    };
     const retireStaged = async (input: JonesStagedRetirementInput) => {
-      if (launcher.qualifiedRetirement !== true || launcher.retireUpdate === undefined)
+      if (
+        !launcher.managed ||
+        !activeLauncherChild() ||
+        launcher.qualifiedRetirement !== true ||
+        launcher.retireUpdate === undefined
+      )
         throw new Error("bootstrap-required: The launcher cannot revoke retired staged updates.");
       const result = await run(launcher.retireUpdate(input));
       if (!result.retired)
@@ -766,10 +789,11 @@ export const layer = Layer.effect(
     };
     const confirmRetirementOrdering = async (operationId: string): Promise<boolean> => {
       if (
+        !launcher.managed ||
         launcher.qualifiedRetirement !== true ||
         launcher.qualifiedOutcomes !== true ||
         launcher.reconcileUpdate === undefined ||
-        launcher.requiresQualifiedTrialGate ||
+        !activeLauncherChild() ||
         (await run(reconcileOperation(operationId))).state !== "absent"
       )
         return false;
@@ -784,6 +808,31 @@ export const layer = Layer.effect(
     };
     const nativeHost = { platform, architecture };
     const verification = preparedVerificationOptions(preparation);
+    const guardAutomaticStageRetirementAuthority = Effect.fn(
+      "JonesUpdates.guardAutomaticStageRetirementAuthority",
+    )((priorEnrollmentId: string) =>
+      Effect.tryPromise(() =>
+        stageRetirementAuthoritySettled(
+          config.baseDir,
+          version,
+          priorEnrollmentId,
+          nativeHost,
+          verification,
+          {
+            confirmRetirementOrdering,
+            retirementRecorded: async (operationId, previous) =>
+              (await confirmNativeStageRevocation(previous, operationId)) !== undefined,
+          },
+        ),
+      ).pipe(
+        Effect.orElseSucceed(() => false),
+        Effect.map((safe) =>
+          safe
+            ? { safe }
+            : { safe, reason: "Waiting for the launcher to confirm an earlier stage retirement." },
+        ),
+      ),
+    );
     const admitReplacement = (
       next: StagedQualifiedRuntime,
       authority: StageReplacementAuthority,
@@ -791,6 +840,42 @@ export const layer = Layer.effect(
     ) => admitStageReplacement(fleetStore, next, authority, dispatch);
     const assertReplacementAvailable = (next: StagedQualifiedRuntime) =>
       assertStageNotRevoked(config.baseDir, next.stagedHandle);
+    const operationLedger = createOperationLedger(config.baseDir);
+    const restoreRetired = async (staged: StagedQualifiedRuntime) => {
+      const operationId = await confirmNativeStageRevocation(staged);
+      if (operationId === undefined) return false;
+      const { environmentId, currentVersion, expectedInstalledSource, targetSource, stagedHandle } =
+        operationBinding(staged);
+      const plan = await operationLedger.read(operationId);
+      if (
+        plan?.correlation === undefined ||
+        plan.phase !== "completed" ||
+        plan.environmentId !== environmentId ||
+        plan.expectedInstalledSource !== expectedInstalledSource ||
+        plan.action.kind === "install" ||
+        (plan.action.kind === "download-exact"
+          ? plan.action.targetSource !== targetSource
+          : plan.action.sourceSha !== targetSource ||
+            plan.action.artifactId !== staged.receipt.artifactId) ||
+        plan.staged?.createdByOperation !== true ||
+        plan.staged.stagedHandle !== stagedHandle ||
+        plan.staged.sourceSha !== targetSource ||
+        plan.staged.sourceTree !== staged.receipt.sourceTree ||
+        plan.staged.artifactId !== staged.receipt.artifactId ||
+        (plan.staged.version !== undefined && plan.staged.version !== staged.receipt.version)
+      )
+        throw new Error("The revoked selection has no matching plan-owned retirement.");
+      // The same native queue replays the original retirement and durably removes its pointer.
+      await retireStaged({
+        operationId,
+        environmentId,
+        currentVersion,
+        expectedInstalledSource,
+        targetSource,
+        stagedHandle,
+      });
+      return true;
+    };
     let restoreFailure: string | undefined;
     const restoreStarted = yield* Clock.currentTimeMillis;
     const restored = yield* Effect.tryPromise({
@@ -804,6 +889,7 @@ export const layer = Layer.effect(
             retire: retireStaged,
             admit: admitReplacement,
             assertAvailable: assertReplacementAvailable,
+            restoreRetired,
             confirmRetirementOrdering,
             retirementRecorded: hasNativeStageRevocation,
           },
@@ -1340,7 +1426,7 @@ export const layer = Layer.effect(
       return Effect.tryPromise(async (signal) => {
         if (
           !fleetOperationsSupported ||
-          launcher.requiresQualifiedTrialGate ||
+          !activeLauncherChild() ||
           launcher.currentVersion !== predecessor.currentVersion ||
           !isUpdateOperationId(predecessor.operationId) ||
           predecessor.operationId === input.operationId ||
@@ -1412,7 +1498,7 @@ export const layer = Layer.effect(
       operationReceiptReadsSupported && preparation !== undefined
         ? createTargetOperations({
             key: config.baseDir,
-            ledger: createOperationLedger(config.baseDir),
+            ledger: operationLedger,
             fleetStore,
             updater,
             preparation,
@@ -1549,6 +1635,7 @@ export const layer = Layer.effect(
       reconcile: settleOperation,
       recordRetired: settleOperation,
       refreshPolicy,
+      guardAutomaticStageRetirementAuthority,
       retireStagedOperation: Effect.fn("JonesUpdates.retireStagedOperation")((input) =>
         restoreFailure === undefined
           ? Effect.promise(() => updater.retireStagedOperation(input))
