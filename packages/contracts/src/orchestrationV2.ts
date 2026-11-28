@@ -1,4 +1,5 @@
 import { WorkspaceRetirementOutcome } from "./jones/workspaceRetirement.ts";
+import { AuthoredContextHandoff } from "./jones/authoredContextHandoff.ts";
 import { CheckoutRecoveryOffer } from "./jones/workspaceRecreation.ts";
 import { GuardedThreadSettlement } from "./jones/guardedThreadSettlement.ts";
 import {
@@ -1425,6 +1426,7 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       coverage: Schema.String,
       omittedItems: NonNegativeInt,
       omittedItemIds: Schema.optional(Schema.Array(TurnItemId)),
+      authoredSummary: Schema.optional(AuthoredContextHandoff),
     }),
   ),
   delivery: Schema.optional(

@@ -163,6 +163,7 @@ export const CodexDriver: ProviderDriver<
   usage: codexUsageReader,
   create: Effect.fn("CodexDriver.create")(function* ({
     instanceId,
+    isRegistered,
     displayName,
     accentColor,
     environment,
@@ -173,6 +174,7 @@ export const CodexDriver: ProviderDriver<
     if (config.setupMode === "managed")
       return yield* makeManagedCodexProvider({
         instanceId,
+        isRegistered,
         displayName,
         accentColor,
         environment,

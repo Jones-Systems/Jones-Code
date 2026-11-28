@@ -787,6 +787,10 @@ export interface ProjectionStoreV2Shape {
     > & { readonly hasConversation: boolean },
     ProjectionStoreV2Error
   >;
+  /** Keep the checked snapshot current through a synchronous dispatch, without waiting for its result. */
+  readonly fenceHandoffDispatch?: <A, E>(
+    dispatch: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | import("effect/sql/SqlError").SqlError>;
   readonly getTurnStartHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -10582,6 +10586,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
+      fenceHandoffDispatch: (dispatch) => sql.withTransaction(dispatch),
       getTurnStartHistory: readOnReader(getTurnStartHistory),
       getRuntimeRecoveryProjection: readOnReader(getRuntimeRecoveryProjection),
       getRunningTurnContext: readOnReader(getRunningTurnContext),

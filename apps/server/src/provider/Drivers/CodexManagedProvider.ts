@@ -30,7 +30,7 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
-import { HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 const DRIVER = ProviderDriverKind.make("codex");
 
 export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(function* (
@@ -38,6 +38,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
 ) {
   const { instanceId, enabled, displayName, accentColor, config } = input;
   const http = yield* HttpClient.HttpClient;
+  const handoffHttp = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
+  const handoffFetch = yield* FetchHttpClient.Fetch;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -248,10 +250,34 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // The picker shows each model's catalog default effort; dispatch reads the same
   // catalog so a turn without an explicit effort sends the effort that was shown.
   const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
+  let handoffEnabled = enabled;
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      handoffEnabled = false;
+    }),
+  );
+  const isHandoffEnabled = () => handoffEnabled && input.isRegistered?.() === true;
   const orchestrationAdapter = yield* createCodexAdapterV2(input, {
     onUsageLimits: (update) => snapshot.applyUsageLimits(update),
     models,
     resolveRuntime: runtime.resolve,
+    managedHandoffAccess: {
+      http: handoffHttp,
+      fetch: handoffFetch,
+      isEnabled: isHandoffEnabled,
+      withProfileAccess: runtime.auth.withVerifiedHandoffAccess,
+      profileIsCurrent: Effect.fn("CodexManagedProvider.handoffProfileIsCurrent")(
+        function* (key) {
+          if (
+            !isHandoffEnabled() ||
+            (yield* runtime.auth.controller.isChangingCredentials ?? Effect.succeed(false))
+          )
+            return false;
+          return (yield* runtime.auth.currentHandoffProfileKey) === key;
+        },
+        Effect.orElseSucceed(() => false),
+      ),
+    },
   }).pipe(
     Effect.mapError(
       (cause) =>
