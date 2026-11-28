@@ -9,7 +9,7 @@ const VERSION =
 const MAX_STAGES = 2;
 const GIB = 1024n ** 3n;
 
-export interface StageReservation {
+interface StageReservation {
   readonly handle: string;
   readonly version: string;
   readonly mode: "private" | "legacy";
@@ -58,7 +58,7 @@ async function ownedDirectory(directory: string) {
   return info;
 }
 
-export async function readStageReservation(
+async function readStageReservation(
   home: string,
   handle: string,
 ): Promise<StageReservationRecord | undefined> {
