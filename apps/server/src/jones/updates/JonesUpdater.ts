@@ -19,6 +19,7 @@ import type {
   JonesUpdateInstallInput,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsClient, type JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
+import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts";
 import type { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 import {
   findActivationWithdrawal,
@@ -37,6 +38,7 @@ import {
 import { lastCheckRecord, sanitizeCheckFailure } from "./checkRecord.ts";
 
 const isCheckClassification = Schema.is(JonesCheckClassification);
+const isServiceLauncherClientError = Schema.is(ServiceLauncherClientError);
 
 export interface JonesStagedRetirementInput {
   readonly operationId: string;
@@ -60,6 +62,7 @@ export interface JonesUpdaterHost {
   readonly installedSource: () => Promise<string>;
   readonly platform: "linux" | "darwin";
   readonly architecture: "x64" | "arm64";
+  readonly newInstallOperationId?: () => string;
   /**
    * Downloads, verifies and stages exactly `candidate`. The host runs this off the serving
    * process; the signal stops a preparation whose target was superseded.
@@ -368,9 +371,15 @@ export class JonesUpdater {
       });
   }
 
-  /** Notify observers after the host rereads this attempt's supplemental settlement evidence. */
+  /** Publish native startup proof, including a planless install with no operation ledger. */
   refreshStartupOutcome(): JonesUpdateState {
-    return this.publish({});
+    const progress = this.state.progress;
+    const outcome = this.host.startupOutcome?.();
+    const reconciled =
+      progress?.operationId !== undefined && progress.operationId === outcome?.id
+        ? reconcileProgressAtStartup(progress, outcome, Date.now())
+        : undefined;
+    return this.publish(reconciled === undefined ? {} : { progress: reconciled });
   }
 
   /**
@@ -481,10 +490,11 @@ export class JonesUpdater {
   }
 
   /** `operation` marks the running download or install record failed; a check never does. */
-  private fail(error: unknown, operation = false): JonesUpdateState {
+  private fail(error: unknown, operation = false, progressCode?: string): JonesUpdateState {
     // The Actions adapter sanitizes transport failures; injected host errors must also be safe to publish.
     const message = error instanceof Error ? error.message : "Jones update failed.";
-    if (operation) this.setProgress((progress, now) => failProgress(progress, now, message));
+    if (operation)
+      this.setProgress((progress, now) => failProgress(progress, now, message, progressCode));
     return this.publish({
       phase: "blocked",
       message,
@@ -1253,11 +1263,12 @@ export class JonesUpdater {
     );
     if (refusal !== undefined)
       return refused({ ...this.snapshot(), phase: "blocked", message: refusal });
+    const operationId = input.operationId ?? this.host.newInstallOperationId?.();
     this.busy = true;
     this.clearOutcome();
     this.setProgress((_previous, now) =>
       startProgress("install", now, {
-        ...(input.operationId === undefined ? {} : { operationId: input.operationId }),
+        ...(operationId === undefined ? {} : { operationId }),
         continueRunningThreads: input.continueRunningThreads === true,
       }),
     );
@@ -1282,7 +1293,7 @@ export class JonesUpdater {
     try {
       const { onBeforeDispatchRefusal: _refusal, ...hostInput } = input;
       const accepted = await this.host.install(
-        hostInput,
+        { ...hostInput, ...(operationId === undefined ? {} : { operationId }) },
         (step) => {
           currentMessage = messages[step];
           this.setProgress((progress, now) =>
@@ -1312,7 +1323,13 @@ export class JonesUpdater {
           message: `The automatic update was withdrawn before the launcher accepted it: ${withdrawn.message}`,
         });
       }
-      return this.fail(error, true);
+      const cause = error instanceof Error ? error.cause : undefined;
+      const unknownHandoff =
+        operationId !== undefined &&
+        this.state.progress?.stepKey === "launcher-handoff" &&
+        isServiceLauncherClientError(cause) &&
+        ["send", "disconnect", "timeout"].includes(cause.operation);
+      return this.fail(error, true, unknownHandoff ? "outcome-unavailable" : undefined);
     } finally {
       clearInterval(heartbeat);
       this.busy = false;

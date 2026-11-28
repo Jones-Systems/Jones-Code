@@ -20,9 +20,10 @@ import {
 import {
   executeWebJonesAction,
   unresolvedJonesExecution,
-  pendingJonesOperationId,
+  pendingJonesOperationIds,
   reconcileJonesExecution,
   stopWebJonesDownload,
+  unconfirmedJonesStopMessage,
 } from "../installStatus/execution";
 import { useJonesExecutionJournal } from "../installStatus/executionJournal";
 import { useWebReviewAuthority } from "../installStatus/webReviewAuthority";
@@ -123,6 +124,7 @@ export function JonesUpdateControls({
 }) {
   const observed = useAtomValue(jonesUpdates.observation(environmentId));
   const journal = useJonesExecutionJournal();
+  const pendingOperationIds = pendingJonesOperationIds(environmentId, journal);
   const stopDuty = journal.duties.find(
     (d) => d.environmentId === environmentId && d.kind === "stop",
   );
@@ -208,11 +210,18 @@ export function JonesUpdateControls({
   });
   const inFlight = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [unconfirmedStop, setUnconfirmedStop] = useState<string | null>(null);
+  const showOperationFeedback = (message: string | null, operationId?: string) => {
+    const unconfirmed = message === unconfirmedJonesStopMessage && operationId !== undefined;
+    setUnconfirmedStop(unconfirmed ? operationId : null);
+    setActionError(unconfirmed ? null : message);
+  };
   const run = async (input: JonesBuildRequest) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setPending(true);
     setActionError(null);
+    setUnconfirmedStop(null);
     await (async () => {
       if (input.action === "install" || input.action === "download") {
         const host = connectionExecutorHost(
@@ -272,7 +281,7 @@ export function JonesUpdateControls({
           host,
           ...(proposed.review === undefined ? {} : { review: proposed.review }),
         });
-        setActionError(result.message);
+        showOperationFeedback(result.message, result.receipt?.operationId);
         return;
       }
       if (input.action === "check") {
@@ -329,7 +338,12 @@ export function JonesUpdateControls({
         pending={
           pending || unresolvedJonesExecution(environmentId, undefined, journal) !== undefined
         }
-        actionError={actionError}
+        actionError={
+          actionError ??
+          (unconfirmedStop !== null && pendingOperationIds.includes(unconfirmedStop)
+            ? unconfirmedJonesStopMessage
+            : null)
+        }
         layout={layout}
         check={jonesCheckOutcome(observation.state)}
         operation={
@@ -411,7 +425,7 @@ export function JonesUpdateControls({
                   throw new Error("Stop is not confirmed.");
                 },
               })
-                .then(setActionError)
+                .then((message) => showOperationFeedback(message, receipt.operationId))
                 .catch(() => setActionError("Stop is not confirmed. Read its exact operation."))
                 .finally(() => setStopping(false));
             }}
@@ -419,7 +433,7 @@ export function JonesUpdateControls({
             Stop download
           </Button>
         ) : null}
-        {pendingJonesOperationId(environmentId, journal) !== undefined ||
+        {pendingOperationIds.length > 0 ||
         journal.duties.some((d) => d.environmentId === environmentId && d.kind === "native") ? (
           <Button
             size="xs"

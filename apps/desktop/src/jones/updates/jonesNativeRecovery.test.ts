@@ -266,8 +266,12 @@ with tempfile.TemporaryDirectory(prefix='jones-activation-recheck-') as scratch:
     state = root / 'userdata'; state.mkdir(); (state / 'state.sqlite').write_bytes(b'previous-state')
     apps = root / 'apps'; apps.mkdir()
     candidate = root / 'candidate.app'; candidate.mkdir(); (candidate / 'payload').write_bytes(b'candidate')
+    installed = apps / 'Jones.app'
+    (installed / 'Contents').mkdir(parents=True)
+    (installed / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'test.jones.legacy'}))
     expected = {'protocol': 1, 'owner': 'desktop', 'generation': 'previous', 'home': str(root), 'databasePath': str(state / 'state.sqlite'),
-                'profile': str(root / 'profile'), 'environmentId': 'laptop', 'appPath': str(apps / 'Jones.app')}
+                'profile': str(root / 'profile'), 'environmentId': 'laptop', 'appPath': str(installed),
+                'appDigest': app_digest(installed)}
     staged = {'handle': 'b' * 64, 'appPath': str(candidate)}
     durable(manifest_path, expected)
     claim = dict(expected, transactionId=txid, stagedHandle=staged['handle'], preparationClaimProtocol=3, selectionPath='synthetic', selectionSha256='c' * 64)
