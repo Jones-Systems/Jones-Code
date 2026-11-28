@@ -183,15 +183,27 @@ interface ThreadRetirement {
 
 interface IdleThreadClosure {
   readonly binding: ProviderRuntimeBinding | undefined;
-  readonly closed: Deferred.Deferred<void>;
+  readonly outcome: Deferred.Deferred<"closed" | "rejected">;
+}
+
+interface IdleThreadArchive {
+  readonly binding: ProviderRuntimeBinding | undefined;
+  readonly proven: Deferred.Deferred<void>;
+  acknowledged: boolean;
+  notified: boolean;
 }
 
 interface ThreadLoad {
   idleClosure: IdleThreadClosure | undefined;
+  idleArchive: IdleThreadArchive | undefined;
   retirement: ThreadRetirement | undefined;
   reloading: number;
   closureAmbiguous: boolean;
+  archiveNotificationAmbiguous: boolean;
 }
+
+// Only the pinned local store excludes live rollout writers when archiving.
+export const CODEX_LOCAL_THREAD_STORE_OVERRIDE = 'experimental_thread_store={type="local"}';
 
 const sameBinding = (left: ProviderRuntimeBinding, right: ProviderRuntimeBinding) =>
   left.driver === right.driver &&
@@ -213,14 +225,24 @@ export function makeCodexThreadRetirements<Producer extends object>() {
     if (existing !== undefined) return existing;
     const load: ThreadLoad = {
       idleClosure: undefined,
+      idleArchive: undefined,
       retirement: undefined,
       reloading: 0,
       closureAmbiguous: false,
+      archiveNotificationAmbiguous: false,
     };
     const threads = loads.get(producer) ?? new Map<string, ThreadLoad>();
     threads.set(nativeThreadId, load);
     loads.set(producer, threads);
     return load;
+  };
+  const archiveProofFor = (load: ThreadLoad, binding: ProviderRuntimeBinding | undefined) => {
+    const archive = load.idleArchive;
+    return archive?.binding !== undefined &&
+      binding !== undefined &&
+      sameBinding(archive.binding, binding)
+      ? archive.proven
+      : undefined;
   };
   return {
     find,
@@ -228,21 +250,80 @@ export function makeCodexThreadRetirements<Producer extends object>() {
     // Codex thread/closed carries no incarnation ID with which to distinguish a rejoin.
     owns: (producer: Producer, nativeThreadId: string) =>
       find(producer, nativeThreadId) !== undefined,
-    beginIdleUnload: (
+    trackIdleUnsubscribe: <A, E, R>(
       producer: Producer,
       nativeThreadId: string,
       binding: ProviderRuntimeBinding | undefined,
+      request: Effect.Effect<A, E, R>,
     ) =>
-      Effect.sync(() => {
-        if (find(producer, nativeThreadId) !== undefined) return false;
-        const load = captureLoad(producer, nativeThreadId);
-        load.idleClosure ??= { binding, closed: Deferred.makeUnsafe<void>() };
-        return true;
-      }),
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const load = captureLoad(producer, nativeThreadId);
+          if (load.retirement !== undefined || load.reloading > 0 || load.idleClosure !== undefined)
+            return false;
+          const archiveProof = archiveProofFor(load, binding);
+          if (archiveProof !== undefined && Deferred.isDoneUnsafe(archiveProof)) return false;
+          const idle: IdleThreadClosure = { binding, outcome: Deferred.makeUnsafe() };
+          load.idleClosure = idle;
+          yield* restore(request).pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                // The pinned unsubscribe handler rejects before modifying the subscription.
+                // Clear the exact record before waking a joined transfer to send its own request.
+                if (
+                  load.idleClosure === idle &&
+                  !Deferred.isDoneUnsafe(idle.outcome) &&
+                  Exit.isFailure(exit) &&
+                  exit.cause.reasons.length === 1 &&
+                  Option.exists(Exit.findErrorOption(exit), (error) =>
+                    isNonApplyingStartupRejection(error, "thread/unsubscribe"),
+                  )
+                ) {
+                  load.idleClosure = undefined;
+                  Deferred.doneUnsafe(idle.outcome, Effect.succeed("rejected"));
+                }
+              }),
+            ),
+          );
+          return load.idleClosure === idle && load.reloading === 0;
+        }),
+      ),
+    trackIdleArchive: <A, E, R>(
+      producer: Producer,
+      nativeThreadId: string,
+      binding: ProviderRuntimeBinding | undefined,
+      request: Effect.Effect<A, E, R>,
+    ) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const load = captureLoad(producer, nativeThreadId);
+          if (load.retirement !== undefined || load.reloading > 0 || load.idleArchive !== undefined)
+            return false;
+          const archive: IdleThreadArchive = {
+            binding,
+            proven: Deferred.makeUnsafe(),
+            acknowledged: false,
+            notified: false,
+          };
+          load.idleArchive = archive;
+          yield* restore(request).pipe(
+            Effect.onExit((exit) =>
+              Effect.sync(() => {
+                if (load.idleArchive !== archive || !Exit.isSuccess(exit)) return;
+                archive.acknowledged = true;
+                if (archive.notified) Deferred.doneUnsafe(archive.proven, Effect.void);
+              }),
+            ),
+          );
+          return load.idleArchive === archive && load.reloading === 0;
+        }),
+      ),
     awaitIdleClose: (producer: Producer, nativeThreadId: string) =>
       Effect.suspend(() => {
         const closure = findLoad(producer, nativeThreadId)?.idleClosure;
-        return closure === undefined ? Effect.void : Deferred.await(closure.closed);
+        return closure === undefined
+          ? Effect.void
+          : Deferred.await(closure.outcome).pipe(Effect.asVoid);
       }),
     trackReload: <A, E, R>(
       producer: Producer,
@@ -268,8 +349,14 @@ export function makeCodexThreadRetirements<Producer extends object>() {
                 load.closureAmbiguous ||=
                   Exit.isFailure(exit) ||
                   (load.idleClosure !== undefined &&
-                    !Deferred.isDoneUnsafe(load.idleClosure.closed));
+                    !Deferred.isDoneUnsafe(load.idleClosure.outcome));
                 load.idleClosure = undefined;
+                // An archive notification has a native ID and no request or load ID.
+                // A late archive event or an unconfirmed resume can outlive this load.
+                load.archiveNotificationAmbiguous ||=
+                  Exit.isFailure(exit) ||
+                  (load.idleArchive !== undefined && !load.idleArchive.notified);
+                load.idleArchive = undefined;
               }),
             ),
           );
@@ -280,10 +367,23 @@ export function makeCodexThreadRetirements<Producer extends object>() {
         const load = findLoad(producer, nativeThreadId);
         if (load?.closureAmbiguous) return Effect.succeed(false);
         onClose?.();
-        const closed = load?.idleClosure?.closed ?? load?.retirement?.closed;
+        const idle = load?.idleClosure;
+        if (idle !== undefined)
+          return Deferred.succeed(idle.outcome, "closed").pipe(Effect.as(true));
+        const closed = load?.retirement?.closed;
         return closed === undefined
           ? Effect.succeed(true)
           : Deferred.succeed(closed, undefined).pipe(Effect.as(true));
+      }),
+    observeArchived: (producer: Producer, nativeThreadId: string) =>
+      Effect.sync(() => {
+        const load = findLoad(producer, nativeThreadId);
+        const archive = load?.idleArchive;
+        if (archive === undefined || load?.archiveNotificationAmbiguous) return;
+        // An empty archive ACK can be a no-op. Only an affected root from the
+        // local store's writer-locked mutation proves this native load retired.
+        archive.notified = true;
+        if (archive.acknowledged) Deferred.doneUnsafe(archive.proven, Effect.void);
       }),
     begin: Effect.fn("CodexThreadRetirements.begin")(function* (input: {
       readonly producer: Producer;
@@ -300,7 +400,9 @@ export function makeCodexThreadRetirements<Producer extends object>() {
       const idle = load.idleClosure;
       const closure =
         idle?.binding !== undefined && sameBinding(idle.binding, input.binding) ? idle : undefined;
-      const closed = closure?.closed ?? Deferred.makeUnsafe<void>();
+      const archiveProof = archiveProofFor(load, input.binding);
+      const awaitArchive = archiveProof === undefined ? Effect.never : Deferred.await(archiveProof);
+      const closed = Deferred.makeUnsafe<void>();
       const done = Deferred.makeUnsafe<CodexRetirementReceipt>();
       const request: ThreadRetirement = {
         binding: input.binding,
@@ -323,25 +425,35 @@ export function makeCodexThreadRetirements<Producer extends object>() {
               ),
       };
       load.retirement = request;
-      yield* Effect.gen(function* () {
-        // Install the record before dispatch. A closure can precede the unsubscribe ACK.
-        const mode =
-          closure === undefined
-            ? yield* input.dispatch.pipe(Effect.orElseSucceed(() => "thread" as const))
-            : "thread";
-        const evidence = yield* Effect.race(
-          mode === "producer" || load.closureAmbiguous
-            ? Effect.never
-            : Deferred.await(closed).pipe(Effect.as("thread_closed" as const)),
-          input.processExit === undefined
-            ? Effect.never
-            : input.processExit.pipe(
-                Effect.as("producer_exited" as const),
-                Effect.catch(() => Effect.never),
-              ),
+      const awaitThreadRetirement = Effect.gen(function* () {
+        if (archiveProof !== undefined && Deferred.isDoneUnsafe(archiveProof)) return;
+        if (closure !== undefined) {
+          const outcome = yield* Effect.race(
+            Deferred.await(closure.outcome),
+            awaitArchive.pipe(Effect.as("closed" as const)),
+          );
+          if (outcome === "closed") return;
+        }
+        // The retirement owns dispatch even if the idle observer was cleared while we waited.
+        const mode = yield* input.dispatch.pipe(Effect.orElseSucceed(() => "thread" as const));
+        if (mode === "producer") return yield* Effect.never;
+        yield* Effect.race(
+          load.closureAmbiguous ? Effect.never : Deferred.await(closed),
+          awaitArchive,
         );
-        yield* Deferred.succeed(done, { binding: input.binding, evidence });
-      }).pipe(Effect.forkDetach({ startImmediately: true }));
+      });
+      yield* Effect.race(
+        awaitThreadRetirement.pipe(Effect.as("thread_closed" as const)),
+        input.processExit === undefined
+          ? Effect.never
+          : input.processExit.pipe(
+              Effect.as("producer_exited" as const),
+              Effect.catch(() => Effect.never),
+            ),
+      ).pipe(
+        Effect.flatMap((evidence) => Deferred.succeed(done, { binding: input.binding, evidence })),
+        Effect.forkDetach({ startImmediately: true }),
+      );
       return request;
     }, Effect.uninterruptible),
   };

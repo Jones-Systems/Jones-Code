@@ -22,6 +22,28 @@ const binding = Schema.decodeSync(ProviderRuntimeBinding)({
   nativeThreadId: "native-thread",
   runtimeGeneration: "producer-generation",
 });
+const unsubscribeRejection = (code: number, method = "thread/unsubscribe") =>
+  CodexErrors.CodexAppServerRequestError.fromProtocolError(
+    { code, message: "Synthetic unsubscribe reply" },
+    method,
+    "idle-unsubscribe",
+  );
+const unresolvedUnsubscribeOutcomes: ReadonlyArray<{
+  readonly label: string;
+  readonly outcome: Effect.Effect<unknown, CodexErrors.CodexAppServerError>;
+}> = [
+  { label: "internal response", outcome: Effect.fail(unsubscribeRejection(-32603)) },
+  {
+    label: "different response method",
+    outcome: Effect.fail(unsubscribeRejection(-32600, "thread/read")),
+  },
+  {
+    label: "transport loss",
+    outcome: Effect.fail(new CodexErrors.CodexAppServerInputStreamEndedError({})),
+  },
+  { label: "interruption", outcome: Effect.interrupt },
+  { label: "notLoaded acknowledgement", outcome: Effect.succeed({ status: "notLoaded" }) },
+];
 
 describe("retained Codex producer retirement", () => {
   it.effect(
@@ -137,7 +159,9 @@ describe("captured native thread retirement", () => {
         const state = makeCodexThreadRetirements<object>();
         const producer = {};
         const { nativeThreadId } = binding;
-        assert.isTrue(yield* state.beginIdleUnload(producer, nativeThreadId, binding));
+        assert.isTrue(
+          yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void),
+        );
         if (closedBeforeRetirement) yield* state.observeClosed(producer, nativeThreadId);
         const request = yield* state.begin({
           producer,
@@ -158,15 +182,106 @@ describe("captured native thread retirement", () => {
       }),
   );
 
+  it.effect.each([false, true])(
+    "dispatches one actual retirement after a matched idle rejection (already joined=%s)",
+    (joined) =>
+      Effect.gen(function* () {
+        const state = makeCodexThreadRetirements<object>();
+        const producer = {};
+        const { nativeThreadId } = binding;
+        const started = yield* Deferred.make<void>();
+        const reject = yield* Deferred.make<void>();
+        const dispatched = yield* Deferred.make<void>();
+        let sends = 0;
+        const idle = yield* state
+          .trackIdleUnsubscribe(
+            producer,
+            nativeThreadId,
+            binding,
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(reject)),
+              Effect.andThen(Effect.fail(unsubscribeRejection(-32600))),
+            ),
+          )
+          .pipe(Effect.exit, Effect.forkChild);
+        yield* Deferred.await(started);
+        const finishIdle = Effect.gen(function* () {
+          yield* Deferred.succeed(reject, undefined);
+          assert.equal((yield* Fiber.join(idle))._tag, "Failure");
+        });
+        if (!joined) yield* finishIdle;
+        const input = {
+          producer,
+          binding,
+          processExit: undefined,
+          dispatch: Effect.sync(() => sends++).pipe(
+            Effect.andThen(Deferred.succeed(dispatched, undefined)),
+            Effect.as("thread" as const),
+          ),
+        };
+        const request = yield* state.begin(input);
+        if (joined) {
+          assert.equal(sends, 0);
+          yield* finishIdle;
+        }
+        yield* Deferred.await(dispatched);
+        assert.equal(yield* state.begin(input), request);
+        assert.isFalse(
+          yield* state.trackIdleUnsubscribe(
+            producer,
+            nativeThreadId,
+            binding,
+            Effect.die("retirement owns the next unsubscribe"),
+          ),
+        );
+        yield* state.observeClosed(producer, nativeThreadId);
+        assert.equal((yield* request!.wait).evidence, "thread_closed");
+        assert.equal(sends, 1);
+      }),
+  );
+
+  it.effect.each(unresolvedUnsubscribeOutcomes)(
+    "retains idle ownership after $label",
+    ({ outcome }) =>
+      Effect.gen(function* () {
+        const state = makeCodexThreadRetirements<object>();
+        const producer = {};
+        const { nativeThreadId } = binding;
+        yield* state
+          .trackIdleUnsubscribe(producer, nativeThreadId, binding, outcome)
+          .pipe(Effect.exit);
+        let sends = 0;
+        const send = Effect.sync(() => sends++);
+        assert.isFalse(yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, send));
+        const request = yield* state.begin({
+          producer,
+          binding,
+          processExit: undefined,
+          dispatch: send.pipe(Effect.as("thread" as const)),
+        });
+        const waiting = yield* request!.wait.pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(waiting.pollUnsafe());
+        assert.equal(sends, 0);
+        yield* state.observeClosed(producer, nativeThreadId);
+        assert.equal((yield* Fiber.join(waiting)).evidence, "thread_closed");
+      }),
+  );
+
   it.effect("does not reuse an idle close for a different binding on the same producer", () =>
     Effect.gen(function* () {
       const state = makeCodexThreadRetirements<object>();
       const producer = {};
       const { nativeThreadId } = binding;
-      yield* state.beginIdleUnload(producer, nativeThreadId, {
-        ...binding,
-        providerThreadId: ProviderThreadId.make("other-provider-thread"),
-      });
+      yield* state.trackIdleUnsubscribe(
+        producer,
+        nativeThreadId,
+        {
+          ...binding,
+          providerThreadId: ProviderThreadId.make("other-provider-thread"),
+        },
+        Effect.void,
+      );
       const request = yield* state.begin({
         producer,
         binding,
@@ -187,7 +302,7 @@ describe("captured native thread retirement", () => {
       const producer = {};
       const { nativeThreadId } = binding;
       const dispatched = yield* Deferred.make<void>();
-      yield* state.beginIdleUnload(producer, nativeThreadId, binding);
+      yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void);
       yield* state.observeClosed(producer, nativeThreadId);
       yield* state.trackReload(producer, nativeThreadId, Effect.void);
       const request = yield* state.begin({
@@ -211,7 +326,7 @@ describe("captured native thread retirement", () => {
       const { nativeThreadId } = binding;
       const dispatched = yield* Deferred.make<void>();
       const exited = yield* Deferred.make<void>();
-      yield* state.beginIdleUnload(producer, nativeThreadId, binding);
+      yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void);
       yield* state.trackReload(producer, nativeThreadId, Effect.void);
       const request = yield* state.begin({
         producer,
@@ -227,6 +342,139 @@ describe("captured native thread retirement", () => {
       yield* Deferred.succeed(exited, undefined);
       assert.equal((yield* Fiber.join(waiting)).evidence, "producer_exited");
     }),
+  );
+
+  it.effect.each([false, true])(
+    "accepts an exact archive only with its acknowledgement and root event (event first=%s)",
+    (eventFirst) =>
+      Effect.gen(function* () {
+        const state = makeCodexThreadRetirements<object>();
+        const producer = {};
+        const { nativeThreadId } = binding;
+        const started = yield* Deferred.make<void>();
+        const ack = yield* Deferred.make<void>();
+        const archived = yield* state
+          .trackIdleArchive(
+            producer,
+            nativeThreadId,
+            binding,
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(ack))),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        const notify = state.observeArchived(producer, nativeThreadId);
+        const acknowledge = Deferred.succeed(ack, undefined).pipe(
+          Effect.andThen(Fiber.join(archived)),
+        );
+        yield* eventFirst ? notify : acknowledge;
+        const dispatched = yield* Deferred.make<void>();
+        const request = yield* state.begin({
+          producer,
+          binding,
+          processExit: undefined,
+          dispatch: Deferred.succeed(dispatched, undefined).pipe(Effect.as("thread" as const)),
+        });
+        yield* Deferred.await(dispatched);
+        const waiting = yield* request!.wait.pipe(Effect.forkChild);
+        yield* state.observeArchived({}, nativeThreadId);
+        yield* state.observeArchived(producer, "sibling-thread");
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(waiting.pollUnsafe());
+        yield* eventFirst ? acknowledge : notify;
+        assert.deepEqual(yield* Fiber.join(waiting), { binding, evidence: "thread_closed" });
+      }),
+  );
+
+  it.effect("preserves verified archive evidence while a fallback unsubscribe is pending", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      yield* state.trackIdleArchive(producer, nativeThreadId, binding, Effect.void);
+      yield* state.trackIdleUnsubscribe(producer, nativeThreadId, binding, Effect.void);
+      const request = yield* state.begin({
+        producer,
+        binding,
+        processExit: undefined,
+        dispatch: Effect.die("fallback unsubscribe already issued"),
+      });
+      yield* state.observeArchived(producer, nativeThreadId);
+      assert.deepEqual(yield* request!.wait, { binding, evidence: "thread_closed" });
+    }),
+  );
+
+  it.effect("does not send an idle unsubscribe after exact archive proof", () =>
+    Effect.gen(function* () {
+      const state = makeCodexThreadRetirements<object>();
+      const producer = {};
+      const { nativeThreadId } = binding;
+      yield* state.trackIdleArchive(producer, nativeThreadId, binding, Effect.void);
+      yield* state.observeArchived(producer, nativeThreadId);
+      assert.isFalse(
+        yield* state.trackIdleUnsubscribe(
+          producer,
+          nativeThreadId,
+          binding,
+          Effect.die("archive already retired this load"),
+        ),
+      );
+    }),
+  );
+
+  it.effect.each([false, true])(
+    "requires current load evidence after reload (old archive was proven=%s)",
+    (proven) =>
+      Effect.gen(function* () {
+        const state = makeCodexThreadRetirements<object>();
+        const producer = {};
+        const { nativeThreadId } = binding;
+        yield* state.trackIdleArchive(producer, nativeThreadId, binding, Effect.void);
+        if (proven) yield* state.observeArchived(producer, nativeThreadId);
+        yield* state.trackReload(producer, nativeThreadId, Effect.void);
+        if (!proven) {
+          yield* state.trackIdleArchive(producer, nativeThreadId, binding, Effect.void);
+          yield* state.observeArchived(producer, nativeThreadId);
+        }
+        const dispatched = yield* Deferred.make<void>();
+        const request = yield* state.begin({
+          producer,
+          binding,
+          processExit: undefined,
+          dispatch: Deferred.succeed(dispatched, undefined).pipe(Effect.as("thread" as const)),
+        });
+        yield* Deferred.await(dispatched);
+        const waiting = yield* request!.wait.pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(waiting.pollUnsafe());
+        yield* state.observeClosed(producer, nativeThreadId);
+        assert.deepEqual(yield* Fiber.join(waiting), { binding, evidence: "thread_closed" });
+      }),
+  );
+
+  it.effect(
+    "an archive notification after an ambiguous archive request cannot retire the load",
+    () =>
+      Effect.gen(function* () {
+        const state = makeCodexThreadRetirements<object>();
+        const producer = {};
+        const { nativeThreadId } = binding;
+        yield* state
+          .trackIdleArchive(producer, nativeThreadId, binding, Effect.interrupt)
+          .pipe(Effect.exit);
+        yield* state.observeArchived(producer, nativeThreadId);
+        const exited = yield* Deferred.make<void>();
+        const request = yield* state.begin({
+          producer,
+          binding,
+          processExit: Deferred.await(exited),
+          dispatch: Effect.succeed("thread" as const),
+        });
+        const waiting = yield* request!.wait.pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(waiting.pollUnsafe());
+        yield* Deferred.succeed(exited, undefined);
+        assert.deepEqual(yield* Fiber.join(waiting), { binding, evidence: "producer_exited" });
+      }),
   );
 
   it.effect("retains matching closure and never redispatches a duplicate unsubscribe", () =>

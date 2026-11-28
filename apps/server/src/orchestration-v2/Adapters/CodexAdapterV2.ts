@@ -21,6 +21,7 @@ import {
   STOP_REQUEST_BUDGET_MS,
 } from "../../jones/provider/stopBudgets.ts";
 import {
+  CODEX_LOCAL_THREAD_STORE_OVERRIDE,
   codexProducerOwnershipIsExclusive,
   makeCodexProducerRetirement,
   makeCodexThreadRetirements,
@@ -2151,9 +2152,14 @@ export const layerAppServerClientFactory: Layer.Layer<
         };
         const command = yield* makeCodexAppServerSpawnCommand({
           command: input.settings.binaryPath || "codex",
-          args: codexAppServerArgs(
-            resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-          ),
+          args: [
+            ...codexAppServerArgs(
+              resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
+            ),
+            ...(input.settings.setupMode === "managed"
+              ? ["-c", CODEX_LOCAL_THREAD_STORE_OVERRIDE]
+              : []),
+          ],
           env: environment,
           threadId: input.threadId,
         }).pipe(Effect.provideService(AgentScope, agentScope));
@@ -2716,14 +2722,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const install = (producer: CodexRuntimeProducer) =>
               producer.client.handleServerNotification(method, (payload) =>
                 Effect.gen(function* () {
-                  // Closure evidence belongs to the captured producer, even while it retires.
+                  // Unload evidence belongs to the captured producer, even while it retires.
                   if (
-                    method === "thread/closed" &&
+                    (method === "thread/closed" || method === "thread/archived") &&
                     typeof payload === "object" &&
                     payload !== null
                   ) {
                     const nativeId = Reflect.get(payload, "threadId");
                     if (typeof nativeId === "string") {
+                      if (method === "thread/archived")
+                        return yield* threadRetirements.observeArchived(producer, nativeId);
                       const observed = yield* threadRetirements.observeClosed(
                         producer,
                         nativeId,
@@ -7439,6 +7447,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           });
         });
 
+        yield* client.handleServerNotification("thread/archived", () => Effect.void);
+
         // Unloading an idle thread kills its terminals without completing
         // their command items, while the shared provider session stays alive.
         yield* client.handleServerNotification("thread/closed", (payload) =>
@@ -11594,25 +11604,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           // shut the native thread (and its MCP servers) down once it is idle.
           unloadThread: Effect.fn("CodexAdapterV2.unloadThread")(
             function* (unloadInput) {
-              const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
+              const thread = unloadInput.providerThread;
+              const nativeThreadId = yield* getNativeThreadId(thread);
               const producer = currentProducer;
+              const generation = thread.runtimeIdentity?.runtimeGeneration;
+              if (generation !== undefined && generation !== producer.generation) return;
+              const binding =
+                generation === producer.generation &&
+                producer.bindings.get(nativeThreadId)?.id === thread.id
+                  ? runtimeBinding(thread, producer.generation)
+                  : undefined;
               sessionApprovals.delete(nativeThreadId);
               const request = capacityByThread.get(nativeThreadId);
               if (request !== undefined) yield* cancelCapacityRequest(request, "closed");
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
-              if (unloadInput.archive === true) {
-                yield* producer.client.request("thread/archive", { threadId: nativeThreadId });
-              } else {
-                const thread = unloadInput.providerThread;
-                const binding =
-                  thread.runtimeIdentity?.runtimeGeneration === producer.generation
-                    ? runtimeBinding(thread, producer.generation)
-                    : undefined;
-                if (!(yield* threadRetirements.beginIdleUnload(producer, nativeThreadId, binding)))
-                  return;
-                yield* producer.client.request("thread/unsubscribe", { threadId: nativeThreadId });
-              }
+              const unloaded = yield* unloadInput.archive === true
+                ? threadRetirements.trackIdleArchive(
+                    producer,
+                    nativeThreadId,
+                    producer.resolvedRuntime?.config.setupMode === "managed" ? binding : undefined,
+                    producer.client.request("thread/archive", { threadId: nativeThreadId }),
+                  )
+                : threadRetirements.trackIdleUnsubscribe(
+                    producer,
+                    nativeThreadId,
+                    binding,
+                    producer.client.request("thread/unsubscribe", { threadId: nativeThreadId }),
+                  );
+              if (!unloaded) return;
+              producer.unloadedThreads.add(nativeThreadId);
+              sourceHandoffs.forget(nativeThreadId);
               // No turn/completed arrives for an unloaded thread, so a Stop Codex never
               // confirmed would otherwise keep its turn open for the life of the session.
               const interrupting = yield* Ref.get(interruptingNativeTurns);
@@ -11630,8 +11652,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   completedAt,
                 });
               }
-              producer.unloadedThreads.add(nativeThreadId);
-              sourceHandoffs.forget(nativeThreadId);
             },
             (effect, unloadInput) =>
               effect.pipe(
