@@ -141,6 +141,7 @@ import {
 } from "../jones/orchestration/SteerRecovery.ts";
 import * as CoreFollowUpCommandOwner from "../jones/orchestration/FollowUpCommandOwner.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
+import { runtimeRequestRun } from "../jones/remoteDelegation/BlockingQuestions.ts";
 import { terminalDisposition as selfSettlementTerminalDisposition } from "../jones/orchestration/SelfSettlement.ts";
 import {
   cancelsSelfSettlement,
@@ -148,6 +149,7 @@ import {
   type SelfSettlementIntent,
 } from "./SelfSettlement.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import {
@@ -686,8 +688,11 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
   readonly delegatedTaskResultPending: (
     childThreadId: ThreadId,
     taskId?: NodeId,
-    originalRunId?: RunId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  readonly linkedDelegatedTaskResult: (
+    threadId: ThreadId,
+    originalRunId: RunId,
+  ) => Effect.Effect<OrchestrationV2Run | undefined, OrchestratorProjectionError>;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
@@ -22488,32 +22493,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  const settledOwnedTaskResult = Effect.fnUntraced(function* (
+    child: Pick<OrchestrationV2ThreadProjection, "thread" | "subagents" | "providerThreads">,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+    taskId?: NodeId,
+  ) {
+    const run = delegatedTaskResultRun(runs);
+    if (
+      run === undefined ||
+      delegatedTaskTerminalStatus(run.status) === null ||
+      delegatedTaskAwaitsWork(runs, child)
+    )
+      return undefined;
+    if (yield* childResultHolds.holdsFailover(child.thread.id, run, taskId)) return undefined;
+    return (yield* childAwaitsRestartContinuation(runs, run)) ? undefined : run;
+  });
+  const linkedDelegatedTaskResult = Effect.fn("Orchestrator.linkedDelegatedTaskResult")(
+    function* (threadId: ThreadId, originalRunId: RunId) {
+      if (yield* childResultHolds.owesDependencies(threadId)) return undefined;
+      const child = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["runs", "messages", "subagents", "providerThreads", "runtimeRequests", "nodes"],
+        { messageRoles: ["user"], delegatedTaskMessagesOnly: true },
+      );
+      if (child.thread.deletedAt !== null) return undefined;
+      const runs = linkedDelegatedRuns(child, originalRunId);
+      const owned = new Set(runs.map(({ id }) => id));
+      for (const request of child.runtimeRequests) {
+        if (request.status !== "pending") continue;
+        const owner = runtimeRequestRun(child, request);
+        if (owner != null && owned.has(owner)) return undefined;
+      }
+      return yield* settledOwnedTaskResult(child, runs);
+    },
+    (effect, threadId) =>
+      sql.withTransaction(effect).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+      ),
+  );
+
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
-    function* (childThreadId: ThreadId, taskId?: NodeId, originalRunId?: RunId) {
+    function* (childThreadId: ThreadId, taskId?: NodeId) {
       if (yield* childResultHolds.owesDependencies(childThreadId)) return true;
       const child = yield* projectionStore.getThreadRecords(
         childThreadId,
         ["runs", "messages", "subagents", "providerThreads", "providerTurns", "attempts"],
-        {
-          messageRoles: ["user"],
-          ...(originalRunId === undefined ? {} : { delegatedTaskMessagesOnly: true }),
-        },
+        { messageRoles: ["user"] },
       );
-      if (taskId !== undefined || originalRunId !== undefined) {
-        const runs =
-          originalRunId === undefined
-            ? delegatedTaskRuns(child, taskId!)
-            : linkedDelegatedRuns(child, originalRunId);
-        const run = delegatedTaskResultRun(runs);
-        if (
-          run === undefined ||
-          delegatedTaskTerminalStatus(run.status) === null ||
-          delegatedTaskAwaitsWork(runs, child)
-        )
-          return true;
-        if (yield* childResultHolds.holdsFailover(childThreadId, run, taskId)) return true;
-        return yield* childAwaitsRestartContinuation(runs, run);
-      }
+      if (taskId !== undefined)
+        return (
+          (yield* settledOwnedTaskResult(child, delegatedTaskRuns(child, taskId), taskId)) ===
+          undefined
+        );
       const progress = delegatedTaskProgress(child);
       if (progress.state !== "result_available") return true;
       if (progress.resultRun === undefined) return false;
@@ -22833,6 +22865,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     recoverDelegatedTask,
     cancelDelegatedTask,
     delegatedTaskResultPending,
+    linkedDelegatedTaskResult,
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
       function (run) {
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));

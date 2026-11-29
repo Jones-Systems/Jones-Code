@@ -37,6 +37,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { delegatedTaskResultRun, linkedDelegatedRuns } from "./RestartBackgroundNote.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import {
@@ -504,6 +505,7 @@ it.effect.each([
   "unrelated-terminal",
   "steered-wake",
   "owned-nested-wake",
+  "nested-wake-finishes-during-settlement",
 ] as const)("wait attributes a linked result to the requested run with %s", (scenario) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:linked-result");
@@ -521,22 +523,42 @@ it.effect.each([
       startedAt: at,
       completedAt: status === "completed" ? at : null,
     });
+    const alreadyHasWake = scenario === "owned-nested-wake";
+    const laterWake = scenario === "nested-wake-finishes-during-settlement";
     const runs = [
       run(original, 1, "completed"),
-      ...(scenario === "owned-nested-wake" ? [run(wake, 2, "completed")] : []),
+      ...(alreadyHasWake ? [run(wake, 2, "completed")] : []),
       run(unrelated, 3, scenario === "unrelated-active" ? "running" : "completed"),
     ];
-    const messages =
-      scenario === "owned-nested-wake" || scenario === "steered-wake"
-        ? [
-            {
-              id: wakeMessage,
-              runId: scenario === "owned-nested-wake" ? wake : unrelated,
-              role: "user",
-              delegatedCompletion: { parentRunId: original },
-            },
-          ]
-        : [];
+    const ownedMessage = {
+      id: wakeMessage,
+      runId: wake,
+      role: "user",
+      delegatedCompletion: { parentRunId: original },
+    };
+    const records = {
+      thread: { id: threadId, projectId, deletedAt: null },
+      runs,
+      messages: alreadyHasWake
+        ? [ownedMessage]
+        : scenario === "steered-wake"
+          ? [{ ...ownedMessage, runId: unrelated }]
+          : [],
+      subagents: [],
+      providerThreads: [],
+      runtimeRequests: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const whenSettled = () =>
+      laterWake
+        ? {
+            ...records,
+            runs: [...records.runs, run(wake, 2, "completed") as OrchestrationV2Run],
+            messages: [
+              ...records.messages,
+              ownedMessage as OrchestrationV2ThreadProjection["messages"][number],
+            ],
+          }
+        : records;
     const layerTest = ThreadManagementService.layer.pipe(
       Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
       Layer.provide(
@@ -545,16 +567,10 @@ it.effect.each([
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
+          linkedDelegatedTaskResult: (_thread, root) =>
+            Effect.sync(() => delegatedTaskResultRun(linkedDelegatedRuns(whenSettled(), root))),
           streamStoredEventsFrom: () => Stream.never,
-          getThreadRecords: () =>
-            Effect.succeed({
-              thread: { id: threadId, projectId, deletedAt: null },
-              runs,
-              messages,
-              subagents: [],
-              providerThreads: [],
-              runtimeRequests: [],
-            } as unknown as OrchestrationV2ThreadProjection),
+          getThreadRecords: () => Effect.succeed(records),
         }),
       ),
       Layer.provide(ServerSettings.layerTest()),
@@ -574,7 +590,7 @@ it.effect.each([
     expect(result).toMatchObject({
       timedOut: false,
       resultForRunId: original,
-      resultRun: { id: scenario === "owned-nested-wake" ? wake : original, status: "completed" },
+      resultRun: { id: alreadyHasWake || laterWake ? wake : original, status: "completed" },
     });
     if (scenario === "unrelated-terminal") {
       expect(yield* service.waitForThread(wait)).toMatchObject({ resultRun: { id: unrelated } });

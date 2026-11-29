@@ -1,5 +1,6 @@
 import { terminalLaunchResult } from "./recordedResult.ts";
 import { encodeJson, decodeJson } from "./json.ts";
+import { admissionRequestKey } from "./RequestKey.ts";
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Hashes and IDs bind durable receiving intents.
 import * as NodeCrypto from "node:crypto";
@@ -104,8 +105,6 @@ const interruptedFailure = () =>
       "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
   });
 const dispatchCommandId = (admissionId: string) => `admission:${admissionId}`;
-const hash = (value: unknown) =>
-  NodeCrypto.createHash("sha256").update(stable(value)).digest("hex");
 const storedScope = (invocation: Invocation) => ({
   environmentId: invocation.environmentId,
   capabilities: [...invocation.capabilities].sort(),
@@ -613,11 +612,13 @@ const make = Effect.gen(function* () {
         const current = yield* policy();
         if (!invocation.client) return yield* handler(params, invocation);
         const keyed = typeof params.clientRequestId === "string";
-        const key = hash({
-          namespace: invocation.requestNamespace,
+        const key = admissionRequestKey(
+          invocation.requestNamespace,
           operation,
-          key: keyed ? params.clientRequestId : NodeCrypto.randomUUID(),
-        });
+          typeof params.clientRequestId === "string"
+            ? params.clientRequestId
+            : NodeCrypto.randomUUID(),
+        );
         const client = invocation.client;
         const selectPrevious = Effect.fn("RemoteAdmissionIntake.selectPrevious")(function* () {
           const rows = yield* sql<{

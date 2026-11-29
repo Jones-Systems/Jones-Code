@@ -749,6 +749,51 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("a held response arriving after cancellation withdraws its exact admission", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const sent = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const held = new OrchestratorMcpFailure({
+      code: "remote_admission_pending",
+      message: "held",
+      remoteAdmission: {
+        id: "late-held-admission",
+        bindingDigest: "a".repeat(64),
+        status: "held",
+      },
+    });
+    f.withdrawal("cancelled");
+    const sending = yield* f.service
+      .send(intent, () =>
+        f
+          .network()
+          .pipe(
+            Effect.andThen(Deferred.succeed(sent, undefined)),
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(Effect.fail(held)),
+          ),
+      )
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(sent);
+    yield* f.service.cancel(
+      intent.taskId!,
+      CommandId.make("command:cancel-before-hold"),
+      "Stopped",
+    );
+    assert.equal(f.counts().withdrawals, 0);
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(sending))._tag, "Failure");
+    assert.deepEqual(f.counts(), { sends: 1, withdrawals: 1, stopDebt: false });
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "stopped");
+    assert.deepEqual(
+      f.readCalls.find((call) => call.tool === "t3_remote_admission_cancel")?.arguments,
+      { id: "late-held-admission", bindingDigest: "a".repeat(64) },
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>
   Effect.gen(function* () {
     const f = yield* fixture;

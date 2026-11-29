@@ -5664,6 +5664,85 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
     }),
   );
 
+  it.effect("selects the settled linked reply from the same snapshot as its owned work", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:linked-result-snapshot");
+      const projectId = ProjectId.make("project:linked-result-snapshot");
+      const original = RunId.make("run:linked-result-snapshot:original");
+      const wake = RunId.make("run:linked-result-snapshot:wake");
+      const later = RunId.make("run:linked-result-snapshot:unrelated");
+      const rootNodeId = NodeId.make("node:linked-result-snapshot:root");
+      const taskId = NodeId.make("node:linked-result-snapshot:task");
+      const messageId = MessageId.make("message:linked-result-snapshot:wake");
+      yield* seedParentWithTerminalTask({
+        threadId,
+        projectId,
+        runId: original,
+        rootNodeId,
+        taskId,
+        deliveryState: "delivered",
+        now,
+      });
+      yield* sink.write({
+        events: [runEvent({ threadId, runId: original, ordinal: 1, status: "completed", now })],
+      });
+      const result = () => orchestrator.linkedDelegatedTaskResult(threadId, original);
+      assert.equal((yield* result())?.id, original);
+      yield* sink.write({
+        events: [
+          runEvent({
+            threadId,
+            runId: wake,
+            userMessageId: messageId,
+            ordinal: 2,
+            status: "running",
+            now,
+          }),
+          {
+            id: EventId.make("event:linked-result-snapshot:wake-message"),
+            type: "message.updated",
+            threadId,
+            runId: wake,
+            occurredAt: now,
+            payload: {
+              id: messageId,
+              threadId,
+              runId: wake,
+              nodeId: null,
+              role: "user",
+              text: "Nested delegated task finished.",
+              attachments: [],
+              streaming: false,
+              createdBy: "system",
+              creationSource: "server",
+              createdAt: now,
+              updatedAt: now,
+              delegatedCompletion: { parentRunId: original, generation: 1, taskIds: [taskId] },
+            },
+          },
+        ],
+      });
+      assert.isUndefined(yield* result());
+      yield* sink.write({
+        events: [
+          runEvent({
+            threadId,
+            runId: wake,
+            userMessageId: messageId,
+            ordinal: 2,
+            status: "completed",
+            now,
+          }),
+          runEvent({ threadId, runId: later, ordinal: 3, status: "completed", now }),
+        ],
+      });
+      assert.equal((yield* result())?.id, wake);
+    }),
+  );
+
   it.effect("settles a cancelled child whose held wakes wait behind it", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

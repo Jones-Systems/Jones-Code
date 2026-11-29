@@ -8,6 +8,9 @@ import * as Locks from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Fixture from "../threadResultDependencies/testkit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as Receipts from "./RemoteSendReceiptStore.ts";
+import { canonicalJson } from "../remoteDelegation/shared.ts";
+// @effect-diagnostics nodeBuiltinImport:off -- Bind synthetic arguments to a receipt digest.
+import * as NodeCrypto from "node:crypto";
 
 // Requires root-composed Jones migration 157. All source cases are UNRUN here.
 const layer = Fixture.layer.pipe(Layer.provideMerge(Locks.layer));
@@ -211,5 +214,62 @@ it.effect(
         })
         .pipe(Effect.exit);
       assert.isTrue(Exit.isFailure(changed));
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reports only an exact pre-dispatch refusal from the authenticated peer's admission",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const store = Receipts.makeRemoteSendReceiptStore(f.sql, makeJonesTablePresence(f.sql));
+      const session = "linked-session";
+      const args = {
+        threadId: f.receiver.id,
+        message: "held follow-up",
+        clientRequestId: "held-key",
+        expectedThreadCreatedAt: DateTime.formatIso(Fixture.time),
+      };
+      const originNamespace = "authenticated-origin";
+      const requestDigest = NodeCrypto.createHash("sha256")
+        .update(canonicalJson(args))
+        .digest("hex");
+      const key = NodeCrypto.createHash("sha256")
+        .update(
+          canonicalJson({
+            namespace: originNamespace,
+            operation: "t3_thread_send",
+            key: args.clientRequestId,
+          }),
+        )
+        .digest("hex");
+      const lookup = {
+        threadId: args.threadId,
+        clientRequestId: args.clientRequestId,
+        originNamespace,
+        linkSessionId: session,
+        requestDigest,
+      };
+      yield* f.sql`INSERT INTO jones_remote_admissions
+      (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json, status, created_at, updated_at)
+      VALUES ('held-send', ${session}, ${key}, 'admission-digest', 'binding-digest',
+        json_object('operation', 't3_thread_send', 'payload', json_object(
+          'params', json_object('threadId', ${args.threadId}, 'clientRequestId', ${args.clientRequestId},
+            'message', ${args.message}, 'expectedThreadCreatedAt', ${args.expectedThreadCreatedAt}),
+          'invocation', json_object('requestNamespace', ${originNamespace}))),
+        'held', ${args.expectedThreadCreatedAt}, ${args.expectedThreadCreatedAt})`;
+      const unknown = { outcome: "unknown", sent: null } as const;
+      assert.deepEqual(yield* store.lookup(lookup), unknown);
+      yield* f.sql`UPDATE jones_remote_admissions SET status = 'denied' WHERE id = 'held-send'`;
+      assert.deepEqual(yield* store.lookup(lookup), { outcome: "rejected", sent: null });
+      for (const changed of [
+        { ...lookup, linkSessionId: "different-session" },
+        { ...lookup, originNamespace: "different-origin" },
+        { ...lookup, threadId: ThreadId.make("different-thread") },
+        { ...lookup, clientRequestId: "different-key" },
+        { ...lookup, requestDigest: "b".repeat(64) },
+        { ...lookup, expectedThreadCreatedAt: "different-thread-generation" },
+      ])
+        assert.deepEqual(yield* store.lookup(changed), unknown);
     }).pipe(Effect.provide(layer)),
 );

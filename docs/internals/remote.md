@@ -153,10 +153,15 @@ held admission or read the original launch's retained evidence. Absence leaves
 the outcome unresolved, including on peers without the observation tool.
 A late confirmed binding retains its Stop obligation. The follower owns that
 obligation from the durable local cancellation through the peer's reply.
+A held follow-up that arrives after cancellation is withdrawn by its exact
+admission ID and binding digest. Receipt lookup can prove a refusal from a
+matching admission that ended before dispatch. An unknown outcome keeps the
+original reservation open.
 
 The receiving wait selects a linked result from the original run, its restart
 continuations, and wakes tied to those runs by delegated completion records.
-The reply names the original run so the sender can verify the selection.
+The selected run and its settlement checks share a projection snapshot. The
+reply names the original run so the sender can verify the selection.
 With an older receiver, the sender can use the explicitly selected run and its
 restart chain. Results from nested wakes without that attribution are unavailable.
 A saved result remains readable while fresh remote progress is unavailable.

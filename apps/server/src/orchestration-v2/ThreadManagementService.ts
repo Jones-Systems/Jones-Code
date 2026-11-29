@@ -22,7 +22,6 @@ import { IncomingLinkedMessage } from "../jones/peerTransport/LinkedMessageOrigi
 import {
   blockingQuestions,
   questionsChanged,
-  runtimeRequestRun,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
 import type { RemoteBlockingQuestions } from "@t3tools/contracts";
 import * as Queue from "effect/Queue";
@@ -111,7 +110,6 @@ import {
   cancelledBeforeStart,
   continuationFailedBeforePrompt,
   isRestartContinuationSource,
-  delegatedTaskResultRun,
   linkedDelegatedRuns,
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
@@ -1403,37 +1401,16 @@ const make = Effect.gen(function* () {
     const resultForRunId =
       input.delegatedResultForRunId === selectedRun.id ? selectedRun.id : undefined;
     const delegatedWorkResult = Effect.gen(function* () {
+      if (resultForRunId !== undefined)
+        return yield* orchestrator
+          .linkedDelegatedTaskResult(input.threadId, resultForRunId)
+          .pipe(Effect.mapError(loadError));
       const records = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads", "runtimeRequests", "nodes"],
-        {
-          messageRoles: ["user"],
-          ...(resultForRunId === undefined
-            ? { monitorNotificationsOnly: true }
-            : { delegatedTaskMessagesOnly: true }),
-        },
+        { messageRoles: ["user"], monitorNotificationsOnly: true },
       );
-      const resultRuns =
-        resultForRunId === undefined ? undefined : linkedDelegatedRuns(records, resultForRunId);
-      const runIds =
-        resultRuns === undefined ? undefined : new Set(resultRuns.map((run) => run.id));
-      if (
-        records.runtimeRequests.some((request) => {
-          if (request.status !== "pending") return false;
-          if (runIds === undefined) return true;
-          const owner = runtimeRequestRun(records, request);
-          return owner != null && runIds.has(owner);
-        })
-      )
-        return undefined;
-      if (resultForRunId !== undefined && resultRuns !== undefined) {
-        const resultRun = delegatedTaskResultRun(resultRuns);
-        if (resultRun === undefined || !isTerminalRunStatus(resultRun.status)) return undefined;
-        const pending = yield* orchestrator
-          .delegatedTaskResultPending(input.threadId, undefined, resultForRunId)
-          .pipe(Effect.mapError(loadError));
-        return pending ? undefined : resultRun;
-      }
+      if (records.runtimeRequests.some((request) => request.status === "pending")) return undefined;
       const progress = delegatedTaskProgress(records);
       if (
         progress.resultRun === undefined &&
