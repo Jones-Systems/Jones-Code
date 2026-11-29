@@ -189,16 +189,16 @@ const make = Effect.gen(function* () {
     if (
       claimed &&
       ((yield* stops.hasRunFence(threadId, runId)) ||
-        (yield* stops.hasAttributedRunStop(threadId, runId)) ||
-        (yield* projections.hasRunInterruptRequest(threadId, runId)))
+        (yield* stops.hasAttributedRunStop(threadId, runId)))
     )
       return;
+    const stopped = yield* projections.hasRunInterruptRequest(threadId, runId);
     if (
       claimed &&
       !(yield* maySettleRecoveryStartFailure(sql, threadId, runId, { expectedRun: run }))
     ) {
       // Keep a settlement owner while fan-out can still commit the child's Stop.
-      // Once fan-out settles, only the captured child Stop supersedes this local failure.
+      // Once fan-out settles its marker can still authorize local interruption.
       return yield* new EffectOutboxError({
         operation: "claim",
         effectId: effect.id,
@@ -206,38 +206,53 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const status = stopped ? "interrupted" : "failed";
     const notice: OrchestrationV2TurnItem = {
       id: ids.derive.runSignalTurnItem({
         runId,
-        signal: claimed ? "recovery-start-failed" : "recovery-start-denied",
+        signal: stopped
+          ? "interrupt-result"
+          : claimed
+            ? "recovery-start-failed"
+            : "recovery-start-denied",
       }),
-      type: "error",
-      title: claimed ? "Recovered turn could not start" : "Recovered turn did not start",
-      failure: makeProviderFailure({
-        class: "provider_error",
-        message: claimed
-          ? "The recovered start could not be confirmed. It will not be retried automatically."
-          : "The recovered start was blocked before contacting the provider.",
-        retryable: false,
-      }),
+      ...(stopped
+        ? {
+            type: "run_interrupt_result" as const,
+            title: "Interrupted",
+            message: "Recovered run interrupted before provider start",
+          }
+        : {
+            type: "error" as const,
+            title: claimed ? "Recovered turn could not start" : "Recovered turn did not start",
+            failure: makeProviderFailure({
+              class: "provider_error",
+              message: claimed
+                ? "The recovered start could not be confirmed. It will not be retried automatically."
+                : "The recovered start was blocked before contacting the provider.",
+              retryable: false,
+            }),
+          }),
       threadId,
       runId,
       nodeId: root.id,
       providerThreadId: run.providerThreadId,
       providerTurnId: null,
       nativeItemRef: null,
-      parentItemId: null,
+      parentItemId: stopped
+        ? ids.derive.runSignalTurnItem({ runId, signal: "interrupt-request" })
+        : null,
       ordinal: yield* projections.getNextTurnItemOrdinal(threadId),
-      status: "failed",
+      status,
       startedAt: now,
       completedAt: now,
       updatedAt: now,
     };
     const updates = [
       { type: "turn-item.updated", payload: notice },
-      { type: "run.updated", payload: { ...run, status: "failed", completedAt: now } },
-      { type: "run-attempt.updated", payload: { ...attempt, status: "failed", completedAt: now } },
-      { type: "node.updated", payload: { ...root, status: "failed", completedAt: now } },
+      { type: "run.updated", payload: { ...run, status, completedAt: now } },
+      { type: "run-attempt.updated", payload: { ...attempt, status, completedAt: now } },
+      { type: "node.updated", payload: { ...root, status, completedAt: now } },
     ] as const;
     const written = yield* sink.writeIfRunCurrent({
       threadId,

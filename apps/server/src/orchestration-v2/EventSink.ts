@@ -1362,7 +1362,7 @@ const layerBase: Layer.Layer<
             ) {
               return yield* new EventSinkWriteError({
                 eventCount: input.events.length,
-                cause: "Recovered start settlement is waiting for an accepted ancestor Stop.",
+                cause: "Recovered start settlement is waiting for an accepted Stop.",
               });
             }
             if (input.unlessInterruptRequested !== undefined) {

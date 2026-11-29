@@ -70,8 +70,11 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import {
+  HoldRecoveredSteer,
   SteerBatchFollowUps,
+  SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
+  restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
   planSteerBatchFollowUps,
   steerBatchRestoreReceiptId,
@@ -602,7 +605,17 @@ export const layerExecutor: Layer.Layer<
                 if (head !== undefined) {
                   yield* threads
                     .dispatch(head)
-                    .pipe(Effect.provideService(SteerBatchFollowUps, tail));
+                    .pipe(
+                      Effect.provideService(SteerBatchFollowUps, tail),
+                      Effect.provideService(
+                        SteerBatchQueuePredecessors,
+                        request.steerFollowUpQueuePredecessors,
+                      ),
+                      Effect.provideService(
+                        HoldRecoveredSteer,
+                        effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true,
+                      ),
+                    );
                 }
               }).pipe(
                 Effect.catchCauseIf(
@@ -1543,6 +1556,11 @@ export const layerWithOptions = (
                   isOrchestrationEffectExecutionError(failure) &&
                   isSteerBatchRestoreError(failure.cause),
               );
+              const restoreError = batchRestoreFailed
+                ? (effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true
+                    ? restoreSteerBatchAfterProcessLoss
+                    : restoreSteerBatchRetry) + error
+                : undefined;
               const terminalFailure =
                 Option.exists(
                   executionFailure,
@@ -1596,21 +1614,13 @@ export const layerWithOptions = (
                           effectId: effect.id,
                           workerId,
                           claim: current,
-                          error: batchRestoreFailed ? restoreSteerBatchRetry + error : error,
+                          error: restoreError ?? error,
                           delayMs: Math.min(
                             30_000,
                             100 * 2 ** Math.max(0, effect.attemptCount - 1),
                           ),
                         }),
-                      ).pipe(
-                        Effect.onError((cause) =>
-                          requeueClaim(
-                            effect,
-                            cause,
-                            batchRestoreFailed ? restoreSteerBatchRetry + error : undefined,
-                          ),
-                        ),
-                      );
+                      ).pipe(Effect.onError((cause) => requeueClaim(effect, cause, restoreError)));
               if (!updated) {
                 if (yield* wasCancelled(effect.id)) return true;
                 return yield* new OrchestrationEffectWorkerError({

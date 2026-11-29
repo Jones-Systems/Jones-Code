@@ -6,7 +6,9 @@ import type { NativeCreationExecutionReferenceV2 } from "../jones/nativeCreation
 import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectCompletion.ts";
 import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperation.ts";
 import {
+  pendingSteerBatchRestoration,
   processLossCancellation,
+  restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
 } from "../jones/orchestration/SteerRecovery.ts";
 import {
@@ -141,6 +143,7 @@ export interface EffectOutboxV2Shape {
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
     readonly keepEffectIds?: ReadonlyArray<string>;
+    readonly preserveSteerBatchRestorations?: true;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -567,7 +570,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason, keepEffectIds }) {
+        function* ({
+          threadId,
+          effectTypes,
+          reason,
+          keepEffectIds,
+          preserveSteerBatchRestorations,
+        }) {
           if (effectTypes.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
@@ -584,6 +593,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
               AND ${keepEffectIds?.length ? sql`effect_id NOT IN ${sql.in(keepEffectIds)}` : sql`1`}
+              AND ${preserveSteerBatchRestorations ? sql`NOT (${pendingSteerBatchRestoration(sql)})` : sql`1`}
               AND ${allowed}
             RETURNING effect_id
           `,
@@ -635,10 +645,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
             AND NOT (${pendingRecoveryStartSettlementRow(sql)})
+            AND NOT (${pendingSteerBatchRestoration(sql)})
             AND ${allowed}
           RETURNING effect_id
         `,
         );
+        // A recorded batch restoration retries only the local queue transaction.
         const requeuedRows = yield* guardedRows(
           sql`orchestration_v2_effect_outbox.thread_id`,
           (allowed) => sql<{ readonly effect_id: string }>`
@@ -648,9 +660,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             lease_owner = NULL,
             available_at = ${now},
             updated_at = ${now},
-            last_error = 'Requeued after the previous server process ended.'
-          WHERE status = 'running'
-            AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
+            last_error = CASE
+              WHEN instr(last_error, ${restoreSteerBatchAfterProcessLoss}) = 1 THEN last_error
+              WHEN ${pendingSteerBatchRestoration(sql)} THEN
+                ${restoreSteerBatchAfterProcessLoss} || substr(last_error, ${restoreSteerBatchRetry.length + 1})
+              ELSE 'Requeued after the previous server process ended.' END
+          WHERE ((status = 'running'
+            AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)})
+            OR (${pendingSteerBatchRestoration(sql)}))
             AND ${allowed}
           RETURNING effect_id
         `,

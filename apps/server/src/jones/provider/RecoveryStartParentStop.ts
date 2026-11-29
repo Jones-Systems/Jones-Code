@@ -461,7 +461,7 @@ export function maySettleRecoveryStartFailure(
     | { readonly activeClaimOnly: true }
     | { readonly expectedRun: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId"> },
 ) {
-  // The start service only checks in-flight Stops for the active replacement.
+  // The start service defers to Stop only for the active replacement.
   // Outbox settlement has already moved that claim to failed in this transaction.
   const claim =
     "activeClaimOnly" in scope
@@ -474,9 +474,17 @@ export function maySettleRecoveryStartFailure(
       )`
       : sql`1`;
   const expectedRun = "expectedRun" in scope ? scope.expectedRun : undefined;
-  return sql`SELECT 1 WHERE NOT (${claim}) OR ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, expectedRun, "in-flight")}`.pipe(
-    Effect.map((rows) => rows.length !== 0),
-  );
+  const markerOnlyStop =
+    "activeClaimOnly" in scope
+      ? sql`NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${threadId} AND run_id = ${runId} AND type = 'run_interrupt_request'
+      )`
+      : sql`1`;
+  return sql`SELECT 1 WHERE NOT (${claim}) OR (
+    ${markerOnlyStop}
+    AND ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, expectedRun, "in-flight")}
+  )`.pipe(Effect.map((rows) => rows.length !== 0));
 }
 
 // Maintenance retains this event and the original parent-owned delegation

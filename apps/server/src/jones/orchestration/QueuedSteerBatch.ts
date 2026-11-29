@@ -47,6 +47,14 @@ export function queuedSelectionMatchesActive(
   );
 }
 
+export function queuedSteerBatchPredecessors(
+  projection: Pick<Projection, "runs" | "messages">,
+  selected: ReadonlyArray<{ readonly run: OrchestrationV2Run }>,
+) {
+  const queue = queuedRunsInDeliveryOrder(projection).map((run) => run.userMessageId);
+  return selected.map(({ run }) => queue.slice(0, queue.indexOf(run.userMessageId)));
+}
+
 // Manual steering uses the active turn. Automatic delivery honors a captured
 // selection unless the message was queued as an inherited follow-up to that run.
 export function queuedSteerBatchCandidates(

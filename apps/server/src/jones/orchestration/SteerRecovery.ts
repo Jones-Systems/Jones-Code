@@ -12,11 +12,32 @@ import {
 import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import * as Context from "effect/Context";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 export const processLossCancellation =
   "Cancelled because the server process ended before the effect completed.";
 
 export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
+export const restoreSteerBatchAfterProcessLoss =
+  restoreSteerBatchRetry + "Recovered after process loss: ";
+
+export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
+  return sql`effect_type = 'provider-turn.steer-batch'
+    AND status IN ('pending', 'running')
+    AND attempt_count > 0 AND completed_at IS NULL
+    AND instr(COALESCE(last_error, ''), ${restoreSteerBatchRetry}) = 1`;
+}
+
+export const HoldRecoveredSteer = Context.Reference<boolean>(
+  "t3/jones/orchestration/SteerRecovery/HoldRecoveredSteer",
+  { defaultValue: () => false },
+);
+
+export const SteerBatchQueuePredecessors = Context.Reference<
+  ReadonlyArray<ReadonlyArray<MessageId>> | undefined
+>("t3/jones/orchestration/SteerRecovery/SteerBatchQueuePredecessors", {
+  defaultValue: () => undefined,
+});
 
 type QueuePlacement = {
   readonly steerFollowUpQueuePosition?: number | undefined;

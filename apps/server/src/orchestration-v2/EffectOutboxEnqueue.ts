@@ -98,6 +98,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerTurnId: ProviderTurnId,
     messageId: MessageId,
     messageIds: Schema.Array(MessageId).check(Schema.isMinLength(1)),
+    steerFollowUpQueuePredecessors: Schema.optional(Schema.Array(Schema.Array(MessageId))),
     modelSelection: Schema.optional(ModelSelection),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
   }),

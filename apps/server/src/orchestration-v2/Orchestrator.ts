@@ -110,9 +110,11 @@ import {
 import {
   queuedSteerBatchCandidates,
   queuedSteerBatchEvents,
+  queuedSteerBatchPredecessors,
   validateQueuedSteerBatch,
 } from "../jones/orchestration/QueuedSteerBatch.ts";
 import {
+  HoldRecoveredSteer,
   indexSteerEffects,
   provesUnsentSteer,
   recordedSteerBatchFollowUps,
@@ -120,6 +122,7 @@ import {
   recoveredSteerPromotions,
   retiredSteer,
   SteerBatchFollowUps,
+  SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
   type SteerRecoveryCandidate,
   steerBatchRestoreReceiptId,
@@ -1961,11 +1964,6 @@ const AutomaticQueuedToolBoundary = Context.Reference<
 >("t3/orchestration-v2/Orchestrator/AutomaticQueuedToolBoundary", {
   defaultValue: () => undefined,
 });
-
-const HoldRecoveredSteer = Context.Reference<boolean>(
-  "t3/orchestration-v2/Orchestrator/HoldRecoveredSteer",
-  { defaultValue: () => false },
-);
 
 const decodeUnknownEffectLegacyPreparationUpdate =
   Schema.decodeUnknownEffect(LegacyPreparationUpdate);
@@ -4370,8 +4368,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         steer?.type === "provider-turn.steer-batch"
           ? projection.runs.findLast((candidate) => candidate.userMessageId === message.id)
           : undefined;
-      // A batch always takes a prefix of the queue. Replay its recorded item order
-      // even when the operator reordered the messages after their runs were born.
+      // Batch membership follows the promoted order, which can differ from run birth order.
       const afterRunOrdinal =
         steer?.type === "provider-turn.steer-batch"
           ? 0
@@ -4435,13 +4432,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     for (const { head: delivery, tail, effect } of recoveredSteerPromotions(placed)) {
       const { message, placement } = delivery;
-      const batch = effect.request.type === "provider-turn.steer-batch";
+      const batch =
+        effect.request.type === "provider-turn.steer-batch" ? effect.request : undefined;
       const head = followUp(delivery);
       if (batch) head.commandId = steerBatchRestoreReceiptId(effect);
       const restored = yield* dispatchWithReceiptEffect(head).pipe(
         Effect.provideService(HoldRecoveredSteer, true),
         Effect.provideService(SteerFollowUpQueuePlacement, placement),
         Effect.provideService(SteerBatchFollowUps, batch ? tail.map(followUp) : undefined),
+        Effect.provideService(SteerBatchQueuePredecessors, batch?.steerFollowUpQueuePredecessors),
         Effect.as(true),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to restore a queued steer promotion", {
@@ -8454,11 +8453,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let projection = yield* refreshMessageProjection();
     const ownerIngress = yield* OwnerSelectionIngress;
     const ownerMessage = isOwnerSelectionMessage(command, ownerIngress);
-    const ownerExplicit = isOwnerSelectionExplicit(
-      command,
-      ownerIngress,
-      projection.thread.modelSelection,
-    );
+    // A steer follow-up carries the original input's selection into its queue entry.
+    const remembersSelection = command.steerFollowUpOfRunId === undefined;
+    const ownerExplicit =
+      remembersSelection &&
+      isOwnerSelectionExplicit(command, ownerIngress, projection.thread.modelSelection);
     const pendingOwner = yield* ownerSelections
       .pending(command.threadId, projection.thread.modelSelection)
       .pipe(mapDispatchError(command));
@@ -8856,6 +8855,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     let modelSelection = resolveMessageModelSelection(command, projection.thread.modelSelection);
     if (
+      remembersSelection &&
       !ownerPreparationRebound &&
       command.modelSelection !== undefined &&
       (ownerExplicit ||
@@ -14468,6 +14468,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           providerTurnId: batch.turn.id,
           messageId: command.items[0]!.messageId,
           messageIds: command.items.map((item) => item.messageId),
+          steerFollowUpQueuePredecessors: queuedSteerBatchPredecessors(projection, batch.selected),
         },
       } satisfies PendingOrchestrationEffectV2,
     ]);
@@ -19395,17 +19396,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // All members share the head's receipt and transaction. The normal
           // message planner sees the preceding members through pending events.
           const recovering = yield* HoldRecoveredSteer;
+          const savedPredecessors = yield* SteerBatchQueuePredecessors;
           const predecessors: MessageId[] = [];
-          for (const member of [command, ...batchFollowUps]) {
+          for (const [index, member] of [command, ...batchFollowUps].entries()) {
             yield* refuseNativeSubagentMessage(member);
+            const placement = savedPredecessors?.[index] ?? (recovering ? predecessors : undefined);
             const plan = dispatchMessage(member, events, effects);
-            yield* recovering
-              ? plan.pipe(
+            yield* placement === undefined
+              ? plan
+              : plan.pipe(
                   Effect.provideService(SteerFollowUpQueuePlacement, {
-                    steerFollowUpQueuePredecessors: predecessors,
+                    steerFollowUpQueuePredecessors: placement,
                   }),
-                )
-              : plan;
+                );
             predecessors.push(member.messageId);
             const planned = yield* Ref.get(events);
             if (

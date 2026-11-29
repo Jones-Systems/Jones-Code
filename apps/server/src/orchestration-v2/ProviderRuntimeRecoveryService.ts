@@ -1119,6 +1119,7 @@ export const make = Effect.gen(function* () {
             threadId: projection.thread.id,
             effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
             keepEffectIds,
+            preserveSteerBatchRestorations: true as const,
             reason: detail,
           })
           .pipe(
@@ -1144,6 +1145,7 @@ export const make = Effect.gen(function* () {
           cancelUnsettledEffects: {
             effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
             keepEffectIds,
+            preserveSteerBatchRestorations: true as const,
             reason: detail,
           },
         };

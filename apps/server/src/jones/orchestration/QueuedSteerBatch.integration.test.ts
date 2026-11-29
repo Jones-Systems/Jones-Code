@@ -43,6 +43,9 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ProviderTurnStartService from "../../orchestration-v2/ProviderTurnStartService.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { restoreSteerBatchRetry } from "./SteerRecovery.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBoundary.ts";
@@ -753,6 +756,8 @@ const batchScenarios = [
   "completed after Stop",
   "completed with a transient fallback write failure",
   "declined with a transient fallback write failure",
+  "declined before restart with a transient fallback write failure",
+  "restart after skipping notices and then saving a new model",
   "declined with captured Stop after restore planning",
   "switched",
   "bounded",
@@ -765,9 +770,14 @@ it.effect.each(batchScenarios)(
   (mode) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const recoverSkippedNotices =
+          mode === "restart after skipping notices and then saving a new model";
         const automaticGoal = mode === "automatic-goal-with-saved-speed";
         const automatic = mode === "automatic" || automaticGoal;
-        const declineWithWriteFailure = mode === "declined with a transient fallback write failure";
+        const restartAfterDecline =
+          mode === "declined before restart with a transient fallback write failure";
+        const declineWithWriteFailure =
+          mode === "declined with a transient fallback write failure" || restartAfterDecline;
         const fallbackFailure =
           mode === "completed with a transient fallback write failure" || declineWithWriteFailure;
         const stopAtCommit = mode === "declined with captured Stop after restore planning";
@@ -777,7 +787,7 @@ it.effect.each(batchScenarios)(
             ? 3
             : automaticGoal
               ? 19
-              : mode === "switched" || mode === "saved-speed"
+              : mode === "switched" || mode === "saved-speed" || recoverSkippedNotices
                 ? 4
                 : 22;
         const promotedCount = mode === "bounded" ? 2 : count;
@@ -905,7 +915,75 @@ it.effect.each(batchScenarios)(
                 ...input,
                 type: "message.dispatch",
                 dispatchMode: { type: "queue_after_active" },
+                ...(recoverSkippedNotices
+                  ? i % 2 === 0
+                    ? {
+                        creationSource: "server",
+                        notification: {
+                          source: { kind: "system" },
+                          outcome: "updated",
+                          summary: `Queued notice ${i}`,
+                        },
+                      }
+                    : { modelSelection }
+                  : {}),
               });
+          }
+          if (recoverSkippedNotices) {
+            const before = yield* orchestrator.getThreadProjection(threadId);
+            const queuedByPosition = (runs: typeof before.runs) =>
+              runs
+                .filter((row) => row.status === "queued")
+                .toSorted(
+                  (a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal),
+                );
+            const original = queuedByPosition(before.runs);
+            assert.deepEqual(
+              original.map((row) => row.userMessageId),
+              ["message:0", "message:1", "message:2", "message:3"],
+            );
+            const members = queuedSteerBatchCandidates(before, started[0]!.runId);
+            assert.deepEqual(
+              members.map(({ run }) => run.userMessageId),
+              ["message:1", "message:3"],
+            );
+            yield* threads.promoteQueuedBatch!({
+              commandId: CommandId.make("batch:skip-notices"),
+              threadId,
+              targetRunId: started[0]!.runId,
+              queuedRunIds: members.map(({ run }) => run.id),
+            });
+            const newer = { ...modelSelection, model: "saved-for-later" };
+            yield* orchestrator
+              .dispatch({
+                type: "thread.model-selection.set",
+                commandId: CommandId.make("batch:save-model"),
+                threadId,
+                modelSelection: newer,
+              })
+              .pipe(withOwnerSelectionIngress);
+            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            yield* recovery.reconcile("startup");
+            yield* orchestrator.recoverDelegatedTasks;
+            const restored = yield* orchestrator.getThreadProjection(threadId);
+            const queue = queuedByPosition(restored.runs);
+            assert.deepEqual(
+              {
+                queue: queue.map((row) => row.userMessageId),
+                savedModel: restored.thread.modelSelection,
+              },
+              {
+                queue: original.map((row) => row.userMessageId),
+                savedModel: newer,
+              },
+            );
+            for (const { run } of members) {
+              const recovered = queue.find((row) => row.userMessageId === run.userMessageId);
+              assert.deepInclude(recovered, { queueHeld: true, modelSelection });
+            }
+            assert.lengthOf(started, 1);
+            assert.isEmpty(steered);
+            return;
           }
           if (mode === "switched") {
             const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -1344,6 +1422,23 @@ it.effect.each(batchScenarios)(
               const afterFailure = yield* orchestrator.getThreadProjection(threadId);
               assert.isEmpty(afterFailure.runs.filter((row) => row.status === "queued"));
               assert.equal(started.length, 1);
+              if (restartAfterDecline) {
+                const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                const readRestore = sql<{
+                  status: string;
+                  attempt_count: number;
+                  last_error: string;
+                }>`
+                  SELECT status, attempt_count, last_error FROM orchestration_v2_effect_outbox
+                  WHERE effect_type = 'provider-turn.steer-batch'`;
+                const [beforeLoss] = yield* readRestore;
+                assert.include(beforeLoss, { status: "pending", attempt_count: 1 });
+                assert.isTrue(beforeLoss!.last_error.startsWith(restoreSteerBatchRetry));
+                yield* recovery.reconcile("startup");
+                const [afterLoss] = yield* readRestore;
+                assert.include(afterLoss, { status: "pending", attempt_count: 1 });
+                assert.isTrue(afterLoss!.last_error.startsWith(restoreSteerBatchRetry));
+              }
               yield* TestClock.adjust("1 second");
             }
             yield* worker.drain();
@@ -1361,6 +1456,12 @@ it.effect.each(batchScenarios)(
             }
             assert.equal(started.length, declineSteer ? 1 : 2);
             assert.equal(steered.length, declineSteer ? 1 : 0);
+            if (restartAfterDecline)
+              assert.isTrue(
+                recovered.runs
+                  .filter((row) => row.status === "queued")
+                  .every((row) => row.queueHeld === true),
+              );
             if (!declineSteer)
               assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);
             assert.deepEqual(
@@ -1426,6 +1527,9 @@ it.effect.each(batchScenarios)(
                 {
                   databaseLayer: database,
                   runEffectWorker: false,
+                  ...(restartAfterDecline || recoverSkippedNotices
+                    ? { continueThreadsAfterServerUpdate: false }
+                    : {}),
                   wrapEventSink: (sink) => ({
                     ...sink,
                     commitCommand: (input) =>
