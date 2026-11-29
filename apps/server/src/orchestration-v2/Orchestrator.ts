@@ -3043,6 +3043,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly queuedRunId?: RunId;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
+    readonly orderedSteersRestored?: boolean;
     readonly completedRestartContinuation?: OrchestrationV2Run;
     readonly userStarted?: boolean;
     readonly reviewed?: {
@@ -4074,22 +4075,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
   );
 
-  const startNextQueuedRun = Effect.fn("Orchestrator.startNextQueuedRun")(function* (
-    threadId: ThreadId,
-    options?: StartQueuedOptions,
-  ) {
-    let attemptOptions = options;
-    let retry: boolean | "provider-wake";
-    do {
-      retry = yield* attemptNextQueuedRun(threadId, attemptOptions, {
-        runId: attemptOptions?.queuedRunId,
-      });
-      if (options?.queuedRunId !== undefined) return;
-      // Retry the remaining buffered wake after the failed run has placed the user queue on hold.
-      if (retry === "provider-wake") attemptOptions = undefined;
-    } while (retry !== false);
-  });
-
   // Under load a resumed provider can time out before taking the prompt; the restart still owes the turn.
   const retryContinuationStart = Effect.fn("Orchestrator.retryContinuationStart")(function* (
     threadId: ThreadId,
@@ -4226,6 +4211,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
+    orderedOnly = false,
   ) {
     const recovering = runIds === undefined;
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
@@ -4366,6 +4352,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const stopped = yield* hasRunStop(threadId, run.id);
       const uncertainBatch = latest?.request.type === "provider-turn.steer-batch";
       if (stopped || ((lostProcess || uncertainBatch) && !provedUnsent && !systemDelivery)) {
+        if (orderedOnly) continue;
         const before = stopped ? "Stop" : lostProcess ? "the server stopped" : "the turn ended";
         const now = yield* DateTime.now;
         yield* writeSystemEvents([
@@ -4501,23 +4488,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         effect.request.type === "provider-turn.steer-batch" ? effect.request : undefined;
       const head = followUp(delivery);
       if (batch) head.commandId = steerBatchRestoreReceiptId(effect);
-      const restored = yield* dispatchWithReceiptEffect(head).pipe(
+      yield* dispatchWithReceiptEffect(head).pipe(
         Effect.provideService(HoldRecoveredSteer, delivery.proof?.hold === true),
         Effect.provideService(SteerFollowUpQueuePlacement, placement),
         Effect.provideService(SteerBatchFollowUps, batch ? tail.map(followUp) : undefined),
         Effect.provideService(DeferSteerBatchQueueAdvance, true),
         Effect.provideService(SteerBatchQueuePredecessors, batch?.steerFollowUpQueuePredecessors),
-        Effect.as(true),
-        Effect.catchCause((cause) =>
+        Effect.tapError((cause) =>
           Effect.logWarning("Failed to restore a queued steer promotion", {
             threadId,
             messageId: message.id,
             cause,
-          }).pipe(Effect.as(false)),
+          }),
         ),
       );
-      if (!restored) return;
     }
+    if (orderedOnly) return;
     const ordinary = placed.filter(
       (delivery) =>
         delivery.livePromotion === undefined &&
@@ -4553,6 +4539,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     }
+  });
+
+  const restoreLiveSteers = (threadId: ThreadId, runId: RunId, orderedOnly = false) =>
+    requeueUnreadSteers(threadId, [runId], orderedOnly).pipe(
+      // A retry reads the committed prefix and recomputes placement for the remaining members.
+      Effect.retry({ times: 2 }),
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
+
+  const startNextQueuedRun = Effect.fn("Orchestrator.startNextQueuedRun")(function* (
+    threadId: ThreadId,
+    options?: StartQueuedOptions,
+  ) {
+    if (options?.reviewed === undefined && options?.orderedSteersRestored !== true) {
+      const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
+      });
+      const source = latestExecutedRun(runs);
+      if (
+        source != null &&
+        delegatedTaskTerminalStatus(source.status) !== null &&
+        !runs.some(isActiveRun)
+      ) {
+        // Sends and Resume can race a failed run-end restore. Honor the same prerequisite.
+        yield* restoreLiveSteers(threadId, source.id, true);
+      }
+    }
+    let attemptOptions = options;
+    let retry: boolean | "provider-wake";
+    do {
+      retry = yield* attemptNextQueuedRun(threadId, attemptOptions, {
+        runId: attemptOptions?.queuedRunId,
+      });
+      if (options?.queuedRunId !== undefined) return;
+      // Retry the remaining buffered wake after the failed run has placed the user queue on hold.
+      if (retry === "provider-wake") attemptOptions = undefined;
+    } while (retry !== false);
   });
 
   const resumeQueuedRuns = Effect.gen(function* () {
@@ -21397,16 +21421,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   ? releaseUnattendedHolds(threadId, run.id, stored)
                   : Effect.void,
               ),
-              Effect.andThen(
-                requeueUnreadSteers(threadId, [run.id]).pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Failed to read unread steers", { threadId, cause }),
-                  ),
-                ),
-              ),
+              Effect.andThen(restoreLiveSteers(threadId, run.id)),
               Effect.andThen(
                 startNextQueuedRun(threadId, {
                   endedRunId: run.id,
+                  orderedSteersRestored: true,
                   ...(run.status === "failed" ? { failedRunId: run.id } : {}),
                   ...(isCompletedRestartContinuation(run)
                     ? { completedRestartContinuation: run }

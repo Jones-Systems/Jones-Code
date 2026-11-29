@@ -1133,6 +1133,7 @@ it.effect.each([
   "the server restarts after an inherited single promotion and a new saved model",
   "Claude discards a batch offer",
   "Claude discards a batch and a later promoted single",
+  "Claude discards mixed promotions and the older batch write fails",
   "Claude exits with an unconfirmed batch offer",
   "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
@@ -1148,7 +1149,10 @@ it.effect.each([
     const inheritedSingle =
       outcome === "the server restarts after an inherited single promotion and a new saved model";
     const newer = { ...modelSelection, model: "claude-opus-4-1" };
-    const discardedMixed = outcome === "Claude discards a batch and a later promoted single";
+    const blockedLiveBatch =
+      outcome === "Claude discards mixed promotions and the older batch write fails";
+    const discardedMixed =
+      outcome === "Claude discards a batch and a later promoted single" || blockedLiveBatch;
     const discardedBatch = outcome === "Claude discards a batch offer" || discardedMixed;
     const unknownBatch = outcome === "Claude exits with an unconfirmed batch offer";
     const reorderSingle =
@@ -1376,15 +1380,26 @@ it.effect.each([
           assert.include(offeredText(offers[1]), "Message steer-tail");
           if (discardedBatch) {
             const ended = yield* settled(parent.id, "completed");
-            const restored = yield* watch(
-              (event) => event.type === "run.created" && event.payload.userMessageId === steerId,
-            );
+            const restored = blockedLiveBatch
+              ? undefined
+              : yield* watch(
+                  (event) =>
+                    event.type === "run.created" && event.payload.userMessageId === steerId,
+                );
             const restoredThird = discardedMixed
               ? yield* watch(
                   (event) =>
                     event.type === "run.created" && event.payload.userMessageId === thirdId,
                 )
               : undefined;
+            const sql = yield* SqlClient.SqlClient;
+            if (blockedLiveBatch) {
+              yield* sql`CREATE TRIGGER reject_older_steer_restore
+                BEFORE INSERT ON orchestration_v2_projection_runs
+                WHEN NEW.status = 'queued'
+                  AND json_extract(NEW.payload_json, '$.userMessageId') = 'steer-tail'
+                BEGIN SELECT RAISE(ABORT, 'fixture blocked older steer restore'); END`;
+            }
             yield* answer(offers[0]!);
             yield* Queue.offer(
               sdkMessages,
@@ -1411,8 +1426,34 @@ it.effect.each([
             }
             yield* Fiber.join(ended);
             yield* worker.drain();
-            yield* Fiber.join(restored);
             if (restoredThird !== undefined) yield* Fiber.join(restoredThird);
+            if (blockedLiveBatch) {
+              const resume = () =>
+                orchestrator.dispatch({
+                  type: "queue.resume",
+                  commandId: CommandId.make("resume-after-live-restore-error"),
+                  threadId,
+                });
+              const blocked = yield* resume().pipe(Effect.exit);
+              assert.equal(blocked._tag, "Failure");
+              const held = yield* orchestrator.getThreadProjection(threadId);
+              assert.isFalse(
+                held.runs.some((run) => run.status === "starting" || run.status === "running"),
+              );
+              assert.deepEqual(
+                queued(held).map((run) => run.userMessageId),
+                [thirdId, "after"],
+              );
+              yield* worker.drain();
+              assert.lengthOf(offers, 3);
+
+              yield* sql`DROP TRIGGER reject_older_steer_restore`;
+              yield* resume();
+            }
+            if (restored !== undefined) {
+              yield* worker.drain();
+              yield* Fiber.join(restored);
+            }
             const projection = yield* orchestrator.getThreadProjection(threadId);
             if (discardedMixed) {
               const active = projection.runs.filter(
