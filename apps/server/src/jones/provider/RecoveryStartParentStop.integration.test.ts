@@ -27,6 +27,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { ProviderAdapterOpenSessionError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -86,7 +87,28 @@ const checkout = PreparedCheckout.layer.pipe(
   Layer.provide(database),
   Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
-const openSession = vi.fn(() => Effect.die("A denied start must not reach the adapter."));
+const SessionOpenGate = Context.Reference<
+  | {
+      readonly entered: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
+    }
+  | undefined
+>("test/RecoveryStartParentStop/SessionOpenGate", { defaultValue: () => undefined });
+const openSession = vi.fn(
+  ({ providerSessionId }: { readonly providerSessionId: ProviderSessionId }) =>
+    Effect.gen(function* () {
+      const gate = yield* SessionOpenGate;
+      if (gate === undefined)
+        return yield* Effect.die("A denied start must not reach the adapter.");
+      yield* Deferred.succeed(gate.entered, undefined);
+      yield* Deferred.await(gate.release);
+      return yield* new ProviderAdapterOpenSessionError({
+        driver,
+        providerSessionId,
+        cause: "The synthetic session could not open.",
+      });
+    }),
+);
 const PublicationGate = Context.Reference<
   | {
       readonly started: Deferred.Deferred<void>;
@@ -111,25 +133,38 @@ const eventStoreLayer = Layer.effect(
     }),
   ),
 ).pipe(Layer.provide(EventStore.layer));
-const replay = Replay.layerWithRegistryAndServices(
-  { name: "recovery-parent-stop" },
-  Registry.layerFromAdapters([
-    {
-      instanceId: providerInstanceId,
-      driver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-      openSession,
-    },
-  ]),
-  {
-    databaseLayer: database,
-    eventStoreLayer,
-    runEffectWorker: false,
-    continueThreadsAfterServerUpdate: true,
-    useProductionThreadManagement: true,
-  },
-);
+class FixtureCwd extends Context.Service<FixtureCwd, string>()(
+  "t3/jones/provider/RecoveryStartParentStop.integration.test/FixtureCwd",
+) {}
+
+const replay = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "recovery-parent-cwd-" }),
+    );
+    return Replay.layerWithRegistryAndServices(
+      { name: "recovery-parent-stop", runtimePolicyOverride: { cwd } },
+      Registry.layerFromAdapters([
+        {
+          instanceId: providerInstanceId,
+          driver,
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession,
+        },
+      ]),
+      {
+        databaseLayer: database,
+        eventStoreLayer,
+        preparedStartCheckoutLayer: checkout,
+        runEffectWorker: false,
+        continueThreadsAfterServerUpdate: true,
+        useProductionThreadManagement: true,
+      },
+    ).pipe(Layer.provideMerge(Layer.succeed(FixtureCwd, cwd)));
+  }),
+).pipe(Layer.provide(NodeServices.layer));
 const runtime = Layer.mergeAll(
   Recovery.layer,
   NativeStartAdmission.layer,
@@ -175,10 +210,7 @@ const fixture = Effect.fnUntraced(function* (
   yield* TestClock.setTime(time);
   const now = yield* DateTime.now;
   const sink = yield* EventSink.EventSinkV2;
-  const fs = yield* FileSystem.FileSystem;
-  const cwd = yield* fs.realPath(
-    yield* fs.makeTempDirectoryScoped({ prefix: "recovery-parent-cwd-" }),
-  );
+  const cwd = yield* FixtureCwd;
   const projectId = ProjectId.make("project:recovery-parent-stop");
   const sql = yield* SqlClient.SqlClient;
   const timestamp = DateTime.formatIso(now);
@@ -897,6 +929,13 @@ it.effect.each([
   },
   { name: "Stop after capture", source: "delegated", stop: "after capture", attempts: 1, sends: 0 },
   {
+    name: "Stop while opening the session",
+    source: "delegated",
+    stop: "during open",
+    attempts: 1,
+    sends: 0,
+  },
+  {
     name: "root Stop before claim on a grandchild",
     source: "delegated",
     stop: "before claim",
@@ -979,6 +1018,7 @@ it.effect.each([
 ] as const)("gates a recovered start for $name", (scenario) =>
   Effect.gen(function* () {
     const { source, stop, attempts, sends } = scenario;
+    const stopAfterClaim = stop === "after capture" || stop === "during open";
     const queued = stop === "before promotion" || stop === "before queued send";
     const f = yield* fixture(
       source,
@@ -1035,7 +1075,7 @@ it.effect.each([
     }
     if (stop === "before claim" || stop === "failed fan-out" || stop === "after prior lease")
       yield* f.recordStop;
-    if (stop !== "none" && stop !== "after capture") yield* f.parkStop;
+    if (stop !== "none" && !stopAfterClaim) yield* f.parkStop;
     if (stop === "failed fan-out")
       assert.isTrue(
         yield* outbox.fail({
@@ -1054,6 +1094,14 @@ it.effect.each([
             attemptId: f.attempt.id,
             providerThread: f.provider,
           });
+          if (stop === "during open") {
+            return yield* realExecutor.execute(effect, options).pipe(
+              Effect.provideService(SessionOpenGate, {
+                entered: captured,
+                release: beforeNative,
+              }),
+            );
+          }
           if (stop === "after capture") {
             yield* Deferred.succeed(captured, undefined);
             yield* Deferred.await(beforeNative);
@@ -1093,7 +1141,7 @@ it.effect.each([
         assert.equal(yield* sink.latestSequence({ threadId: childId }), sequence);
         yield* sql`DROP TRIGGER reject_recovery_denial`;
       }
-      if (stop === "after capture") {
+      if (stopAfterClaim) {
         const dispatch = yield* worker.runOnce().pipe(Effect.forkChild);
         yield* Effect.raceFirst(
           Deferred.await(captured),
@@ -1141,10 +1189,9 @@ it.effect.each([
       attemptCount: attempts,
       leaseOwner: null,
     });
-    assert.equal(openSession.mock.calls.length, opensBefore);
+    assert.equal(openSession.mock.calls.length, opensBefore + (stop === "during open" ? 1 : 0));
     assert.equal(nativeSends, sends);
-    const fanOutStatus =
-      stop === "failed fan-out" || stop === "after capture" ? "failed" : "running";
+    const fanOutStatus = stop === "failed fan-out" || stopAfterClaim ? "failed" : "running";
     if (stop !== "none") {
       assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, fanOutStatus);
       assert.isFalse(yield* projections.hasRunInterruptRequest(childId, f.run.id));
@@ -1191,9 +1238,7 @@ it.effect.each([
             item.runId === f.run.id &&
             item.type === "error" &&
             item.title ===
-              (stop === "after capture"
-                ? "Recovered turn could not start"
-                : "Recovered turn did not start"),
+              (stopAfterClaim ? "Recovered turn could not start" : "Recovered turn did not start"),
         ),
       );
     }

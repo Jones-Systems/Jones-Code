@@ -75,7 +75,10 @@ import * as RuntimeStop from "../jones/runtime/RuntimeStopSqlite.ts";
 import * as QueuedAction from "../jones/orchestration/QueuedActionBasis.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import { readUnreleasedStartBirth } from "../jones/provider/UnsentStartProof.ts";
-import { admitsRestartContinuation } from "../jones/provider/RecoveryStartParentStop.ts";
+import {
+  admitsRestartContinuation,
+  maySettleRecoveryStartFailure,
+} from "../jones/provider/RecoveryStartParentStop.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
   recordSelfSettlementProjectRemaining,
@@ -366,6 +369,7 @@ export interface EventSinkV2Shape {
   readonly writeIfRunCurrent: (
     input: RuntimeWriteContext & {
       readonly startRefusalReason?: RefusalReason;
+      readonly deferRecoveryFailureForAncestorStop?: true;
       /** Jones: commit only while the thread still records this checkout; the events must bind it. */
       readonly checkoutRecreation?: ExpectedCheckout;
       readonly guardPendingUserInputCancellations?: boolean;
@@ -1349,6 +1353,15 @@ const layerBase: Layer.Layer<
                 committed: false as const,
                 storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
               };
+            }
+            if (
+              input.deferRecoveryFailureForAncestorStop === true &&
+              !(yield* maySettleRecoveryStartFailure(sql, input.threadId, input.runId))
+            ) {
+              return yield* new EventSinkWriteError({
+                eventCount: input.events.length,
+                cause: "Recovered start settlement is waiting for an accepted ancestor Stop.",
+              });
             }
             if (input.unlessInterruptRequested !== undefined) {
               const { requestId, resultId } = input.unlessInterruptRequested;

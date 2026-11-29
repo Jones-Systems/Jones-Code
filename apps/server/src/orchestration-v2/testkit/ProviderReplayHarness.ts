@@ -8,6 +8,8 @@ import * as StartRefusalProbe from "../../jones/startRefusal/Probe.ts";
 import * as GoalContinuityRuntime from "../../jones/goals/continuity/RuntimeIntegration.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import type * as CheckoutIntent from "../../jones/ordinaryCheckout/CheckoutIntent.ts";
+import * as RecoveryStartDenial from "../../jones/provider/RecoveryStartDenial.ts";
+import type { PreparedStartCheckout } from "../../jones/workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RuntimeLayer from "../runtimeLayer.ts";
 import { resolveServerParallelismProfile } from "../../jones/serverParallelism/config.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -609,6 +611,10 @@ export function layerWithRegistryAndServices<Error>(
       store: ProjectionStore.ProjectionStoreV2Shape,
     ) => ProjectionStore.ProjectionStoreV2Shape;
     readonly wrapEventSink?: (sink: EventSink.EventSinkV2Shape) => EventSink.EventSinkV2Shape;
+    readonly preparedStartCheckoutLayer?: Layer.Layer<
+      PreparedStartCheckout,
+      ReplayInfrastructureError
+    >;
     readonly managedPolicy?: ManagedPolicyDocument;
     /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
     readonly providerInstances?: Partial<
@@ -728,7 +734,12 @@ export function layerWithRegistryAndServices<Error>(
         ));
   const layerEventSink = EventSink.layerFromStores.pipe(
     Layer.provide(
-      Layer.mergeAll(layerStores, layerStartRefusals, options.checkoutIntentLayer ?? Layer.empty),
+      Layer.mergeAll(
+        layerStores,
+        layerStartRefusals,
+        options.checkoutIntentLayer ?? Layer.empty,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
+      ),
     ),
   );
   const wrapEventSink = options.wrapEventSink;
@@ -871,6 +882,7 @@ export function layerWithRegistryAndServices<Error>(
         layerEventSinkProvided,
         layerControlAdmission,
         layerStartRefusals,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
       ),
     ),
   );
@@ -1081,6 +1093,11 @@ export function layerWithRegistryAndServices<Error>(
     }),
   ).pipe(Layer.provide(Layer.merge(layerEffectExecutorBase, layerCurrentRuntimeStop)));
   const layerEffectWorkerProvided = EffectWorker.layer.pipe(
+    Layer.provide(
+      RecoveryStartDenial.layer.pipe(
+        Layer.provide(Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer)),
+      ),
+    ),
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
   );
   const layerReplayRuntime = Layer.mergeAll(

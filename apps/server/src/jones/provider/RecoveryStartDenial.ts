@@ -24,7 +24,7 @@ import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { sameOperationRequest } from "../workspaceLifecycle/NativeOperation.ts";
-import { recoveryStartParentAllowed } from "./RecoveryStartParentStop.ts";
+import { maySettleRecoveryStartFailure } from "./RecoveryStartParentStop.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
 
 const decodePayload = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -193,11 +193,7 @@ const make = Effect.gen(function* () {
         (yield* projections.hasRunInterruptRequest(threadId, runId)))
     )
       return;
-    if (
-      claimed &&
-      (yield* sql`SELECT 1 WHERE ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, run, "in-flight")}`)
-        .length === 0
-    ) {
+    if (claimed && !(yield* maySettleRecoveryStartFailure(sql, threadId, runId, run))) {
       // Keep a settlement owner while fan-out can still commit the child's Stop.
       // Once fan-out settles, only the captured child Stop supersedes this local failure.
       return yield* new EffectOutboxError({

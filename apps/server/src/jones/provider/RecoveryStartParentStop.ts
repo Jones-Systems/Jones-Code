@@ -1,5 +1,6 @@
 import type { CommandId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
@@ -408,6 +409,17 @@ export function recoveryStartParentAllowed(
         )
       END
   )`;
+}
+
+export function maySettleRecoveryStartFailure(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  runId: RunId,
+  expectedRun?: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+) {
+  return sql`SELECT 1 WHERE ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, expectedRun, "in-flight")}`.pipe(
+    Effect.map((rows) => rows.length !== 0),
+  );
 }
 
 // Maintenance retains this event and the original parent-owned delegation
