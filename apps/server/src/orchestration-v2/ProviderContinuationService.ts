@@ -26,6 +26,7 @@ import { isSettledMailboxSteer } from "./NotificationMailbox.ts";
 import {
   wakeSteerRedeliveryId,
   wakeSteerSettlementId,
+  wakeSteerUnconfirmedId,
 } from "../jones/orchestration/DelegatedWakeDelivery.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -275,8 +276,10 @@ export const layer = Layer.effectDiscard(
               commandId:
                 recovery.type === "accepted"
                   ? wakeSteerSettlementId(recovery.effectId)
-                  : CommandId.make(
-                      `command:mailbox-unconfirmed:${request.delegatedCompletion.parentRunId}:${delivery.generation}`,
+                  : wakeSteerUnconfirmedId(
+                      request.delegatedCompletion.parentRunId,
+                      delivery.generation,
+                      recovery.stopped,
                     ),
               threadId: request.threadId,
               messageId: delivery.messageId,

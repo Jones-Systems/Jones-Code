@@ -7,6 +7,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2StoredEvent,
+  type RunId,
   type TurnItemId,
 } from "@t3tools/contracts";
 import type * as DateTime from "effect/DateTime";
@@ -24,6 +25,12 @@ export const wakeSteerSettlementId = (effectId: string) =>
 
 export const wakeSteerRedeliveryId = (effectId: string) =>
   CommandId.make(`command:mailbox-redeliver:${effectId}`);
+
+// An earlier eventless receipt leaves a stopped wake eligible for retirement.
+export const wakeSteerUnconfirmedId = (parentRunId: RunId, generation: number, stopped: boolean) =>
+  CommandId.make(
+    `command:mailbox-unconfirmed:${parentRunId}:${generation}${stopped ? ":stopped" : ""}`,
+  );
 
 export function unconfirmedWakeNotice(
   id: TurnItemId,

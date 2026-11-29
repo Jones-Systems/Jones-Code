@@ -527,7 +527,7 @@ const supervised = { runtimeMode: "approval-required", interactionMode: "default
 
 type NextTurnReplayOptions = Pick<
   NonNullable<Parameters<typeof ProviderReplayHarness.layerWithRegistryAndServices>[2]>,
-  "continuationRequestsLayer" | "wrapProjectionStore"
+  "continuationRequestsLayer" | "runContinuationWorker" | "wrapProjectionStore"
 >;
 
 const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function* (
@@ -2111,19 +2111,37 @@ it.effect.each([false, true])(
 );
 
 it.effect.each([
-  { outcome: "accepted", beforePlanning: false },
-  { outcome: "refused", beforePlanning: false },
-  { outcome: "refused", beforePlanning: true },
-  { outcome: "stopped", beforePlanning: false },
+  { outcome: "accepted", beforePlanning: false, legacyReceipt: false },
+  { outcome: "refused", beforePlanning: false, legacyReceipt: false },
+  { outcome: "refused", beforePlanning: true, legacyReceipt: false },
+  { outcome: "stopped", beforePlanning: false, legacyReceipt: false },
+  { outcome: "stopped", beforePlanning: false, legacyReceipt: true },
 ] as const)(
-  "revalidates unconfirmed delegated wake settlement: $outcome, before planning=$beforePlanning",
-  ({ outcome, beforePlanning }) =>
+  "revalidates unconfirmed delegated wake settlement: $outcome, before planning=$beforePlanning, legacy receipt=$legacyReceipt",
+  ({ outcome, beforePlanning, legacyReceipt }) =>
     Effect.gen(function* () {
       const terminalQueueCheck = yield* trackTerminalQueueCheck();
       const offers: ProviderContinuationRequests.ProviderContinuationRequest[] = [];
+      const recoveryRequests =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      const recoveryDrained = yield* Deferred.make<void>();
+      let recoveryTaken = false;
       const continuationRequestsLayer = Layer.succeed(
         ProviderContinuationRequests.ProviderContinuationRequests,
-        { offer: (request) => Effect.sync(() => void offers.push(request)), take: Effect.never },
+        {
+          offer: (request) => Effect.sync(() => void offers.push(request)),
+          take: Effect.suspend(() =>
+            recoveryTaken
+              ? Deferred.succeed(recoveryDrained, undefined).pipe(Effect.andThen(Effect.never))
+              : Queue.take(recoveryRequests).pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      recoveryTaken = true;
+                    }),
+                  ),
+                ),
+          ),
+        },
       );
       const { layer, started, startFirstTurn } = yield* nextTurnSelectionHarness(
         `wake-settlement-${outcome}`,
@@ -2135,7 +2153,11 @@ it.effect.each([
         undefined,
         [],
         false,
-        { continuationRequestsLayer, wrapProjectionStore: terminalQueueCheck.wrapProjectionStore },
+        {
+          continuationRequestsLayer,
+          runContinuationWorker: legacyReceipt,
+          wrapProjectionStore: terminalQueueCheck.wrapProjectionStore,
+        },
       );
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2145,7 +2167,9 @@ it.effect.each([
         const threadId = yield* startFirstTurn;
         const first = started[0]!;
         const { messageId, taskId } = yield* seedDelegatedWake(threadId, first);
-        const settleId = CommandId.make("wake-unconfirmed");
+        const settleId = CommandId.make(
+          legacyReceipt ? `command:mailbox-unconfirmed:${first.runId}:1` : "wake-unconfirmed",
+        );
         const claim = Option.getOrThrow(
           yield* outbox.claimNext({ workerId: "wake-test", excludeTitleGeneration: true }),
         );
@@ -2274,14 +2298,44 @@ it.effect.each([
                       .pipe(Effect.orDie, Effect.andThen(commit(input)))
                   : commit(input),
               );
-        const decision = yield* orchestrator
-          .dispatch({
-            type: "notification.delivery.record",
+        const settle = {
+          type: "notification.delivery.record",
+          commandId: settleId,
+          threadId,
+          messageId,
+          unconfirmed: true,
+        } as const;
+        if (legacyReceipt) {
+          yield* sink.commitCommand({
             commandId: settleId,
+            commandType: settle.type,
             threadId,
-            messageId,
-            unconfirmed: true,
-          })
+            acceptedAt: now,
+            events: [],
+            effects: [],
+          });
+          const matchesWake = (offer: ProviderContinuationRequests.ProviderContinuationRequest) =>
+            offer.delegatedCompletion?.messageId === messageId &&
+            offer.delegatedCompletion.steerRecovery?.type === "unconfirmed";
+          yield* orchestrator.recoverDelegatedTasks;
+          const startupOffer = offers.find(matchesWake);
+          if (!startupOffer) throw new Error("Startup did not discover the stopped wake.");
+          offers.length = 0;
+          const prior = yield* orchestrator.dispatch(settle);
+          assert.deepEqual(prior.storedEvents, []);
+          assert.isTrue(
+            offers.some(matchesWake),
+            "Replaying the eventless receipt stranded the stopped wake.",
+          );
+          yield* Queue.offer(recoveryRequests, startupOffer);
+          yield* Deferred.await(recoveryDrained);
+          offers.length = 0;
+          const replay = yield* orchestrator.dispatch(settle);
+          assert.equal(replay.sequence, prior.sequence);
+          assert.isFalse(offers.some(matchesWake));
+        }
+        const decision = yield* orchestrator
+          .dispatch(settle)
           .pipe(Effect.ensuring(Effect.sync(() => spy?.mockRestore())));
         const decided = yield* orchestrator.getThreadProjection(threadId);
         const current = decided.runs.find((row) => row.id === run.id)!.delegatedCompletion!;
@@ -2292,6 +2346,15 @@ it.effect.each([
           assert.deepEqual(current.delivery?.taskIds, [siblingId]);
           assert.equal(current.delivery?.generation, 2);
           assert.isFalse(decided.runs.some((row) => row.userMessageId === messageId));
+          assert.lengthOf(started, 1);
+          assert.lengthOf(
+            decided.turnItems.filter(
+              (item) =>
+                item.type === "system_notice" &&
+                item.title === "Delegated result delivery not confirmed",
+            ),
+            1,
+          );
           return;
         }
 

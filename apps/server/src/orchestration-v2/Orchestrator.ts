@@ -182,6 +182,7 @@ import {
   provesDelegatedWakeStart,
   provesWakeSteerAdmission,
   unconfirmedWakeNotice,
+  wakeSteerUnconfirmedId,
 } from "../jones/orchestration/DelegatedWakeDelivery.ts";
 import { acceptedStartWitness } from "../jones/startRefusal/model.ts";
 import type {
@@ -2584,16 +2585,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs" | "providerTurns">,
     messageId: MessageId,
   ) {
-    const unconfirmed = { type: "unconfirmed" } as const;
+    const unconfirmed = { type: "unconfirmed", stopped: false } as const;
     const message = projection.messages.find((row) => row.id === messageId);
     const run = projection.runs.find((row) => row.id === message?.runId);
-    if (
-      !message?.delegatedCompletion ||
-      run === undefined ||
-      run.userMessageId === messageId ||
-      (yield* hasRunStop(message.threadId, run.id))
-    )
+    if (!message?.delegatedCompletion || run === undefined || run.userMessageId === messageId)
       return unconfirmed;
+    if (yield* hasRunStop(message.threadId, run.id))
+      return { type: "unconfirmed", stopped: true } as const;
     const effects = yield* effectOutbox.listSteersByMessageIds(message.threadId, [messageId]);
     const effect = effects.at(-1);
     if (effect?.request.type !== "provider-turn.steer") return unconfirmed;
@@ -2683,7 +2681,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     Effect.fnUntraced(function* (
       threadId: ThreadId,
       parentRunId: RunId,
-      recheckMessageId?: MessageId,
+      recheck?: { readonly messageId: MessageId; readonly commandId: CommandId },
     ) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
@@ -2696,7 +2694,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cohort?.disposition !== "open" ||
         delivery == null ||
         delivery.taskIds.length === 0 ||
-        (recheckMessageId !== undefined && delivery.messageId !== recheckMessageId) ||
+        (recheck !== undefined && delivery.messageId !== recheck.messageId) ||
         controls.thread.archivedAt !== null ||
         controls.thread.deletedAt !== null
       )
@@ -2723,9 +2721,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (!isSettledMailboxSteer(projection, delivery.messageId)) return;
         const recovery = yield* readMailboxSteerRecovery(projection, delivery.messageId);
         if (
-          recheckMessageId !== undefined &&
+          recheck !== undefined &&
           recovery.type !== "accepted" &&
-          recovery.type !== "redeliver"
+          recovery.type !== "redeliver" &&
+          !(
+            recovery.type === "unconfirmed" &&
+            recovery.stopped === true &&
+            recheck.commandId !== wakeSteerUnconfirmedId(parentRunId, delivery.generation, true)
+          )
         )
           return;
         if (recovery.type === "settling") {
@@ -2739,7 +2742,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } else {
           steerRecovery = recovery;
         }
-      } else if (recheckMessageId !== undefined) return;
+      } else if (recheck !== undefined) return;
       const providers = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
         providerThreadIds: parentRun.providerThreadId === null ? [] : [parentRun.providerThreadId],
       });
@@ -20202,7 +20205,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         const parentRunId = messages[0]?.delegatedCompletion?.parentRunId;
         if (parentRunId !== undefined)
-          yield* offerDelegatedCompletionDelivery(command.threadId, parentRunId, command.messageId);
+          yield* offerDelegatedCompletionDelivery(command.threadId, parentRunId, command);
       }),
     );
   });
