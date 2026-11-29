@@ -100,6 +100,7 @@ export const make = Effect.gen(function* () {
   const finishReservation = Effect.fn("RemoteFollowUp.finishReservation")(function* (
     intent: Store.FollowUpIntent,
     reason: string,
+    status: "cancelled" | "interrupted" = "cancelled",
   ) {
     const port = yield* owner();
     const task = yield* taskFor(intent);
@@ -109,7 +110,7 @@ export const make = Effect.gen(function* () {
         commandId: CommandId.make(`${intent.commandId}:release`),
         parentThreadId: intent.envelope.request.parentThreadId,
         taskId: task.id,
-        status: "cancelled",
+        status,
         result: reason,
       });
     yield* store.finish(intent.commandId, "denied");
@@ -420,37 +421,52 @@ export const make = Effect.gen(function* () {
     const admitted = yield* port.inParentTransaction(
       intent.envelope.request.parentThreadId,
       Effect.gen(function* () {
-        yield* originalLink(intent);
-        const task = yield* taskFor(intent);
+        // Another caller can claim this key while our capability probe is in flight.
+        // Do not release that caller's reservation, even when Stop already ended the task.
+        const current = yield* store.get(intent.commandId);
+        if (
+          current?.status !== "pending" ||
+          current.launchStarted ||
+          current.launched !== null ||
+          current.taskId === null ||
+          current.taskId !== intent.taskId
+        )
+          return false;
+        yield* originalLink(current);
+        const task = yield* taskFor(current);
+        if (yield* store.stoppedAfterReservation(current)) {
+          yield* finishReservation(current, "Stopped with its parent.", "interrupted");
+          return false;
+        }
         const parent = yield* threads
-          .getThreadRecords(intent.envelope.request.parentThreadId, ["runs"])
+          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"])
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         if (
           task === undefined ||
           task.result !== null ||
-          run?.id !== intent.envelope.request.parentRunId ||
+          run?.id !== current.envelope.request.parentRunId ||
           parent.thread.archivedAt !== null ||
           parent.thread.deletedAt !== null ||
-          runtimeModeRank(intent.envelope.send.limits.runtimeMode) >
+          runtimeModeRank(current.envelope.send.limits.runtimeMode) >
             runtimeModeRank(parent.thread.runtimeMode) ||
-          interactionModeRank(intent.envelope.send.limits.interactionMode) >
+          interactionModeRank(current.envelope.send.limits.interactionMode) >
             interactionModeRank(parent.thread.interactionMode)
         ) {
           if (task !== undefined)
-            yield* finishReservation(intent, "Follow-up cancelled before SEND.");
+            yield* finishReservation(current, "Follow-up cancelled before SEND.");
           return false;
         }
         const authority = yield* port
-          .assertParentCaller(intent.envelope.scope, intent.envelope.request.parentRunId)
+          .assertParentCaller(current.envelope.scope, current.envelope.request.parentRunId)
           .pipe(Effect.result);
         if (Result.isFailure(authority)) {
           if (Threads.isActiveRun(run) || authority.failure.code !== "capability_denied")
             return yield* authority.failure;
-          yield* finishReservation(intent, "The parent no longer owns this unstarted follow-up.");
+          yield* finishReservation(current, "The parent no longer owns this unstarted follow-up.");
           return false;
         }
-        return yield* store.beginSend(intent.commandId, intent.taskId!);
+        return yield* store.beginSend(current.commandId, current.taskId);
       }),
     );
     if (!admitted) return yield* pending();

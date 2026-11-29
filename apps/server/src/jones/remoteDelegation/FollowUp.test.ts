@@ -22,11 +22,12 @@ import * as Links from "../../peer/PeerLinks.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import { fixture as parentFixture } from "../taskContinuation/testkit.ts";
 import {
-  layer,
   envelope as legacyEnvelope,
   commandId as legacyCommand,
+  recordAcceptedAncestorStop,
 } from "./RemoteDelegation.testkit.ts";
 import * as Store from "./IntentStore.ts";
+import { layerMemory as layer } from "../../persistence/Sqlite.ts";
 import * as FollowUp from "./FollowUp.ts";
 
 // Real production mechanism + released SQLite ledger. Only the authoritative
@@ -129,6 +130,13 @@ const fixture = Effect.gen(function* () {
             code: "orchestration_error",
             message: "A completion for a terminal, unbound task records no events.",
           });
+        if (command.type === "delegated_task.remote.request")
+          yield* sql`INSERT INTO orchestration_command_receipts
+            (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+            VALUES (${command.commandId}, 'thread', ${command.parentThreadId}, ${command.type},
+              ${DateTime.formatIso(base.now)}, ${receipts.size + 1}, 'accepted', NULL)`.pipe(
+            Effect.orDie,
+          );
         return yield* Effect.sync(() => {
           let storedEvents: Array<{ event: { type: string; payload: unknown } }> = [];
           if (command.type === "delegated_task.remote.request") {
@@ -326,9 +334,10 @@ const fixture = Effect.gen(function* () {
           : task,
       );
     },
-    blockProbe: () => {
-      blockProbe = true;
+    blockProbe: (hold = true) => {
+      blockProbe = hold;
     },
+    recordAncestorStop: recordAcceptedAncestorStop(sql, base.parent.thread.id),
     probeEntered,
     releaseProbe,
     receipt: (
@@ -431,6 +440,68 @@ it.effect("Stop during a pre-SEND probe releases the unstarted follow-up", () =>
     assert.isDefined(next?.taskId);
     assert.notEqual(next?.taskId, intent.taskId);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stale same-key retry preserves the claimed SEND and late cancellation binding", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const claim = yield* Deferred.make<void>();
+    const receipt = yield* Deferred.make<void>();
+    f.blockProbe();
+    const stale = yield* f.service
+      .send(intent, () => f.network())
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    f.blockProbe(false);
+    const first = yield* f.service
+      .send(intent, () =>
+        f.network().pipe(
+          Effect.tap(() => Deferred.succeed(claim, undefined)),
+          Effect.tap(() => Deferred.await(receipt)),
+        ),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(claim);
+    yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel-in-flight"), "Stopped");
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    assert.equal((yield* Fiber.join(stale))._tag, "Failure");
+    assert.include((yield* f.store.get(intent.commandId))!, {
+      status: "pending",
+      launchStarted: true,
+    });
+    yield* Deferred.succeed(receipt, undefined);
+    assert.equal((yield* Fiber.join(first)).taskId, intent.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+    assert.equal(f.counts().sends, 1);
+    assert.isTrue(f.counts().stopDebt);
+    assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.result, "Stopped");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([true, false])(
+  "ancestor Stop during follow-up claim blocks only an earlier reservation (%s)",
+  (stopAfterReservation) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      if (!stopAfterReservation) yield* f.recordAncestorStop;
+      const intent = (yield* f.service.prepare(f.input))!;
+      f.blockProbe();
+      const sending = yield* f.service
+        .send(intent, () => f.network())
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(f.probeEntered);
+      if (stopAfterReservation) yield* f.recordAncestorStop;
+      yield* Deferred.succeed(f.releaseProbe, undefined);
+      const result = yield* Fiber.join(sending);
+      assert.equal(result._tag, stopAfterReservation ? "Failure" : "Success");
+      assert.equal(f.counts().sends, stopAfterReservation ? 0 : 1);
+      const row = yield* f.store.get(intent.commandId);
+      assert.equal(row?.launchStarted, !stopAfterReservation);
+      assert.equal(row?.status, stopAfterReservation ? "denied" : "recorded");
+      if (stopAfterReservation)
+        assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.status, "interrupted");
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("timeout or lost ACK survives restart as unknown and never redispatches SEND", () =>

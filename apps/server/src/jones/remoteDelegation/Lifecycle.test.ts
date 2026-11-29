@@ -24,7 +24,7 @@ import * as Links from "../../peer/PeerLinks.ts";
 import { LinkedRequestSentAtOverride } from "../peerTransport/LinkedRequestContext.ts";
 import * as Lifecycle from "./Lifecycle.ts";
 import * as Store from "./IntentStore.ts";
-import { commandId, envelope } from "./RemoteDelegation.testkit.ts";
+import { commandId, envelope, recordAcceptedAncestorStop } from "./RemoteDelegation.testkit.ts";
 import { layerMemory as layer } from "../../persistence/Sqlite.ts";
 
 const cancelId = CommandId.make(`${commandId}:test-cancel`);
@@ -319,25 +319,7 @@ const makeFixture = Effect.gen(function* () {
     failDenialWrite: (value: boolean) => {
       failDenialWrite = value;
     },
-    recordAncestorStop: Effect.gen(function* () {
-      const ancestor = ThreadId.make("parent:ancestor");
-      const stop = CommandId.make("command:ancestor-stop");
-      const child = envelope.request.parentThreadId;
-      const payload = JSON.stringify({
-        lineage: { parentThreadId: ancestor, relationshipToParent: "subagent" },
-      });
-      const at = "2026-10-21T00:00:00Z";
-      yield* sql`INSERT INTO orchestration_v2_projection_threads
-        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
-        VALUES (${child}, 'project:parent', 'Local child', 'codex', 'full-access', 'default', ${at}, ${at}, ${payload})`;
-      yield* sql`INSERT INTO orchestration_command_receipts
-        (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
-        VALUES (${stop}, 'thread', ${ancestor}, 'thread.stop', ${at}, 1, 'accepted', NULL)`;
-      yield* sql`INSERT INTO orchestration_v2_effect_outbox
-        (effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
-        VALUES (${`effect:${stop}:delegated-tasks.stop`}, ${stop}, ${ancestor},
-          'delegated-tasks.stop', '{}', 'pending', ${at}, ${at}, ${at})`;
-    }),
+    recordAncestorStop: recordAcceptedAncestorStop(sql, envelope.request.parentThreadId),
     unreachable: (value: boolean) => {
       unreachable = value;
     },

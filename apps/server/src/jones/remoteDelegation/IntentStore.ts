@@ -437,9 +437,23 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),
         Effect.mapError(storageFailure),
       ),
+    stoppedAfterReservation: (intent: FollowUpIntent) =>
+      readStopAfterRemoteReservation(
+        sql,
+        intent.envelope.request.parentThreadId,
+        intent.commandId,
+      ).pipe(
+        Effect.flatMap(([reservation]) =>
+          reservation === undefined
+            ? Effect.fail(storageFailure())
+            : Effect.succeed(reservation.stopped === 1),
+        ),
+        Effect.mapError(storageFailure),
+      ),
     beginSend: (id: CommandId, taskId: NodeId) =>
       sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
-      WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending' AND launch_started = 0 RETURNING command_id`.pipe(
+      WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending'
+        AND launch_started = 0 AND launched_json IS NULL RETURNING command_id`.pipe(
         Effect.map((rows) => rows.length === 1),
         Effect.mapError(storageFailure),
       ),
