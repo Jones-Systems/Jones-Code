@@ -2110,6 +2110,90 @@ it.effect.each([false, true])(
     }),
 );
 
+it.effect.each(["refused", "unconfirmed"] as const)(
+  "advances queued input after a delegated wake is %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const terminalQueueCheck = yield* trackTerminalQueueCheck();
+      const { layer, events, started, startFirstTurn } = yield* nextTurnSelectionHarness(
+        "steering-refused-mailbox-order",
+        false,
+        true,
+        Effect.void,
+        true,
+        undefined,
+        undefined,
+        [],
+        false,
+        { wrapProjectionStore: terminalQueueCheck.wrapProjectionStore },
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = yield* startFirstTurn;
+        const first = started[0]!;
+        const { messageId } = yield* seedDelegatedWake(threadId, first);
+        const claim = Option.getOrThrow(
+          yield* outbox.claimNext({ workerId: "wake-order-test", excludeTitleGeneration: true }),
+        );
+        assert.equal(claim.commandId, CommandId.make("wake"));
+
+        yield* TestClock.adjust("1 millis");
+        const laterMessageId = MessageId.make("message:after-refused-wake");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send-after-wake"),
+          threadId,
+          messageId: laterMessageId,
+          text: "Later queued user input",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        if (outcome === "refused")
+          yield* makeWakeSteerOutcomes(sql).record(claim, outcome, "exact-inbox-item");
+        assert.isTrue(
+          yield* outbox.succeed({ effectId: claim.id, workerId: "wake-order-test", claim }),
+        );
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const turn = before.providerTurns[0]!;
+        const wake = before.messages.find((message) => message.id === messageId)!;
+        terminalQueueCheck.expect(first.runId, "interrupted");
+        yield* Queue.offer(events, {
+          type: "provider_turn.updated",
+          driver,
+          providerTurn: { ...turn, status: "interrupted", completedAt: yield* DateTime.now },
+        });
+        yield* Queue.offer(events, {
+          type: "turn.terminal",
+          driver,
+          providerThreadId: turn.providerThreadId,
+          providerTurnId: turn.id,
+          runOrdinal: first.runOrdinal,
+          status: "interrupted",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* terminalQueueCheck.checked;
+        yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const restored = after.runs.filter((run) => run.userMessageId === messageId);
+        const later = after.runs.find((run) => run.userMessageId === laterMessageId);
+        if (outcome === "unconfirmed") {
+          assert.deepEqual(restored, []);
+          assert.equal(later?.status, "starting");
+          return;
+        }
+        assert.lengthOf(restored, 1, "the wake was lost while advancing the queue");
+        assert.equal(restored[0]?.status, "starting");
+        assert.deepEqual(restored[0]?.requestedAt, wake.createdAt);
+        assert.equal(later?.status, "queued");
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
 it.effect.each([
   { outcome: "accepted", beforePlanning: false, legacyReceipt: false },
   { outcome: "refused", beforePlanning: false, legacyReceipt: false },
@@ -2392,6 +2476,7 @@ it.effect.each([
             commandId: wakeSteerRedeliveryId(claim.id),
             threadId,
             messageId,
+            steerFollowUpOfRunId: run.id,
             text: "Delegated task completed",
             attachments: [],
             dispatchMode: { type: "queue_after_active" },

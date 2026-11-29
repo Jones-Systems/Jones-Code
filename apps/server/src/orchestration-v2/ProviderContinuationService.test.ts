@@ -254,9 +254,11 @@ describe("ProviderContinuationService", () => {
         });
         const command = (yield* Queue.take(dispatched)) as {
           messageId: MessageId;
+          steerFollowUpOfRunId: RunId;
           delegatedCompletion: { generation: number; taskIds: readonly string[] };
         };
         assert.equal(command.messageId, delegatedMessageId);
+        assert.equal(command.steerFollowUpOfRunId, interruptedRunId);
         assert.equal(command.delegatedCompletion.generation, 1);
         assert.equal(command.delegatedCompletion.taskIds.length, 2);
       }).pipe(

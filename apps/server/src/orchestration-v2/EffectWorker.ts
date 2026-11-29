@@ -196,6 +196,7 @@ export const layerExecutor: Layer.Layer<
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const database = yield* Effect.serviceOption(SqlClient.SqlClient);
     const wakeSteerOutcomes = Option.map(database, makeWakeSteerOutcomes);
+    const wakeSettlementScope = yield* Effect.scope;
     const discardedSteerBatches = Option.getOrUndefined(
       Option.map(database, (sql) => makeDiscardedSteerBatchStore(sql)),
     );
@@ -666,29 +667,32 @@ export const layerExecutor: Layer.Layer<
               const notificationMessage =
                 steerMessage?.notification === undefined ? undefined : steerMessage;
               const delegatedWake = steerMessage?.delegatedCompletion !== undefined;
-              const recordWakeOutcome = Effect.fnUntraced(
-                function* (outcome: "accepted" | "refused" | "legacy", nativeOfferId: string) {
-                  if (Option.isSome(wakeSteerOutcomes))
-                    yield* wakeSteerOutcomes.value.record(effect, outcome, nativeOfferId);
-                  if (outcome !== "refused") {
-                    yield* threads.dispatch({
-                      type: "notification.delivery.record",
-                      commandId: wakeSteerSettlementId(effect.id),
-                      threadId: effect.threadId,
-                      messageId: request.messageId,
-                      steerEffectId: effect.id,
-                    });
-                  }
-                },
-                (record) =>
-                  record.pipe(
-                    Effect.catchCauseIf(
-                      (cause) => !Cause.hasInterruptsOnly(cause),
-                      (cause) => new SteerDeliveryReceiptError({ cause }),
-                    ),
-                    Effect.retry({ times: 2 }),
+              const retryWakeReceipt = <A, E>(receipt: Effect.Effect<A, E>) =>
+                receipt.pipe(
+                  Effect.catchCauseIf(
+                    (cause) => !Cause.hasInterruptsOnly(cause),
+                    (cause) => new SteerDeliveryReceiptError({ cause }),
                   ),
-              );
+                  Effect.retry({ times: 2 }),
+                  Effect.asVoid,
+                );
+              const persistWakeOutcome = (
+                outcome: "accepted" | "refused" | "legacy",
+                nativeOfferId: string,
+              ) =>
+                Option.isSome(wakeSteerOutcomes)
+                  ? retryWakeReceipt(wakeSteerOutcomes.value.record(effect, outcome, nativeOfferId))
+                  : Effect.void;
+              const settleWake = () =>
+                retryWakeReceipt(
+                  threads.dispatch({
+                    type: "notification.delivery.record",
+                    commandId: wakeSteerSettlementId(effect.id),
+                    threadId: effect.threadId,
+                    messageId: request.messageId,
+                    steerEffectId: effect.id,
+                  }),
+                );
               const sent = yield* providerTurnControl
                 .steer({
                   threadId: effect.threadId,
@@ -702,8 +706,23 @@ export const layerExecutor: Layer.Layer<
                           outcome: "accepted" | "refused",
                           nativeOfferId: string,
                         ) =>
-                          recordWakeOutcome(outcome, nativeOfferId).pipe(
-                            Effect.asVoid,
+                          persistWakeOutcome(outcome, nativeOfferId).pipe(
+                            // Store evidence before the producer can emit a terminal.
+                            // Dispatch takes the app thread lock, which can wait on this producer.
+                            Effect.andThen(
+                              outcome === "accepted"
+                                ? settleWake().pipe(
+                                    Effect.catch((cause) =>
+                                      Effect.logWarning("Failed to settle a delegated wake", {
+                                        effectId: effect.id,
+                                        cause,
+                                      }),
+                                    ),
+                                    Effect.forkIn(wakeSettlementScope),
+                                    Effect.asVoid,
+                                  )
+                                : Effect.void,
+                            ),
                             Effect.catch((cause) =>
                               Effect.logWarning("Failed to record a delegated wake outcome", {
                                 effectId: effect.id,
@@ -749,7 +768,7 @@ export const layerExecutor: Layer.Layer<
                           isGoalNotificationNotDelivered(error) ||
                           steerFailure?._tag === "SteerNotDispatched"
                         ) {
-                          yield* recordWakeOutcome("refused", `local-refusal:${effect.id}`);
+                          yield* persistWakeOutcome("refused", `local-refusal:${effect.id}`);
                           const wake = steerMessage;
                           if (wake?.delegatedCompletion === undefined || wake.runId === null)
                             return;
@@ -905,10 +924,11 @@ export const layerExecutor: Layer.Layer<
                 sent === "awaiting_native_delivery"
               )
                 return;
-              yield* recordWakeOutcome(
+              yield* persistWakeOutcome(
                 sent === "provider_accepted" ? "accepted" : "legacy",
                 request.providerTurnId,
               );
+              yield* settleWake();
             }).pipe(
               Effect.mapError(
                 (cause) =>

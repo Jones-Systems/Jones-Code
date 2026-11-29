@@ -297,12 +297,17 @@ export const layer = Layer.effectDiscard(
                   fixtureName: "delegated-completion",
                   commandName: "dispatch",
                 });
+          const restoreSource =
+            recovery?.type === "redeliver"
+              ? projection.messages.find((message) => message.id === delivery.messageId)?.runId
+              : undefined;
           yield* threads
             .dispatch({
               type: "message.dispatch",
               commandId,
               threadId: request.threadId,
               messageId: delivery.messageId,
+              ...(restoreSource == null ? {} : { steerFollowUpOfRunId: restoreSource }),
               text: delegatedCompletionText(delivery.taskIds),
               attachments: [],
               dispatchMode: { type: "queue_after_active" },

@@ -182,6 +182,7 @@ import {
   provesDelegatedWakeStart,
   provesWakeSteerAdmission,
   unconfirmedWakeNotice,
+  wakeSteerRedeliveryId,
   wakeSteerUnconfirmedId,
 } from "../jones/orchestration/DelegatedWakeDelivery.ts";
 import { acceptedStartWitness } from "../jones/startRefusal/model.ts";
@@ -4780,8 +4781,60 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const restoreRefusedMailboxSteers = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    validateOnly = false,
+  ) {
+    const { messages, runs } = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["messages", "runs"],
+      { messageRunIds: [runId], messageRoles: ["user"], runIds: [runId] },
+    );
+    const source = runs[0];
+    if (source === undefined) return false;
+    for (const message of messages) {
+      const ownership = message.delegatedCompletion;
+      if (ownership === undefined || message.id === source.userMessageId) continue;
+      const projection = yield* loadMailboxSteerTarget(threadId, message.id);
+      if (!isSettledMailboxSteer(projection, message.id)) continue;
+      const recovery = yield* readMailboxSteerRecovery(projection, message.id);
+      if (
+        recovery.type !== "redeliver" ||
+        !(yield* wakeCohortStillCurrent(
+          threadId,
+          ownership.parentRunId,
+          message.id,
+          ownership.generation,
+        ))
+      )
+        continue;
+      if (validateOnly) return true;
+      if (yield* readsPendingCheckpointCapture(source))
+        return yield* new OrchestratorProjectionError({
+          threadId,
+          cause: "The queue is waiting for a checkpoint before restoring a delegated wake.",
+        });
+      yield* dispatchWithReceiptEffect({
+        type: "message.dispatch",
+        commandId: wakeSteerRedeliveryId(recovery.effectId),
+        threadId,
+        messageId: message.id,
+        steerFollowUpOfRunId: runId,
+        text: message.text,
+        attachments: message.attachments,
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: message.createdBy,
+        creationSource: message.creationSource,
+        delegatedCompletion: ownership,
+      }).pipe(Effect.provideService(DeferSteerBatchQueueAdvance, true));
+    }
+    return false;
+  });
+
   const restoreLiveSteers = (threadId: ThreadId, runId: RunId, orderedOnly = false) =>
     requeueUnreadSteers(threadId, [runId], orderedOnly ? "ordered" : "all").pipe(
+      Effect.andThen(restoreRefusedMailboxSteers(threadId, runId)),
       // A retry reads the committed prefix and recomputes placement for the remaining members.
       Effect.retry({ times: 2 }),
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
@@ -4836,7 +4889,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         source !== null &&
         !active &&
         delegatedTaskTerminalStatus(source.status) !== null &&
-        (yield* requeueUnreadSteers(threadId, [source.id], "validate")) === true
+        ((yield* requeueUnreadSteers(threadId, [source.id], "validate")) === true ||
+          (yield* restoreRefusedMailboxSteers(threadId, source.id, true)))
       )
         return yield* Effect.fail("Earlier Steers must be restored before the queue advances.");
     },

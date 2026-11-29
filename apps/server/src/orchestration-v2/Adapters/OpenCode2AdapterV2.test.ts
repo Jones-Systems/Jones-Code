@@ -7170,6 +7170,58 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
+  it.effect.each(["delivered", "cancelled"] as const)(
+    "uses the exact OpenCode inbox %s event to settle a delegated steer",
+    (state) =>
+      Effect.gen(function* () {
+        const messageId = MessageId.make("message:opencode2-adapter:steer");
+        const inboxID = `msg_t3_steer_${SESSION}:${messageId}`;
+        const { runtime, thread } = yield* resumed([
+          out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+          promptAccepted,
+          event("session.execution.started", { sessionID: SESSION }),
+          out("session.prompt", {
+            sessionID: SESSION,
+            id: inboxID,
+            text: "<any>",
+            delivery: "steer",
+          }),
+          replyData("session.prompt", {
+            id: inboxID,
+            sessionID: SESSION,
+            time: { created: 1790656601500 },
+            type: "user",
+            payload: { text: "Delegated task completed" },
+            delivery: "steer",
+          }),
+          event(`session.inbox.${state}`, { sessionID: SESSION, inboxID: "msg_other" }),
+          event(`session.inbox.${state}`, { sessionID: SESSION, inboxID }),
+          event(`session.inbox.${state}`, { sessionID: SESSION, inboxID }),
+          event("session.execution.succeeded", { sessionID: SESSION }),
+        ]);
+        const outcomes: Array<readonly [string, string]> = [];
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        const result = yield* runtime.steerTurn({
+          threadId,
+          runId: RunId.make("run:opencode2-adapter"),
+          providerThread: thread,
+          providerTurnId: yield* providerTurnId,
+          message: { ...turnInput(thread).message, messageId, text: "Delegated task completed" },
+          onNativeSteerOutcome: (outcome, id) =>
+            Effect.sync(() => void outcomes.push([outcome, id])),
+        });
+        assert.equal(result, "awaiting_native_delivery");
+        yield* Fiber.join(terminal);
+        assert.deepEqual(outcomes, [[state === "delivered" ? "accepted" : "refused", inboxID]]);
+      }),
+  );
+
   it.effect("takes back a stranded steer again when its first cancel failed", () =>
     Effect.gen(function* () {
       const steerId = `msg_t3_steer_${SESSION}:message:opencode2-adapter:steer`;
