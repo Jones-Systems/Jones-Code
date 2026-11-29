@@ -1279,8 +1279,10 @@ const PendingBackgroundTaskFields = {
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
   /** Native id of the turn item that started this work, when it is not `taskId`. */
   nativeItemId: Schema.optional(TrimmedNonEmptyString),
-  /** The run that was executing when the work first appeared, stamped by the projection. */
+  /** The run that started this work. Legacy adapter rosters infer it from the projection. */
   runId: Schema.optional(RunId),
+  /** Exact execution attribution when supplied by the provider adapter. */
+  attemptId: Schema.optional(RunAttemptId),
   /**
    * The agent declared it resumes when this work ends, so the thread holds like it does for a
    * subagent. Only the agent knows whether a command is a wait or a dev server it left running.
@@ -1349,6 +1351,16 @@ export const OrchestrationV2ProviderGoal = Schema.Struct({
 export type OrchestrationV2ProviderGoal = typeof OrchestrationV2ProviderGoal.Type;
 
 export const OrchestrationV2ProviderThread = Schema.Struct({
+  /** Captured shells whose transport or runtime ended without a witnessed exit. */
+  unconfirmedBackgroundTasks: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        taskId: TrimmedNonEmptyString,
+        runId: RunId,
+        attemptId: RunAttemptId,
+      }),
+    ),
+  ),
   runtimeIdentity: Schema.optional(RuntimeIdentityAttestation),
   id: ProviderThreadId,
   driver: ProviderDriverKind,

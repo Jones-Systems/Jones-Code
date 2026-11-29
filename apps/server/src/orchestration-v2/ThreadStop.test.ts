@@ -180,6 +180,164 @@ const threadState = (threadId: ThreadId) =>
     };
   });
 
+it.effect.each(["unclaimed start", "claimed start", "manual restart"] as const)(
+  "task Stop settles only with evidence for the original attempt after %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make(`thread:owned-stop:${scenario}`);
+      yield* createWatchingThread(threadId, 31);
+      yield* send(threadId, "original", "start_immediately");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const run = projection.runs[0]!;
+      const attempt = projection.attempts[0]!;
+      const now = yield* DateTime.now;
+      const turn = {
+        id: ProviderTurnId.make(`turn:owned-stop:${scenario}`),
+        providerThreadId: attempt.providerThreadId,
+        runAttemptId: attempt.id,
+        nodeId: attempt.rootNodeId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      const apply = (
+        id: string,
+        event: Omit<OrchestrationV2DomainEvent, "id" | "occurredAt" | "threadId">,
+      ) =>
+        projections.apply({
+          ...event,
+          id: EventId.make(`event:${threadId}:${id}`),
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+        } as OrchestrationV2DomainEvent);
+      const replacement = RunAttemptId.make(`attempt:${threadId}:manual`);
+      if (scenario === "manual restart") {
+        yield* apply("original-turn", { type: "provider-turn.updated", payload: turn });
+        yield* apply("replacement", {
+          type: "run-attempt.created",
+          payload: {
+            ...attempt,
+            id: replacement,
+            reason: "steering_restart",
+            attemptOrdinal: attempt.attemptOrdinal + 1,
+          },
+        });
+        yield* apply("replacement-active", {
+          type: "run.updated",
+          payload: { ...run, activeAttemptId: replacement },
+        });
+      }
+      const commandId = CommandId.make(`command:${threadId}:stop`);
+      if (scenario === "claimed start") {
+        yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'running',
+          attempt_count = 1, lease_owner = 'fixture'
+          WHERE thread_id = ${threadId} AND effect_type = 'provider-turn.start'`;
+      }
+      const stop = orchestrator.dispatch({ type: "thread.stop", threadId, commandId }).pipe(
+        Effect.provideService(ScopedTaskStop, {
+          kind: "linked",
+          originalRunId: run.id,
+          verify: () => Effect.succeed(true),
+        }),
+      );
+      const receipt = yield* stop;
+      const confirmed = makeTaskStopStore(sql).confirmed(threadId, commandId);
+      assert.equal(yield* confirmed, scenario === "unclaimed start");
+      if (scenario === "unclaimed start") return;
+      if (scenario === "manual restart") {
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(threadId)).runs[0]?.activeAttemptId,
+          replacement,
+        );
+        assert.isEmpty(
+          yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
+          WHERE command_id = ${commandId} AND effect_type = 'provider-turn.interrupt-owned'`,
+        );
+      }
+      yield* apply("terminal-turn", {
+        type: "provider-turn.updated",
+        payload: { ...turn, status: "interrupted", completedAt: now },
+      });
+      assert.isFalse(yield* confirmed);
+      yield* apply("provider-settled", {
+        type: "run-attempt.updated",
+        payload: {
+          ...attempt,
+          providerTurnId: turn.id,
+          status: "interrupted",
+          completedAt: now,
+          providerSettlement: {
+            runAttemptId: attempt.id,
+            providerTurnId: turn.id,
+            status: "interrupted",
+            completedAt: now,
+          },
+        },
+      });
+      assert.equal((yield* stop).sequence, receipt.sequence);
+      assert.isTrue(yield* confirmed);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("task Stop retains Cursor shell uncertainty across later roster updates", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:owned-stop:unconfirmed-shell");
+    yield* createWatchingThread(threadId, 31);
+    yield* send(threadId, "original", "start_immediately");
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    const run = projection.runs[0]!;
+    const attempt = projection.attempts[0]!;
+    const provider = projection.providerThreads.find(({ id }) => id === attempt.providerThreadId)!;
+    const now = yield* DateTime.now;
+    const commandId = CommandId.make("command:owned-stop:unconfirmed-shell");
+    yield* projections.apply({
+      id: EventId.make("event:owned-stop:unconfirmed-shell:run"),
+      type: "run.updated",
+      threadId,
+      runId: run.id,
+      occurredAt: now,
+      payload: { ...run, status: "completed", completedAt: now },
+    });
+    const stop = orchestrator.dispatch({ type: "thread.stop", threadId, commandId }).pipe(
+      Effect.provideService(ScopedTaskStop, {
+        kind: "linked",
+        originalRunId: run.id,
+        verify: () => Effect.succeed(true),
+      }),
+    );
+    const loss = { taskId: "shell", runId: run.id, attemptId: attempt.id };
+    const providerUpdate = (name: string, payload: typeof provider) =>
+      projections.apply({
+        id: EventId.make(`event:owned-stop:unconfirmed-shell:${name}`),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload,
+      });
+    yield* stop;
+    yield* providerUpdate("worker-lost", {
+      ...provider,
+      pendingBackgroundTasks: [],
+      unconfirmedBackgroundTasks: [loss],
+    });
+    yield* providerUpdate("later-roster", { ...provider, pendingBackgroundTasks: [] });
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    const updatedProvider = after.providerThreads.find(({ id }) => id === provider.id)!;
+    assert.isEmpty(updatedProvider.pendingBackgroundTasks ?? []);
+    assert.deepEqual(updatedProvider.unconfirmedBackgroundTasks, [loss]);
+    assert.isFalse(yield* makeTaskStopStore(sql).confirmed(threadId, commandId));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a delayed task Stop preserves unrelated runs, queued input and the watch", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

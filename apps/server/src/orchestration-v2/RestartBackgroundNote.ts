@@ -315,6 +315,7 @@ interface DelegatedRunProjection {
 interface AutomaticRunContinuations {
   readonly failover?: ReadonlyArray<{ readonly originRunId: RunId; readonly runId: RunId }>;
   readonly excludedRunIds: ReadonlySet<RunId>;
+  readonly terminalRunIds?: ReadonlySet<RunId>;
 }
 
 function delegatedRunClosure(
@@ -324,7 +325,12 @@ function delegatedRunClosure(
 ) {
   const successors = new Map<RunId, RunId[]>();
   const link = (source: RunId, next: RunId) => {
-    if (automatic?.excludedRunIds.has(source) || automatic?.excludedRunIds.has(next)) return;
+    if (
+      automatic?.terminalRunIds?.has(source) ||
+      automatic?.excludedRunIds.has(source) ||
+      automatic?.excludedRunIds.has(next)
+    )
+      return;
     const existing = successors.get(source);
     if (existing === undefined) successors.set(source, [next]);
     else existing.push(next);

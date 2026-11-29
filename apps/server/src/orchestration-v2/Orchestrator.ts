@@ -277,6 +277,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ProviderSessionId,
   RunId,
+  type RunAttemptId,
   RuntimeMode,
   ThreadLinkedPullRequest,
   ThreadId,
@@ -18033,16 +18034,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       mapDispatchError(command),
     );
     // A manual steering restart is a separate execution even when it reused the run ID.
-    const manual = new Set(
-      projection.attempts
-        .filter((attempt) => attempt.reason === "steering_restart")
-        .map((attempt) => attempt.id),
-    );
-    const excludedRunIds = new Set(
-      projection.runs
-        .filter((run) => run.activeAttemptId !== null && manual.has(run.activeAttemptId))
-        .map((run) => run.id),
-    );
+    const manualAttemptByRun = new Map<RunId, number>();
+    for (const attempt of projection.attempts) {
+      if (attempt.reason !== "steering_restart") continue;
+      manualAttemptByRun.set(
+        attempt.runId,
+        Math.min(attempt.attemptOrdinal, manualAttemptByRun.get(attempt.runId) ?? Infinity),
+      );
+    }
+    const excludedRunIds = new Set<RunId>();
+    const terminalRunIds = new Set(manualAttemptByRun.keys());
     const rootStop =
       scope.kind === "local"
         ? scope.rootStop
@@ -18070,14 +18071,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       for (const run of projection.runs)
         if (wakeIds.has(run.userMessageId)) excludedRunIds.add(run.id);
     }
-    let owned: ReadonlyArray<OrchestrationV2Run>;
+    let captured: ReadonlyArray<OrchestrationV2Run>;
     if (scope.kind === "linked") {
       if (
         !(yield* scope.verify(projection).pipe(mapDispatchError(command))) ||
         !projection.runs.some((run) => run.id === scope.originalRunId)
       )
         return yield* invalid();
-      owned = linkedDelegatedRuns(projection, scope.originalRunId, { failover, excludedRunIds });
+      captured = linkedDelegatedRuns(projection, scope.originalRunId, {
+        failover,
+        excludedRunIds,
+        terminalRunIds,
+      });
     } else {
       if (
         projection.thread.lineage.parentThreadId !== scope.parentThreadId ||
@@ -18088,10 +18093,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         mapDispatchError(command),
       );
       if (roots.length === 0) return yield* invalid();
-      owned = delegatedTaskRuns(
+      captured = delegatedTaskRuns(
         projection,
         scope.taskId,
-        { failover, excludedRunIds },
+        { failover, excludedRunIds, terminalRunIds },
         roots.map(({ run_id }) => run_id),
       );
     }
@@ -18099,6 +18104,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return { scope: { runIds: [], rootCommandId: rootStop.commandId, unconfirmed: false } };
     const now = yield* DateTime.now;
     const interruptedStartIds: RunId[] = [];
+    const preStart: Array<{ runId: RunId; attemptId: RunAttemptId }> = [];
+    const observedAttempts: RunAttemptId[] = [];
+    const capturedIds = new Set(captured.map(({ id }) => id));
+    const isOriginalAttempt = (attempt: OrchestrationV2RunAttempt) =>
+      capturedIds.has(attempt.runId) &&
+      attempt.attemptOrdinal < (manualAttemptByRun.get(attempt.runId) ?? Infinity);
+    const originalAttempts = new Map(
+      projection.attempts.filter(isOriginalAttempt).map((attempt) => [attempt.id, attempt]),
+    );
+    const turnForAttempt = (attempt: OrchestrationV2RunAttempt) =>
+      projection.providerTurns.find(
+        (turn) => turn.id === attempt.providerTurnId && turn.runAttemptId === attempt.id,
+      ) ?? latestProviderTurnForAttempt(projection.providerTurns, attempt.id);
+    for (const attempt of originalAttempts.values()) {
+      const turn = turnForAttempt(attempt);
+      if (capturedTurnEnded(turn, attempt)) continue;
+      if (turn !== undefined || attempt.startedAt !== null || attempt.providerTurnId !== null)
+        observedAttempts.push(attempt.id);
+      else preStart.push({ runId: attempt.runId, attemptId: attempt.id });
+    }
+    const owned = captured.filter(({ id }) => !terminalRunIds.has(id));
     const ownedIds = new Set(owned.map(({ id }) => id));
     const unknownBirths = new Set(
       birthOrder?.filter((row) => row.birth_order === "unknown").map((row) => row.task_id),
@@ -18152,16 +18178,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (candidate) => candidate.id === run.activeAttemptId && candidate.runId === run.id,
         );
         if (attempt === undefined) continue;
-        const turn =
-          projection.providerTurns.find(
-            (candidate) =>
-              candidate.id === attempt.providerTurnId && candidate.runAttemptId === attempt.id,
-          ) ?? latestProviderTurnForAttempt(projection.providerTurns, attempt.id);
-        if (capturedTurnEnded(turn, attempt)) continue;
-        if (turn === undefined) {
-          unconfirmed ||= attempt.providerTurnId !== null || attempt.startedAt !== null;
-          continue;
-        }
+        const turn = turnForAttempt(attempt);
+        if (turn === undefined || capturedTurnEnded(turn, attempt)) continue;
         const providerThread = projection.providerThreads.find(
           (candidate) =>
             candidate.id === turn.providerThreadId && candidate.id === attempt.providerThreadId,
@@ -18169,10 +18187,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (
           (turn.status !== "pending" && turn.status !== "running") ||
           providerThread?.providerSessionId == null
-        ) {
-          unconfirmed = true;
+        )
           continue;
-        }
         const request = {
           type: "provider-turn.interrupt-owned",
           providerSessionId: providerThread.providerSessionId,
@@ -18192,23 +18208,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
       }
     }
-    const ownerByRun = new Map(owned.map((run) => [run.id, run]));
+    const ownerByRun = new Map(captured.map((run) => [run.id, run]));
     const backgroundStops: PendingOrchestrationEffectV2[] = [];
     for (const providerThread of projection.providerThreads) {
       for (const task of providerThread.pendingBackgroundTasks ?? []) {
         if (task.runId === undefined) continue;
         const run = ownerByRun.get(task.runId);
         if (run === undefined) continue;
+        if (task.attemptId === undefined && terminalRunIds.has(run.id)) {
+          unconfirmed = true;
+          continue;
+        }
+        const attemptId = task.attemptId ?? run.activeAttemptId;
+        if (attemptId !== null && originalAttempts.get(attemptId)?.runId !== run.id) continue;
         const turn = projection.providerTurns.findLast(
           (candidate) =>
             candidate.providerThreadId === providerThread.id &&
-            candidate.runAttemptId === run.activeAttemptId,
+            candidate.runAttemptId === attemptId,
         );
-        if (
-          turn === undefined ||
-          run.activeAttemptId === null ||
-          providerThread.providerSessionId === null
-        ) {
+        if (turn === undefined || attemptId === null || providerThread.providerSessionId === null) {
           unconfirmed = true;
           continue;
         }
@@ -18221,7 +18239,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerSessionId: providerThread.providerSessionId,
             providerThreadId: providerThread.id,
             providerTurnId: turn.id,
-            attemptId: run.activeAttemptId,
+            attemptId,
             runId: run.id,
             backgroundTaskId: task.taskId,
           },
@@ -18271,6 +18289,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       scope: {
         runIds: [...ownedIds],
+        attemptIds: observedAttempts,
+        backgroundAttemptIds: [...originalAttempts.keys()],
+        preStart,
         remoteTaskIds,
         rootCommandId: rootStop.commandId,
         unconfirmed,

@@ -349,8 +349,14 @@ export const layer: Layer.Layer<
               const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"], {
                 runStatuses: ["preparing", "starting", "running", "waiting"],
               });
+              // Cursor's exact interrupt cancels the captured run handle without retiring its agent.
               if (
-                background.some((task) => task.runId !== owned.runId) ||
+                (loaded.providerThread.driver !== "cursor" &&
+                  background.some(
+                    (task) =>
+                      task.runId !== owned.runId ||
+                      (task.attemptId !== undefined && task.attemptId !== owned.attemptId),
+                  )) ||
                 runs.some(
                   (run) =>
                     run.providerThreadId === input.providerThreadId &&
@@ -362,7 +368,10 @@ export const layer: Layer.Layer<
               const matches = background.filter((task) => task.taskId === owned.backgroundTaskId);
               if (
                 matches.length > 1 ||
-                (matches[0] !== undefined && matches[0].runId !== owned.runId)
+                (matches[0] !== undefined &&
+                  (matches[0].runId !== owned.runId ||
+                    (matches[0].attemptId !== undefined &&
+                      matches[0].attemptId !== owned.attemptId)))
               )
                 return yield* stale();
             }
