@@ -116,6 +116,8 @@ import {
 import {
   HoldRecoveredSteer,
   indexSteerEffects,
+  originalSteerRequestTime,
+  provesPriorBatchRestoration,
   provesUnsentSteer,
   recordedSteerBatchFollowUps,
   recordedSteerMembership,
@@ -4259,6 +4261,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       CommandId,
       { receipt: CommandReceiptV2 | undefined; events: ReadonlyArray<OrchestrationV2StoredEvent> }
     >();
+    const readSteerReceipt = Effect.fnUntraced(function* (commandId: CommandId) {
+      const cached = steerReceipts.get(commandId);
+      if (cached !== undefined) return cached;
+      const receipt = Option.getOrUndefined(yield* commandReceipts.getByCommandId(commandId));
+      const events =
+        receipt === undefined
+          ? []
+          : yield* eventSink.readByCommandId({ commandId }).pipe(Stream.runCollect);
+      const recorded = { receipt, events };
+      steerReceipts.set(commandId, recorded);
+      return recorded;
+    });
     const placed: SteerRecoveryCandidate[] = [];
     for (const item of candidates) {
       if (item.type !== "user_message") continue;
@@ -4284,27 +4298,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (effect) => effect.request.providerTurnId === item.providerTurnId && retiredSteer(effect),
         );
       let proof: SteerRecoveryCandidate["proof"];
-      if (
-        lostProcess &&
-        !systemDelivery &&
-        latest !== undefined &&
-        attempts.every(unclaimedRetiredSteer)
-      ) {
-        let recorded = steerReceipts.get(latest.commandId);
-        if (recorded === undefined) {
-          const receipt = Option.getOrUndefined(
-            yield* commandReceipts.getByCommandId(latest.commandId),
-          );
-          const events =
-            receipt === undefined
-              ? []
-              : yield* eventSink
-                  .readByCommandId({ commandId: latest.commandId })
-                  .pipe(Stream.runCollect);
-          recorded = { receipt, events };
-          steerReceipts.set(latest.commandId, recorded);
-        }
-        const { receipt, events } = recorded;
+      if (lostProcess && !systemDelivery && latest !== undefined && unclaimedRetiredSteer(latest)) {
+        const { receipt, events } = yield* readSteerReceipt(latest.commandId);
         const turn = projection.providerTurns.find(
           (candidate) => candidate.id === item.providerTurnId,
         );
@@ -4312,8 +4307,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           receipt !== undefined &&
           provesUnsentSteer(latest, receipt, item, run, turn) &&
           recordedSteerMembership(latest, receipt, run, events)
-        )
+        ) {
           proof = { effect: latest, resultSequence: receipt.resultSequence };
+          for (const prior of attempts.slice(0, -1)) {
+            if (unclaimedRetiredSteer(prior)) continue;
+            if (prior.request.type === "provider-turn.steer-batch") {
+              const promotion = yield* readSteerReceipt(prior.commandId);
+              const restored = yield* readSteerReceipt(steerBatchRestoreReceiptId(prior));
+              if (
+                provesPriorBatchRestoration(
+                  prior,
+                  promotion.receipt,
+                  restored.receipt,
+                  restored.events,
+                  receipt.resultSequence,
+                )
+              )
+                continue;
+            }
+            proof = undefined;
+            break;
+          }
+        }
       }
       const provedUnsent = proof !== undefined;
       if (item.status !== "pending" && !provedUnsent) continue;
@@ -9646,6 +9661,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
       }
+      const steerFollowUpMessage =
+        steerFollowUpSource === undefined
+          ? undefined
+          : projection.messages.find(({ id }) => id === command.messageId);
+      const requestedAt =
+        steerFollowUpSource === undefined || steerFollowUpMessage === undefined
+          ? now
+          : originalSteerRequestTime(projection.runs, steerFollowUpMessage, steerFollowUpSource);
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,
@@ -9685,7 +9708,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   .filter((candidate) => candidate.status === "queued")
                   .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
               ) + 1),
-        requestedAt: now,
+        requestedAt,
         startedAt: null,
         completedAt: null,
         checkpointId: null,
@@ -9753,7 +9776,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.context ? { context: command.context } : {}),
         attachments: command.attachments,
         streaming: false,
-        createdAt: now,
+        createdAt: steerFollowUpMessage?.createdAt ?? now,
         updatedAt: now,
         ...(delegatedCompletion === undefined ? {} : { delegatedCompletion }),
         ...(notification === undefined ? {} : { notification }),

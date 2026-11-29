@@ -207,6 +207,77 @@ export function recordedSteerMembership(
 export const steerBatchRestoreReceiptId = (effect: Pick<OrchestrationEffectV2, "id">) =>
   CommandId.make(`command:steer-batch-restore:${effect.id}`);
 
+export function provesPriorBatchRestoration(
+  effect: SteeringEffect,
+  promotion: CommandReceiptV2 | undefined,
+  restoration: CommandReceiptV2 | undefined,
+  events: ReadonlyArray<OrchestrationV2StoredEvent>,
+  nextPromotionSequence: number,
+) {
+  const { request, threadId } = effect;
+  if (
+    request.type !== "provider-turn.steer-batch" ||
+    request.messageId !== request.messageIds[0] ||
+    new Set(request.messageIds).size !== request.messageIds.length ||
+    effect.attemptCount === 0 ||
+    effect.leaseOwner !== null ||
+    effect.completedAt === null ||
+    (effect.status !== "succeeded" && !retiredSteer(effect)) ||
+    effect.nativeCreationExecutionReference !== undefined ||
+    effect.id !== `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` ||
+    promotion?.threadId !== threadId ||
+    promotion.commandId !== effect.commandId ||
+    promotion.status !== "accepted" ||
+    promotion.error !== null ||
+    promotion.commandType !== "queued-message.promote-batch-to-steer" ||
+    promotion.resultSequence <= 0 ||
+    restoration?.threadId !== threadId ||
+    restoration.commandId !== steerBatchRestoreReceiptId(effect) ||
+    restoration.status !== "accepted" ||
+    restoration.error !== null ||
+    restoration.commandType !== "message.dispatch" ||
+    restoration.resultSequence <= promotion.resultSequence ||
+    restoration.resultSequence >= nextPromotionSequence ||
+    events.at(-1)?.sequence !== restoration.resultSequence
+  )
+    return false;
+  const queued = events.flatMap(({ event }) =>
+    event.type === "run.created" && event.threadId === threadId && event.payload.status === "queued"
+      ? [event.payload]
+      : [],
+  );
+  const messages = new Map(
+    events.flatMap(({ event }) =>
+      event.type === "message.updated" && event.threadId === threadId
+        ? [[event.payload.id, event.payload.runId] as const]
+        : [],
+    ),
+  );
+  return (
+    queued.length === request.messageIds.length &&
+    queued.every(
+      (run, index) =>
+        run.userMessageId === request.messageIds[index] &&
+        messages.get(run.userMessageId) === run.id,
+    )
+  );
+}
+
+export function originalSteerRequestTime(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  message: OrchestrationV2ConversationMessage,
+  source: OrchestrationV2Run,
+) {
+  const original = runs.find(
+    (run) =>
+      run.id !== source.id &&
+      run.userMessageId === message.id &&
+      run.status === "cancelled" &&
+      run.startedAt === null,
+  );
+  return original?.requestedAt ?? message.createdAt;
+}
+
 export function recordedSteerBatchFollowUps(
   head: SteerFollowUp,
   tail: ReadonlyArray<SteerFollowUp>,
