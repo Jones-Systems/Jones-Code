@@ -526,16 +526,19 @@ export const make = Effect.gen(function* () {
     ) {
       yield* originalLink(intent);
       const capture = intent.envelope.send;
-      const withdrawn = yield* peers.call({
-        environmentId: intent.envelope.environmentId,
-        expectedGeneration: intent.envelope.linkGeneration,
-        tool: CancelRemoteAdmissionTool.name,
-        arguments: { id: intent.admission.id, bindingDigest: intent.admission.bindingDigest },
-        limits: capture.limits,
-        origin: capture.origin,
-        success: CancelRemoteAdmissionTool.successSchema,
-      });
+      const withdrawn = yield* peers
+        .call({
+          environmentId: intent.envelope.environmentId,
+          expectedGeneration: intent.envelope.linkGeneration,
+          tool: CancelRemoteAdmissionTool.name,
+          arguments: { id: intent.admission.id, bindingDigest: intent.admission.bindingDigest },
+          limits: capture.limits,
+          origin: capture.origin,
+          success: CancelRemoteAdmissionTool.successSchema,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
       if (
+        withdrawn !== undefined &&
         withdrawn.id === intent.admission.id &&
         withdrawn.bindingDigest === intent.admission.bindingDigest &&
         (withdrawn.status === "cancelled" || withdrawn.status === "denied")

@@ -92,6 +92,7 @@ export interface CodexFailoverHooks {
     threadId: ThreadId,
     run: RecordedRun | null | undefined,
     taskId?: NodeId,
+    ownedRunIds?: ReadonlySet<RunId>,
   ) => Effect.Effect<boolean, CodexFailoverError>;
   readonly commitContext: (command: {
     readonly type: string;
@@ -449,16 +450,19 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
     threadId: ThreadId,
     run: RecordedRun | null | undefined,
     taskId?: NodeId,
+    ownedRunIds?: ReadonlySet<RunId>,
   ) {
     if (!enabled || run?.threadId !== threadId) return false;
     const projection = yield* projections.getThreadRecords(threadId, ["runs", "attempts"]);
-    // A raw-clock hint can belong to an earlier delegated task. Only an explicit
-    // task scope may restrict the corrected latest-run lookup.
-    const latest = latestCodexExecutedRun(
-      taskId === undefined
-        ? projection.runs
-        : projection.runs.filter((row) => row.delegatedTaskId === taskId),
-    );
+    // A raw-clock hint can belong to an earlier run. Resolve the latest
+    // executed run within the caller's task scope when one was supplied.
+    const runs =
+      ownedRunIds !== undefined
+        ? projection.runs.filter((row) => ownedRunIds.has(row.id))
+        : taskId === undefined
+          ? projection.runs
+          : projection.runs.filter((row) => row.delegatedTaskId === taskId);
+    const latest = latestCodexExecutedRun(runs);
     if (latest?.status !== "failed") return false;
     const step = yield* store.getStepByOrigin(latest.id);
     if (step?.threadId === threadId && step.status === "switched") return true;
@@ -685,8 +689,8 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
       queuedSelection(threadId, run).pipe(Effect.mapError(unavailable)),
     continuationSourceRunId: (command) =>
       continuationSourceRunId(command).pipe(Effect.mapError(unavailable)),
-    holdsChildResult: (threadId, run, taskId) =>
-      holdsChildResult(threadId, run, taskId).pipe(Effect.mapError(unavailable)),
+    holdsChildResult: (threadId, run, taskId, ownedRunIds) =>
+      holdsChildResult(threadId, run, taskId, ownedRunIds).pipe(Effect.mapError(unavailable)),
     commitContext,
     recoverCodexFailover,
   };

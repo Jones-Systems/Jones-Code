@@ -5677,6 +5677,44 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       const rootNodeId = NodeId.make("node:linked-result-snapshot:root");
       const taskId = NodeId.make("node:linked-result-snapshot:task");
       const messageId = MessageId.make("message:linked-result-snapshot:wake");
+      const wakeRoot = NodeId.make("node:linked-result-snapshot:wake");
+      const laterRoot = NodeId.make("node:linked-result-snapshot:unrelated");
+      const wakeRequestId = RuntimeRequestId.make("request:linked-result-snapshot:wake");
+      const question = (runId: RunId, nodeId: NodeId, status: "pending" | "resolved") => ({
+        id: EventId.make(`event:question:${runId}:${status}`),
+        type: "runtime-request.updated" as const,
+        threadId,
+        runId,
+        occurredAt: now,
+        payload: {
+          id: runId === wake ? wakeRequestId : RuntimeRequestId.make("request:linked-result:later"),
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input" as const,
+          status,
+          responseCapability: {
+            type: "live" as const,
+            providerSessionId: ProviderSessionId.make("session:linked-result-snapshot"),
+          },
+          createdAt: now,
+          resolvedAt: status === "resolved" ? now : null,
+        },
+      });
+      const run = (runId: RunId, status: "running" | "completed") => {
+        const event = runEvent({
+          threadId,
+          runId,
+          ...(runId === wake ? { userMessageId: messageId } : {}),
+          ordinal: runId === wake ? 2 : 3,
+          status,
+          now,
+        });
+        return {
+          ...event,
+          payload: { ...event.payload, rootNodeId: runId === wake ? wakeRoot : laterRoot },
+        };
+      };
       yield* seedParentWithTerminalTask({
         threadId,
         projectId,
@@ -5689,18 +5727,16 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       yield* sink.write({
         events: [runEvent({ threadId, runId: original, ordinal: 1, status: "completed", now })],
       });
-      const result = () => orchestrator.linkedDelegatedTaskResult(threadId, original);
-      assert.equal((yield* result())?.id, original);
+      const result = () =>
+        orchestrator.linkedDelegatedTaskState(threadId, original, {
+          selectResult: true,
+          observeBlockingQuestions: true,
+        });
+      assert.equal((yield* result()).resultRun?.id, original);
       yield* sink.write({
         events: [
-          runEvent({
-            threadId,
-            runId: wake,
-            userMessageId: messageId,
-            ordinal: 2,
-            status: "running",
-            now,
-          }),
+          run(wake, "running"),
+          question(wake, wakeRoot, "pending"),
           {
             id: EventId.make("event:linked-result-snapshot:wake-message"),
             type: "message.updated",
@@ -5725,21 +5761,20 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
           },
         ],
       });
-      assert.isUndefined(yield* result());
+      const waiting = yield* result();
+      assert.isUndefined(waiting.resultRun);
+      assert.deepEqual(waiting.questions?.requests, [{ requestId: wakeRequestId, runId: wake }]);
       yield* sink.write({
         events: [
-          runEvent({
-            threadId,
-            runId: wake,
-            userMessageId: messageId,
-            ordinal: 2,
-            status: "completed",
-            now,
-          }),
-          runEvent({ threadId, runId: later, ordinal: 3, status: "completed", now }),
+          question(wake, wakeRoot, "resolved"),
+          run(wake, "completed"),
+          run(later, "completed"),
+          question(later, laterRoot, "pending"),
         ],
       });
-      assert.equal((yield* result())?.id, wake);
+      const settled = yield* result();
+      assert.equal(settled.resultRun?.id, wake);
+      assert.deepEqual(settled.questions, { requests: [], resumeToken: "[]" });
     }),
   );
 

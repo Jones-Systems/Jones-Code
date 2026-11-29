@@ -14,6 +14,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
@@ -520,6 +521,7 @@ it.effect.each([
       ordinal,
       status,
       userMessageId: id === wake ? wakeMessage : MessageId.make(`message:${id}`),
+      rootNodeId: `node:${id.replace("run:", "")}`,
       startedAt: at,
       completedAt: status === "completed" ? at : null,
     });
@@ -546,12 +548,24 @@ it.effect.each([
           : [],
       subagents: [],
       providerThreads: [],
-      runtimeRequests: [],
+      nodes: [],
+      runtimeRequests: laterWake
+        ? [
+            {
+              id: RuntimeRequestId.make("request:linked-result"),
+              nodeId: "node:linked-result:original",
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "live" },
+            },
+          ]
+        : [],
     } as unknown as OrchestrationV2ThreadProjection;
     const whenSettled = () =>
       laterWake
         ? {
             ...records,
+            runtimeRequests: [],
             runs: [...records.runs, run(wake, 2, "completed") as OrchestrationV2Run],
             messages: [
               ...records.messages,
@@ -567,8 +581,17 @@ it.effect.each([
           getThreadEventSequence: () => Effect.succeed(0),
           restartContinuationPending: () => Effect.succeed(false),
           delegatedTaskResultPending: () => Effect.succeed(false),
-          linkedDelegatedTaskResult: (_thread, root) =>
-            Effect.sync(() => delegatedTaskResultRun(linkedDelegatedRuns(whenSettled(), root))),
+          linkedDelegatedTaskState: (_thread, root, options) =>
+            Effect.sync(() => {
+              const snapshot = whenSettled();
+              const owned = linkedDelegatedRuns(snapshot, root);
+              return {
+                resultRun: options.selectResult ? delegatedTaskResultRun(owned) : undefined,
+                questions: options.observeBlockingQuestions
+                  ? { requests: [], resumeToken: "[]" }
+                  : undefined,
+              };
+            }),
           streamStoredEventsFrom: () => Stream.never,
           getThreadRecords: () => Effect.succeed(records),
         }),
@@ -586,12 +609,20 @@ it.effect.each([
       timeoutMs: 1000,
       untilDelegatedWorkSettled: true,
     };
-    const result = yield* service.waitForThread({ ...wait, delegatedResultForRunId: original });
+    const result = yield* service.waitForThread({
+      ...wait,
+      delegatedResultForRunId: original,
+      observeBlockingQuestions: laterWake,
+    });
     expect(result).toMatchObject({
       timedOut: false,
       resultForRunId: original,
       resultRun: { id: alreadyHasWake || laterWake ? wake : original, status: "completed" },
     });
+    if (laterWake) {
+      expect(result.blockingQuestions).toEqual({ requests: [], resumeToken: "[]" });
+      expect(result.observationChanged).toBe(false);
+    }
     if (scenario === "unrelated-terminal") {
       expect(yield* service.waitForThread(wait)).toMatchObject({ resultRun: { id: unrelated } });
     }

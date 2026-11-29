@@ -64,6 +64,7 @@ const fixture = Effect.gen(function* () {
   const releaseProbe = yield* Deferred.make<void>();
   let blockProbe = false;
   let withdrawalStatus = "dispatching";
+  let failWithdrawal = false;
   const readCalls: Array<{
     tool: string;
     arguments: Record<string, unknown>;
@@ -220,6 +221,11 @@ const fixture = Effect.gen(function* () {
           };
         } else if (input.tool === "t3_remote_admission_cancel") {
           withdrawals++;
+          if (failWithdrawal)
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The peer pruned the original admission.",
+            });
           result = {
             ...input.arguments,
             status: withdrawalStatus,
@@ -310,6 +316,9 @@ const fixture = Effect.gen(function* () {
     },
     withdrawal: (value: string) => {
       withdrawalStatus = value;
+    },
+    failWithdrawal: () => {
+      failWithdrawal = true;
     },
     authenticate: (value: boolean) => {
       authenticated = value;
@@ -708,9 +717,9 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect(
-  "Stop withdraws original held admission and restart retains debt until definite cancellation",
-  () =>
+it.effect.each(["withdrawn", "pruned"] as const)(
+  "Stop reconciles a %s held admission without sending the follow-up again",
+  (scenario) =>
     Effect.gen(function* () {
       const f = yield* fixture;
       const intent = (yield* f.service.prepare(f.input))!;
@@ -736,9 +745,23 @@ it.effect(
       yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped");
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       assert.equal(f.counts().withdrawals, 1);
-      f.withdrawal("cancelled");
+      if (scenario === "withdrawn") {
+        f.withdrawal("cancelled");
+      } else {
+        f.failWithdrawal();
+        f.receipt(intent, "accepted");
+      }
       yield* (yield* f.make()).start;
-      assert.equal((yield* f.store.get(intent.commandId))?.status, "stopped");
+      assert.equal(
+        (yield* f.store.get(intent.commandId))?.status,
+        scenario === "withdrawn" ? "stopped" : "recorded",
+      );
+      if (scenario === "pruned") {
+        assert.isTrue(f.counts().stopDebt);
+        const task = f.tasks().find(({ id }) => id === intent.taskId);
+        assert.equal(task?.result, "Stopped");
+        assert.equal(task?.remoteChild?.runId, f.sent.runId);
+      }
       assert.equal(f.counts().sends, 1);
       const withdrawal = f.readCalls.find((call) => call.tool === "t3_remote_admission_cancel");
       assert.deepEqual(withdrawal?.arguments, {

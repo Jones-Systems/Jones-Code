@@ -101,6 +101,85 @@ const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
 );
 
 describe("OrchestratorMcpService", () => {
+  it.effect("records linked task cancellation before any remote status lookup", () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:pending-linked-cancel");
+      const taskId = NodeId.make("task:pending-linked-cancel");
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("environment:parent"),
+        requestNamespace: "provider:cancel-pending-linked-task",
+        thread: {
+          threadId: parentThreadId,
+          providerSessionId: "session:parent",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const task = {
+        id: taskId,
+        threadId: parentThreadId,
+        childThreadId: null,
+        origin: "app_owned",
+        driver: "remote",
+        result: null,
+        status: "waiting",
+      } as OrchestrationV2Subagent;
+      const parent = {
+        ...idleThreadProjection(liveThreadShell(parentThreadId)),
+        subagents: [task],
+      };
+      let cancellations = 0;
+      let statusReads = 0;
+      const dependencies = Layer.mergeAll(
+        NodeServices.layer,
+        ServerSettings.layerTest(),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(parent),
+          readRemoteTaskObservation: () => Effect.undefined,
+        }),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          runStatus: () =>
+            Effect.sync(() => {
+              statusReads++;
+              return null;
+            }),
+          cancel: (_scope, ownedTask, input) =>
+            Effect.sync(() => {
+              assert.equal(ownedTask, task);
+              assert.equal(input.clientRequestId, "cancel-pending");
+              cancellations++;
+              return { taskId, status: "cancel_requested" as const };
+            }),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* service.cancelTask(scope, {
+          taskId,
+          clientRequestId: "cancel-pending",
+        });
+        assert.equal(result.status, "cancel_requested");
+        assert.equal(cancellations, 1);
+        assert.equal(statusReads, 0);
+        const missing = yield* service
+          .cancelTask(scope, {
+            taskId: NodeId.make("task:other"),
+            clientRequestId: "cancel-other",
+          })
+          .pipe(Effect.flip);
+        assert.equal(missing.code, "task_not_found");
+        assert.equal(cancellations, 1);
+      }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect(
     "refreshes remote follow-up progress while preserving the originally published result",
     () =>
@@ -206,10 +285,10 @@ describe("OrchestratorMcpService", () => {
         );
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          assert.equal(
-            (yield* service.taskStatus(scope, taskId).pipe(Effect.flip)).code,
-            "orchestration_error",
-          );
+          const offline = yield* service.taskStatus(scope, taskId);
+          assert.equal(offline.status, "completed");
+          assert.equal(offline.summary, task.result);
+          assert.isUndefined(offline.remoteObservation);
           assert.equal(acknowledgements, 0);
           assert.deepEqual(parentFields, [["subagents"]]);
           available = true;

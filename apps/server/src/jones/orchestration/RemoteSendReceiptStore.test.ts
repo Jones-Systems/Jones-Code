@@ -217,9 +217,9 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect(
-  "reports only an exact pre-dispatch refusal from the authenticated peer's admission",
-  () =>
+it.effect.each(["known", "additional"] as const)(
+  "reports only an exact pre-dispatch refusal with %s wire fields",
+  (scenario) =>
     Effect.gen(function* () {
       const f = yield* Fixture.seed;
       const store = Receipts.makeRemoteSendReceiptStore(f.sql, makeJonesTablePresence(f.sql));
@@ -250,25 +250,33 @@ it.effect(
         linkSessionId: session,
         requestDigest,
       };
+      const storedArgs = scenario === "known" ? args : { ...args, futureOption: { enabled: true } };
+      const envelope = JSON.stringify({
+        operation: "t3_thread_send",
+        payload: { params: storedArgs, invocation: { requestNamespace: originNamespace } },
+      });
       yield* f.sql`INSERT INTO jones_remote_admissions
       (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json, status, created_at, updated_at)
       VALUES ('held-send', ${session}, ${key}, 'admission-digest', 'binding-digest',
-        json_object('operation', 't3_thread_send', 'payload', json_object(
-          'params', json_object('threadId', ${args.threadId}, 'clientRequestId', ${args.clientRequestId},
-            'message', ${args.message}, 'expectedThreadCreatedAt', ${args.expectedThreadCreatedAt}),
-          'invocation', json_object('requestNamespace', ${originNamespace}))),
-        'held', ${args.expectedThreadCreatedAt}, ${args.expectedThreadCreatedAt})`;
+        ${envelope}, 'held', ${args.expectedThreadCreatedAt}, ${args.expectedThreadCreatedAt})`;
       const unknown = { outcome: "unknown", sent: null } as const;
       assert.deepEqual(yield* store.lookup(lookup), unknown);
       yield* f.sql`UPDATE jones_remote_admissions SET status = 'denied' WHERE id = 'held-send'`;
-      assert.deepEqual(yield* store.lookup(lookup), { outcome: "rejected", sent: null });
+      if (scenario === "additional") assert.deepEqual(yield* store.lookup(lookup), unknown);
+      const exact = {
+        ...lookup,
+        requestDigest: NodeCrypto.createHash("sha256")
+          .update(canonicalJson(storedArgs))
+          .digest("hex"),
+      };
+      assert.deepEqual(yield* store.lookup(exact), { outcome: "rejected", sent: null });
       for (const changed of [
-        { ...lookup, linkSessionId: "different-session" },
-        { ...lookup, originNamespace: "different-origin" },
-        { ...lookup, threadId: ThreadId.make("different-thread") },
-        { ...lookup, clientRequestId: "different-key" },
-        { ...lookup, requestDigest: "b".repeat(64) },
-        { ...lookup, expectedThreadCreatedAt: "different-thread-generation" },
+        { ...exact, linkSessionId: "different-session" },
+        { ...exact, originNamespace: "different-origin" },
+        { ...exact, threadId: ThreadId.make("different-thread") },
+        { ...exact, clientRequestId: "different-key" },
+        { ...exact, requestDigest: "b".repeat(64) },
+        { ...exact, expectedThreadCreatedAt: "different-thread-generation" },
       ])
         assert.deepEqual(yield* store.lookup(changed), unknown);
     }).pipe(Effect.provide(layer)),

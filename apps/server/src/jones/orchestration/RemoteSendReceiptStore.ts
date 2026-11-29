@@ -1,7 +1,6 @@
 import {
   CommandId,
   MessageId,
-  OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   ThreadId,
   type OrchestrationV2DomainEvent,
@@ -91,9 +90,8 @@ const Row = Schema.Struct({
 });
 const decodeRow = Schema.decodeUnknownEffect(Row, { onExcessProperty: "error" });
 const decodeStoredSend = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(OrchestratorMcpThreadSendInput),
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
-const encodeSend = Schema.encodeEffect(OrchestratorMcpThreadSendInput);
 const freeze = <A>(value: A): A => {
   if (value !== null && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
@@ -297,7 +295,6 @@ export const makeRemoteSendReceiptStore = (
         AND json_extract(envelope_json, '$.payload.params.clientRequestId') = ${input.clientRequestId}`;
       if (admission === undefined) return unknown;
       const encoded = yield* decodeStoredSend(admission.params).pipe(
-        Effect.flatMap(encodeSend),
         Effect.orElseSucceed(() => undefined),
       );
       if (

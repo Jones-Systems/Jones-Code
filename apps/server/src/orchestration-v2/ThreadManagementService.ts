@@ -110,7 +110,6 @@ import {
   cancelledBeforeStart,
   continuationFailedBeforePrompt,
   isRestartContinuationSource,
-  linkedDelegatedRuns,
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -1401,10 +1400,6 @@ const make = Effect.gen(function* () {
     const resultForRunId =
       input.delegatedResultForRunId === selectedRun.id ? selectedRun.id : undefined;
     const delegatedWorkResult = Effect.gen(function* () {
-      if (resultForRunId !== undefined)
-        return yield* orchestrator
-          .linkedDelegatedTaskResult(input.threadId, resultForRunId)
-          .pipe(Effect.mapError(loadError));
       const records = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads", "runtimeRequests", "nodes"],
@@ -1427,6 +1422,24 @@ const make = Effect.gen(function* () {
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
+      const selectResult = current.settled && untilDelegatedWorkSettled;
+      const observeBlockingQuestions = input.observeBlockingQuestions === true;
+      if (resultForRunId !== undefined && (selectResult || observeBlockingQuestions)) {
+        const { resultRun, questions } = yield* orchestrator
+          .linkedDelegatedTaskState(input.threadId, resultForRunId, {
+            selectResult,
+            observeBlockingQuestions,
+          })
+          .pipe(Effect.mapError(loadError));
+        return {
+          ...current,
+          settled: current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined),
+          resultRun,
+          questions,
+          questionChanged:
+            questions !== undefined && questionsChanged(questions, input.questionResumeToken),
+        };
+      }
       let questions: RemoteBlockingQuestions | undefined;
       if (input.observeBlockingQuestions === true) {
         const records = yield* getProjectThreadRecords(
@@ -1434,11 +1447,7 @@ const make = Effect.gen(function* () {
           ["runtimeRequests", "nodes", "runs", "messages"],
           { delegatedTaskMessagesOnly: true },
         );
-        const owned =
-          resultForRunId === undefined
-            ? undefined
-            : new Set(linkedDelegatedRuns(records, resultForRunId).map(({ id }) => id));
-        questions = blockingQuestions(records, owned);
+        questions = blockingQuestions(records);
       }
       const questionChanged =
         questions !== undefined && questionsChanged(questions, input.questionResumeToken);
