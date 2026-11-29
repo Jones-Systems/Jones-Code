@@ -33,7 +33,7 @@ it.effect("persists the exact intent before dispatch and recovers it through a n
     assert.equal((yield* restarted.prepare(commandId, request, envelope)).createdAt, createdAt);
     yield* restarted.reserved(commandId, NodeId.make("reserved:task"));
     assert.equal((yield* restarted.byTask(NodeId.make("reserved:task")))?.createdAt, createdAt);
-    yield* restarted.beginLaunch(commandId);
+    yield* sql`UPDATE jones_remote_delegation_intents SET launch_started = 1 WHERE command_id = ${commandId}`;
     assert.equal((yield* first.get(commandId))?.launchStarted, true);
     assert.equal((yield* first.get(commandId))?.taskId, "reserved:task");
   }).pipe(Effect.provide(layer)),

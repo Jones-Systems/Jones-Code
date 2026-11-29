@@ -340,6 +340,7 @@ import {
   delegatedTaskAwaitsWork,
   delegatedTaskResultRun,
   delegatedTaskRuns,
+  linkedDelegatedRuns,
   isRestartContinuationSource,
   runOutcome,
 } from "./RestartBackgroundNote.ts";
@@ -685,6 +686,7 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
   readonly delegatedTaskResultPending: (
     childThreadId: ThreadId,
     taskId?: NodeId,
+    originalRunId?: RunId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
@@ -17839,7 +17841,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !projection.subagents.some(
         (task) =>
           task.origin === "app_owned" &&
-          (task.childThreadId !== null || task.remoteChild !== undefined),
+          (task.childThreadId !== null ||
+            task.remoteChild !== undefined ||
+            (task.driver === "remote" && task.result === null)),
       )
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
@@ -22485,15 +22489,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const delegatedTaskResultPending = Effect.fn("Orchestrator.delegatedTaskResultPending")(
-    function* (childThreadId: ThreadId, taskId?: NodeId) {
+    function* (childThreadId: ThreadId, taskId?: NodeId, originalRunId?: RunId) {
       if (yield* childResultHolds.owesDependencies(childThreadId)) return true;
       const child = yield* projectionStore.getThreadRecords(
         childThreadId,
         ["runs", "messages", "subagents", "providerThreads", "providerTurns", "attempts"],
-        { messageRoles: ["user"] },
+        {
+          messageRoles: ["user"],
+          ...(originalRunId === undefined ? {} : { delegatedTaskMessagesOnly: true }),
+        },
       );
-      if (taskId !== undefined) {
-        const runs = delegatedTaskRuns(child, taskId);
+      if (taskId !== undefined || originalRunId !== undefined) {
+        const runs =
+          originalRunId === undefined
+            ? delegatedTaskRuns(child, taskId!)
+            : linkedDelegatedRuns(child, originalRunId);
         const run = delegatedTaskResultRun(runs);
         if (
           run === undefined ||

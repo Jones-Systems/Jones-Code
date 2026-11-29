@@ -523,6 +523,10 @@ export const make = Effect.gen(function* () {
     send,
     reconcile,
     isRecordedTask: store.isRecordedTask,
+    resumeStopped: Effect.fn("RemoteFollowUp.resumeStopped")(function* (taskId: NodeId) {
+      const intent = yield* store.byTask(taskId);
+      if (intent?.status === "pending") yield* recoverOne(intent);
+    }),
     // Foreground status can reconcile an uncertain receipt without replaying SEND
     // or treating a live, unstarted reservation as a startup orphan.
     refresh: Effect.fn("RemoteFollowUp.refresh")(function* (taskId: NodeId) {

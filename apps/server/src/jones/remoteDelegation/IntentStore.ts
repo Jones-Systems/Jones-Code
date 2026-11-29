@@ -5,6 +5,7 @@ import {
   NodeId,
   OrchestratorMcpFailure,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2Subagent,
   ProviderDriverKind,
   ProviderInstanceId,
   RemoteAdmissionDigest,
@@ -26,6 +27,7 @@ import type * as Tool from "effect/ai/Tool";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { canonicalJson, PRUNE_BATCH_SIZE } from "./shared.ts";
+import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 
 type LaunchTool = typeof ProjectToolkit.tools.t3_thread_launch;
 export type LaunchResult = Tool.Success<LaunchTool>;
@@ -48,7 +50,7 @@ export interface Intent {
   readonly launched: LaunchResult | null;
   readonly taskId: NodeId | null;
   readonly launchStarted: boolean;
-  readonly admission: OrchestratorMcpFailure["remoteAdmission"] | null;
+  readonly admission: typeof StoredAdmission.Type | null;
   readonly status: "pending" | "recorded" | "stopped" | "denied";
 }
 interface Row {
@@ -100,6 +102,7 @@ const StoredAdmission = Schema.Struct({
   id: Schema.NonEmptyString,
   bindingDigest: RemoteAdmissionDigest,
   status: RemoteAdmissionStatus,
+  firstExactHold: Schema.optionalKey(Schema.Boolean),
 });
 const decodeEnvelope = Schema.decodeUnknownSync(StoredEnvelope);
 const decodeLaunched = Schema.decodeUnknownSync(
@@ -127,6 +130,7 @@ const compiledIs1 = Schema.is(OrchestratorMcpFailure);
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const runtimeStop = makeRuntimeStopMethods(sql);
   const read = (commandId: CommandId) =>
     sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`;
   const find = Effect.fn("RemoteDelegationIntentStore.find")(function* (
@@ -179,7 +183,8 @@ export const make = Effect.gen(function* () {
       ),
     prepare,
     byTask: (taskId: NodeId) =>
-      sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}`.pipe(
+      sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
+        AND json_extract(envelope_json, '$.kind') IS NULL`.pipe(
         Effect.flatMap((rows) =>
           Effect.try({
             try: () => (rows[0] === undefined ? undefined : decode(rows[0])),
@@ -188,10 +193,7 @@ export const make = Effect.gen(function* () {
         ),
         Effect.mapError(storageFailure),
       ),
-    admission: (
-      commandId: CommandId,
-      admission: NonNullable<OrchestratorMcpFailure["remoteAdmission"]>,
-    ) =>
+    admission: (commandId: CommandId, admission: NonNullable<Intent["admission"]>) =>
       sql`UPDATE jones_remote_delegation_intents SET admission_json = ${encodeJson(admission)} WHERE command_id = ${commandId} AND status = 'pending'`.pipe(
         Effect.asVoid,
         Effect.mapError(storageFailure),
@@ -201,11 +203,49 @@ export const make = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(storageFailure),
       ),
-    beginLaunch: (commandId: CommandId) =>
-      sql`UPDATE jones_remote_delegation_intents SET launch_started = 1 WHERE command_id = ${commandId} AND status = 'pending'`.pipe(
-        Effect.asVoid,
-        Effect.mapError(storageFailure),
-      ),
+    // Claim on the writer shared by the accepted Stop and task result. The
+    // network request starts only after this transaction commits.
+    claimLaunch: (
+      intent: Intent,
+      readTask: Effect.Effect<OrchestrationV2Subagent | undefined, OrchestratorMcpFailure>,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const task = yield* readTask;
+            if (task?.result !== null || task.runId !== intent.envelope.request.parentRunId)
+              return "task_ended" as const;
+            const { parentThreadId, parentRunId } = intent.envelope.request;
+            const [reservation] = yield* sql<{ stopped: number }>`
+            SELECT EXISTS (
+              SELECT 1 FROM orchestration_command_receipts AS stopped
+              JOIN orchestration_v2_effect_outbox AS fanout
+                ON fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop'
+                AND fanout.thread_id = stopped.aggregate_id AND fanout.effect_type = 'delegated-tasks.stop'
+              WHERE stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = reserved.aggregate_id
+                AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+                AND stopped.status = 'accepted' AND stopped.error IS NULL
+                AND stopped.rowid > reserved.rowid
+            ) AS stopped FROM orchestration_command_receipts AS reserved
+            WHERE reserved.command_id = ${intent.commandId} AND reserved.aggregate_kind = 'thread'
+              AND reserved.aggregate_id = ${parentThreadId}
+              AND reserved.command_type = 'delegated_task.remote.request'
+              AND reserved.status = 'accepted' AND reserved.error IS NULL
+          `;
+            if (reservation === undefined) return yield* storageFailure();
+            if (
+              reservation.stopped === 1 ||
+              (yield* runtimeStop.hasRunFence(parentThreadId, parentRunId)) ||
+              (yield* runtimeStop.hasAttributedRunStop(parentThreadId, parentRunId))
+            )
+              return "parent_stopped" as const;
+            const claimed = yield* sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
+            WHERE command_id = ${intent.commandId} AND task_id = ${task.id} AND status = 'pending'
+            RETURNING command_id`;
+            return claimed.length === 1 ? ("claimed" as const) : ("task_ended" as const);
+          }),
+        )
+        .pipe(Effect.mapError(storageFailure)),
     // One undecodable row must not stop recovery of the others. It stays pending,
     // untouched, and is reported; reads of that exact row still fail as storage errors.
     pending:

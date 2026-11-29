@@ -2345,14 +2345,22 @@ const make = Effect.gen(function* () {
     // A task awaiting admission there has no thread there to observe yet.
     const awaitingAdmission =
       task.remoteChild === undefined && task.status === "waiting" && task.result === null;
+    let unableToRefresh = false;
     if (refreshRemoteProgress && !awaitingAdmission) {
-      const observed = yield* remoteDelegation.observe(scope, task);
-      observation = observed.observation;
-      latestSummary = observed.latestTerminalSummary;
+      const observed = yield* remoteDelegation.observe(scope, task).pipe(Effect.result);
+      if (observed._tag === "Failure") {
+        if (!terminal) return yield* observed.failure;
+        unableToRefresh = true;
+        observation = undefined;
+      } else {
+        observation = observed.success.observation;
+        latestSummary = observed.success.latestTerminalSummary;
+      }
     }
     if (
       acknowledgeTerminal &&
       terminal &&
+      !unableToRefresh &&
       task.completionDelivery?.state !== "acknowledged" &&
       task.completionDelivery?.state !== "disposed"
     ) {
@@ -3422,7 +3430,7 @@ const make = Effect.gen(function* () {
           (task) =>
             task.id === input.taskId &&
             task.origin === "app_owned" &&
-            task.remoteChild !== undefined,
+            (task.remoteChild !== undefined || task.driver === "remote"),
         );
         if (remoteTask === undefined) {
           return yield* taskNotFound(scope, input.taskId);
@@ -4494,6 +4502,10 @@ const make = Effect.gen(function* () {
             Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
+          ...(input.childProgressForRunId === undefined ||
+          input.runId !== input.childProgressForRunId
+            ? {}
+            : { delegatedResultForRunId: input.childProgressForRunId }),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -4562,7 +4574,13 @@ const make = Effect.gen(function* () {
         ...(result.resultRun === undefined
           ? {}
           : {
-              resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
+              resultRun: {
+                runId: result.resultRun.id,
+                status: runOutcome(result.resultRun),
+                ...(result.resultForRunId === undefined
+                  ? {}
+                  : { originalRunId: result.resultForRunId }),
+              },
             }),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
       } satisfies OrchestratorMcpThreadWaitResult;

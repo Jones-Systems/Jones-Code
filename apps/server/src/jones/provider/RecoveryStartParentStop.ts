@@ -526,3 +526,21 @@ export function readChildrenBornAfterStop(
       AND ${matchesDelegatedChildBirth(sql, sql`${parentId}`)}
   `;
 }
+
+/** Remote reservations share the same accepted Stop ordering as local child births. */
+export function readRemoteTasksBornAfterStop(
+  sql: SqlClient.SqlClient,
+  parentId: ThreadId,
+  stopThreadId: ThreadId,
+  commandId: CommandId,
+) {
+  return sql<{ readonly command_id: CommandId }>`
+    SELECT admitted.command_id
+    FROM (${acceptedStopReceipt(sql, { threadId: stopThreadId, commandId })}) AS stopped
+    JOIN orchestration_command_receipts AS admitted
+      ON admitted.aggregate_kind = 'thread' AND admitted.aggregate_id = ${parentId}
+      AND admitted.command_type = 'delegated_task.remote.request'
+      AND admitted.status = 'accepted' AND admitted.error IS NULL
+      AND admitted.rowid > stopped.rowid AND admitted.result_sequence > stopped.result_sequence
+  `;
+}

@@ -1885,6 +1885,9 @@
     {
       "id": "cross-host-integration",
       "tests": [
+        "apps/server/src/jones/remoteDelegation/Lifecycle.test.ts",
+        "apps/server/src/peer/RemoteDelegation.test.ts",
+        "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
         "apps/server/src/mcp/McpToolAccess.test.ts",
         "apps/server/src/mcp/McpHttpServer.test.ts",
         "apps/server/src/mcp/linkOrigin.test.ts",

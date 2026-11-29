@@ -1,3 +1,4 @@
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type { PreparationContext } from "../jones/ordinaryCheckout/CheckoutCommit.ts";
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
 import * as LegacyBootstrapRecords from "../jones/legacyBootstrap/RetainedRecords.ts";
@@ -21,6 +22,7 @@ import { IncomingLinkedMessage } from "../jones/peerTransport/LinkedMessageOrigi
 import {
   blockingQuestions,
   questionsChanged,
+  runtimeRequestRun,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
 import type { RemoteBlockingQuestions } from "@t3tools/contracts";
 import * as Queue from "effect/Queue";
@@ -29,6 +31,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import {
   AcceptedDelegatedStop,
   readChildrenBornAfterStop,
+  readRemoteTasksBornAfterStop,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import { dispatchDeliveryEvidence } from "../jones/orchestration/deliveryEvidence.ts";
 import type { DispatchDeliveryEvidence } from "@t3tools/contracts/jones/deliveryEvidence";
@@ -108,6 +111,8 @@ import {
   cancelledBeforeStart,
   continuationFailedBeforePrompt,
   isRestartContinuationSource,
+  delegatedTaskResultRun,
+  linkedDelegatedRuns,
 } from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
@@ -226,6 +231,7 @@ export interface ThreadManagementSendResult {
 
 export interface ThreadManagementWaitInput {
   readonly observeBlockingQuestions?: boolean;
+  readonly delegatedResultForRunId?: RunId;
   readonly questionResumeToken?: string;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
@@ -246,6 +252,7 @@ export interface ThreadManagementWaitInput {
 
 export interface ThreadManagementWaitResult {
   readonly blockingQuestions?: RemoteBlockingQuestions;
+  readonly resultForRunId?: RunId;
   readonly observationChanged?: boolean;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
@@ -1393,13 +1400,40 @@ const make = Effect.gen(function* () {
       return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
+    const resultForRunId =
+      input.delegatedResultForRunId === selectedRun.id ? selectedRun.id : undefined;
     const delegatedWorkResult = Effect.gen(function* () {
       const records = yield* getProjectThreadRecords(
         input,
-        ["runs", "messages", "subagents", "providerThreads", "runtimeRequests"],
-        { messageRoles: ["user"], monitorNotificationsOnly: true },
+        ["runs", "messages", "subagents", "providerThreads", "runtimeRequests", "nodes"],
+        {
+          messageRoles: ["user"],
+          ...(resultForRunId === undefined
+            ? { monitorNotificationsOnly: true }
+            : { delegatedTaskMessagesOnly: true }),
+        },
       );
-      if (records.runtimeRequests.some((request) => request.status === "pending")) return undefined;
+      const resultRuns =
+        resultForRunId === undefined ? undefined : linkedDelegatedRuns(records, resultForRunId);
+      const runIds =
+        resultRuns === undefined ? undefined : new Set(resultRuns.map((run) => run.id));
+      if (
+        records.runtimeRequests.some((request) => {
+          if (request.status !== "pending") return false;
+          if (runIds === undefined) return true;
+          const owner = runtimeRequestRun(records, request);
+          return owner != null && runIds.has(owner);
+        })
+      )
+        return undefined;
+      if (resultForRunId !== undefined && resultRuns !== undefined) {
+        const resultRun = delegatedTaskResultRun(resultRuns);
+        if (resultRun === undefined || !isTerminalRunStatus(resultRun.status)) return undefined;
+        const pending = yield* orchestrator
+          .delegatedTaskResultPending(input.threadId, undefined, resultForRunId)
+          .pipe(Effect.mapError(loadError));
+        return pending ? undefined : resultRun;
+      }
       const progress = delegatedTaskProgress(records);
       if (
         progress.resultRun === undefined &&
@@ -1416,12 +1450,19 @@ const make = Effect.gen(function* () {
       runs: ReadonlyArray<OrchestrationV2Run>,
     ) {
       const current = yield* outcome(runs);
-      const questions =
-        input.observeBlockingQuestions === true
-          ? blockingQuestions(
-              yield* getProjectThreadRecords(input, ["runtimeRequests", "nodes", "runs"]),
-            )
-          : undefined;
+      let questions: RemoteBlockingQuestions | undefined;
+      if (input.observeBlockingQuestions === true) {
+        const records = yield* getProjectThreadRecords(
+          input,
+          ["runtimeRequests", "nodes", "runs", "messages"],
+          { delegatedTaskMessagesOnly: true },
+        );
+        const owned =
+          resultForRunId === undefined
+            ? undefined
+            : new Set(linkedDelegatedRuns(records, resultForRunId).map(({ id }) => id));
+        questions = blockingQuestions(records, owned);
+      }
       const questionChanged =
         questions !== undefined && questionsChanged(questions, input.questionResumeToken);
       if (!current.settled || !untilDelegatedWorkSettled) {
@@ -1447,7 +1488,12 @@ const make = Effect.gen(function* () {
       ...(current.questions === undefined
         ? {}
         : { blockingQuestions: current.questions, observationChanged: current.questionChanged }),
-      ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...(current.resultRun === undefined
+        ? {}
+        : {
+            resultRun: current.resultRun,
+            ...(resultForRunId === undefined ? {} : { resultForRunId }),
+          }),
     });
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
     const dependencySubscription = Option.isSome(dependencyChanges)
@@ -2153,14 +2199,36 @@ const make = Effect.gen(function* () {
                   new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
               ),
             );
+    const laterRemoteTasks =
+      stopThreadId === undefined || Option.isNone(database)
+        ? []
+        : yield* readRemoteTasksBornAfterStop(
+            database.value,
+            input.threadId,
+            stopThreadId,
+            input.commandId,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new Orchestrator.OrchestratorProjectionError({
+                  threadId: input.threadId,
+                  cause,
+                }),
+            ),
+          );
+    const remoteTasksBornAfterStop = new Set(
+      laterRemoteTasks.map(({ command_id }) => derive.delegatedTaskNode({ commandId: command_id })),
+    );
     const childrenBornAfterStop = new Set(laterChildren.map(({ child_id }) => child_id));
     const stoppedChildThreadIds = new Set<ThreadId>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
       if (task.childThreadId === null) {
+        if (remoteTasksBornAfterStop.has(task.id)) continue;
         // A task in a linked environment ends here; its follower then stops it there.
         // One with its result keeps it, but its thread there may run follow-up work.
-        if (task.remoteChild === undefined) continue;
+        if (task.remoteChild === undefined && (task.driver !== "remote" || task.result !== null))
+          continue;
         const commandId = CommandId.make(`${input.commandId}:stop:${task.id}`);
         yield* (input.remoteDispatch ?? dispatch)(
           task.result === null
