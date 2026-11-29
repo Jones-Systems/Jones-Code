@@ -1274,7 +1274,19 @@ it.effect.each(["queued predecessor wake", "live predecessor turn"] as const)(
           "cancelled",
         );
         const publicStop = CommandId.make("command:public-stop-retained-predecessor");
-        yield* orchestrator.dispatch({ type: "thread.stop", commandId: publicStop, threadId });
+        const command = { type: "thread.stop", commandId: publicStop, threadId } as const;
+        const stopped = yield* orchestrator.dispatch(command);
+        const replayed = yield* orchestrator.dispatch(command);
+        // The MCP reply identifies its interrupted run from these committed events.
+        const markers = stopped.storedEvents.filter(
+          ({ event }) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "run_interrupt_request" &&
+            event.payload.providerTurnId === ProviderTurnId.make("turn:in-place-predecessor"),
+        );
+        assert.lengthOf(markers, 1);
+        assert.equal(markers[0]?.event.runId, run.id);
+        assert.deepEqual(replayed.storedEvents, stopped.storedEvents);
         assert.isTrue(
           (yield* outbox.listByCommandId(publicStop)).some(
             (effect) =>
@@ -1287,7 +1299,7 @@ it.effect.each(["queued predecessor wake", "live predecessor turn"] as const)(
   },
 );
 
-it.effect.each(["linked root", "local descendant"] as const)(
+it.effect.each(["linked root", "local descendant", "nested descendant"] as const)(
   "task Stop retains an accepted failover after event pruning on a %s",
   (scenario) =>
     Effect.gen(function* () {
@@ -1296,8 +1308,7 @@ it.effect.each(["linked root", "local descendant"] as const)(
       const root = ThreadId.make("thread:owned-stop-pruned-failover");
       yield* createWatchingThread(root, 39);
       yield* send(root, "original", "start_immediately");
-      const threadId =
-        scenario === "local descendant" ? yield* delegate(root, "failover child") : root;
+      const threadId = scenario === "linked root" ? root : yield* delegate(root, "failover child");
       const [source] = (yield* orchestrator.getThreadProjection(threadId)).runs;
       assert.ok(source);
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1327,7 +1338,33 @@ it.effect.each(["linked root", "local descendant"] as const)(
       assert.deepEqual(yield* readStopFailoverContinuations(sql, threadId), [
         { originRunId: source.id, runId: continuation.id },
       ]);
-      if (scenario === "local descendant") {
+      if (scenario !== "linked root") {
+        const grandchild =
+          scenario === "nested descendant"
+            ? yield* delegate(threadId, "grandchild of failover run")
+            : undefined;
+        const reserve = Effect.fnUntraced(function* (parentId: ThreadId, description: string) {
+          const parent = yield* orchestrator.getThreadProjection(parentId);
+          const run = parent.runs.at(-1)!;
+          const commandId = CommandId.make(`command:failover-reservation:${description}`);
+          yield* orchestrator.dispatch({
+            type: "delegated_task.remote.request",
+            commandId,
+            parentThreadId: parentId,
+            parentRunId: run.id,
+            parentNodeId: run.rootNodeId!,
+            task: description,
+            driver: ProviderDriverKind.make("remote"),
+            modelSelection,
+          });
+          const task = (yield* orchestrator.getThreadProjection(parentId)).subagents.find(
+            (candidate) => candidate.prompt === description,
+          )!;
+          return readStopAfterRemoteReservation(sql, parentId, commandId, task.id, run.id);
+        });
+        const olderReservation = yield* reserve(threadId, "older");
+        const grandchildReservation =
+          grandchild === undefined ? undefined : yield* reserve(grandchild, "older nested");
         const parent = yield* orchestrator.getThreadProjection(root);
         yield* orchestrator
           .dispatch({
@@ -1342,14 +1379,20 @@ it.effect.each(["linked root", "local descendant"] as const)(
               verify: () => Effect.succeed(true),
             }),
           );
+        const targetId = grandchild ?? threadId;
+        const targetRun = (yield* orchestrator.getThreadProjection(targetId)).runs.at(-1)!;
         const accepted = yield* sql`SELECT 1 WHERE ${scopedTaskStartAllowed(
           sql,
-          sql`${threadId}`,
-          sql`${continuation.id}`,
-          sql`${continuation.activeAttemptId}`,
+          sql`${targetId}`,
+          sql`${targetRun.id}`,
+          sql`${targetRun.activeAttemptId}`,
           true,
         )}`;
         assert.isEmpty(accepted);
+        assert.deepEqual(yield* olderReservation, [{ stopped: 1 }]);
+        if (grandchildReservation !== undefined)
+          assert.deepEqual(yield* grandchildReservation, [{ stopped: 1 }]);
+        assert.deepEqual(yield* yield* reserve(threadId, "younger"), [{ stopped: 0 }]);
         return;
       }
       yield* orchestrator

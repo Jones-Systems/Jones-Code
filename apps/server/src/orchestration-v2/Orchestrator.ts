@@ -16751,15 +16751,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly thread: OrchestrationV2AppThread;
     readonly run: OrchestrationV2Run;
     readonly now: DateTime.Utc;
+    readonly nativeTurn?: OrchestrationV2ProviderTurn;
   }) {
-    const { command, events, thread, run, now } = input;
+    const { command, events, thread, run, now, nativeTurn } = input;
     if (run.rootNodeId === null || run.providerThreadId === null) return;
     const pendingItems = (yield* Ref.get(events)).flatMap((event) =>
       event.type === "turn-item.updated" ? [event.payload] : [],
     );
     if (
       pendingItems.some((item) => item.runId === run.id && item.type === "run_interrupt_request") ||
-      (yield* stopReachedRun(command, thread.id, run.id))
+      (nativeTurn === undefined && (yield* stopReachedRun(command, thread.id, run.id)))
     ) {
       return;
     }
@@ -16770,16 +16771,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       type: "turn-item.updated",
       threadId: thread.id,
       runId: run.id,
-      nodeId: run.rootNodeId,
+      nodeId: nativeTurn?.nodeId ?? run.rootNodeId,
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
       payload: {
         id: idAllocator.derive.runSignalTurnItem({ runId: run.id, signal: "interrupt-request" }),
         threadId: thread.id,
         runId: run.id,
-        nodeId: run.rootNodeId,
-        providerThreadId: run.providerThreadId,
-        providerTurnId: null,
+        nodeId: nativeTurn?.nodeId ?? run.rootNodeId,
+        providerThreadId: nativeTurn?.providerThreadId ?? run.providerThreadId,
+        providerTurnId: nativeTurn?.id ?? null,
         nativeItemRef: null,
         parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal({ thread, turnItems: pendingItems }),
@@ -18415,8 +18416,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const providerThread = projection.providerThreads.find(
           ({ id }) => id === turn.providerThreadId,
         );
-        if (providerThread?.providerSessionId == null) continue;
+        const attempt = records.attempts.find(({ id }) => id === turn.runAttemptId);
+        const run = projection.runs.find(({ id }) => id === attempt?.runId);
+        if (providerThread?.providerSessionId == null || run === undefined) continue;
         const { providerSessionId } = providerThread;
+        yield* markStoppedRun({
+          command,
+          events,
+          thread: projection.thread,
+          run,
+          now: yield* DateTime.now,
+          nativeTurn: turn,
+        });
         const id = `effect:${command.commandId}:provider-turn.interrupt:${turn.id}`;
         yield* Ref.update(effects, (current) =>
           current.some((effect) => effect.id === id)
@@ -18538,6 +18549,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return undefined;
     }
+    yield* stopRetainedPredecessor;
     // Record that Stop reached the turn it could not interrupt and the thread's last executed
     // run, so a late tool call from their agent starts nothing.
     const executed = latestExecutedRun(projection.runs);
@@ -18579,7 +18591,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* holdStoppedThread({ command, events, projection, cohortRunIds: [], now });
     yield* cancelIdleOrphansBestEffort(command, events, projection);
-    yield* stopRetainedPredecessor;
     yield* stopDelegatedTasks;
     return undefined;
   });

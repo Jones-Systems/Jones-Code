@@ -376,7 +376,7 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
 };
 
 /** An automatic failover owns its exact accepter and the user message that started the next run. */
-export function stopFailoverEdges(sql: SqlClient.SqlClient, threadId: Statement.Fragment) {
+export function stopFailoverEdges(sql: SqlClient.SqlClient, threadId?: Statement.Fragment) {
   return sql`
       SELECT step.thread_id AS threadId, step.origin_run_id AS originRunId, run.run_id AS runId
       FROM jones_codex_failover_steps AS step
@@ -394,7 +394,7 @@ export function stopFailoverEdges(sql: SqlClient.SqlClient, threadId: Statement.
               AND json_extract(initial.payload_json, '$.rootNodeId') = json_extract(message.payload_json, '$.nodeId')
           ))
       WHERE step.status IN ('switched', 'continued')
-        AND step.thread_id = ${threadId}
+        ${threadId === undefined ? sql`` : sql`AND step.thread_id = ${threadId}`}
   `;
 }
 

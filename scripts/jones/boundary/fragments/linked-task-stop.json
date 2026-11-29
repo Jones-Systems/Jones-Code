@@ -62,6 +62,10 @@
       "to": "apps/server/src/jones/orchestration/RemoteSendReceiptStore.ts"
     },
     {
+      "from": "apps/server/src/peer/PeerForwarding.test.ts",
+      "to": "apps/server/src/jones/orchestration/RemoteSendReceiptStore.ts"
+    },
+    {
       "from": "apps/server/src/peer/RemoteDelegation.test.ts",
       "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
     },

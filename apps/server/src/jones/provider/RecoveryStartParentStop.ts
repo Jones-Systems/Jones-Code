@@ -11,6 +11,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPruneBoundary.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { immediateDelegatedStartBirth, preparedStartBirth } from "./PreparedStartBirth.ts";
 
 const recoveryStartCommandPrefix = "command:restart-resend:";
@@ -146,7 +147,7 @@ function scopedRunAncestry(
       FROM owned_ancestry AS ancestry
       JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
         AND run.run_id = ancestry.run_id
-      JOIN (${stopFailoverEdges(sql, threadId)}) AS edge ON edge.threadId = run.thread_id
+      JOIN (${stopFailoverEdges(sql)}) AS edge ON edge.threadId = run.thread_id
         AND edge.runId = run.run_id
       WHERE ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
     `
@@ -247,14 +248,17 @@ export function scopedTaskStartAllowed(
 }
 
 /** The launch reservation and an accepted parent or ancestor Stop share this receipt order. */
-export function readStopAfterRemoteReservation(
+export const readStopAfterRemoteReservation = Effect.fn(
+  "RecoveryStartParentStop.readStopAfterRemoteReservation",
+)(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   commandId: CommandId,
   taskId: NodeId,
   runId: RunId,
 ) {
-  return sql<{ readonly stopped: number }>`
+  const failover = yield* makeJonesTablePresence(sql)("jones_codex_failover_steps");
+  return yield* sql<{ readonly stopped: number }>`
     WITH RECURSIVE ${delegatedAncestorTarget(sql, sql`${threadId}`)}, ${delegatedAncestors(sql)}
     SELECT EXISTS (
       SELECT 1 FROM orchestration_command_receipts AS stopped
@@ -267,15 +271,22 @@ export function readStopAfterRemoteReservation(
             AND fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop-owned'
             AND ((fanout.thread_id = ${threadId} AND EXISTS (
               SELECT 1 FROM json_each(fanout.payload_json, '$.taskIds') WHERE value = ${taskId}
-            )) OR ${includesOwnedChild(sql, sql`fanout`, sql`${threadId}`, sql`${runId}`, {
-              receipt: sql`reserved`,
-              ownerNode: sql`(
+            )) OR ${includesOwnedChild(
+              sql,
+              sql`fanout`,
+              sql`${threadId}`,
+              sql`${runId}`,
+              {
+                receipt: sql`reserved`,
+                ownerNode: sql`(
                 SELECT json_extract(task.payload_json, '$.parentNodeId')
                 FROM orchestration_v2_projection_subagents AS task
                 WHERE task.thread_id = ${threadId} AND task.run_id = ${runId}
                   AND task.subagent_id = ${taskId} AND task.origin = 'app_owned'
               )`,
-            })}))
+              },
+              failover,
+            )}))
         ) AND stopped.aggregate_kind = 'thread'
         AND (stopped.aggregate_id = reserved.aggregate_id
           OR stopped.aggregate_id IN (SELECT thread_id FROM ancestors))
@@ -288,7 +299,7 @@ export function readStopAfterRemoteReservation(
       AND reserved.command_type = 'delegated_task.remote.request'
       AND reserved.status = 'accepted' AND reserved.error IS NULL
   `;
-}
+});
 
 /** Called inside the continuation command's receipt transaction. */
 export function admitsRestartContinuation(
