@@ -6,7 +6,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
-import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import { CommandReceiptStoreV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
@@ -16,7 +16,7 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { recoveryNamespaceIdentities } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
 import { makeDelegatedLaunchEvidence, type DelegatedLaunchOrigin } from "./LaunchEvidence.ts";
-import { makeDelegatedLaunchFences } from "./LaunchFences.ts";
+import { delegatedPeerOrigin, makeDelegatedLaunchFences } from "./LaunchFences.ts";
 
 export const DELEGATED_LAUNCH_CANCELLATION_VERSION = "jones.delegated-launch-cancellation/v1";
 
@@ -62,23 +62,6 @@ export const CancelDelegatedLaunchTool = Tool.make("t3_delegated_launch_cancel",
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, enabledForTaskPeer);
 
-export const delegatedPeerOrigin = (scope: McpInvocationScope) => {
-  const { client } = scope;
-  const origin = client?.remoteOrigin;
-  return client?.linked === true &&
-    client.access !== "read-only" &&
-    origin?.linkSessionId === client.sessionId &&
-    origin.thread !== undefined &&
-    origin.environmentId !== scope.environmentId &&
-    scope.requestNamespace === `client:${client.sessionId}`
-    ? {
-        sessionId: client.sessionId,
-        environmentId: origin.environmentId,
-        threadId: origin.thread.threadId,
-      }
-    : undefined;
-};
-
 export const reconcileDelegatedLaunchCancellation = Effect.fn(
   "RemoteDelegation.reconcileLaunchCancellation",
 )(function* (ids: ReadonlyArray<CommandId>, origin: DelegatedLaunchOrigin, projectId: ProjectId) {
@@ -102,7 +85,7 @@ export const reconcileDelegatedLaunchCancellation = Effect.fn(
       if (created.length > 1) return { state: "unknown", projectId } as const;
       for (const { id, evidence } of paths) {
         if (evidence.state === "absent") yield* fences.close(id, origin, projectId);
-        if (evidence.state === "shell" && !evidence.messageRefused)
+        if (evidence.state === "shell")
           yield* fences.close(initialMessageCommandId(id), origin, projectId);
       }
       const accepted = created[0]?.evidence;

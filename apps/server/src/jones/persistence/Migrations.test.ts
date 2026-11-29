@@ -504,6 +504,7 @@ it.effect(
           [169, "PreparedStartCheckouts"],
           [170, "DiscardedSteerBatches"],
           [171, "WakeSteerOutcomes"],
+          [172, "DelegatedLaunchFences"],
         ],
       );
       assert.deepStrictEqual(
@@ -757,6 +758,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [169, "PreparedStartCheckouts"],
       [170, "DiscardedSteerBatches"],
       [171, "WakeSteerOutcomes"],
+      [172, "DelegatedLaunchFences"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

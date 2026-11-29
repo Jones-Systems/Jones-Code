@@ -64,6 +64,14 @@
     {
       "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
       "to": "apps/server/src/jones/provider/RecoveryStartParentStop.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
     }
   ]
 }

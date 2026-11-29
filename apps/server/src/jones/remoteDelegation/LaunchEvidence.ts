@@ -67,9 +67,8 @@ export function makeDelegatedLaunchEvidence(
       case "accepted":
         return { state: "started", threadId, runId: message.run.id } as const;
       case "absent":
-        return { state: "shell", threadId, messageRefused: false } as const;
       case "rejected":
-        return { state: "shell", threadId, messageRefused: true } as const;
+        return { state: "shell", threadId } as const;
       case "conflict":
         return { state: "unknown" } as const;
     }

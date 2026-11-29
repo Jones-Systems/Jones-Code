@@ -79,6 +79,7 @@ import {
   admitsRestartContinuation,
   maySettleRecoveryStartFailure,
 } from "../jones/provider/RecoveryStartParentStop.ts";
+import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
 import { makeDelegatedLaunchFences } from "../jones/remoteDelegation/LaunchFences.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
@@ -479,6 +480,10 @@ export interface EventSinkV2Shape {
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
     readonly scopedStopSequence?: number;
+    readonly usageLimitContinuation?: {
+      readonly runId: RunId;
+      readonly requestId: CommandId | undefined;
+    };
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
@@ -1970,14 +1975,23 @@ const layerBase: Layer.Layer<
                 event.threadId === input.threadId &&
                 event.payload.restartContinuationOfRunId !== undefined,
             );
-            const sourceRunId =
+            const restartedFrom =
               continuation?.type === "run.created"
                 ? continuation.payload.restartContinuationOfRunId
                 : undefined;
+            if (input.usageLimitContinuation !== undefined) {
+              const recovery = (yield* projectionStore.getThread(input.threadId)).limitRecovery;
+              if (
+                !recovery?.autoResume ||
+                recovery.runId !== input.usageLimitContinuation.runId ||
+                recovery.requestId !== input.usageLimitContinuation.requestId
+              )
+                return false;
+            }
             const steerSource = input.steerFollowUpOfRunId;
             return !(
-              (sourceRunId !== undefined &&
-                (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length ===
+              (restartedFrom !== undefined &&
+                (yield* admitsRestartContinuation(sql, input.threadId, restartedFrom)).length ===
                   0) ||
               (steerSource !== undefined &&
                 ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
@@ -2158,10 +2172,12 @@ const layerBase: Layer.Layer<
               if (childThreadId != null) yield* dependencies.release(childThreadId);
             }
           }
+          const receiptCommandType =
+            input.scopedStopSequence === undefined ? input.commandType : TASK_OWNED_STOP_RECEIPT;
           yield* acceptDependencyEvents(
             dependencies,
             storedEvents.map((stored) => stored.event),
-            input,
+            { commandType: receiptCommandType, threadId: input.threadId },
             false,
           );
           if (input.threadTitle !== undefined) yield* input.threadTitle.accept;
@@ -2215,7 +2231,7 @@ const layerBase: Layer.Layer<
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,
-            commandType: input.commandType,
+            commandType: receiptCommandType,
             acceptedAt: input.acceptedAt,
             resultSequence: sequence,
             status: "accepted",

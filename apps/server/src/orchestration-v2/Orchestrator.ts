@@ -3,6 +3,7 @@ import {
   readStopFailoverContinuations,
   readTasksPresentAtStop,
   ScopedTaskStop,
+  TASK_OWNED_STOP_RECEIPT,
   type TaskStopScope,
 } from "../jones/remoteDelegation/StopScope.ts";
 import { keepsManagedSourceForPortableHandoff } from "../jones/provider/codex/AuthorPortableHandoff.ts";
@@ -5276,6 +5277,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // An interrupted or cancelled wake disposes only the results it carried. The cohort stays
     // open, and its delivery stays the wake's, so the wake's terminal reserves any sibling's result.
     readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
+    readonly stoppedTaskIds?: ReadonlySet<NodeId>;
   }) {
     const parentRun = input.projection.runs.find((candidate) => candidate.id === input.parentRunId);
     if (parentRun === undefined) {
@@ -5289,28 +5291,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
     const emitEvent = emit(input.events, input.command);
-    const wakeTaskIds = input.interruptedWakeTaskIds;
-    const keptTaskIds = new Set(
-      wakeTaskIds !== undefined && cohort?.disposition === "open"
-        ? tasks
-            .filter(
-              (task) =>
-                !wakeTaskIds.includes(task.id) &&
-                task.completionDelivery?.state !== "acknowledged" &&
-                task.completionDelivery?.state !== "delivered" &&
-                task.completionDelivery?.state !== "disposed",
-            )
-            .map((task) => task.id)
-        : [],
-    );
-    const nextCohort =
-      keptTaskIds.size > 0
-        ? cohort!
-        : ({
-            disposition: cohort?.disposition === "disposed" ? "disposed" : input.disposition,
-            nextGeneration: cohort?.nextGeneration ?? 1,
-            delivery: null,
-          } as const);
+    const disposesTask = (taskId: NodeId) =>
+      input.stoppedTaskIds?.has(taskId) ??
+      (cohort?.disposition === "open"
+        ? input.interruptedWakeTaskIds?.includes(taskId)
+        : undefined) ??
+      true;
+    if (input.stoppedTaskIds !== undefined && !tasks.some((task) => disposesTask(task.id))) return;
+    const keepsResults =
+      (cohort === undefined || cohort.disposition === "open") &&
+      tasks.some(
+        (task) =>
+          !disposesTask(task.id) &&
+          task.completionDelivery?.state !== "acknowledged" &&
+          task.completionDelivery?.state !== "delivered" &&
+          task.completionDelivery?.state !== "disposed",
+      );
+    const keepDelivery =
+      keepsResults &&
+      cohort?.delivery != null &&
+      (input.stoppedTaskIds === undefined ||
+        cohort.delivery.taskIds.some((id) => !disposesTask(id)));
+    const nextCohort = {
+      disposition: keepsResults
+        ? "open"
+        : cohort?.disposition === "disposed"
+          ? "disposed"
+          : input.disposition,
+      nextGeneration: cohort?.nextGeneration ?? 1,
+      delivery: keepDelivery ? cohort!.delivery : null,
+    } as const;
     yield* emitEvent({
       type: "run.updated",
       threadId: parentRun.threadId,
@@ -5325,7 +5335,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     for (const task of tasks) {
       if (
-        keptTaskIds.has(task.id) ||
+        !disposesTask(task.id) ||
         task.completionDelivery?.state === "acknowledged" ||
         task.completionDelivery?.state === "delivered" ||
         task.completionDelivery?.state === "disposed"
@@ -5351,11 +5361,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const deliveryRun = completionDeliveryRun(input.projection, cohort?.delivery ?? null);
-    if (
-      keptTaskIds.size === 0 &&
-      input.cancelQueuedDelivery !== false &&
-      deliveryRun?.status === "queued"
-    ) {
+    if (!keepsResults && input.cancelQueuedDelivery !== false && deliveryRun?.status === "queued") {
       yield* emitQueuedRunCancellation({
         command: input.command,
         events: input.events,
@@ -17904,6 +17910,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .filter((run) => run.activeAttemptId !== null && manual.has(run.activeAttemptId))
         .map((run) => run.id),
     );
+    const rootStop =
+      scope.kind === "local"
+        ? scope.rootStop
+        : { threadId: command.threadId, commandId: command.commandId };
+    const presentAtStop =
+      scope.kind !== "local"
+        ? undefined
+        : new Set(
+            (yield* readTasksPresentAtStop(sql, command.threadId, rootStop).pipe(
+              mapDispatchError(command),
+            )).map(({ task_id }) => task_id),
+          );
+    if (presentAtStop !== undefined) {
+      const wakeIds = new Set(
+        projection.messages.flatMap((message) =>
+          message.delegatedCompletion?.taskIds.some((id) => !presentAtStop.has(id))
+            ? [message.id]
+            : [],
+        ),
+      );
+      for (const run of projection.runs)
+        if (wakeIds.has(run.userMessageId)) excludedRunIds.add(run.id);
+    }
     let owned: ReadonlyArray<OrchestrationV2Run>;
     if (scope.kind === "linked") {
       if (
@@ -17933,6 +17962,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const interruptedStartIds: RunId[] = [];
     const ownedIds = new Set(owned.map(({ id }) => id));
+    const recovery = projection.thread.limitRecovery;
+    if (recovery?.autoResume && ownedIds.has(recovery.runId)) {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        occurredAt: now,
+        payload: {
+          ...projection.thread,
+          limitRecovery: { ...recovery, autoResume: false, requestId: command.commandId },
+          updatedAt: now,
+        },
+      });
+    }
     for (const run of owned) {
       if (run.status === "queued") {
         yield* emitQueuedRunCancellation({ command, events, projection, run, now });
@@ -17992,29 +18037,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (backgroundStops.length > 0)
       yield* Ref.update(effects, (current) => [...current, ...backgroundStops]);
-    for (const run of owned) {
-      yield* disposeDelegatedCompletionCohort({
-        command,
-        events,
-        projection: yield* getProjectionWithPendingEvents(command.threadId, events),
-        parentRunId: run.id,
-        disposition: "stopped",
-        now,
-        cancelQueuedDelivery: false,
-      });
-    }
-    const rootStop =
-      scope.kind === "local"
-        ? scope.rootStop
-        : { threadId: command.threadId, commandId: command.commandId };
-    const presentAtStop =
-      scope.kind !== "local"
-        ? undefined
-        : new Set(
-            (yield* readTasksPresentAtStop(sql, command.threadId, rootStop).pipe(
-              mapDispatchError(command),
-            )).map(({ task_id }) => task_id),
-          );
     const taskIds = projection.subagents
       .filter(
         (task) =>
@@ -18024,6 +18046,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (presentAtStop === undefined || presentAtStop.has(task.id)),
       )
       .map((task) => task.id);
+    const stoppedTaskIds = presentAtStop === undefined ? undefined : new Set(taskIds);
+    for (const run of owned) {
+      yield* disposeDelegatedCompletionCohort({
+        command,
+        events,
+        projection: yield* getProjectionWithPendingEvents(command.threadId, events),
+        parentRunId: run.id,
+        disposition: "stopped",
+        now,
+        cancelQueuedDelivery: false,
+        ...(stoppedTaskIds === undefined ? {} : { stoppedTaskIds }),
+      });
+    }
     if (taskIds.length > 0)
       yield* Ref.update(effects, (current) => [
         ...current,
@@ -20951,6 +20986,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       return yield* replayCommandReceipt(command, privateReceipt.receipt);
     }
+    const scopedStop = command.type === "thread.stop" ? yield* ScopedTaskStop : undefined;
     const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
       Effect.mapError(
         (cause) =>
@@ -20963,6 +20999,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (Option.isSome(existingReceipt)) {
+      if (
+        (scopedStop !== undefined) !==
+        (existingReceipt.value.commandType === TASK_OWNED_STOP_RECEIPT)
+      )
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Command ID belongs to a different Stop scope.",
+        });
       if (remoteSend !== undefined && originalRemoteSend === undefined)
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -21123,7 +21168,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const isRestartContinuationDispatch =
       command.type === "message.dispatch" && command.restartContinuationOfRunId !== undefined;
-    const scopedStop = command.type === "thread.stop" ? yield* ScopedTaskStop : undefined;
     const scopedStopSequence =
       scopedStop === undefined
         ? undefined
@@ -21448,6 +21492,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           acceptedAt,
           ...(scopedStopSequence === undefined ? {} : { scopedStopSequence }),
+          ...(command.type === "message.dispatch" &&
+          command.usageLimitContinuationOfRunId !== undefined
+            ? {
+                usageLimitContinuation: {
+                  runId: command.usageLimitContinuationOfRunId,
+                  requestId: command.usageLimitRecoveryRequestId,
+                },
+              }
+            : {}),
           ...((command.type === "message.dispatch" && command.delegatedCompletion !== undefined) ||
           ((command.type === "notification.delivery.accept" ||
             command.type === "notification.delivery.record") &&

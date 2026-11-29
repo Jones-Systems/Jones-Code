@@ -20,7 +20,8 @@ import { ThreadManagementService } from "../../orchestration-v2/ThreadManagement
 import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { evidenceDigest } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
-import { delegatedPeerOrigin, enabledForTaskPeer } from "./LaunchCancellation.ts";
+import { enabledForTaskPeer } from "./LaunchCancellation.ts";
+import { delegatedPeerOrigin } from "./LaunchFences.ts";
 import { makeDelegatedLaunchEvidence } from "./LaunchEvidence.ts";
 import { ScopedTaskStop, TaskStopProofError, type TaskStopScope } from "./StopScope.ts";
 

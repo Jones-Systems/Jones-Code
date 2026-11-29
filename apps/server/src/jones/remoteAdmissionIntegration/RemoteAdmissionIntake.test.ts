@@ -8,6 +8,8 @@ import {
 import { expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
+  CommandId,
+  ProjectId,
   AuthAdministrativeScopes,
   EnvironmentId,
   ProviderInstanceId,
@@ -26,6 +28,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -44,6 +47,12 @@ import { IncomingLinkedRequestContext } from "../peerTransport/LinkedRequestCont
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { resolveTarget } from "./target.ts";
+import migrateLaunchFences from "../persistence/Migrations/172_JonesDelegatedLaunchFences.ts";
+import {
+  delegatedPeerOrigin,
+  makeDelegatedLaunchFences,
+} from "../remoteDelegation/LaunchFences.ts";
+import { recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 
 const providers = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
   getInstance: (id) =>
@@ -453,6 +462,52 @@ it.effect(
       expect(yield* bindings).toEqual(before);
       expect(yield* sql`SELECT admission_id FROM jones_remote_admission_results`).toHaveLength(1);
     }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
+);
+
+it.effect("launch closure during intake prevents a late approval request", () =>
+  Effect.gen(function* () {
+    const intake = yield* Intake.RemoteAdmissionIntake;
+    const sql = yield* SqlClient.SqlClient;
+    yield* migrateLaunchFences;
+    yield* enable(intake);
+    const resolving = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    intake.register(
+      "t3_thread_launch",
+      () => Effect.die("closed launch cannot dispatch"),
+      () =>
+        Deferred.succeed(resolving, undefined).pipe(
+          Effect.andThen(Deferred.await(resume)),
+          Effect.andThen(target()),
+        ),
+    );
+    const scope = originInvocation();
+    const origin = delegatedPeerOrigin(scope)!;
+    const pending = yield* intake
+      .invoke(
+        "t3_thread_launch",
+        {
+          ...input,
+          delegatedFrom: { environmentId: origin.environmentId, threadId: origin.threadId },
+        },
+        scope,
+      )
+      .pipe(Effect.asVoid, Effect.flip, Effect.forkScoped);
+    yield* Deferred.await(resolving);
+    const fences = makeDelegatedLaunchFences(sql);
+    const ids = Object.values(
+      recoveryNamespaceIdentities(scope.requestNamespace, input.clientRequestId),
+    );
+    yield* sql.withTransaction(
+      Effect.forEach(ids, (id) =>
+        fences.close(CommandId.make(id), origin, ProjectId.make(input.projectId)),
+      ),
+    );
+    yield* Deferred.succeed(resume, undefined);
+    expect((yield* Fiber.join(pending)).code).toBe("request_conflict");
+    expect((yield* intake.attention()).count).toBe(0);
+    expect(yield* sql`SELECT id FROM jones_remote_admissions`).toHaveLength(0);
+  }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
 );
 
 it.effect("withdrawal after approval but before dispatch cancels the original request", () =>

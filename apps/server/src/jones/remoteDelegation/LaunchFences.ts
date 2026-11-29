@@ -1,3 +1,4 @@
+import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import * as Effect from "effect/Effect";
@@ -7,6 +8,23 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import type { DelegatedLaunchOrigin } from "./LaunchEvidence.ts";
 
 const table = "jones_delegated_launch_fences";
+
+export const delegatedPeerOrigin = (scope: McpInvocationScope) => {
+  const { client } = scope;
+  const origin = client?.remoteOrigin;
+  return client?.linked === true &&
+    client.access !== "read-only" &&
+    origin?.linkSessionId === client.sessionId &&
+    origin.thread !== undefined &&
+    origin.environmentId !== scope.environmentId &&
+    scope.requestNamespace === `client:${client.sessionId}`
+    ? {
+        sessionId: client.sessionId,
+        environmentId: origin.environmentId,
+        threadId: origin.thread.threadId,
+      }
+    : undefined;
+};
 
 export class DelegatedLaunchFenced extends Schema.TaggedError<DelegatedLaunchFenced>()(
   "DelegatedLaunchFenced",
@@ -23,7 +41,47 @@ export function makeDelegatedLaunchFences(sql: SqlClient.SqlClient) {
       project_id: string;
     }>`SELECT session_id,origin_environment_id,origin_thread_id,project_id
       FROM jones_delegated_launch_fences WHERE command_id=${commandId}`;
+  const matches = (
+    row: {
+      session_id: string;
+      origin_environment_id: string;
+      origin_thread_id: string;
+      project_id: string;
+    },
+    origin: DelegatedLaunchOrigin,
+    projectId: ProjectId,
+  ) =>
+    row.session_id === origin.sessionId &&
+    row.origin_environment_id === origin.environmentId &&
+    row.origin_thread_id === origin.threadId &&
+    row.project_id === projectId;
   return {
+    blocksAdmission: Effect.fn("RemoteDelegation.blocksLaunchAdmission")(function* (
+      ids: ReadonlyArray<CommandId>,
+      origin: DelegatedLaunchOrigin,
+      projectId: ProjectId,
+    ) {
+      if (!(yield* present)) return false;
+      const closed = yield* Effect.filter(ids, (id) =>
+        Effect.gen(function* () {
+          const [creation] = yield* read(id);
+          const [message] = yield* read(initialMessageCommandId(id));
+          return [creation, message].some(
+            (row) => row !== undefined && matches(row, origin, projectId),
+          );
+        }),
+      );
+      if (closed.length === 0) return false;
+      const open = ids.filter((id) => !closed.includes(id));
+      if (open.length === 0) return true;
+      // Cancellation also closes unused alternate identities when it finds a started launch.
+      // Preserve admission replay of the accepted identity in that case.
+      const accepted = yield* sql`SELECT 1 FROM orchestration_command_receipts
+        WHERE command_id IN ${sql.in(open)} AND command_type = 'thread.create'
+          AND aggregate_kind = 'thread' AND aggregate_id = command_id
+          AND status = 'accepted' AND error IS NULL LIMIT 1`;
+      return accepted.length === 0;
+    }),
     check: Effect.fn("RemoteDelegation.checkLaunchFence")(function* (
       commandType: string,
       commandId: CommandId,
@@ -51,12 +109,7 @@ export function makeDelegatedLaunchFences(sql: SqlClient.SqlClient) {
       if (!(yield* present)) return yield* new DelegatedLaunchFenced({ commandId });
       const [old] = yield* read(commandId);
       if (old !== undefined) {
-        if (
-          old.session_id !== origin.sessionId ||
-          old.origin_environment_id !== origin.environmentId ||
-          old.origin_thread_id !== origin.threadId ||
-          old.project_id !== projectId
-        )
+        if (!matches(old, origin, projectId))
           return yield* new DelegatedLaunchFenced({ commandId });
         return;
       }

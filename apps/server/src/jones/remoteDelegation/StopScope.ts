@@ -37,6 +37,8 @@ export type TaskStopScope =
       readonly rootStop: TaskStopReceipt;
     };
 
+export const TASK_OWNED_STOP_RECEIPT = "thread.task-owned.stop";
+
 export const ScopedTaskStop = Context.Reference<TaskStopScope | undefined>(
   "jones/remoteDelegation/ScopedTaskStop",
   { defaultValue: () => undefined },
@@ -107,7 +109,7 @@ export function readTasksPresentAtStop(
       AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
       AND birth.event_type = 'subagent.updated' AND birth.sequence <= stop.result_sequence
     WHERE stop.command_id = ${root.commandId} AND stop.aggregate_kind = 'thread'
-      AND stop.aggregate_id = ${root.threadId} AND stop.command_type = 'thread.stop'
+      AND stop.aggregate_id = ${root.threadId} AND stop.command_type = ${TASK_OWNED_STOP_RECEIPT}
       AND stop.status = 'accepted' AND stop.error IS NULL
       AND json_extract(birth.payload_json, '$.origin') = 'app_owned'`;
 }

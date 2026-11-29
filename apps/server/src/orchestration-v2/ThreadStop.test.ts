@@ -1,5 +1,5 @@
 import { recoveryStartParentAllowed } from "../jones/provider/RecoveryStartParentStop.ts";
-import { ScopedTaskStop } from "../jones/remoteDelegation/StopScope.ts";
+import { ScopedTaskStop, TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -32,6 +32,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as EventStore from "./EventStore.ts";
+import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -175,6 +176,8 @@ it.effect("a delayed task Stop preserves unrelated runs, queued input and the wa
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
     const threadId = ThreadId.make("thread:owned-stop-delayed");
     yield* createWatchingThread(threadId, 31);
     yield* send(threadId, "original", "start_immediately");
@@ -190,6 +193,17 @@ it.effect("a delayed task Stop preserves unrelated runs, queued input and the wa
     });
     yield* send(threadId, "unrelated", "start_immediately");
     yield* send(threadId, "queued", "queue_after_active");
+    const successor = (yield* orchestrator.getThreadProjection(threadId)).runs[1]!;
+    const at = DateTime.formatIso(now);
+    yield* sql`INSERT INTO jones_thread_result_dependencies
+      (dependency_id,waiter_thread_id,waiter_run_id,target_thread_id,target_label,
+       operation_id,state,observation_json,changed_sequence,created_at,updated_at)
+      VALUES ('successor-wait',${threadId},${successor.id},'receiver','Receiver',
+       'successor-operation','awaiting','{}',0,${at},${at})`;
+    const waits = () => sql`SELECT state FROM jones_thread_result_dependencies
+      WHERE dependency_id='successor-wait'`;
+    const waiterGeneration = () => sql`SELECT generation FROM jones_thread_result_fences
+      WHERE origin_environment_id='local-waiter' AND operation_id=${threadId}`;
     const command = {
       type: "thread.stop",
       commandId: CommandId.make("command:owned-stop-delayed"),
@@ -204,6 +218,10 @@ it.effect("a delayed task Stop preserves unrelated runs, queued input and the wa
     );
     const applied = yield* stop;
     assert.equal((yield* stop).sequence, applied.sequence);
+    assert.deepEqual(yield* waits(), [{ state: "awaiting" }]);
+    assert.isEmpty(yield* waiterGeneration());
+    const receipt = yield* receipts.getByCommandId(command.commandId);
+    assert.equal(receipt._tag === "Some" && receipt.value.commandType, TASK_OWNED_STOP_RECEIPT);
     assert.deepEqual(yield* threadState(threadId), {
       runs: ["completed", "starting", "queued"],
       watched: [31],
@@ -212,6 +230,8 @@ it.effect("a delayed task Stop preserves unrelated runs, queued input and the wa
       ...command,
       commandId: CommandId.make("command:whole-thread-stop"),
     });
+    assert.deepEqual(yield* waits(), [{ state: "released" }]);
+    assert.deepEqual(yield* waiterGeneration(), [{ generation: 1 }]);
     assert.deepEqual(yield* threadState(threadId), {
       runs: ["completed", "interrupted", "queued:held"],
       watched: [],
@@ -288,10 +308,176 @@ it.effect("task Stop fences only its captured descendant before fan-out", () =>
     assert.deepEqual((yield* threadState(ownedGrandchild)).runs, ["interrupted"]);
     assert.deepEqual((yield* threadState(lateGrandchild)).runs, ["starting"]);
     assert.deepEqual((yield* threadState(laterChild)).runs, ["starting"]);
+    const lateRun = (yield* orchestrator.getThreadProjection(lateGrandchild)).runs[0]!;
+    yield* projections.apply({
+      id: EventId.make("event:late-grandchild-completed"),
+      type: "run.updated",
+      threadId: lateGrandchild,
+      runId: lateRun.id,
+      occurredAt: now,
+      payload: { ...lateRun, status: "completed", completedAt: now },
+    });
+    yield* orchestrator.recoverDelegatedTask(lateGrandchild, { sourceRunId: lateRun.id });
+    const child = yield* orchestrator.getThreadProjection(capturedChild);
+    const lateTask = child.subagents.find((task) => task.childThreadId === lateGrandchild)!;
+    assert.equal(lateTask.status, "completed");
+    assert.equal(lateTask.completionDelivery?.state, "claimed");
+    assert.deepEqual(child.runs[0]?.delegatedCompletion?.delivery?.taskIds, [lateTask.id]);
     assert.deepEqual(yield* threadState(parentId), {
       runs: ["completed", "starting"],
       watched: [32],
     });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a manual restart severs scoped Stop ancestry for its new delegates", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const parent = ThreadId.make("thread:owned-stop-manual-restart");
+    yield* createWatchingThread(parent, 33);
+    yield* send(parent, "original", "start_immediately");
+    const child = yield* delegate(parent, "task later restarted manually");
+    const projection = yield* orchestrator.getThreadProjection(child);
+    const [run] = projection.runs;
+    const originalAttempt = projection.attempts.find(
+      (attempt) => attempt.id === run!.activeAttemptId,
+    )!;
+    const manualId = RunAttemptId.make("attempt:manual-restart");
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:manual-restart-attempt"),
+      type: "run-attempt.created",
+      threadId: child,
+      runId: run!.id,
+      occurredAt: now,
+      payload: {
+        ...originalAttempt,
+        id: manualId,
+        reason: "steering_restart",
+        attemptOrdinal: originalAttempt.attemptOrdinal + 1,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:manual-restart-active"),
+      type: "run.updated",
+      threadId: child,
+      runId: run!.id,
+      occurredAt: now,
+      payload: { ...run!, activeAttemptId: manualId },
+    });
+    const grandchild = yield* delegate(child, "delegate of the manual attempt");
+    const [original] = (yield* orchestrator.getThreadProjection(parent)).runs;
+    yield* orchestrator
+      .dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:owned-stop-before-manual-grandchild-start"),
+        threadId: parent,
+      })
+      .pipe(
+        Effect.provideService(ScopedTaskStop, {
+          kind: "linked",
+          originalRunId: original!.id,
+          verify: () => Effect.succeed(true),
+        }),
+      );
+    const [descendant] = (yield* orchestrator.getThreadProjection(grandchild)).runs;
+    assert.lengthOf(
+      yield* sql`SELECT 1 WHERE ${recoveryStartParentAllowed(
+        sql,
+        sql`${grandchild}`,
+        sql`${descendant!.id}`,
+      )}`,
+      1,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("task Stop disarms its pending usage-limit continuation before reset", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:owned-stop-usage-limit");
+    yield* createWatchingThread(threadId, 34);
+    yield* send(threadId, "original", "start_immediately");
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const [run] = before.runs;
+    const now = yield* DateTime.now;
+    const reset = DateTime.add(now, { minutes: 1 });
+    const resetAt = DateTime.formatIso(reset);
+    yield* projections.apply({
+      id: EventId.make("event:owned-stop-usage-limit-failed"),
+      type: "run.updated",
+      threadId,
+      runId: run!.id,
+      occurredAt: now,
+      payload: { ...run!, status: "failed", completedAt: now },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:owned-stop-usage-limit-error"),
+      type: "turn-item.updated",
+      threadId,
+      runId: run!.id,
+      occurredAt: now,
+      payload: {
+        id: TurnItemId.make("item:owned-stop-usage-limit-error"),
+        type: "error",
+        threadId,
+        runId: run!.id,
+        nodeId: run!.rootNodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "failed",
+        title: "Usage limit",
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        failure: {
+          class: "usage_limit",
+          message: "Limit reached",
+          code: null,
+          retryable: null,
+          resetAt,
+        },
+      },
+    });
+    yield* orchestrator.autoArmLimitRecovery({
+      commandId: CommandId.make("command:arm-owned-limit-reset"),
+      threadId,
+      limitRecovery: { runId: run!.id, resetAt, autoResume: true },
+    });
+    const armed = (yield* projections.getLimitRecoveryCandidates({
+      now: reset,
+      autoResume: true,
+      snooze: false,
+    })).find((row) => row.id === threadId)!;
+    const scheduled = limitRecoveryCommand(armed, true, DateTime.toEpochMillis(reset))!;
+    assert.equal(scheduled.type, "message.dispatch");
+    yield* orchestrator
+      .dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:stop-owned-limit-reset"),
+        threadId,
+      })
+      .pipe(
+        Effect.provideService(ScopedTaskStop, {
+          kind: "linked",
+          originalRunId: run!.id,
+          verify: () => Effect.succeed(true),
+        }),
+      );
+    yield* TestClock.adjust("1 minute");
+    yield* orchestrator.dispatch(scheduled);
+    const stopped = yield* orchestrator.getThreadProjection(threadId);
+    assert.isFalse(stopped.thread.limitRecovery?.autoResume);
+    assert.deepEqual(
+      stopped.runs.map(({ id }) => id),
+      [run!.id],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

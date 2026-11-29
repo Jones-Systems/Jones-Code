@@ -1,3 +1,4 @@
+import { TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import { expect, it } from "@effect/vitest";
 import { MessageId, RunId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import { WORK_MODE_INTERVAL_MS } from "@t3tools/shared/jones/workMode";
@@ -207,7 +208,8 @@ it.effect(
     });
     return Effect.gen(function* () {
       const threadId = state.projection.thread.id;
-      yield* receipt("capture-anchor", "thread.visit", threadId);
+      yield* receipt("send-before-capture", "message.dispatch", threadId);
+      yield* receipt("scoped-stop-before-capture", TASK_OWNED_STOP_RECEIPT, threadId);
       const continuity = yield* Planned.make;
       yield* continuity.capture({ operationId, binding, continueRunningThreads: false });
       const wrong = proof("rolled-back");
@@ -227,6 +229,10 @@ it.effect(
           run.status === "queued" ? { ...run, queueHeld: true } : run,
         ),
       };
+      expect(yield* continuity.queueCommand(state.projection)).toBe(
+        `command:planned-update-queue:${operationId}:${threadId}`,
+      );
+      yield* receipt("scoped-stop-after-capture", TASK_OWNED_STOP_RECEIPT, threadId);
       expect(yield* continuity.queueCommand(state.projection)).toBe(
         `command:planned-update-queue:${operationId}:${threadId}`,
       );

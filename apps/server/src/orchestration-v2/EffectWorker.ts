@@ -1,3 +1,4 @@
+import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
 import { interactiveRead } from "../jones/serverParallelism/readClassification.ts";
 import { withRuntimeUseClaim } from "../jones/cleanup/RuntimeUseClaim.ts";
 import { isAccountTransferDetach } from "../jones/providerRetirement/accountTransferRetirement.ts";
@@ -431,7 +432,7 @@ export const layerExecutor: Layer.Layer<
               if (
                 Option.isNone(receipt) ||
                 receipt.value.status !== "accepted" ||
-                receipt.value.commandType !== "thread.stop" ||
+                receipt.value.commandType !== TASK_OWNED_STOP_RECEIPT ||
                 receipt.value.threadId !== effect.threadId
               )
                 return;
