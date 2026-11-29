@@ -1,8 +1,34 @@
-import type { OrchestratorThreadRef } from "./queues";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 
-export const ORCHESTRATOR_TEXT_DRAFT_KEY = "mobile-orchestrator:draft";
+export const UNASSIGNED_ORCHESTRATOR_DRAFT = "mobile-orchestrator:draft";
+const SCOPED_DRAFT_PREFIX = "mobile-orchestrator:draft:";
 
-export function orchestratorOptionsKey(target: OrchestratorThreadRef): string {
+type OrchestratorDraftTarget = { readonly environmentId: string; readonly threadId: string };
+
+export function orchestratorDraftKey(target: OrchestratorDraftTarget): string {
+  return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId]);
+}
+
+export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
+  if (!key.startsWith(SCOPED_DRAFT_PREFIX)) return null;
+  try {
+    const pair: unknown = JSON.parse(key.slice(SCOPED_DRAFT_PREFIX.length));
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      typeof pair[0] !== "string" ||
+      pair[0] === "" ||
+      typeof pair[1] !== "string" ||
+      pair[1] === ""
+    )
+      return null;
+    return { environmentId: EnvironmentId.make(pair[0]), threadId: ThreadId.make(pair[1]) };
+  } catch {
+    return null;
+  }
+}
+
+export function orchestratorOptionsKey(target: OrchestratorDraftTarget): string {
   return JSON.stringify(["mobile-orchestrator-options", target.environmentId, target.threadId]);
 }
 

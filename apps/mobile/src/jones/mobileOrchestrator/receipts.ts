@@ -6,7 +6,11 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import {
+  parseThreadLinkHref,
+  threadLinkCandidates,
+  threadLinkRefs,
+} from "@t3tools/shared/threadLinks";
 
 import { readOrchestratorRequest } from "./draft";
 
@@ -15,27 +19,31 @@ export type RoutingEvidence =
   | { readonly kind: "held" | "declined" | "unknown" | "attach-required" };
 type ObservedRoutingEvidence = RoutingEvidence & { readonly operationId: string };
 
-type RoutingToolItem = Pick<
-  Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
-  "input" | "output" | "status" | "toolName"
->;
+type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
+type RoutingToolItem = Pick<DynamicToolItem, "input" | "output" | "status" | "toolName">;
+
+function routingTool(toolName: string | null) {
+  const tool = resolveT3McpToolId(toolName);
+  return tool === "t3_thread_send" || tool === "t3_thread_launch" ? tool : null;
+}
+
+function matchesRequest(operationId: unknown, requestId: string): operationId is string {
+  return (
+    typeof operationId === "string" &&
+    (operationId.startsWith(`${requestId}:`) || operationId.startsWith(`${requestId}-`))
+  );
+}
 
 export function observedRoutingEvidence(
   environmentId: EnvironmentId,
   requestId: string,
   item: RoutingToolItem,
 ): ObservedRoutingEvidence | null {
-  const tool = resolveT3McpToolId(item.toolName);
-  if (tool !== "t3_thread_send" && tool !== "t3_thread_launch") return null;
+  const tool = routingTool(item.toolName);
+  if (!tool) return null;
   const { args, result } = readT3ToolCall(item.input, item.output);
-  if (
-    typeof args?.clientRequestId !== "string" ||
-    (!args.clientRequestId.startsWith(`${requestId}:`) &&
-      !args.clientRequestId.startsWith(`${requestId}-`))
-  )
-    return null;
-
-  const operationId = args.clientRequestId;
+  const operationId = args?.clientRequestId;
+  if (!args || !matchesRequest(operationId, requestId)) return null;
   const output = result.data;
   if (output?.code === "remote_admission_pending") return { operationId, kind: "held" };
   if (output?.code === "remote_admission_denied") return { operationId, kind: "declined" };
@@ -44,10 +52,13 @@ export function observedRoutingEvidence(
     return { operationId, kind: "unknown" };
   if (result.failed || item.status !== "completed" || typeof output?.link !== "string") return null;
 
-  const link = parseThreadLinkHref(output.link);
-  if (!link || typeof output.runId !== "string") return null;
+  if (typeof output.runId !== "string" || !output.runId) return null;
   const namedEnvironment = args.environmentId ?? environmentId;
-  const target = threadLinkCandidates(link, environmentId).find(
+  const bareLink = parseThreadLinkHref(output.link);
+  const candidates = bareLink
+    ? threadLinkCandidates(bareLink, environmentId)
+    : threadLinkRefs(output.link, environmentId);
+  const target = candidates.find(
     (ref) => ref.environmentId === namedEnvironment && ref.threadId === output.threadId,
   );
   if (!target) return null;
@@ -63,6 +74,37 @@ export function observedRoutingEvidence(
     return null;
 
   return { operationId, kind: "routed", target };
+}
+
+/** Uses the existing on-demand work-log detail when the stream withholds a tool result. */
+export function routingReceiptEntries(
+  environmentId: EnvironmentId,
+  requestId: string,
+  items: ReadonlyArray<DynamicToolItem>,
+) {
+  const entries = new Map<
+    string,
+    { key: string; item: DynamicToolItem; evidence: ObservedRoutingEvidence | null; fetch: boolean }
+  >();
+  for (const item of items) {
+    if (!routingTool(item.toolName)) continue;
+    const { args } = readT3ToolCall(item.input, undefined);
+    const operationId = args?.clientRequestId;
+    const matches = matchesRequest(operationId, requestId);
+    // The stream may summarize large routing arguments as well as the result.
+    const summarized = args?.truncated === true;
+    if (!matches && !summarized) continue;
+    const key = matches ? operationId : `item:${item.id}`;
+    if ((entries.get(key)?.item.ordinal ?? -1) > item.ordinal) continue;
+    const evidence = observedRoutingEvidence(environmentId, requestId, item);
+    entries.set(key, {
+      key,
+      item,
+      evidence,
+      fetch: !evidence && item.outputOmitted === true,
+    });
+  }
+  return [...entries.values()].sort((a, b) => b.item.ordinal - a.item.ordinal).slice(0, 3);
 }
 
 export function recentOrchestratorReceipt(
@@ -84,22 +126,17 @@ export function recentOrchestratorReceipt(
     if (!request) continue;
     const run = projection.runs.findLast((row) => row.userMessageId === message.id);
     const runId = run?.id ?? message.runId;
-    const operations = new Map<string, { ordinal: number; evidence: ObservedRoutingEvidence }>();
-    for (const item of projection.turnItems) {
-      if (
-        item.threadId !== message.threadId ||
-        runId === null ||
-        item.runId !== runId ||
-        item.type !== "dynamic_tool"
-      )
-        continue;
-      const evidence = observedRoutingEvidence(environmentId, request.id, item);
-      if (!evidence) continue;
-      const previous = operations.get(evidence.operationId);
-      if (!previous || item.ordinal > previous.ordinal) {
-        operations.set(evidence.operationId, { ordinal: item.ordinal, evidence });
-      }
-    }
+    const entries = routingReceiptEntries(
+      environmentId,
+      request.id,
+      projection.turnItems.filter(
+        (item): item is DynamicToolItem =>
+          item.type === "dynamic_tool" &&
+          item.threadId === message.threadId &&
+          runId !== null &&
+          item.runId === runId,
+      ),
+    );
     return {
       messageId: message.id,
       text: request.text,
@@ -111,7 +148,8 @@ export function recentOrchestratorReceipt(
           entry.kind !== "auth_refresh" &&
           projection.nodes.some((node) => node.id === entry.nodeId && node.runId === runId),
       ),
-      evidence: Array.from(operations.values(), ({ evidence }) => evidence),
+      requestId: request.id,
+      entries,
     };
   }
   return null;

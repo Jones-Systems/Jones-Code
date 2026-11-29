@@ -6,6 +6,7 @@ import {
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ModelSelection,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
   getPromptControlledTraits,
@@ -56,11 +57,11 @@ import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
-import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { environmentThreadShells } from "../../state/threads";
 import {
-  clearComposerDraftContent,
+  composerDraftsLoadedAtom,
   getComposerDraftSnapshot,
+  insertComposerDraftText,
   rememberComposerDraftSelection,
   setComposerDraftText,
   updateComposerDraftSettings,
@@ -70,19 +71,22 @@ import {
   useComposerDraftSettings,
 } from "../../state/use-composer-drafts";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
-import {
-  holdEditingQueuedMessage,
-  releaseEditingQueuedMessage,
-  useThreadOutboxMessages,
-} from "../../state/use-thread-outbox";
+import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import { isQuickModelOption, QuickModelOption } from "../modelOptions/QuickModelOptions";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { dispatcherBlockReason } from "./dispatcherAvailability";
-import { ORCHESTRATOR_TEXT_DRAFT_KEY, orchestratorOptionsKey, orchestratorRequest } from "./draft";
+import {
+  orchestratorDraftKey,
+  orchestratorOptionsKey,
+  orchestratorRequest,
+  UNASSIGNED_ORCHESTRATOR_DRAFT,
+} from "./draft";
+import { storeOrchestratorRequest } from "./draftSubmission";
 import { orchestratorThreadRef } from "./queues";
 
 export function OrchestratorComposer(props: {
   readonly thread: EnvironmentThreadShell | undefined;
+  readonly savedTarget: ScopedThreadRef | null;
   readonly onChooseThread: () => void;
   readonly environmentLabel: string | undefined;
   readonly setupMessage: string | null;
@@ -95,8 +99,12 @@ export function OrchestratorComposer(props: {
   const navigation = useNavigation();
   const target = props.thread;
   const environmentId = target?.environmentId ?? null;
-  const draftKey = ORCHESTRATOR_TEXT_DRAFT_KEY;
-  const { text } = useComposerDraft(draftKey);
+  const draftKey = props.savedTarget
+    ? orchestratorDraftKey(props.savedTarget)
+    : UNASSIGNED_ORCHESTRATOR_DRAFT;
+  const { text, orchestratorSubmission } = useComposerDraft(draftKey);
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  const draftBlocked = !draftsLoaded || orchestratorSubmission !== undefined;
   const inputRef = useRef<ComposerEditorHandle>(null);
   const readResetGeneration = useComposerDraftResetGeneration(draftKey);
   const optionsKey = target ? orchestratorOptionsKey(orchestratorThreadRef(target)) : null;
@@ -125,10 +133,13 @@ export function OrchestratorComposer(props: {
   });
   const promptTraits = getPromptControlledTraits(descriptors, text);
   const inFlight = useRef(false);
+  const submittedText = useRef<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState<MessageId | null>(null);
-  const threadKey = target ? scopedThreadKey(target.environmentId, target.id) : null;
+  const threadKey = props.savedTarget
+    ? scopedThreadKey(props.savedTarget.environmentId, props.savedTarget.threadId)
+    : null;
   const outbox = useThreadOutboxMessages();
   const pending = threadKey ? outbox[threadKey]?.filter((message) => message.fromOrchestrator) : [];
   const deliveryError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[draftKey]);
@@ -140,7 +151,7 @@ export function OrchestratorComposer(props: {
     label: gt("Orchestrator"),
     readDraftMessage: () => getComposerDraftSnapshot(draftKey).text,
     selection: editorSelection ?? { start: text.length, end: text.length },
-    disabled: saving,
+    disabled: saving || draftBlocked,
     hidden: props.hidden,
     onChangeDraftMessage: (value) => setComposerDraftText(draftKey, value),
     onChangeSelection: (selection) => {
@@ -193,7 +204,7 @@ export function OrchestratorComposer(props: {
   };
 
   const send = async () => {
-    if (inFlight.current || voice.blocksSubmission || !canQueue || !target) return;
+    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue || !target) return;
     inFlight.current = true;
     setSaving(true);
     setFeedback(null);
@@ -233,10 +244,9 @@ export function OrchestratorComposer(props: {
         return;
       }
       const messageId = MessageId.make(metadata.messageId);
-      // Hold delivery until the draft and the newly written outbox row have distinct owners.
-      holdEditingQueuedMessage(messageId);
+      submittedText.current = draft;
       clearThreadComposerError(draftKey);
-      await enqueueThreadOutboxMessage({
+      await storeOrchestratorRequest(draftKey, draft, {
         environmentId: target.environmentId,
         threadId: target.id,
         messageId,
@@ -249,13 +259,8 @@ export function OrchestratorComposer(props: {
         ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
         dispatchMode: "queue",
         createdAt: metadata.createdAt,
-      })
-        .then(() => {
-          if (getComposerDraftSnapshot(draftKey).text === draft)
-            clearComposerDraftContent(draftKey);
-          setLastSubmitted(messageId);
-        })
-        .finally(() => releaseEditingQueuedMessage(messageId));
+      });
+      setLastSubmitted(messageId);
     };
     await saveMessage()
       .catch(() => {
@@ -263,6 +268,7 @@ export function OrchestratorComposer(props: {
       })
       .finally(() => {
         inFlight.current = false;
+        submittedText.current = null;
         setSaving(false);
       });
   };
@@ -328,10 +334,29 @@ export function OrchestratorComposer(props: {
           ref={inputRef}
           multiline
           value={text}
-          onChangeText={(value) => setComposerDraftText(draftKey, value)}
+          onChangeText={(value) => {
+            const submitted = submittedText.current;
+            if (submitted === null) {
+              setComposerDraftText(draftKey, value);
+            } else if (value.startsWith(submitted) && value.length > submitted.length) {
+              // A native event already in flight can still carry text typed after the saved prefix.
+              setComposerDraftText(draftKey, value.slice(submitted.length));
+            }
+          }}
           onSelectionChange={rememberSelection}
+          onPasteContext={(paste) => {
+            if (inFlight.current) return;
+            insertComposerDraftText(draftKey, paste.text, {
+              text: paste.value,
+              ...paste.selection,
+            });
+            inputRef.current?.setSelection({
+              start: paste.selection.start + paste.text.length,
+              end: paste.selection.start + paste.text.length,
+            });
+          }}
           readResetGeneration={readResetGeneration}
-          readOnly={voice.freezesEditor}
+          readOnly={saving || draftBlocked || voice.freezesEditor}
           placeholder={gt("What should I route?")}
           enterBehavior="newline"
           contentInsetVertical={8}
@@ -386,7 +411,7 @@ export function OrchestratorComposer(props: {
                 icon="arrow.up"
                 tone="primary"
                 loading={saving}
-                disabled={!canQueue || voice.blocksSubmission || text.trim() === ""}
+                disabled={draftBlocked || !canQueue || voice.blocksSubmission || text.trim() === ""}
                 onPress={() => void send()}
               />
             </View>
@@ -402,6 +427,7 @@ export function OrchestratorComposer(props: {
               selection={selection}
               onMore={openModelPicker}
               onChange={(value) => {
+                if (inFlight.current || draftBlocked) return;
                 const change =
                   descriptor.type === "select" && typeof value === "string"
                     ? getTraitSelectChange(
@@ -436,6 +462,8 @@ export function OrchestratorComposer(props: {
           tone="danger"
           onDismiss={() => clearThreadComposerError(draftKey)}
         />
+      ) : orchestratorSubmission ? (
+        <Notice message={gt("Recovering the saved request…")} />
       ) : (pending?.length ?? 0) > 0 ? (
         <Notice message={gt("Waiting to reach the dispatcher.")} />
       ) : null}

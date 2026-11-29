@@ -6,7 +6,7 @@
     "apps/mobile/src/jones/mobileOrchestrator/",
     "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
   ],
-  "hookPaths": [],
+  "hookPaths": ["apps/mobile/src/lib/composerAttachmentUploadQueue.ts"],
   "tombstones": [],
   "allowedImports": [
     {
@@ -19,6 +19,10 @@
     },
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
     },
     {
@@ -36,6 +40,18 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
+    },
+    {
+      "from": "apps/mobile/src/lib/composerAttachmentUploadQueue.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
     }
   ]
 }

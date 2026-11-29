@@ -3,6 +3,16 @@ import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  assignOrchestratorDraft,
+  composerDraftsAtom,
+  flushComposerDrafts,
+} from "../../state/use-composer-drafts";
+import {
+  orchestratorDraftKey,
+  readOrchestratorDraftKey,
+  UNASSIGNED_ORCHESTRATOR_DRAFT,
+} from "./draft";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { useRef, useState } from "react";
@@ -52,6 +62,8 @@ export function MobileOrchestratorScreen() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const [choosingThread, setChoosingThread] = useState(false);
+  const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
+  const drafts = useAtomValue(composerDraftsAtom);
   const [targetError, setTargetError] = useState<string | null>(null);
   const [savingTarget, setSavingTarget] = useState(false);
   const savingTargetRef = useRef(false);
@@ -60,15 +72,26 @@ export function MobileOrchestratorScreen() {
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const retryEnvironment = useRetryEnvironment();
-  const target = AsyncResult.isSuccess(preferences)
+  const savedTarget = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileOrchestratorTarget
     : undefined;
+  const target = openedDraftKey === null ? savedTarget : readOrchestratorDraftKey(openedDraftKey);
   const targetRef = target
     ? {
         environmentId: EnvironmentId.make(target.environmentId),
         threadId: ThreadId.make(target.threadId),
       }
     : null;
+  const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
+  const otherDrafts = Object.entries(drafts).flatMap(([key, draft]) => {
+    if (key === draftKey || (!draft.text.trim() && !draft.orchestratorSubmission)) return [];
+    const owner = readOrchestratorDraftKey(key);
+    if (!owner && key !== UNASSIGNED_ORCHESTRATOR_DRAFT) return [];
+    const thread = threads.find(
+      (item) => item.id === owner?.threadId && item.environmentId === owner.environmentId,
+    );
+    return [{ key, thread, owner, text: draft.text }];
+  });
   const targetShell = useThreadShell(targetRef);
   const targetConnection = environments.find(
     (item) => item.environmentId === target?.environmentId,
@@ -143,8 +166,18 @@ export function MobileOrchestratorScreen() {
       >
         <View className="w-full max-w-[720px] flex-1 self-center px-4 py-4">
           <View className={view === "compose" ? "flex-1 justify-end py-3" : "hidden"}>
+            {openedDraftKey !== null ? (
+              <Button
+                label={gt("Back to saved dispatcher")}
+                tone="text"
+                size="compact"
+                onPress={() => setOpenedDraftKey(null)}
+              />
+            ) : null}
             <OrchestratorComposer
+              key={draftKey}
               thread={routingThread}
+              savedTarget={targetRef}
               setupMessage={setupMessage}
               hidden={
                 view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
@@ -173,6 +206,25 @@ export function MobileOrchestratorScreen() {
               />
             ) : !routingThread && family.error ? (
               <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
+            ) : null}
+            {otherDrafts.length > 0 ? (
+              <View className="mt-3 gap-1">
+                <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
+                {otherDrafts.map(({ key, owner, thread, text }) => (
+                  <OrchestratorThreadRow
+                    key={key}
+                    title={
+                      thread?.title ??
+                      (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
+                    }
+                    detail={text.replace(/\s+/g, " ").slice(0, 90)}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      setOpenedDraftKey(key);
+                    }}
+                  />
+                ))}
+              </View>
             ) : null}
           </View>
           {view !== "compose" ? (
@@ -269,10 +321,19 @@ export function MobileOrchestratorScreen() {
             setSavingTarget(true);
             setTargetError(null);
             void savePreferences({ mobileOrchestratorTarget })
-              .then((result) => {
-                if (result._tag === "Success") setChoosingThread(false);
-                else setTargetError(gt("Could not save the dispatcher."));
+              .then(async (result) => {
+                if (result._tag !== "Success") {
+                  setTargetError(gt("Could not save the dispatcher."));
+                  return;
+                }
+                if (draftKey === UNASSIGNED_ORCHESTRATOR_DRAFT) {
+                  assignOrchestratorDraft(draftKey, orchestratorDraftKey(mobileOrchestratorTarget));
+                  await flushComposerDrafts();
+                }
+                setOpenedDraftKey(null);
+                setChoosingThread(false);
               })
+              .catch(() => setTargetError(gt("Could not save the dispatcher draft.")))
               .finally(() => {
                 savingTargetRef.current = false;
                 setSavingTarget(false);

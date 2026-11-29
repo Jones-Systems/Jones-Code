@@ -2628,6 +2628,7 @@ function renderFeedEntry(
               entry.pendingMessage &&
               !entry.acknowledged &&
               !entry.pendingMessage.creation &&
+              !entry.pendingMessage.fromOrchestrator &&
               canRestoreQueuedThreadMessage(entry.pendingMessage) &&
               entry.pendingMessage.messageId !== props.dispatchingMessageId ? (
                 <Pressable

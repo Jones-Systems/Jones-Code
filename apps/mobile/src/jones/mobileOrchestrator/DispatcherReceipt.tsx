@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { MessageId, OrchestrationV2RunStatus } from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, OrchestrationV2RunStatus } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
@@ -8,7 +8,12 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { useEnvironmentThread } from "../../state/threads";
-import { recentOrchestratorReceipt } from "./receipts";
+import { useTurnItemDetail } from "../../state/queries";
+import {
+  observedRoutingEvidence,
+  recentOrchestratorReceipt,
+  type routingReceiptEntries,
+} from "./receipts";
 
 export function DispatcherReceipt(props: {
   readonly thread: EnvironmentThreadShell;
@@ -17,7 +22,6 @@ export function DispatcherReceipt(props: {
   const gt = useGT();
   const { environmentId, id } = props.thread;
   const detail = useEnvironmentThread(environmentId, id);
-  const openThread = useOpenThreadLink(environmentId);
   const projection = Option.getOrUndefined(detail.data);
   const receipt = recentOrchestratorReceipt(environmentId, projection, props.latestSubmitted);
   if (!receipt) return null;
@@ -32,38 +36,84 @@ export function DispatcherReceipt(props: {
       <Text className="text-sm text-foreground-muted" numberOfLines={2}>
         {receipt.text}
       </Text>
-      {receipt.status === "completed" && receipt.evidence.length === 0 ? (
-        <Text className="text-sm text-foreground-muted">
-          {gt("Destination unconfirmed. Open the dispatcher for details.")}
-        </Text>
+      {receipt.status === "completed" && receipt.entries.length === 0 ? (
+        <UnconfirmedDestination />
       ) : null}
-      {receipt.evidence.slice(0, 3).map((evidence) => {
-        if (evidence.kind === "routed") {
-          return (
-            <Button
-              key={evidence.operationId}
-              label={gt("Open routed thread")}
-              tone="text"
-              size="compact"
-              onPress={() => openThread(evidence.target)}
-            />
-          );
-        }
-        return (
-          <Text key={evidence.operationId} className="text-sm text-foreground-muted">
-            {evidence.kind === "held"
-              ? gt("The receiving environment is holding this request for review.")
-              : evidence.kind === "declined"
-                ? gt("The receiving environment declined this request.")
-                : evidence.kind === "attach-required"
-                  ? gt(
-                      "The dispatcher needs an attached checkout. Open the dispatcher to continue.",
-                    )
-                  : gt("Destination delivery is unknown. Check the dispatcher before retrying.")}
-          </Text>
-        );
-      })}
+      {receipt.entries.map((entry) => (
+        <RoutingOutcome
+          key={entry.key}
+          environmentId={environmentId}
+          requestId={receipt.requestId}
+          entry={entry}
+          finished={receipt.status === "completed"}
+        />
+      ))}
     </View>
+  );
+}
+
+function UnconfirmedDestination() {
+  const gt = useGT();
+  return (
+    <Text className="text-sm text-foreground-muted">
+      {gt("Destination unconfirmed. Open the dispatcher for details.")}
+    </Text>
+  );
+}
+
+function RoutingOutcome(props: {
+  readonly environmentId: EnvironmentId;
+  readonly requestId: string;
+  readonly entry: ReturnType<typeof routingReceiptEntries>[number];
+  readonly finished: boolean;
+}) {
+  const gt = useGT();
+  const openThread = useOpenThreadLink(props.environmentId);
+  const { item } = props.entry;
+  const detail = useTurnItemDetail(
+    props.entry.fetch
+      ? {
+          environmentId: props.environmentId,
+          row: {
+            position: item.ordinal,
+            visibility: "local",
+            sourceThreadId: item.threadId,
+            sourceItemId: item.id,
+            item,
+          },
+        }
+      : null,
+  );
+  const fetched = detail.data?.item;
+  const evidence =
+    props.entry.evidence ??
+    (fetched?.type === "dynamic_tool" &&
+    fetched.id === item.id &&
+    fetched.threadId === item.threadId &&
+    fetched.runId === item.runId
+      ? observedRoutingEvidence(props.environmentId, props.requestId, fetched)
+      : null);
+  if (!evidence) return props.finished ? <UnconfirmedDestination /> : null;
+  if (evidence.kind === "routed") {
+    return (
+      <Button
+        label={gt("Open routed thread")}
+        tone="text"
+        size="compact"
+        onPress={() => openThread(evidence.target)}
+      />
+    );
+  }
+  return (
+    <Text className="text-sm text-foreground-muted">
+      {evidence.kind === "held"
+        ? gt("The receiving environment is holding this request for review.")
+        : evidence.kind === "declined"
+          ? gt("The receiving environment declined this request.")
+          : evidence.kind === "attach-required"
+            ? gt("The dispatcher needs an attached checkout. Open the dispatcher to continue.")
+            : gt("Destination delivery is unknown. Check the dispatcher before retrying.")}
+    </Text>
   );
 }
 
