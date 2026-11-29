@@ -652,6 +652,7 @@ const linkedLaunchStates = [
   "pruned-combined",
   "pruned-split",
   "replaced-follow-up",
+  "in-place-restart-follow-up",
 ] as const;
 
 it.effect.each(linkedLaunchStates)(
@@ -718,6 +719,7 @@ it.effect.each(linkedLaunchStates)(
         state === "control-pending" ||
         state === "control-failed" ||
         state === "replaced-follow-up" ||
+        state === "in-place-restart-follow-up" ||
         liveAfterFailure ||
         pruned;
       if (state === "pruned-split") yield* launches.launch(shell);
@@ -886,7 +888,7 @@ it.effect.each(linkedLaunchStates)(
             RETURNING event_type`;
           assert.lengthOf(deleted, 2);
         }
-        if (state === "replaced-follow-up") {
+        if (state === "replaced-follow-up" || state === "in-place-restart-follow-up") {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const before = yield* threads.getThreadProjection(threadId);
           const now = yield* DateTime.now;
@@ -903,6 +905,17 @@ it.effect.each(linkedLaunchStates)(
           const commandId = RemoteSendReceipts.commandIdFor(requestNamespace, clientRequestId);
           const requestDigest = "a".repeat(64);
           const threadCreatedAt = DateTime.formatIso(before.thread.createdAt);
+          const inPlace = state === "in-place-restart-follow-up";
+          const capture: RemoteSendReceipts.SendCommitContext = {
+            commandId,
+            originNamespace: requestNamespace,
+            clientRequestId,
+            requestDigest,
+            threadId,
+            messageId,
+            expectedThreadCreatedAt: threadCreatedAt,
+            mode: inPlace ? "restart" : "separate_turn",
+          };
           yield* threads
             .dispatch({
               type: "message.dispatch",
@@ -921,24 +934,51 @@ it.effect.each(linkedLaunchStates)(
               },
             })
             .pipe(
-              Effect.provideService(RemoteSendReceipts.SendCommit, {
-                commandId,
-                originNamespace: requestNamespace,
-                clientRequestId,
-                requestDigest,
-                threadId,
-                messageId,
-                expectedThreadCreatedAt: threadCreatedAt,
-                mode: "separate_turn",
-              }),
+              Effect.provideService(RemoteSendReceipts.SendCommit, inPlace ? undefined : capture),
             );
           const after = yield* threads.getThreadProjection(threadId);
           const run = after.runs.find((candidate) => candidate.userMessageId === messageId)!;
           const original = after.attempts.find((attempt) => attempt.id === run.activeAttemptId)!;
+          if (inPlace) {
+            // Model the persisted form of a SEND accepted as a same-run restart.
+            const receipts = RemoteSendReceipts.makeRemoteSendReceiptStore(sql, () =>
+              Effect.succeed(true),
+            );
+            yield* sql.withTransaction(
+              receipts.record(capture, {
+                threadId,
+                messageId,
+                runId: run.id,
+                status: run.status,
+                delivery: "restarted",
+              }),
+            );
+            yield* projections.apply({
+              id: EventId.make("event:owned-stop:captured-restart"),
+              type: "run-attempt.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...original, attemptOrdinal: 2, reason: "steering_restart" },
+            });
+            yield* projections.apply({
+              id: EventId.make("event:owned-stop:unrelated-predecessor"),
+              type: "run-attempt.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...original,
+                id: RunAttemptId.make("attempt:unrelated-before-follow-up"),
+                rootNodeId: NodeId.make("node:unrelated-before-follow-up"),
+                startedAt: now,
+                status: "superseded",
+              },
+            });
+          }
           const replacement = {
             ...original,
             id: RunAttemptId.make("attempt:owned-stop:replacement"),
-            attemptOrdinal: original.attemptOrdinal + 1,
+            rootNodeId: NodeId.make("node:owner-replacement"),
+            attemptOrdinal: inPlace ? 3 : 2,
             reason: "steering_restart" as const,
           };
           yield* projections.apply({
@@ -952,6 +992,7 @@ it.effect.each(linkedLaunchStates)(
             ...run,
             userMessageId: MessageId.make("message:owner-replacement"),
             activeAttemptId: replacement.id,
+            rootNodeId: replacement.rootNodeId,
           };
           yield* projections.apply({
             id: EventId.make("event:owned-stop:replacement-run"),

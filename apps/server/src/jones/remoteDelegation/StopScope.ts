@@ -7,6 +7,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type ProviderRuntimeEvidenceCapture,
   type ProviderSessionId,
   type ProviderThreadId,
   type ProviderTurnId,
@@ -39,8 +40,11 @@ export type TaskStopScope =
       readonly kind: "linked";
       readonly originalRunId: RunId;
       readonly verify: (
-        projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
-      ) => Effect.Effect<boolean, TaskStopProofError>;
+        projection: Pick<
+          OrchestrationV2ThreadProjection,
+          "thread" | "runs" | "messages" | "attempts"
+        >,
+      ) => Effect.Effect<boolean | { readonly startAttemptId: RunAttemptId }, TaskStopProofError>;
     }
   | {
       readonly kind: "local";
@@ -143,12 +147,22 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
     recordClosedShellRoster: Effect.fnUntraced(function* (
       attemptId: RunAttemptId | undefined,
       storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+      sessionEvidence?: ProviderRuntimeEvidenceCapture,
     ) {
       if (attemptId === undefined) return;
       const roster = storedEvents.find(
         ({ event }) => event.type === "provider-thread.updated",
       )?.event;
       if (roster?.type !== "provider-thread.updated" || roster.payload.driver !== "cursor") return;
+      if (
+        sessionEvidence !== undefined &&
+        (roster.threadId !== sessionEvidence.threadId ||
+          roster.payload.id !== sessionEvidence.providerThreadId ||
+          roster.payload.providerSessionId !== sessionEvidence.providerSessionId ||
+          roster.payload.pendingBackgroundTasks?.some((shell) => shell.attemptId === attemptId) ||
+          roster.payload.unconfirmedBackgroundTasks?.some((shell) => shell.attemptId === attemptId))
+      )
+        return;
       if (!(yield* evidenceAvailable)) return;
       yield* sql`INSERT INTO jones_task_stop_provider_evidence
         (attempt_id, provider_thread_id, shell_roster_closed)
@@ -375,11 +389,14 @@ export const readStopFailoverContinuations = Effect.fn(
       JOIN orchestration_v2_projection_messages AS message ON message.thread_id = step.thread_id
         AND message.message_id = step.continue_message_id AND message.role = 'user'
       JOIN orchestration_v2_projection_runs AS run ON run.thread_id = message.thread_id AND run.run_id = message.run_id
-        AND json_extract(run.payload_json, '$.userMessageId') = message.message_id
-      JOIN orchestration_events AS birth ON birth.command_id = accepted.command_id AND birth.stream_id = step.thread_id
-        AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2 AND birth.event_type = 'run.created'
-        AND birth.sequence <= accepted.result_sequence AND json_extract(birth.payload_json, '$.id') = run.run_id
-      WHERE step.thread_id = ${threadId} AND step.status = 'continued'
+        AND (json_extract(run.payload_json, '$.userMessageId') = message.message_id
+          OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_run_attempts AS initial
+            WHERE initial.thread_id = run.thread_id AND initial.run_id = run.run_id
+              AND json_extract(initial.payload_json, '$.attemptOrdinal') = 1
+              AND json_extract(initial.payload_json, '$.rootNodeId') = json_extract(message.payload_json, '$.nodeId')
+          ))
+      WHERE step.thread_id = ${threadId} AND step.status IN ('switched', 'continued')
     `;
 });
 

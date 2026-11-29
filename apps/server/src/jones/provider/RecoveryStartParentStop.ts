@@ -94,12 +94,23 @@ function delegatedAncestorTarget(sql: SqlClient.SqlClient, threadId: Statement.F
   )`;
 }
 
-function excludesManualAttempt(sql: SqlClient.SqlClient, run: Statement.Fragment) {
+function excludesManualAttempt(
+  sql: SqlClient.SqlClient,
+  run: Statement.Fragment,
+  ownerNode: Statement.Fragment,
+) {
   return sql`NOT EXISTS (
     SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
     WHERE attempt.thread_id = ${run}.thread_id AND attempt.run_id = ${run}.run_id
-      AND attempt.attempt_id = json_extract(${run}.payload_json, '$.activeAttemptId')
       AND json_extract(attempt.payload_json, '$.reason') = 'steering_restart'
+      AND CASE WHEN ${ownerNode} IS NULL
+        THEN attempt.attempt_id = json_extract(${run}.payload_json, '$.activeAttemptId')
+        ELSE json_extract(attempt.payload_json, '$.rootNodeId') = COALESCE((
+          SELECT json_extract(node.payload_json, '$.rootNodeId')
+          FROM orchestration_v2_projection_nodes AS node
+          WHERE node.thread_id = ${run}.thread_id AND node.run_id = ${run}.run_id
+            AND node.node_id = ${ownerNode}
+        ), ${ownerNode}) END
   )`;
 }
 
@@ -110,24 +121,24 @@ function scopedRunAncestry(
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
 ) {
-  return sql`owned_ancestry(thread_id, run_id) AS (
-    SELECT ${threadId}, ${runId}
+  return sql`owned_ancestry(thread_id, run_id, owner_node_id) AS (
+    SELECT ${threadId}, ${runId}, NULL
     UNION
-    SELECT ancestry.thread_id, json_extract(run.payload_json, '$.restartContinuationOfRunId')
+    SELECT ancestry.thread_id, json_extract(run.payload_json, '$.restartContinuationOfRunId'), NULL
     FROM owned_ancestry AS ancestry
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
     WHERE json_type(run.payload_json, '$.restartContinuationOfRunId') = 'text'
-      AND ${excludesManualAttempt(sql, sql`run`)}
+      AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
     UNION
-    SELECT ancestry.thread_id, json_extract(run.payload_json, '$.usageLimitContinuationOfRunId')
+    SELECT ancestry.thread_id, json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'), NULL
     FROM owned_ancestry AS ancestry
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
     WHERE json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
-      AND ${excludesManualAttempt(sql, sql`run`)}
+      AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
     UNION
-    SELECT ancestry.thread_id, json_extract(msg.payload_json, '$.delegatedCompletion.parentRunId')
+    SELECT ancestry.thread_id, json_extract(msg.payload_json, '$.delegatedCompletion.parentRunId'), NULL
     FROM owned_ancestry AS ancestry
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
@@ -136,7 +147,7 @@ function scopedRunAncestry(
       AND msg.role = 'user'
     WHERE json_extract(run.payload_json, '$.delegatedTaskId') IS NULL
       AND json_type(msg.payload_json, '$.delegatedCompletion.parentRunId') = 'text'
-      AND ${excludesManualAttempt(sql, sql`run`)}
+      AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
       AND NOT EXISTS (
         SELECT 1 FROM json_each(msg.payload_json, '$.delegatedCompletion.taskIds') AS member
         WHERE NOT EXISTS (
@@ -147,14 +158,14 @@ function scopedRunAncestry(
         )
       )
     UNION
-    SELECT owner.thread_id, owner.run_id
+    SELECT owner.thread_id, owner.run_id, json_extract(owner.payload_json, '$.parentNodeId')
     FROM owned_ancestry AS ancestry
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
     JOIN orchestration_v2_projection_subagents AS owner
       ON owner.subagent_id = ${localTaskForRun(sql, sql`run`)}
       AND owner.child_thread_id = run.thread_id AND owner.origin = 'app_owned'
-    WHERE owner.run_id IS NOT NULL AND ${excludesManualAttempt(sql, sql`run`)} AND EXISTS (
+    WHERE owner.run_id IS NOT NULL AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)} AND EXISTS (
       SELECT 1 FROM stop_root
       WHERE ${taskAdmittedBefore(sql, sql`owner`, sql`stop_root.result_sequence`)}
     )
@@ -190,7 +201,7 @@ function includesOwnedChild(
       AND owner.child_thread_id = run.thread_id AND owner.origin = 'app_owned'
       AND owner.thread_id = ${effect}.thread_id
     JOIN json_each(${effect}.payload_json, '$.taskIds') AS scoped ON scoped.value = owner.subagent_id
-    WHERE ${excludesManualAttempt(sql, sql`run`)}
+    WHERE ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
   )`;
 }
 

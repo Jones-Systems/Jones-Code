@@ -1339,6 +1339,12 @@ const layerBase: Layer.Layer<
             })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
           const outcomes = yield* applyStoredEvents(committed, { queueHold: input.queueHold });
+          if (input.runtimeEvidence !== undefined)
+            yield* taskStops.recordClosedShellRoster(
+              input.backgroundShellRosterClosedFor,
+              committed,
+              input.runtimeEvidence,
+            );
           if (input.startRefusalHold !== undefined && Option.isSome(startRefusals))
             yield* startRefusals.value.reserve(input.startRefusalHold, committed.at(-1)!.sequence);
           yield* enqueueEffects(

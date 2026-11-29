@@ -5332,6 +5332,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // open, and its delivery stays the wake's, so the wake's terminal reserves any sibling's result.
     readonly interruptedWakeTaskIds?: ReadonlyArray<NodeId>;
     readonly stoppedTaskIds?: ReadonlySet<NodeId>;
+    readonly keepCohortOpen?: boolean;
   }) {
     const parentRun = input.projection.runs.find((candidate) => candidate.id === input.parentRunId);
     if (parentRun === undefined) {
@@ -5404,11 +5405,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             taskIds: pendingSiblings.map((task) => task.id),
           };
     const nextCohort = {
-      disposition: keepsResults
-        ? "open"
-        : cohort?.disposition === "disposed"
-          ? "disposed"
-          : input.disposition,
+      disposition:
+        keepsResults || (input.keepCohortOpen && cohort?.disposition === "open")
+          ? "open"
+          : cohort?.disposition === "disposed"
+            ? "disposed"
+            : input.disposition,
       nextGeneration: generation + (successor === null ? 0 : 1),
       delivery: retainedDelivery ?? successor,
     } as const;
@@ -18034,10 +18036,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const failover = yield* readStopFailoverContinuations(sql, command.threadId).pipe(
       mapDispatchError(command),
     );
-    // A manual steering restart is a separate execution even when it reused the run ID.
+    const proof =
+      scope.kind === "linked"
+        ? yield* scope.verify(projection).pipe(mapDispatchError(command))
+        : true;
+    if (proof === false) return yield* invalid();
+    const startAttempt =
+      proof === true
+        ? undefined
+        : projection.attempts.find(({ id }) => id === proof.startAttemptId);
+    if (proof !== true && (scope.kind !== "linked" || startAttempt?.runId !== scope.originalRunId))
+      return yield* invalid();
+    // A linked restart SEND owns the attempt admitted for its exact prompt. Any later
+    // manual restart is a separate execution, even when it reuses the same run ID.
     const manualAttemptByRun = new Map<RunId, number>();
     for (const attempt of projection.attempts) {
       if (attempt.reason !== "steering_restart") continue;
+      if (
+        startAttempt?.runId === attempt.runId &&
+        attempt.attemptOrdinal <= startAttempt.attemptOrdinal
+      )
+        continue;
       manualAttemptByRun.set(
         attempt.runId,
         Math.min(attempt.attemptOrdinal, manualAttemptByRun.get(attempt.runId) ?? Infinity),
@@ -18074,11 +18093,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     let captured: ReadonlyArray<OrchestrationV2Run>;
     if (scope.kind === "linked") {
-      if (
-        !(yield* scope.verify(projection).pipe(mapDispatchError(command))) ||
-        !projection.runs.some((run) => run.id === scope.originalRunId)
-      )
-        return yield* invalid();
+      if (!projection.runs.some((run) => run.id === scope.originalRunId)) return yield* invalid();
       captured = linkedDelegatedRuns(projection, scope.originalRunId, {
         failover,
         excludedRunIds,
@@ -18110,6 +18125,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const capturedIds = new Set(captured.map(({ id }) => id));
     const isOriginalAttempt = (attempt: OrchestrationV2RunAttempt) =>
       capturedIds.has(attempt.runId) &&
+      (startAttempt?.runId !== attempt.runId ||
+        attempt.attemptOrdinal >= startAttempt.attemptOrdinal) &&
       attempt.attemptOrdinal < (manualAttemptByRun.get(attempt.runId) ?? Infinity);
     const originalAttempts = new Map(
       projection.attempts.filter(isOriginalAttempt).map((attempt) => [attempt.id, attempt]),
@@ -18130,8 +18147,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const unknownBirths = new Set(
       birthOrder?.filter((row) => row.birth_order === "unknown").map((row) => row.task_id),
     );
+    const capturedRoots = new Set(
+      [...originalAttempts.values()].map(({ rootNodeId }) => rootNodeId),
+    );
+    const nodeRoots = new Map(projection.nodes.map(({ id, rootNodeId }) => [id, rootNodeId]));
+    const ownsTask = (task: OrchestrationV2Subagent) =>
+      task.runId !== null &&
+      capturedIds.has(task.runId) &&
+      ((!terminalRunIds.has(task.runId) && startAttempt?.runId !== task.runId) ||
+        capturedRoots.has(nodeRoots.get(task.parentNodeId) ?? task.parentNodeId));
     let unconfirmed = projection.subagents.some(
-      (task) => task.runId !== null && ownedIds.has(task.runId) && unknownBirths.has(task.id),
+      (task) => task.origin === "app_owned" && ownsTask(task) && unknownBirths.has(task.id),
     );
     const recovery = projection.thread.limitRecovery;
     if (recovery?.autoResume && ownedIds.has(recovery.runId)) {
@@ -18248,8 +18274,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const scopedTasks = projection.subagents.filter(
       (task) =>
         task.origin === "app_owned" &&
-        task.runId !== null &&
-        ownedIds.has(task.runId) &&
+        ownsTask(task) &&
         (presentAtStop === undefined || presentAtStop.has(task.id)),
     );
     const taskIds = scopedTasks.map((task) => task.id);
@@ -18260,8 +18285,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (task.remoteChild !== undefined || task.driver === "remote"),
       )
       .map((task) => task.id);
-    const stoppedTaskIds = presentAtStop === undefined ? undefined : new Set(taskIds);
-    for (const run of owned) {
+    const stoppedTaskIds = new Set(taskIds);
+    for (const run of captured) {
+      const selective =
+        presentAtStop !== undefined || terminalRunIds.has(run.id) || startAttempt?.runId === run.id;
       yield* disposeDelegatedCompletionCohort({
         command,
         events,
@@ -18269,8 +18296,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentRunId: run.id,
         disposition: "stopped",
         now,
-        cancelQueuedDelivery: false,
-        ...(stoppedTaskIds === undefined ? {} : { stoppedTaskIds }),
+        cancelQueuedDelivery: terminalRunIds.has(run.id),
+        keepCohortOpen: terminalRunIds.has(run.id),
+        ...(selective ? { stoppedTaskIds } : {}),
       });
     }
     if (taskIds.length > 0)

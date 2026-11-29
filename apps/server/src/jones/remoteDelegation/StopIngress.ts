@@ -119,17 +119,22 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
       )
         return false;
       const run = projection.runs.find(({ id }) => id === originalRunId);
-      return (
-        run !== undefined &&
-        projection.messages.some(
-          (message) =>
-            message.id === receipt.sent.messageId &&
-            message.role === "user" &&
-            message.runId === run.id &&
-            message.linkedSender?.environmentId === origin.environmentId &&
-            message.linkedSender.threadId === origin.threadId,
-        )
+      const message = projection.messages.find(
+        (message) =>
+          message.id === receipt.sent.messageId &&
+          message.role === "user" &&
+          message.runId === originalRunId &&
+          message.linkedSender?.environmentId === origin.environmentId &&
+          message.linkedSender.threadId === origin.threadId,
       );
+      if (run === undefined || message === undefined) return false;
+      if (receipt.sent.delivery !== "restarted") return true;
+      const attempt = projection.attempts.find(
+        (attempt) => attempt.runId === run.id && attempt.rootNodeId === message.nodeId,
+      );
+      if (attempt !== undefined) return { startAttemptId: attempt.id };
+      // Restart can create a new queued run. No in-place attempt exists in this case.
+      return run.userMessageId === message.id && run.activeAttemptId === null;
     },
     Effect.mapError(() => new TaskStopProofError({})),
   );

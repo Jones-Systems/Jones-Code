@@ -28,6 +28,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type ProviderInstanceId,
+  type ProviderRuntimeEvidenceCapture,
   type ServerProviderModel,
   type ServerProviderSkill,
   type ThreadId,
@@ -1202,6 +1203,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterV2TurnInput["runId"]>();
         const stoppedAttempts = new Set<ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"]>();
+        // A sealed send with remaining shells becomes quiescent only after their witnessed exits.
+        const closedShellRosters = new Set<
+          ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"]
+        >();
         // A Stop or rollback bumps this, which drops wakes still queued behind another run.
         let wakeGeneration = 0;
         const publishedProviderThread = yield* Ref.make<OrchestrationV2ProviderThread | null>(null);
@@ -1292,6 +1297,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           sessionScoped = false,
           producer?: ProviderEventOrigin.ProviderEventProducerOrigin,
           backgroundShellRosterClosedFor?: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"],
+          runtimeEvidence?: ProviderRuntimeEvidenceCapture,
         ) {
           const listed = withBackgroundShells(providerThread);
           yield* Ref.set(publishedProviderThread, listed);
@@ -1300,6 +1306,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               type: "provider_thread.updated",
               driver: CursorAgentSdk.CURSOR_PROVIDER,
               providerThread: listed,
+              ...(runtimeEvidence === undefined ? {} : { runtimeEvidence }),
               ...(backgroundShellRosterClosedFor === undefined
                 ? {}
                 : { backgroundShellRosterClosedFor }),
@@ -1313,12 +1320,28 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           function* (
             providerThreadId: OrchestrationV2ProviderThread["id"],
             capturedAgent?: CursorLiveAgent,
+            quiescentAttempt?: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"],
           ) {
             const agent = yield* Ref.get(liveAgent);
             if (agent === null || (capturedAgent !== undefined && capturedAgent !== agent)) return;
             const published = yield* Ref.get(publishedProviderThread);
             if (published?.id !== providerThreadId) return;
             const turn = yield* Ref.get(activeTurn);
+            // A late exit belongs to the sealed send, even after the active attempt changed.
+            // Keep the run's normal roster update and publish the exact seal through the session.
+            if (quiescentAttempt !== undefined && agent.runtimeGeneration !== undefined) {
+              const evidence = ProviderAdapter.runtimeBinding(published, agent.runtimeGeneration);
+              if (evidence !== undefined) {
+                yield* emitProviderThread(
+                  { ...published, updatedAt: yield* DateTime.now },
+                  true,
+                  agent.eventProducer.origin,
+                  quiescentAttempt,
+                  evidence,
+                );
+                if (turn === null || turn.finalized) return;
+              }
+            }
             // No run reads this stream between turns, so the session stores the snapshot itself.
             yield* emitProviderThread(
               { ...published, updatedAt: yield* DateTime.now },
@@ -1379,7 +1402,18 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             retainUnconfirmedShell(started, shell.id);
           }
           yield* Deferred.succeed(started.completed, shell.completionUnconfirmed !== true);
-          yield* publishBackgroundShells(providerThreadId, agent);
+          const lastSealedShell =
+            closedShellRosters.has(started.attemptId) &&
+            ![...backgroundShells.values()].some(
+              (pending) => pending.attemptId === started.attemptId,
+            );
+          if (lastSealedShell) closedShellRosters.delete(started.attemptId);
+          const quiescentAttempt =
+            lastSealedShell &&
+            ![...unconfirmedShells.values()].some((entry) => entry.attemptId === started.attemptId)
+              ? started.attemptId
+              : undefined;
+          yield* publishBackgroundShells(providerThreadId, agent, quiescentAttempt);
           if (
             shell.completionUnconfirmed === true ||
             shell.stopped ||
@@ -2846,10 +2880,10 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           }) =>
             shell.attemptId === context.input.attemptId &&
             shell.providerThreadId === context.input.providerThread.id;
+          const hasOpenShells = [...backgroundShells.values()].some(ownedByTurn);
+          if (rosterClosed && hasOpenShells) closedShellRosters.add(context.input.attemptId);
           const rosterQuiescent =
-            rosterClosed &&
-            ![...backgroundShells.values()].some(ownedByTurn) &&
-            ![...unconfirmedShells.values()].some(ownedByTurn);
+            rosterClosed && !hasOpenShells && ![...unconfirmedShells.values()].some(ownedByTurn);
           const terminalTurnEvent: Extract<
             ProviderAdapter.ProviderAdapterV2Event,
             { readonly type: "provider_turn.updated" }
@@ -2891,6 +2925,15 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             input.context.agent.eventProducer.origin,
             rosterClosed ? input.context.input.attemptId : undefined,
           );
+          if (rosterClosed && hasOpenShells && binding !== undefined) {
+            // Publish the witness roster even when a newer attempt owns the app run.
+            const listed = yield* Ref.get(publishedProviderThread);
+            if (
+              listed?.id === binding.providerThreadId &&
+              (yield* Ref.get(liveAgent)) === context.agent
+            )
+              yield* emitProviderThread(listed, true, eventProducer.origin, undefined, binding);
+          }
           if (awaitTerminalPersistence)
             input.context.agent.terminalDrain.capture(terminalTurnEvent);
           yield* emitProviderEvent(terminalTurnEvent, eventProducer.origin, origin);

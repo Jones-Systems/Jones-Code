@@ -105,6 +105,7 @@ export const historyScenario = ({
   logicalCompanion = false,
   localTerminalBeforeNative = false,
   historicalCursorRoster = false,
+  lateCursorSeal = false,
 }: {
   readonly mode: (typeof modes)[number];
   readonly lockFailures?: number;
@@ -128,6 +129,7 @@ export const historyScenario = ({
   readonly logicalCompanion?: boolean;
   readonly localTerminalBeforeNative?: boolean;
   readonly historicalCursorRoster?: boolean;
+  readonly lateCursorSeal?: boolean;
 }) => {
   const driver = ProviderDriverKind.make(historicalCursorRoster ? "cursor" : "codex");
   const ordinaryRace = mode.startsWith("ordinary-") || normalizationFailure;
@@ -624,7 +626,9 @@ export const historyScenario = ({
         threadId: ids.threadId,
         ...(missingEvidence ? {} : { runtimeEvidence: capture }),
         evidenceKind: "provider_result" as const,
-        ...(historicalCursorRoster ? { backgroundShellRosterQuiescent: true as const } : {}),
+        ...(historicalCursorRoster && !lateCursorSeal
+          ? { backgroundShellRosterQuiescent: true as const }
+          : {}),
         providerTurn: terminalTurn,
       },
       {
@@ -808,11 +812,6 @@ export const historyScenario = ({
         threadId: ids.threadId,
         runId: ids.runId,
         nodeId: ids.rootNodeId,
-        writeIfRunCurrent: {
-          runId: run.id,
-          activeAttemptId: attempt.id,
-          expectedStatus: "running",
-        },
         event: localTerminal,
       });
       assert.isEmpty(stored);
@@ -1089,7 +1088,8 @@ export const historyScenario = ({
     assert.deepEqual(after.turnItems, before.turnItems);
     assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_effect_outbox`, outboxBefore);
     const admitted = accepts && !exhausted && !missingEvidence && !logicalOnly;
-    if (mode !== "current") assert.equal(yield* stop.confirmed(ids.threadId, stopId), admitted);
+    if (mode !== "current")
+      assert.equal(yield* stop.confirmed(ids.threadId, stopId), admitted && !lateCursorSeal);
     const expectedReasons: Readonly<Record<string, string>> = {
       "wrong-session": "identity",
       "wrong-instance": "identity",
@@ -1188,6 +1188,27 @@ export const historyScenario = ({
       assert.equal(repeated.length, 0);
       assert.equal((yield* sink.latestSequence()) - sequence, 1);
       assert.equal(publishedAfter().length, 1);
+    }
+    if (lateCursorSeal) {
+      const publishSeal = (runtimeEvidence: ProviderRuntimeEvidenceCapture) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId,
+          threadId: ids.threadId,
+          event: {
+            type: "provider_thread.updated",
+            driver,
+            providerThread: { ...providerThread, pendingBackgroundTasks: [] },
+            sessionScoped: true,
+            runtimeEvidence,
+            backgroundShellRosterClosedFor: attempt.id,
+          },
+        });
+      assert.isEmpty(yield* publishSeal({ ...capture, runtimeGeneration: "foreign-generation" }));
+      assert.isFalse(yield* stop.confirmed(ids.threadId, stopId));
+      assert.isNotEmpty(yield* publishSeal(capture));
+      assert.isTrue(yield* stop.confirmed(ids.threadId, stopId));
+      assert.deepEqual((yield* projections.getThreadProjection(ids.threadId)).runs, before.runs);
     }
   }).pipe(
     Effect.provide(Layer.mergeAll(testLayer, Logger.layer([logger], { mergeWithExisting: false }))),

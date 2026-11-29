@@ -18,6 +18,14 @@ it.effect("retains sealed Cursor roster evidence alongside a superseded native t
   historyScenario({ mode: "superseded-same-session", historicalCursorRoster: true }),
 );
 
+it.effect("accepts a witnessed late Cursor roster closure for a superseded attempt", () =>
+  historyScenario({
+    mode: "superseded-same-session",
+    historicalCursorRoster: true,
+    lateCursorSeal: true,
+  }),
+);
+
 it.effect.each([false, true])(
   "retains the old terminal when restart selects another account, reused account: %s",
   (reusedAccount) =>

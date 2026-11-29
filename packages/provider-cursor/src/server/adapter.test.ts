@@ -3024,9 +3024,9 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
-  it.effect(
-    "lists background shells, holds for awaited ones, stops them on Stop or rollback and wakes when one exits",
-    () =>
+  it.effect.each(["rollback", "witnessed exit"] as const)(
+    "retains the background shell roster through %s",
+    (settlement) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const workspace = yield* fileSystem.makeTempDirectoryScoped({
@@ -3234,7 +3234,8 @@ describe("CursorAdapterV2", () => {
           );
         const nextProviderUpdate = runtime.events.pipe(Stream.take(1), Stream.runCollect);
         const nextUpdate = nextProviderUpdate.pipe(Effect.map(listed));
-        assert.deepStrictEqual(listed(events).at(-1), { tasks: ["7", "8"], sessionScoped: false });
+        assert.deepStrictEqual(listed(events).at(-2), { tasks: ["7", "8"], sessionScoped: false });
+        assert.deepStrictEqual(listed(events).at(-1), { tasks: ["7", "8"], sessionScoped: true });
         const runId = RunId.make("cursor-background-run");
         const attemptId = RunAttemptId.make("cursor-background-attempt");
         const terminalSnapshot = events.findLast((event) => event.type === "provider_turn.updated");
@@ -3250,7 +3251,9 @@ describe("CursorAdapterV2", () => {
           providerTurnId: terminalSnapshot.providerTurn.id,
         });
         assert.deepEqual(terminalSnapshot.runtimeEvidence, { ...binding, evidenceRevision: 1 });
-        const finalRoster = events.findLast((event) => event.type === "provider_thread.updated");
+        const finalRoster = events
+          .filter((event) => event.type === "provider_thread.updated")
+          .findLast((event) => event.sessionScoped !== true);
         assert.equal(finalRoster?.backgroundShellRosterClosedFor, attemptId);
         assert.deepEqual(
           finalRoster?.providerThread.pendingBackgroundTasks?.map((task) => ({
@@ -3284,6 +3287,24 @@ describe("CursorAdapterV2", () => {
           outputPath: "/terminals/8.txt",
         });
         assert.deepStrictEqual(yield* nextUpdate, [{ tasks: ["7 awaited"], sessionScoped: true }]);
+
+        if (settlement === "witnessed exit") {
+          yield* report({
+            ...shell("7"),
+            type: "ended",
+            stopped: true,
+            exitCode: 0,
+            outputPath: undefined,
+          });
+          const witnessedSeal = (yield* nextProviderUpdate).find(
+            (event) => event.type === "provider_thread.updated",
+          );
+          assert.equal(witnessedSeal?.backgroundShellRosterClosedFor, attemptId);
+          assert.isTrue(witnessedSeal?.sessionScoped);
+          assert.deepEqual(witnessedSeal?.runtimeEvidence, binding);
+          assert.isEmpty(witnessedSeal?.providerThread.pendingBackgroundTasks ?? []);
+          return;
+        }
 
         const scopedRequests: string[] = [];
         for (const id of ["10", "11"]) {
