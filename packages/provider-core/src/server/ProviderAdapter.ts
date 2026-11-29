@@ -869,6 +869,8 @@ export interface ProviderAdapterV2InterruptInput {
   readonly requestRuntimeRestart?: boolean;
   /** A late-registered turn still needs its original Stop if the caller times out before enqueue. */
   readonly retainStopAfterCallerTimeout?: boolean;
+  /** A committed Stop may retain the exact queued root for this attempt before native start. */
+  readonly committedQueuedStopAttemptId?: RunAttemptId;
   /** Internal recovery preserves the native goal; user Stop pauses it before interruption. */
   readonly preserveGoal?: boolean;
 }

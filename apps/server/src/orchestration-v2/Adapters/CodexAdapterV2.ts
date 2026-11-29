@@ -13058,8 +13058,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   (yield* Ref.get(activeTurns)).get(activeTurn.nativeTurnId) === activeTurn
                 ) {
                   const nativeThreadId = yield* getNativeThreadId(activeTurn.providerThread);
+                  const committedQueuedStop =
+                    activeTurn.nativeStartReady !== undefined &&
+                    requestedInput.committedQueuedStopAttemptId === activeTurn.input.attemptId &&
+                    matchesRequestedTurn(activeTurn) &&
+                    (capturedGeneration === undefined ||
+                      capturedGeneration === producer.generation);
                   // A late acknowledgement can name the predecessor of the active Goal turn.
-                  const retainRootRequest = retainedStop && ownsRetainedTurn(activeTurn);
+                  const retainRootRequest =
+                    committedQueuedStop || (retainedStop && ownsRetainedTurn(activeTurn));
                   if (retainRootRequest)
                     yield* retainRootStop(activeTurn, producer, nativeThreadId);
                   if (activeTurn.nativeStartReady !== undefined) {

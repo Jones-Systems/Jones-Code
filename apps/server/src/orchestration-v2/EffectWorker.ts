@@ -463,12 +463,20 @@ export const layerExecutor: Layer.Layer<
                           }),
                         ),
                       }).pipe(Effect.ignore);
+                const committedStop =
+                  request.subagent === undefined &&
+                  Option.isSome(receipt) &&
+                  receipt.value.status === "accepted" &&
+                  receipt.value.threadId === effect.threadId &&
+                  (receipt.value.commandType === "run.interrupt" ||
+                    receipt.value.commandType === "thread.stop");
                 return providerTurnControl
                   .interrupt({
                     threadId: effect.threadId,
                     providerSessionId: request.providerSessionId,
                     providerThreadId: request.providerThreadId,
                     providerTurnId: request.providerTurnId,
+                    ...(committedStop ? { committedStop: true } : {}),
                     ...(request.subagent === undefined
                       ? {}
                       : {
