@@ -1033,7 +1033,9 @@ it.effect(
 
 it.effect("keeps an older peer's linked task wait independent of unrelated work", () => {
   const version = "t3.remote-task-named-settlement/v1";
+  const sendVersion = "jones.remote-task-send-settlement/v1";
   let advertised: string | undefined;
+  let advertisedSend: string | undefined;
   const requests: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
   const scope: McpInvocationContext.McpInvocationScope = {
     environmentId: laptop.environmentId,
@@ -1074,6 +1076,38 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
         advertised === version ? true : undefined,
       );
     }
+    advertised = version;
+    const remoteTaskSend = {
+      clientRequestId: "restart-send",
+      requestDigest: "d".repeat(64),
+      threadCreatedAt: "2026-01-01T12:00:00.000Z",
+    };
+    const waitForRestart = () =>
+      forwarding.waitForThread(
+        scope,
+        box.environmentId,
+        {
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          remoteTaskSend,
+        },
+        { namedSettlementOnly: true, expectedGeneration: "peer-generation" },
+      );
+    const previousRequests = requests.length;
+    const refused = yield* waitForRestart().pipe(Effect.flip);
+    expect(refused.code).toBe("orchestration_error");
+    expect(requests.slice(previousRequests).map(({ tool }) => tool)).toEqual([
+      "orchestrator_capabilities",
+    ]);
+    advertisedSend = sendVersion;
+    yield* waitForRestart();
+    expect(requests.at(-1)).toMatchObject({
+      tool: "t3_thread_wait",
+      expectedGeneration: "peer-generation",
+      arguments: { runId: boxRun, untilDelegatedWorkSettled: true, remoteTaskSend },
+    });
   }).pipe(
     Effect.provide(
       PeerForwarding.layer.pipe(
@@ -1096,6 +1130,7 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
                     features: {
                       ...legacyCapabilities.features,
                       remoteTaskNamedSettlementVersion: advertised,
+                      remoteTaskSendSettlementVersion: advertisedSend,
                     },
                   } as never;
                 return {

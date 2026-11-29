@@ -1,6 +1,7 @@
 import {
   readStopAfterRemoteReservation,
   recoveryStartParentAllowed,
+  scopedTaskStartAllowed,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import {
   makeTaskStopStore,
@@ -539,6 +540,7 @@ const descendantCompletions = [
   "promotion-race",
   "pruned",
   "pruned-promotion",
+  "replacement-promotion",
 ] as const;
 
 it.effect.each(descendantCompletions)(
@@ -559,7 +561,9 @@ it.effect.each(descendantCompletions)(
           : undefined;
       const capturedChild = yield* delegate(intermediate ?? parentId, "captured subagent");
       const ownedGrandchild = yield* delegate(capturedChild, "captured nested subagent");
-      const promotionRace = completion === "promotion-race" || completion === "pruned-promotion";
+      const replacement = completion === "replacement-promotion";
+      const promotionRace =
+        replacement || completion === "promotion-race" || completion === "pruned-promotion";
       const queuedWake = completion === "queued" || promotionRace;
       const completesAfterStop = completion === "after" || completion === "pruned";
       const [original] = (yield* orchestrator.getThreadProjection(parentId)).runs;
@@ -604,6 +608,48 @@ it.effect.each(descendantCompletions)(
         completion === "after"
           ? yield* reserveRemote("command:older-remote-reservation")
           : undefined;
+      let replacementGrandchild: ThreadId | undefined;
+      if (replacement) {
+        const child = yield* orchestrator.getThreadProjection(capturedChild);
+        const [run] = child.runs;
+        const [first] = child.attempts;
+        assert.ok(run);
+        assert.ok(first);
+        const attemptId = RunAttemptId.make("attempt:descendant-manual-replacement");
+        const rootNodeId = NodeId.make("node:descendant-manual-replacement");
+        const start = child.nodes.find(({ id }) => id === first.rootNodeId)!;
+        yield* projections.apply({
+          id: EventId.make("event:descendant-replacement-attempt"),
+          type: "run-attempt.created",
+          threadId: capturedChild,
+          occurredAt: now,
+          payload: {
+            ...first,
+            id: attemptId,
+            rootNodeId,
+            reason: "steering_restart",
+            attemptOrdinal: 2,
+          },
+        });
+        yield* projections.apply({
+          id: EventId.make("event:descendant-replacement-node"),
+          type: "node.updated",
+          threadId: capturedChild,
+          occurredAt: now,
+          payload: { ...start, id: rootNodeId, rootNodeId },
+        });
+        yield* projections.apply({
+          id: EventId.make("event:descendant-replacement-run"),
+          type: "run.updated",
+          threadId: capturedChild,
+          occurredAt: now,
+          payload: { ...run, rootNodeId, activeAttemptId: attemptId },
+        });
+        replacementGrandchild = yield* delegate(
+          capturedChild,
+          "replacement child born before Stop",
+        );
+      }
       const commandId = CommandId.make("command:owned-stop-parent");
       yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId: parentId }).pipe(
         Effect.provideService(ScopedTaskStop, {
@@ -612,7 +658,8 @@ it.effect.each(descendantCompletions)(
           verify: () => Effect.succeed(true),
         }),
       );
-      const lateGrandchild = yield* delegate(capturedChild, "nested subagent born later");
+      const lateGrandchild =
+        replacementGrandchild ?? (yield* delegate(capturedChild, "nested subagent born later"));
       const newerReservationStopped =
         completion === "after"
           ? yield* reserveRemote("command:newer-remote-reservation")
@@ -633,7 +680,7 @@ it.effect.each(descendantCompletions)(
             )}`).length !== 0
           );
         });
-      assert.isFalse(yield* allowed(capturedChild));
+      assert.equal(yield* allowed(capturedChild), replacement);
       assert.isFalse(yield* allowed(ownedGrandchild));
       assert.isTrue(yield* allowed(laterChild));
       assert.isTrue(yield* allowed(lateGrandchild));
@@ -1164,6 +1211,29 @@ it.effect.each(["queued predecessor wake", "live predecessor turn"] as const)(
         occurredAt: now,
         payload: { ...current, activeAttemptId: attempt.id, rootNodeId: attempt.rootNodeId },
       });
+      if (wakeRunId === undefined) {
+        const at = DateTime.formatIso(now);
+        yield* sql`INSERT INTO jones_thread_result_dependencies
+          (dependency_id,waiter_thread_id,waiter_run_id,target_thread_id,target_label,
+           operation_id,state,observation_json,changed_sequence,created_at,updated_at)
+          VALUES ('owner-wait',${threadId},${run.id},'receiver','Receiver',
+           'owner-operation','awaiting','{}',0,${at},${at})`;
+        yield* outbox.enqueue([
+          {
+            id: "effect:fixture:captured-prestart-restart",
+            commandId: CommandId.make("command:fixture:captured-prestart-restart"),
+            threadId,
+            request: {
+              type: "provider-turn.restart",
+              providerSessionId: ProviderSessionId.make("session:in-place-predecessor"),
+              providerThreadId: predecessor.providerThreadId,
+              providerTurnId: ProviderTurnId.make("turn:in-place-predecessor"),
+              interruptedAttemptId: predecessor.id,
+              runId: run.id,
+            },
+          },
+        ]);
+      }
       const commandId = CommandId.make("command:stop-in-place-linked-send");
       yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId }).pipe(
         Effect.provideService(ScopedTaskStop, {
@@ -1184,60 +1254,119 @@ it.effect.each(["queued predecessor wake", "live predecessor turn"] as const)(
         ),
       );
       assert.isTrue(yield* makeTaskStopStore(sql).confirmed(threadId, commandId));
+      if (wakeRunId === undefined) {
+        assert.deepEqual(
+          yield* sql`SELECT state FROM jones_thread_result_dependencies
+          WHERE dependency_id = 'owner-wait'`,
+          [{ state: "awaiting" }],
+        );
+        const pending = yield* outbox.listByThreadId(threadId);
+        assert.isTrue(
+          pending.some(
+            (effect) =>
+              effect.request.type === "provider-turn.start" &&
+              effect.request.runId === run.id &&
+              effect.status === "pending",
+          ),
+        );
+        assert.equal(
+          pending.find(({ id }) => id === "effect:fixture:captured-prestart-restart")?.status,
+          "cancelled",
+        );
+        const publicStop = CommandId.make("command:public-stop-retained-predecessor");
+        yield* orchestrator.dispatch({ type: "thread.stop", commandId: publicStop, threadId });
+        assert.isTrue(
+          (yield* outbox.listByCommandId(publicStop)).some(
+            (effect) =>
+              effect.request.type === "provider-turn.interrupt" &&
+              effect.request.providerTurnId === ProviderTurnId.make("turn:in-place-predecessor"),
+          ),
+        );
+      }
     }).pipe(Effect.provide(makeLayerTest(fixtureAdapter)));
   },
 );
 
-it.effect("task Stop retains an accepted failover after event pruning", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const sql = yield* SqlClient.SqlClient;
-    const threadId = ThreadId.make("thread:owned-stop-pruned-failover");
-    yield* createWatchingThread(threadId, 39);
-    yield* send(threadId, "original", "start_immediately");
-    const [source] = (yield* orchestrator.getThreadProjection(threadId)).runs;
-    assert.ok(source);
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const now = yield* DateTime.now;
-    yield* projections.apply({
-      id: EventId.make("event:owned-stop:failover-source"),
-      threadId,
-      type: "run.updated",
-      occurredAt: now,
-      payload: { ...source, status: "failed", completedAt: now },
-    });
-    yield* send(threadId, "continuation", "start_immediately");
-    const [, continuation] = (yield* orchestrator.getThreadProjection(threadId)).runs;
-    assert.ok(continuation);
-    const continueCommand = `send:${threadId}:continuation`;
-    yield* sql`INSERT INTO jones_codex_failover_steps
+it.effect.each(["linked root", "local descendant"] as const)(
+  "task Stop retains an accepted failover after event pruning on a %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const root = ThreadId.make("thread:owned-stop-pruned-failover");
+      yield* createWatchingThread(root, 39);
+      yield* send(root, "original", "start_immediately");
+      const threadId =
+        scenario === "local descendant" ? yield* delegate(root, "failover child") : root;
+      const [source] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+      assert.ok(source);
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:owned-stop:failover-source"),
+        threadId,
+        type: "run.updated",
+        occurredAt: now,
+        payload: { ...source, status: "failed", completedAt: now },
+      });
+      yield* send(threadId, "continuation", "start_immediately");
+      const [, continuation] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+      assert.ok(continuation);
+      const continueCommand = `send:${threadId}:continuation`;
+      yield* sql`INSERT INTO jones_codex_failover_steps
       (switch_command_id, thread_id, chain_root_run_id, origin_run_id, origin_provider_turn_id,
         source_instance_id, source_failure, target_instance_id, saved_selection_json,
         continuation_selection_json, continue_command_id, continue_message_id, status, created_at, updated_at)
       VALUES ('fixture:failover-switch', ${threadId}, ${source.id}, ${source.id}, 'fixture:provider-turn',
         ${instanceId}, 'usage_limit', ${instanceId}, '{}', '{}', ${continueCommand},
         ${continuation.userMessageId}, 'continued', ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)})`;
-    const pruned = yield* sql`DELETE FROM orchestration_events WHERE command_id = ${continueCommand}
+      const pruned =
+        yield* sql`DELETE FROM orchestration_events WHERE command_id = ${continueCommand}
       AND event_type IN ('run.created', 'message.updated') RETURNING event_type`;
-    assert.lengthOf(pruned, 2);
-    assert.deepEqual(yield* readStopFailoverContinuations(sql, threadId), [
-      { originRunId: source.id, runId: continuation.id },
-    ]);
-    yield* orchestrator
-      .dispatch({
-        type: "thread.stop",
-        threadId,
-        commandId: CommandId.make("command:owned-stop:pruned-failover"),
-      })
-      .pipe(
-        Effect.provideService(ScopedTaskStop, {
-          kind: "linked",
-          originalRunId: source.id,
-          verify: () => Effect.succeed(true),
-        }),
-      );
-    assert.deepEqual((yield* threadState(threadId)).runs, ["failed", "interrupted"]);
-  }).pipe(Effect.provide(layerTest)),
+      assert.lengthOf(pruned, 2);
+      assert.deepEqual(yield* readStopFailoverContinuations(sql, threadId), [
+        { originRunId: source.id, runId: continuation.id },
+      ]);
+      if (scenario === "local descendant") {
+        const parent = yield* orchestrator.getThreadProjection(root);
+        yield* orchestrator
+          .dispatch({
+            type: "thread.stop",
+            threadId: root,
+            commandId: CommandId.make("command:failover-ancestor-stop"),
+          })
+          .pipe(
+            Effect.provideService(ScopedTaskStop, {
+              kind: "linked",
+              originalRunId: parent.runs[0]!.id,
+              verify: () => Effect.succeed(true),
+            }),
+          );
+        const accepted = yield* sql`SELECT 1 WHERE ${scopedTaskStartAllowed(
+          sql,
+          sql`${threadId}`,
+          sql`${continuation.id}`,
+          sql`${continuation.activeAttemptId}`,
+          true,
+        )}`;
+        assert.isEmpty(accepted);
+        return;
+      }
+      yield* orchestrator
+        .dispatch({
+          type: "thread.stop",
+          threadId,
+          commandId: CommandId.make("command:owned-stop:pruned-failover"),
+        })
+        .pipe(
+          Effect.provideService(ScopedTaskStop, {
+            kind: "linked",
+            originalRunId: source.id,
+            verify: () => Effect.succeed(true),
+          }),
+        );
+      assert.deepEqual((yield* threadState(threadId)).runs, ["failed", "interrupted"]);
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("task Stop disarms its pending usage-limit continuation before reset", () =>

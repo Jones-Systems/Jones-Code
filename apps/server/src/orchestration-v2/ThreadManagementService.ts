@@ -24,6 +24,10 @@ import {
   blockingQuestions,
   questionsChanged,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
+import type {
+  LinkedDelegatedSend,
+  LinkedDelegatedSendResult,
+} from "../jones/remoteDelegation/SendProof.ts";
 import type { RemoteBlockingQuestions } from "@t3tools/contracts";
 import * as Queue from "effect/Queue";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
@@ -230,6 +234,7 @@ export interface ThreadManagementSendResult {
 export interface ThreadManagementWaitInput {
   readonly observeBlockingQuestions?: boolean;
   readonly delegatedResultForRunId?: RunId;
+  readonly delegatedResultForSend?: LinkedDelegatedSend;
   readonly questionResumeToken?: string;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
@@ -251,6 +256,7 @@ export interface ThreadManagementWaitInput {
 export interface ThreadManagementWaitResult {
   readonly blockingQuestions?: RemoteBlockingQuestions;
   readonly resultForRunId?: RunId;
+  readonly acceptedSend?: LinkedDelegatedSendResult;
   readonly observationChanged?: boolean;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
@@ -1428,16 +1434,18 @@ const make = Effect.gen(function* () {
       const selectResult = current.settled && untilDelegatedWorkSettled;
       const observeBlockingQuestions = input.observeBlockingQuestions === true;
       if (resultForRunId !== undefined) {
-        const { resultRun, questions } = yield* orchestrator
+        const { resultRun, questions, acceptedSend } = yield* orchestrator
           .linkedDelegatedTaskState(input.threadId, resultForRunId, {
             selectResult,
             observeBlockingQuestions: true,
+            send: input.delegatedResultForSend,
           })
           .pipe(Effect.mapError(loadError));
         return {
           ...current,
           settled: current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined),
           resultRun,
+          acceptedSend,
           questions,
           questionChanged:
             observeBlockingQuestions &&
@@ -1484,6 +1492,9 @@ const make = Effect.gen(function* () {
         : {
             resultRun: current.resultRun,
             ...(resultForRunId === undefined ? {} : { resultForRunId }),
+            ...("acceptedSend" in current && current.acceptedSend !== undefined
+              ? { acceptedSend: current.acceptedSend }
+              : {}),
           }),
     });
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);

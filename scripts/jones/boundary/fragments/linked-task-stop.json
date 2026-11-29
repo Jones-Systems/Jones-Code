@@ -88,6 +88,30 @@
     {
       "from": "packages/provider-cursor/src/server/adapter.test.ts",
       "to": "packages/provider-core/src/server/jones/ProviderEventOrigin.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/SendProof.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/remoteDelegation/SendProof.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/SendProof.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+      "to": "apps/server/src/jones/remoteDelegation/SendProof.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchFences.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "to": "apps/server/src/jones/persistence/JonesTablePresence.ts"
     }
   ]
 }

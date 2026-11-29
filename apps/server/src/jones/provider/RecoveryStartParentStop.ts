@@ -2,7 +2,7 @@ import {
   localTaskForRun,
   taskAdmittedBefore,
   TASK_OWNED_STOP_RECEIPT,
-  type TaskStopReceipt,
+  stopFailoverEdges,
 } from "../remoteDelegation/StopScope.ts";
 import type { CommandId, NodeId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -121,6 +121,7 @@ function scopedRunAncestry(
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
   ownerNode: Statement.Fragment,
+  failover: boolean,
 ) {
   return sql`owned_ancestry(thread_id, run_id, owner_node_id) AS (
     SELECT ${threadId}, ${runId}, ${ownerNode}
@@ -138,25 +139,36 @@ function scopedRunAncestry(
       AND run.run_id = ancestry.run_id
     WHERE json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
       AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+    ${
+      failover
+        ? sql`UNION
+      SELECT ancestry.thread_id, edge.originRunId, NULL
+      FROM owned_ancestry AS ancestry
+      JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+        AND run.run_id = ancestry.run_id
+      JOIN (${stopFailoverEdges(sql, threadId)}) AS edge ON edge.threadId = run.thread_id
+        AND edge.runId = run.run_id
+      WHERE ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+    `
+        : sql``
+    }
     UNION
-    SELECT ancestry.thread_id, json_extract(msg.payload_json, '$.delegatedCompletion.parentRunId'), NULL
+    SELECT task.thread_id, task.run_id, json_extract(task.payload_json, '$.parentNodeId')
     FROM owned_ancestry AS ancestry
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
     JOIN orchestration_v2_projection_messages AS msg ON msg.thread_id = run.thread_id
       AND msg.run_id = run.run_id AND msg.message_id = json_extract(run.payload_json, '$.userMessageId')
       AND msg.role = 'user'
+    JOIN json_each(msg.payload_json, '$.delegatedCompletion.taskIds') AS member
+    JOIN orchestration_v2_projection_subagents AS task ON task.thread_id = msg.thread_id
+      AND task.subagent_id = member.value AND task.origin = 'app_owned'
+      AND task.run_id = json_extract(msg.payload_json, '$.delegatedCompletion.parentRunId')
     WHERE json_extract(run.payload_json, '$.delegatedTaskId') IS NULL
-      AND json_type(msg.payload_json, '$.delegatedCompletion.parentRunId') = 'text'
       AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
-      AND NOT EXISTS (
-        SELECT 1 FROM json_each(msg.payload_json, '$.delegatedCompletion.taskIds') AS member
-        WHERE NOT EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_subagents AS task, stop_root
-          WHERE task.thread_id = msg.thread_id AND task.origin = 'app_owned'
-            AND task.subagent_id = member.value
-            AND ${taskAdmittedBefore(sql, sql`task`, sql`stop_root.result_sequence`)}
-        )
+      AND EXISTS (
+        SELECT 1 FROM stop_root
+        WHERE ${taskAdmittedBefore(sql, sql`task`, sql`stop_root.result_sequence`)}
       )
     UNION
     SELECT owner.thread_id, owner.run_id, json_extract(owner.payload_json, '$.parentNodeId')
@@ -179,6 +191,7 @@ function includesOwnedChild(
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
   reservation?: { readonly receipt: Statement.Fragment; readonly ownerNode: Statement.Fragment },
+  failover = false,
 ) {
   return sql`EXISTS (
     WITH RECURSIVE stop_root AS (
@@ -193,7 +206,7 @@ function includesOwnedChild(
             : sql`AND receipt.rowid > ${reservation.receipt}.rowid
             AND receipt.result_sequence >= ${reservation.receipt}.result_sequence`
         }
-    ), ${scopedRunAncestry(sql, threadId, runId, reservation?.ownerNode ?? sql`NULL`)}
+    ), ${scopedRunAncestry(sql, threadId, runId, reservation?.ownerNode ?? sql`NULL`, failover)}
     SELECT 1 FROM owned_ancestry AS ancestry, stop_root
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
@@ -206,34 +219,13 @@ function includesOwnedChild(
   )`;
 }
 
-/** A mixed completion waits for ancestor fan-out to remove the stopped members. */
-export function readScopedStopRootsForRun(
-  sql: SqlClient.SqlClient,
-  threadId: ThreadId,
-  runId: RunId,
-) {
-  return sql<TaskStopReceipt>`
-    WITH RECURSIVE ${delegatedAncestorTarget(sql, sql`${threadId}`)}, ${delegatedAncestors(sql)}
-    SELECT DISTINCT json_extract(stop.payload_json, '$.rootStop.threadId') AS threadId,
-      json_extract(stop.payload_json, '$.rootStop.commandId') AS commandId
-    FROM orchestration_v2_effect_outbox AS stop
-    JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
-      AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = stop.thread_id
-      AND receipt.status = 'accepted' AND receipt.error IS NULL
-      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
-    WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
-      AND stop.effect_type = 'delegated-tasks.stop-owned'
-      AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop-owned'
-      AND ${includesOwnedChild(sql, sql`stop`, sql`${threadId}`, sql`${runId}`)}
-  `;
-}
-
 /** Native start admission uses the same owned scope while its descendant worker is pending. */
 export function scopedTaskStartAllowed(
   sql: SqlClient.SqlClient,
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
   attemptId: Statement.Fragment,
+  failover: boolean,
 ) {
   return sql`NOT EXISTS (
     WITH RECURSIVE ${delegatedAncestorTarget(sql, threadId)}, ${delegatedAncestors(sql)}
@@ -250,7 +242,7 @@ export function scopedTaskStartAllowed(
         WHERE attempt.thread_id = ${threadId} AND attempt.run_id = ${runId} AND attempt.attempt_id = ${attemptId}
           AND json_extract(attempt.payload_json, '$.reason') = 'steering_restart'
       )
-      AND ${includesOwnedChild(sql, sql`stop`, threadId, runId)}
+      AND ${includesOwnedChild(sql, sql`stop`, threadId, runId, undefined, failover)}
   )`;
 }
 

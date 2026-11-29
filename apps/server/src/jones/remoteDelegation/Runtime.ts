@@ -1,3 +1,4 @@
+import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import * as DurableFollowUp from "./FollowUp.ts";
 import {
   CommandId,
@@ -602,6 +603,8 @@ export const make = Effect.gen(function* () {
       runId: RunId,
       failed: boolean,
       probeSuccess: boolean,
+      acceptedSend?: LinkedDelegatedSendResult,
+      expectedGeneration?: string,
     ) {
       const observed: { listed: boolean; executedModel: string | undefined } = {
         listed: false,
@@ -609,10 +612,10 @@ export const make = Effect.gen(function* () {
       };
       const text = yield* FinalText.lastReply(
         (input) =>
-          forwarding.readThread(scope, remote.environmentId, input).pipe(
+          forwarding.readThread(scope, remote.environmentId, input, expectedGeneration).pipe(
             Effect.tap((read) =>
               Effect.sync(() => {
-                if (observed.listed) return;
+                if (acceptedSend !== undefined || observed.listed) return;
                 const run = read.recentRuns.find((candidate) => candidate.runId === runId);
                 if (run === undefined) return;
                 // The first read listing the run is the one the reply's model note uses.
@@ -625,8 +628,15 @@ export const make = Effect.gen(function* () {
         runId,
         failed,
         probeSuccess,
+        acceptedSend,
       );
-      return { text, executedModel: observed.executedModel };
+      return {
+        text,
+        executedModel:
+          acceptedSend === undefined
+            ? observed.executedModel
+            : (acceptedSend.executedModel ?? undefined),
+      };
     },
   );
 
@@ -801,6 +811,26 @@ export const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
+    const intent = yield* durableFollowUps.byTask(taskId);
+    // A restart accepted as a queued next turn already owns a distinct run ID.
+    const restartedSend =
+      intent?.launched?.delivery === "restarted" && intent.launched.status !== "queued"
+        ? intent
+        : undefined;
+    const sendKey = restartedSend?.envelope.send.arguments.clientRequestId;
+    if (restartedSend !== undefined && typeof sendKey !== "string")
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The linked task's accepted restart identity is unavailable.",
+      });
+    const sendProof =
+      restartedSend !== undefined && typeof sendKey === "string"
+        ? {
+            clientRequestId: sendKey,
+            requestDigest: restartedSend.envelope.requestDigest,
+            threadCreatedAt: restartedSend.envelope.targetCreatedAt,
+          }
+        : undefined;
     const waited = yield* monitor(
       remote.environmentId,
       forwarding.waitForThread(
@@ -813,11 +843,19 @@ export const make = Effect.gen(function* () {
           untilDelegatedWorkSettled: true,
           childProgressForRunId: remote.runId,
           observeBlockingQuestions: true,
+          ...(sendProof === undefined ? {} : { remoteTaskSend: sendProof }),
           ...(previousObservation === undefined
             ? {}
             : { questionResumeToken: previousObservation.blockingQuestions.resumeToken }),
         },
-        { namedSettlementOnly: true },
+        {
+          namedSettlementOnly: true,
+          ...(restartedSend === undefined
+            ? {}
+            : {
+                expectedGeneration: restartedSend.envelope.linkGeneration,
+              }),
+        },
       ),
     ).pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
@@ -886,12 +924,23 @@ export const make = Effect.gen(function* () {
       runId: waited.runId,
       status: waited.status,
     };
+    const acceptedSend = exactResult?.acceptedSend;
+    if (
+      restartedSend !== undefined &&
+      (acceptedSend === undefined || acceptedSend.messageId !== restartedSend.launched?.messageId)
+    )
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The linked peer returned no result for the accepted restart.",
+      });
     const result = yield* lastReplyWithExecutedModel(
       scope,
       remote,
       resultRun.runId,
       resultRun.status === "failed",
       resultRun.status === "completed",
+      acceptedSend,
+      restartedSend?.envelope.linkGeneration,
     );
     yield* complete(
       parentThreadId,

@@ -376,12 +376,9 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
 };
 
 /** An automatic failover owns its exact accepter and the user message that started the next run. */
-export const readStopFailoverContinuations = Effect.fn(
-  "RemoteDelegation.readStopFailoverContinuations",
-)(function* (sql: SqlClient.SqlClient, threadId: ThreadId) {
-  if (!(yield* makeJonesTablePresence(sql)("jones_codex_failover_steps"))) return [];
-  return yield* sql<{ readonly originRunId: RunId; readonly runId: RunId }>`
-      SELECT step.origin_run_id AS originRunId, run.run_id AS runId
+export function stopFailoverEdges(sql: SqlClient.SqlClient, threadId: Statement.Fragment) {
+  return sql`
+      SELECT step.thread_id AS threadId, step.origin_run_id AS originRunId, run.run_id AS runId
       FROM jones_codex_failover_steps AS step
       JOIN orchestration_command_receipts AS accepted ON accepted.command_id = step.continue_command_id
         AND accepted.aggregate_kind = 'thread' AND accepted.aggregate_id = step.thread_id
@@ -396,8 +393,18 @@ export const readStopFailoverContinuations = Effect.fn(
               AND json_extract(initial.payload_json, '$.attemptOrdinal') = 1
               AND json_extract(initial.payload_json, '$.rootNodeId') = json_extract(message.payload_json, '$.nodeId')
           ))
-      WHERE step.thread_id = ${threadId} AND step.status IN ('switched', 'continued')
-    `;
+      WHERE step.status IN ('switched', 'continued')
+        AND step.thread_id = ${threadId}
+  `;
+}
+
+export const readStopFailoverContinuations = Effect.fn(
+  "RemoteDelegation.readStopFailoverContinuations",
+)(function* (sql: SqlClient.SqlClient, threadId: ThreadId) {
+  if (!(yield* makeJonesTablePresence(sql)("jones_codex_failover_steps"))) return [];
+  return yield* sql<{ readonly originRunId: RunId; readonly runId: RunId }>`
+    SELECT originRunId, runId FROM (${stopFailoverEdges(sql, sql`${threadId}`)})
+  `;
 });
 
 // The first local run predates the explicit task tag used by subsequent sends.

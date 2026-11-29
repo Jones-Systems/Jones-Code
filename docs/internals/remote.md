@@ -162,14 +162,19 @@ receiver that advertises task-scoped Stop. It names the original accepted run
 and the Stop generation. The receiver records control for that run, its proved
 automatic continuations, and tasks those runs own. A completion wake that
 steered into unrelated work does not confer ownership. A manual steering
-restart replaces the task's execution, even when it reuses the run ID. Named
-result settlement excludes that replacement and its work. The receiver records
-the exact stopped runs alongside the command receipt so later result-wait
+restart replaces the task's execution, even when it reuses the run ID. A linked
+follow-up accepted as an in-place restart can identify its own execution by its
+SEND receipt. Both peers need the named SEND settlement capability to report
+that result. The receiver selects the reply item for the accepted attempt, and
+a later owner restart cannot supply its answer. Cancelling an unstarted linked
+restart preserves the predecessor's provider turn and run-level result waits.
+The receiver records the exact stopped runs alongside the command receipt so later result-wait
 admission and planned restart recovery honor the scope after event pruning.
 The root Stop compares task birth receipts when earlier updates have been
 pruned. Missing birth evidence leaves the affected Stop unconfirmed. A queued
-wake with results on both sides of the cutoff waits in place for fan-out to
-remove the stopped results before provider admission.
+wake with both stopped and surviving results waits in place for fan-out to
+remove the stopped results before provider admission. Queue promotion and
+native start both follow the recorded owner node of each wake member.
 The receiver confirms Stop after its scoped controls and captured linked
 descendants settle. An unavailable exact provider operation, an uncertain
 outcome, or an older peer leaves Stop owed. A foreground Stop requires

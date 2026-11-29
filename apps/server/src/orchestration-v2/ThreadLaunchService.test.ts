@@ -1,3 +1,4 @@
+import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
 import { acceptDelegatedTaskStop } from "../jones/remoteDelegation/StopIngress.ts";
 import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import {
@@ -48,6 +49,7 @@ import {
   TaskFolderError,
   type TerminalError,
   ThreadId,
+  TurnItemId,
   TextGenerationError,
   ServerSettingsError,
   VcsProcessExitError,
@@ -973,6 +975,72 @@ it.effect.each(linkedLaunchStates)(
                 status: "superseded",
               },
             });
+          }
+          if (inPlace) {
+            const proof = { clientRequestId, requestDigest, threadCreatedAt };
+            const accepted = yield* readTaskSendReceipt(sql, scope, after.thread, run.id, proof);
+            assert.equal(accepted?.messageId, messageId);
+            const wrong = yield* readTaskSendReceipt(sql, scope, after.thread, run.id, {
+              ...proof,
+              requestDigest: "b".repeat(64),
+            });
+            assert.isUndefined(wrong);
+            const current = { ...run, status: "completed" as const, completedAt: now };
+            const applyRun = (suffix: string, payload: typeof run) =>
+              projections.apply({
+                id: EventId.make(`event:owned-result:run:${suffix}`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload,
+              });
+            yield* applyRun("completed", current);
+            const answer = (key: string, nodeId: NodeId, ordinal: number) =>
+              projections.apply({
+                id: EventId.make(`event:owned-result:${key}`),
+                type: "turn-item.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`item:owned-result:${key}`),
+                  threadId,
+                  runId: run.id,
+                  nodeId,
+                  type: "assistant_message",
+                  title: null,
+                  ordinal,
+                  status: "completed",
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  messageId: MessageId.make(`message:owned-result:${key}`),
+                  text: key,
+                  streaming: false,
+                },
+              });
+            yield* answer("accepted", original.rootNodeId, 100);
+            yield* answer("predecessor", NodeId.make("node:unrelated-before-follow-up"), 101);
+            const wait = threads.waitForThread({
+              projectId: after.thread.projectId,
+              threadId,
+              runId: run.id,
+              timeoutMs: 20,
+              untilDelegatedWorkSettled: true,
+              delegatedResultForRunId: run.id,
+              delegatedResultForSend: { messageId, origin },
+            });
+            const fiber = yield* Effect.forkScoped(wait);
+            yield* TestClock.adjust("25 millis");
+            const state = yield* Fiber.join(fiber);
+            assert.equal(state.resultRun?.id, run.id);
+            assert.equal(state.acceptedSend?.replyItemId, "item:owned-result:accepted");
+            yield* applyRun("restore", run);
           }
           const replacement = {
             ...original,
