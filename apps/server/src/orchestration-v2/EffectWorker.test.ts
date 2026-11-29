@@ -769,7 +769,7 @@ it.effect.each([
           }),
         dispatch: (command) =>
           Effect.gen(function* () {
-            assert.equal(command.type, "notification.delivery.accept");
+            assert.equal(command.type, "notification.delivery.record");
             const tries = yield* Ref.updateAndGet(receipts, (ids) => [...ids, command.commandId]);
             if (tries.length <= failures) {
               if (defect === true) return yield* Effect.die(new Error("SQLite cleanup defect"));

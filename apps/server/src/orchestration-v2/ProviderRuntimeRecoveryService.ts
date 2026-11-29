@@ -44,6 +44,8 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as OrphanedRunRecords from "../jones/orchestration/OrphanedRunRecords.ts";
+import { recoverLiveAnswerDelivery } from "../jones/orchestration/LiveAnswerRecovery.ts";
+import { OrchestratorV2 } from "./Orchestrator.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -206,6 +208,7 @@ export const make = Effect.gen(function* () {
   const unattendedAdmission = yield* Effect.serviceOption(UnattendedStartAdmission);
   const preparedCheckout = yield* Effect.serviceOption(PreparedStartCheckout);
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const orchestrator = yield* Effect.serviceOption(OrchestratorV2);
   const proveOriginalUnsent =
     Option.isSome(receipts) && Option.isSome(existingAdmission)
       ? makeUnsentStartProof({
@@ -1192,6 +1195,13 @@ export const make = Effect.gen(function* () {
         (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
       ),
     );
+    if (trigger === "startup" && Option.isSome(sql) && Option.isSome(orchestrator)) {
+      yield* recoverLiveAnswerDelivery(sql.value, orchestrator.value.dispatch).pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+        ),
+      );
+    }
     let terminalizedRuns = 0;
     let stoppedSessions = 0;
     let closedRequests = 0;

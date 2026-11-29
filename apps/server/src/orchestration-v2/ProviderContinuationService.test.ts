@@ -214,7 +214,7 @@ describe("ProviderContinuationService", () => {
     }),
   );
 
-  it.effect("recovers an unaccepted persisted steer using the same delivery identity", () =>
+  it.effect("recovers a proved undelivered steer using the same delivery identity", () =>
     Effect.gen(function* () {
       const dispatched = yield* Queue.unbounded<unknown>();
       const original = delegatedProjection();
@@ -245,7 +245,12 @@ describe("ProviderContinuationService", () => {
           driver,
           detail: null,
           delivery: "message_text",
-          delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
+          delegatedCompletion: {
+            parentRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+            steerRecovery: { type: "redeliver", effectId: "effect:initial-wake" },
+          },
         });
         const command = (yield* Queue.take(dispatched)) as {
           messageId: MessageId;

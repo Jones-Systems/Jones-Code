@@ -24,6 +24,7 @@ import {
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import type { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import { makeRuntimeStartDispatch } from "../jones/runtime/RuntimeStartDispatch.ts";
+import { makeWakeSteerOutcomes } from "../jones/orchestration/DelegatedWakeDelivery.ts";
 import { CommandId, type MessageId, ThreadId, type OrchestrationV2Run } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -282,6 +283,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const discardedSteerBatches = makeDiscardedSteerBatchStore(sql);
+    const wakeSteerOutcomes = makeWakeSteerOutcomes(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
@@ -1173,6 +1175,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           pruned += deleted;
           if (deleted < PRUNE_BATCH_SIZE) {
             yield* discardedSteerBatches.prune;
+            yield* wakeSteerOutcomes.prune;
             return pruned;
           }
           yield* Effect.yieldNow;

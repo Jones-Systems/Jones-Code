@@ -158,6 +158,8 @@ const completeActiveTurn = Effect.fnUntraced(function* (
 
 const deliveries = [
   "child completion",
+  "discarded child completion",
+  "unconfirmed child completion",
   "scheduled message",
   "user steering",
   "promoted queued message",
@@ -167,6 +169,9 @@ it.effect.each(deliveries)(
   "delivers %s without Claude cancelling the pending tool calls in its batch",
   (delivery) =>
     Effect.gen(function* () {
+      const discardedWake = delivery === "discarded child completion";
+      const unconfirmedWake = delivery === "unconfirmed child completion";
+      const childWake = delivery === "child completion" || discardedWake || unconfirmedWake;
       const cwd = yield* checkpointWorkspace("claude-automatic-delivery");
       const sdkMessages = yield* Queue.unbounded<SDKMessage, Cause.Done>();
       const offers: SDKUserMessage[] = [];
@@ -274,7 +279,7 @@ it.effect.each(deliveries)(
         const parent = before.runs[0]!;
         if (parent.rootNodeId === null) return yield* Effect.die("parent has no root node");
         const messageId = MessageId.make("automatic-notice");
-        if (delivery === "child completion") {
+        if (childWake) {
           const taskId = NodeId.make("completed-child");
           const now = yield* DateTime.now;
           const sink = yield* EventSink.EventSinkV2;
@@ -440,15 +445,75 @@ it.effect.each(deliveries)(
         assert.equal(batchAbort.signal.aborted, false);
         assert.lengthOf(offers, queuesBehindActiveTurn ? 1 : 2);
         if (!queuesBehindActiveTurn) assert.equal(offers[1]?.priority, "next");
+        if (childWake) {
+          const offered = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(offered.subagents[0]?.completionDelivery?.state, "claimed");
+          assert.equal(offered.runs[0]?.delegatedCompletion?.delivery?.messageId, messageId);
+        }
+        if (unconfirmedWake) {
+          const uncertain = yield* watch(
+            (event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.title === "Delegated result delivery not confirmed",
+          );
+          const ended = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === parent.id &&
+              event.payload.status === "failed",
+          );
+          yield* Queue.end(sdkMessages);
+          yield* Fiber.join(ended);
+          yield* worker.drain();
+          yield* Fiber.join(uncertain);
+          yield* orchestrator.recoverDelegatedTasks;
+          yield* worker.drain();
+          const stopped = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(stopped.subagents[0]?.completionDelivery?.state, "claimed");
+          assert.equal(stopped.subagents[0]?.result, "done");
+          assert.isNull(stopped.runs[0]?.delegatedCompletion?.delivery);
+          assert.lengthOf(stopped.runs, 1);
+          assert.lengthOf(offers, 2);
+          return;
+        }
         const finished = yield* watch(
           (event) =>
             event.type === "run.updated" &&
             event.payload.id === parent.id &&
             event.payload.status === "completed",
         );
+        if (childWake) {
+          yield* Queue.offer(
+            sdkMessages,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: "foreign-offer",
+              state: "started",
+              uuid: "foreign-started",
+              session_id: sessionId,
+            }),
+          );
+        }
         yield* Queue.offer(sdkMessages, toolResult("build", false));
         for (const id of statusIds)
           yield* Queue.offer(sdkMessages, toolResult(id, batchAbort.signal.aborted));
+        if (discardedWake) {
+          yield* Queue.offer(
+            sdkMessages,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: offers[1]!.uuid,
+              state: "discarded",
+              uuid: "discarded-wake",
+              session_id: sessionId,
+            }),
+          );
+        }
+        const redelivered = discardedWake
+          ? yield* watch(
+              (event) => event.type === "run.created" && event.payload.userMessageId === messageId,
+            )
+          : undefined;
         yield* Queue.offer(
           sdkMessages,
           delivery === "child completion"
@@ -457,6 +522,10 @@ it.effect.each(deliveries)(
         );
         yield* Fiber.join(finished);
         yield* worker.drain();
+        if (redelivered !== undefined) {
+          yield* Fiber.join(redelivered);
+          yield* worker.drain();
+        }
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
         if (queuesBehindActiveTurn) {
@@ -471,6 +540,21 @@ it.effect.each(deliveries)(
           yield* Fiber.join(noticeFinished);
           yield* worker.drain();
         }
+        if (discardedWake) {
+          const wake = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+            (run) => run.userMessageId === messageId,
+          );
+          assert.exists(wake);
+          const wakeFinished = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === wake!.id &&
+              event.payload.status === "completed",
+          );
+          yield* Queue.offer(sdkMessages, result("recovered-wake", false));
+          yield* Fiber.join(wakeFinished);
+          yield* worker.drain();
+        }
         const after = yield* orchestrator.getThreadProjection(threadId);
         const reads = after.turnItems.filter((item) =>
           statusIds.includes(item.nativeItemRef?.nativeId ?? ""),
@@ -481,7 +565,7 @@ it.effect.each(deliveries)(
           assert.equal(read.toolNonExecutionKind, undefined);
           assert.equal(read.type === "dynamic_tool" && read.output === refusal, false);
         }
-        assert.lengthOf(offers, 2);
+        assert.lengthOf(offers, discardedWake ? 3 : 2);
         assert.equal(offers.filter((offer) => offer.priority === "now").length, 0);
         if (delivery === "child completion") {
           assert.lengthOf(after.runs, 1);
@@ -491,6 +575,11 @@ it.effect.each(deliveries)(
               .map((message) => message.runId),
             [parent.id],
           );
+          assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
+        } else if (discardedWake) {
+          assert.lengthOf(after.runs, 2);
+          const wake = after.runs.find((run) => run.userMessageId === messageId);
+          assert.equal(wake?.status, "completed");
           assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
         } else if (queuesBehindActiveTurn) {
           assert.lengthOf(after.runs, 2);
@@ -502,13 +591,13 @@ it.effect.each(deliveries)(
         yield* orchestrator.recoverDelegatedTasks;
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
-        assert.equal(offers.length, 2);
+        assert.equal(offers.length, discardedWake ? 3 : 2);
       }).pipe(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-automatic-delivery" },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { runEffectWorker: false },
+            { runEffectWorker: false, runContinuationWorker: discardedWake || unconfirmedWake },
           ),
         ),
       );

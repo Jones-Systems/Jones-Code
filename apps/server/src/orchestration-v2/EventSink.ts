@@ -110,6 +110,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   ProviderThreadId,
+  type ProviderSessionId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
@@ -343,6 +344,7 @@ export interface EventSinkV2Shape {
         OrchestrationV2ProviderThread,
         "driver" | "providerInstanceId" | "appThreadId" | "nativeThreadRef"
       >;
+      readonly releasedRequestSession?: ProviderSessionId;
       readonly guardPendingUserInputCancellations?: boolean;
       readonly commandId?: CommandId;
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -364,10 +366,12 @@ export interface EventSinkV2Shape {
        * The batch must not also change that run's lifecycle.
        */
       readonly updateDelegatedCompletionOnly?: boolean;
+      readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
       readonly unlessNativeThreadOwned?: Pick<
         OrchestrationV2ProviderThread,
         "driver" | "providerInstanceId" | "appThreadId" | "nativeThreadRef"
       >;
+      readonly releasedRequestSession?: ProviderSessionId;
       readonly guardPendingUserInputCancellations?: boolean;
       readonly commandId?: CommandId;
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
@@ -494,6 +498,7 @@ export interface EventSinkV2Shape {
     >;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -845,6 +850,42 @@ const layerBase: Layer.Layer<
           }
         });
       });
+
+    const guardReleasedRequests = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      sessionId: ProviderSessionId,
+    ) {
+      const staleRequests = new Set<RuntimeRequestId>();
+      const staleNodes = new Set<NodeId>();
+      for (const event of events) {
+        if (
+          event.type !== "runtime-request.updated" ||
+          event.payload.responseCapability.type !== "not_resumable"
+        )
+          continue;
+        const current = yield* projectionStore.getRuntimeRequest(event.threadId, event.payload.id);
+        if (
+          current?.status !== "pending" ||
+          current.responseCapability.type !== "live" ||
+          current.responseCapability.providerSessionId !== sessionId ||
+          current.providerTurnId !== event.payload.providerTurnId ||
+          current.nodeId !== event.payload.nodeId
+        ) {
+          staleRequests.add(event.payload.id);
+          staleNodes.add(event.payload.nodeId);
+        }
+      }
+      return events.filter((event) => {
+        if (event.type === "runtime-request.updated") return !staleRequests.has(event.payload.id);
+        if (event.type === "node.updated") return !staleNodes.has(event.payload.id);
+        return (
+          event.type !== "turn-item.updated" ||
+          (event.payload.type !== "approval_request" &&
+            event.payload.type !== "user_input_request") ||
+          !staleRequests.has(event.payload.requestId)
+        );
+      });
+    });
 
     const guardRuntimeIdentity = Effect.fn("EventSink.guardRuntimeIdentity")(function* (
       input: Pick<
@@ -1228,6 +1269,11 @@ const layerBase: Layer.Layer<
               });
           }
           if (input.queueAdvanceRevalidate !== undefined) yield* input.queueAdvanceRevalidate;
+          if (
+            input.wakeDeliveryStillCurrent !== undefined &&
+            !(yield* input.wakeDeliveryStillCurrent)
+          )
+            return { accepted: false, committed: [], outcomes: [] };
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
@@ -1249,10 +1295,14 @@ const layerBase: Layer.Layer<
             : input.events;
           const identityEvents = yield* guardRuntimeIdentity({ ...input, events });
           if (identityEvents === null) return { accepted: false, committed: [], outcomes: [] };
-          const normalized = yield* normalizeEvents(
+          const pendingRequests =
             input.guardPendingUserInputCancellations === true
               ? yield* guardUserInputCancellations(identityEvents)
-              : identityEvents,
+              : identityEvents;
+          const normalized = yield* normalizeEvents(
+            input.releasedRequestSession === undefined
+              ? pendingRequests
+              : yield* guardReleasedRequests(pendingRequests, input.releasedRequestSession),
           );
           const committed = yield* eventStore
             .append({
@@ -1898,7 +1948,8 @@ const layerBase: Layer.Layer<
               cancelledEffectIds: [],
             };
           }
-          if (input.commandType === "message.dispatch") {
+          const automaticDispatchStillAllowed = Effect.gen(function* () {
+            if (input.commandType !== "message.dispatch") return true;
             const continuation = input.events.find(
               (event) =>
                 event.type === "run.created" &&
@@ -1910,7 +1961,7 @@ const layerBase: Layer.Layer<
                 ? continuation.payload.restartContinuationOfRunId
                 : undefined;
             const steerSource = input.steerFollowUpOfRunId;
-            if (
+            return !(
               (sourceRunId !== undefined &&
                 (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length ===
                   0) ||
@@ -1918,27 +1969,32 @@ const layerBase: Layer.Layer<
                 ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
                   (yield* runtimeStops.hasAttributedRunStop(input.threadId, steerSource)) ||
                   (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
-            ) {
-              // Stop may commit after planning. Settle the automatic request
-              // without admitting its proposed runs or effects.
-              const receipt: CommandReceiptStore.CommandReceiptV2 = {
-                commandId: input.commandId,
-                threadId: input.threadId,
-                commandType: input.commandType,
-                acceptedAt: input.acceptedAt,
-                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
-                status: "accepted",
-                error: null,
-              };
-              yield* commandReceipts.upsert(receipt);
-              return {
-                receipt,
-                storedEvents: [],
-                outcomes: [],
-                committed: true as const,
-                cancelledEffectIds: [],
-              };
-            }
+            );
+          });
+          if (
+            (input.wakeDeliveryStillCurrent !== undefined &&
+              !(yield* input.wakeDeliveryStillCurrent)) ||
+            !(yield* automaticDispatchStillAllowed)
+          ) {
+            // Stop may commit after planning. Settle the automatic request
+            // without admitting its proposed runs or effects.
+            const receipt: CommandReceiptStore.CommandReceiptV2 = {
+              commandId: input.commandId,
+              threadId: input.threadId,
+              commandType: input.commandType,
+              acceptedAt: input.acceptedAt,
+              resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+              status: "accepted",
+              error: null,
+            };
+            yield* commandReceipts.upsert(receipt);
+            return {
+              receipt,
+              storedEvents: [],
+              outcomes: [],
+              committed: true as const,
+              cancelledEffectIds: [],
+            };
           }
           if (input.selfSettlementRevalidate !== undefined) yield* input.selfSettlementRevalidate;
           if (input.queuedActionBasis !== undefined) {

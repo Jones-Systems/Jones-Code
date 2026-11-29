@@ -22,6 +22,9 @@ export interface ProviderContinuationRequest {
     readonly parentRunId: RunId;
     readonly generation: number;
     readonly messageId: MessageId;
+    readonly steerRecovery?:
+      | { readonly type: "redeliver" | "accepted"; readonly effectId: string }
+      | { readonly type: "unconfirmed" };
   };
   /** adapter_buffered (default) ingests existing CLI output; message_text delivers app-owned wake text. */
   readonly delivery?: "adapter_buffered" | "message_text";

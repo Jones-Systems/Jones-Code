@@ -77,7 +77,11 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
     readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
-  }) => Effect.Effect<void, ProviderTurnControlError>;
+    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
+  }) => Effect.Effect<
+    void | ProviderAdapter.ProviderAdapterV2SteerResult,
+    ProviderTurnControlError
+  >;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
     readonly threadId: ThreadId;
@@ -181,6 +185,7 @@ export const layer: Layer.Layer<
             providerTurnId: input.providerTurnId,
             turnCompleted:
               providerTurn.status === "completed" || context.message?.notification !== undefined,
+            ...(context.message?.delegatedCompletion === undefined ? {} : { steerDeclined: true }),
             cause: "The provider turn ended before the steering message was delivered.",
           });
         }
@@ -462,7 +467,7 @@ export const layer: Layer.Layer<
               cohort.delivery.generation !== ownership.generation ||
               cohort.delivery.taskIds.length === 0
             )
-              return;
+              return "obsolete" as const;
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
@@ -575,7 +580,7 @@ export const layer: Layer.Layer<
               cause: "Captured runtime Stop reached this turn before native steer dispatch.",
             });
           }
-          yield* loaded.session.value
+          return yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
               runId: run.id,
@@ -588,6 +593,9 @@ export const layer: Layer.Layer<
               ...(batchPayload === undefined || input.onBatchDiscarded === undefined
                 ? {}
                 : { onBatchDiscarded: input.onBatchDiscarded }),
+              ...(ownership !== undefined && input.onNativeSteerOutcome !== undefined
+                ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
+                : {}),
               message: {
                 messageId: message.id,
                 text:
@@ -629,6 +637,7 @@ export const layer: Layer.Layer<
                   const explicitlyNotDelivered = isGoalNotificationNotDelivered(cause);
                   // A diagnostic read must not replace a typed outcome that prevents replay.
                   const rejectedByCompletedTurn =
+                    ownership === undefined &&
                     !explicitlyNotDelivered &&
                     findSteerFailure(cause) === undefined &&
                     (yield* projections.getProviderControlContext(input.threadId, input).pipe(
