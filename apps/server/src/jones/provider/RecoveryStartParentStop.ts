@@ -415,9 +415,24 @@ export function maySettleRecoveryStartFailure(
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   runId: RunId,
-  expectedRun?: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  scope:
+    | { readonly activeClaimOnly: true }
+    | { readonly expectedRun: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId"> },
 ) {
-  return sql`SELECT 1 WHERE ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, expectedRun, "in-flight")}`.pipe(
+  // The start service only checks in-flight Stops for the active replacement.
+  // Outbox settlement has already moved that claim to failed in this transaction.
+  const claim =
+    "activeClaimOnly" in scope
+      ? sql`EXISTS (
+        SELECT 1 FROM orchestration_v2_effect_outbox
+        WHERE command_id = ${recoveryStartCommandPrefix + runId}
+          AND thread_id = ${threadId} AND effect_type = 'provider-turn.start'
+          AND status = 'running' AND attempt_count = 1 AND lease_owner IS NOT NULL
+          AND completed_at IS NULL AND json_extract(payload_json, '$.runId') = ${runId}
+      )`
+      : sql`1`;
+  const expectedRun = "expectedRun" in scope ? scope.expectedRun : undefined;
+  return sql`SELECT 1 WHERE NOT (${claim}) OR ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, expectedRun, "in-flight")}`.pipe(
     Effect.map((rows) => rows.length !== 0),
   );
 }

@@ -1356,7 +1356,9 @@ const layerBase: Layer.Layer<
             }
             if (
               input.deferRecoveryFailureForAncestorStop === true &&
-              !(yield* maySettleRecoveryStartFailure(sql, input.threadId, input.runId))
+              !(yield* maySettleRecoveryStartFailure(sql, input.threadId, input.runId, {
+                activeClaimOnly: true,
+              }))
             ) {
               return yield* new EventSinkWriteError({
                 eventCount: input.events.length,

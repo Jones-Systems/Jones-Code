@@ -87,18 +87,19 @@ const checkout = PreparedCheckout.layer.pipe(
   Layer.provide(database),
   Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
-const SessionOpenGate = Context.Reference<
+const StartFailureGate = Context.Reference<
   | {
+      readonly boundary: "session-open" | "preflight";
       readonly entered: Deferred.Deferred<void>;
       readonly release: Deferred.Deferred<void>;
     }
   | undefined
->("test/RecoveryStartParentStop/SessionOpenGate", { defaultValue: () => undefined });
+>("test/RecoveryStartParentStop/StartFailureGate", { defaultValue: () => undefined });
 const openSession = vi.fn(
   ({ providerSessionId }: { readonly providerSessionId: ProviderSessionId }) =>
     Effect.gen(function* () {
-      const gate = yield* SessionOpenGate;
-      if (gate === undefined)
+      const gate = yield* StartFailureGate;
+      if (gate?.boundary !== "session-open")
         return yield* Effect.die("A denied start must not reach the adapter.");
       yield* Deferred.succeed(gate.entered, undefined);
       yield* Deferred.await(gate.release);
@@ -158,6 +159,18 @@ const replay = Layer.unwrap(
         databaseLayer: database,
         eventStoreLayer,
         preparedStartCheckoutLayer: checkout,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getRuntimeRecoveryProjection: (threadId) =>
+            Effect.gen(function* () {
+              const gate = yield* StartFailureGate;
+              if (gate?.boundary !== "preflight" || threadId !== childId)
+                return yield* store.getRuntimeRecoveryProjection(threadId);
+              yield* Deferred.succeed(gate.entered, undefined);
+              yield* Deferred.await(gate.release);
+              return yield* new Projections.ProjectionStoreReadError({ threadId });
+            }),
+        }),
         runEffectWorker: false,
         continueThreadsAfterServerUpdate: true,
         useProductionThreadManagement: true,
@@ -936,6 +949,13 @@ it.effect.each([
     sends: 0,
   },
   {
+    name: "Stop during the pre-session recovery read",
+    source: "delegated",
+    stop: "during preflight",
+    attempts: 1,
+    sends: 0,
+  },
+  {
     name: "root Stop before claim on a grandchild",
     source: "delegated",
     stop: "before claim",
@@ -1018,7 +1038,8 @@ it.effect.each([
 ] as const)("gates a recovered start for $name", (scenario) =>
   Effect.gen(function* () {
     const { source, stop, attempts, sends } = scenario;
-    const stopAfterClaim = stop === "after capture" || stop === "during open";
+    const stopDuringStart = stop === "during open" || stop === "during preflight";
+    const stopAfterClaim = stop === "after capture" || stopDuringStart;
     const queued = stop === "before promotion" || stop === "before queued send";
     const f = yield* fixture(
       source,
@@ -1094,9 +1115,10 @@ it.effect.each([
             attemptId: f.attempt.id,
             providerThread: f.provider,
           });
-          if (stop === "during open") {
+          if (stopDuringStart) {
             return yield* realExecutor.execute(effect, options).pipe(
-              Effect.provideService(SessionOpenGate, {
+              Effect.provideService(StartFailureGate, {
+                boundary: stop === "during open" ? "session-open" : "preflight",
                 entered: captured,
                 release: beforeNative,
               }),

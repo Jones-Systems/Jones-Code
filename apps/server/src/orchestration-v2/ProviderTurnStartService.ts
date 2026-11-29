@@ -37,7 +37,6 @@ import type { NativeCreationWholeOperationEvidence } from "../jones/nativeCreati
 import * as StartRefusals from "../jones/startRefusal/Store.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import * as StartAdmission from "../jones/provider/StartAdmission.ts";
-import { isRecoveryStartReplacement } from "../jones/provider/RecoveryStartParentStop.ts";
 import { RequiredNativeSession } from "../jones/taskContinuation/requiredNativeSession.ts";
 import * as GoalContinuity from "../jones/goals/continuity/GoalContinuity.ts";
 import {
@@ -734,26 +733,18 @@ export const layer: Layer.Layer<
     };
 
     const writeWithStartClaim = Effect.fn("ProviderTurnStartService.writeWithStartClaim")(
-      function* (
-        input: Parameters<typeof eventSink.writeIfRunCurrent>[0],
-        options: { readonly checkStop?: true; readonly deferRecoveryFailure?: true } = {},
-      ) {
-        const write = (deferRecoveryFailureForAncestorStop = false) =>
-          Effect.andThen(
-            options.checkStop === true
-              ? eventSink.assertRuntimeStopStartAllowed({
-                  threadId: input.threadId,
-                  runId: input.runId,
-                })
-              : Effect.void,
-            eventSink.writeIfRunCurrent(
-              deferRecoveryFailureForAncestorStop
-                ? { ...input, deferRecoveryFailureForAncestorStop: true }
-                : input,
-            ),
-          );
+      function* (input: Parameters<typeof eventSink.writeIfRunCurrent>[0], checkStop = false) {
+        const write = Effect.andThen(
+          checkStop
+            ? eventSink.assertRuntimeStopStartAllowed({
+                threadId: input.threadId,
+                runId: input.runId,
+              })
+            : Effect.void,
+          eventSink.writeIfRunCurrent(input),
+        );
         const claim = yield* Effect.serviceOption(CurrentEffectClaim);
-        if (Option.isNone(claim)) return yield* write();
+        if (Option.isNone(claim)) return yield* write;
         return yield* claim.value.use((captured) => {
           const request = captured.request;
           if (
@@ -764,15 +755,7 @@ export const layer: Layer.Layer<
             return Effect.fail(new EffectClaimLost({ effectId: captured.id }));
           // The second custody read shares the write transaction, so another
           // worker cannot reclaim the effect between this check and commit.
-          return eventSink.withProviderBatch(
-            claim.value.check.pipe(
-              Effect.andThen(
-                write(
-                  options.deferRecoveryFailure === true && isRecoveryStartReplacement(captured),
-                ),
-              ),
-            ),
-          );
+          return eventSink.withProviderBatch(claim.value.check.pipe(Effect.andThen(write)));
         });
       },
     );
@@ -891,28 +874,26 @@ export const layer: Layer.Layer<
             } satisfies OrchestrationV2DomainEvent;
           }),
         );
-        const writeInput = {
+        const written = yield* (
+          input.requireStartClaim === true || input.startRefusalReason !== undefined
+            ? writeWithStartClaim
+            : eventSink.writeIfRunCurrent
+        )({
           threadId: run.threadId,
           runId,
           activeAttemptId: attempt.id,
-          expectedStatus: "starting" as const,
+          expectedStatus: "starting",
           events,
+          ...(status === "failed" && !terminalStartFailure(input.startFailureCause)
+            ? { deferRecoveryFailureForAncestorStop: true as const }
+            : {}),
           ...(input.startRefusalReason === undefined
             ? {}
             : {
                 startRefusalReason: input.startRefusalReason,
                 effects: [],
               }),
-        };
-        const written = yield* input.requireStartClaim === true ||
-        input.startRefusalReason !== undefined
-          ? writeWithStartClaim(
-              writeInput,
-              status === "failed" && !terminalStartFailure(input.startFailureCause)
-                ? { deferRecoveryFailure: true }
-                : {},
-            )
-          : eventSink.writeIfRunCurrent(writeInput);
+        });
         // A steering restart that cannot start still ends a run whose earlier turns counted.
         if (written.committed) {
           yield* turnAnalytics.runSettled({
@@ -2229,7 +2210,7 @@ export const layer: Layer.Layer<
                 },
               ],
             },
-            { checkStop: true },
+            true,
           );
           return result.committed;
         }),
@@ -4062,7 +4043,7 @@ export const layer: Layer.Layer<
                 }),
           events,
         },
-        { checkStop: true },
+        true,
       );
       const receipt = acknowledgeFork;
       const runningWrite = yield* receipt === undefined
@@ -4686,6 +4667,7 @@ export const layer: Layer.Layer<
               turnItems: projection.turnItems,
               signal: "provider-start-execution-failure",
               status: "failed",
+              startFailureCause: cause,
               now: yield* DateTime.now,
               providerInstanceId: run.providerInstanceId,
               itemProviderThreadId: run.providerThreadId,

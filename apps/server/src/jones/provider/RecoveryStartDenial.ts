@@ -193,7 +193,10 @@ const make = Effect.gen(function* () {
         (yield* projections.hasRunInterruptRequest(threadId, runId)))
     )
       return;
-    if (claimed && !(yield* maySettleRecoveryStartFailure(sql, threadId, runId, run))) {
+    if (
+      claimed &&
+      !(yield* maySettleRecoveryStartFailure(sql, threadId, runId, { expectedRun: run }))
+    ) {
       // Keep a settlement owner while fan-out can still commit the child's Stop.
       // Once fan-out settles, only the captured child Stop supersedes this local failure.
       return yield* new EffectOutboxError({
