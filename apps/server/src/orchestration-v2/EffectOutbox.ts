@@ -5,7 +5,10 @@ import { URGENT_ACTION_EFFECT_TYPES } from "../jones/orchestration/actionWorkerA
 import type { NativeCreationExecutionReferenceV2 } from "../jones/nativeCreation/NativeCreationExecutionTypes.ts";
 import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectCompletion.ts";
 import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperation.ts";
-import { processLossCancellation } from "../jones/orchestration/SteerRecovery.ts";
+import {
+  processLossCancellation,
+  restoreSteerBatchRetry,
+} from "../jones/orchestration/SteerRecovery.ts";
 import {
   admitsPendingContinuationStart,
   admitsRecoveryStartClaim,
@@ -707,6 +710,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               updated_at = ${nowIso},
               completed_at = CASE WHEN selected.admitted THEN completed_at ELSE ${nowIso} END,
               last_error = CASE
+                WHEN selected.admitted AND effect_type = 'provider-turn.steer-batch'
+                  AND instr(last_error, ${restoreSteerBatchRetry}) = 1 THEN last_error
                 WHEN selected.admitted THEN NULL
                 WHEN last_error IS ${pendingRecoveryStartSettlement}
                   THEN 'The recovered provider start failed and will not be retried.'

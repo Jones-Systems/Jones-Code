@@ -119,7 +119,8 @@ import {
   recordedSteerMembership,
   retiredSteer,
   SteerBatchFollowUps,
-  SteerFollowUpQueuePosition,
+  SteerFollowUpQueuePlacement,
+  steerFollowUpPosition,
   unclaimedRetiredSteer,
 } from "../jones/orchestration/SteerRecovery.ts";
 import * as CoreFollowUpCommandOwner from "../jones/orchestration/FollowUpCommandOwner.ts";
@@ -4378,8 +4379,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ),
               ),
             );
-      const queuePosition =
-        steer?.type === "provider-turn.steer" ? steer.steerFollowUpQueuePosition : undefined;
+      const placement = steer?.type === "provider-turn.steer" ? steer : undefined;
       placed.push({
         item,
         run,
@@ -4387,23 +4387,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         steer,
         promotedRun,
         afterRunOrdinal,
-        queuePosition,
+        placement,
+        queuePosition: steerFollowUpPosition(projection.runs, placement),
         provedUnsent,
       });
     }
-    // Each requeue starts the queue once it commits, so earlier places go first.
-    placed.sort(
-      (left, right) =>
+    // Each requeue can advance the queue once it commits, so earlier places go first.
+    placed.sort((left, right) => {
+      const slot =
         (left.queuePosition ?? left.afterRunOrdinal) -
-          (right.queuePosition ?? right.afterRunOrdinal) || left.item.ordinal - right.item.ordinal,
-    );
+        (right.queuePosition ?? right.afterRunOrdinal);
+      const leftAnchored = left.placement?.steerFollowUpQueuePredecessors !== undefined;
+      const rightAnchored = right.placement?.steerFollowUpQueuePredecessors !== undefined;
+      // Repeated insertion after the same predecessors places each new item first.
+      return (
+        slot ||
+        Number(leftAnchored) - Number(rightAnchored) ||
+        (leftAnchored
+          ? right.item.ordinal - left.item.ordinal
+          : left.item.ordinal - right.item.ordinal)
+      );
+    });
     for (const {
       run,
       message,
       steer,
       promotedRun,
       afterRunOrdinal,
-      queuePosition,
+      placement,
       provedUnsent,
     } of placed) {
       yield* dispatchWithReceiptEffect({
@@ -4436,7 +4447,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
       }).pipe(
         Effect.provideService(HoldRecoveredSteer, provedUnsent),
-        Effect.provideService(SteerFollowUpQueuePosition, queuePosition),
+        Effect.provideService(SteerFollowUpQueuePlacement, placement),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {
             threadId,
@@ -7472,7 +7483,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
     readonly forceRestart: boolean;
     readonly ownerTransition?: boolean;
-    readonly steerFollowUpQueuePosition?: number;
+    readonly steerFollowUpQueuePredecessors?: ReadonlyArray<MessageId>;
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
     if (targetRun === undefined) {
@@ -7811,9 +7822,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               0,
               ...input.projection.runs.map((run) => run.ordinal),
             ),
-            ...(input.steerFollowUpQueuePosition === undefined
+            ...(input.steerFollowUpQueuePredecessors === undefined
               ? {}
-              : { steerFollowUpQueuePosition: input.steerFollowUpQueuePosition }),
+              : { steerFollowUpQueuePredecessors: input.steerFollowUpQueuePredecessors }),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);
@@ -9574,7 +9585,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.creationSource === "provider" &&
         !(yield* stopReachedRun(command, command.threadId, activeRun.id));
       let steerFollowUpQueuePosition =
-        steerFollowUpSource === undefined ? undefined : yield* SteerFollowUpQueuePosition;
+        steerFollowUpSource === undefined
+          ? undefined
+          : steerFollowUpPosition(projection.runs, yield* SteerFollowUpQueuePlacement);
       if (
         steerFollowUpQueuePosition === undefined &&
         command.steerFollowUpAfterRunOrdinal !== undefined
@@ -14073,6 +14086,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     });
 
+    const queue = queuedRunsInDeliveryOrder(projection);
+    const position = queue.findIndex((candidate) => candidate.id === queuedRun.id);
     // Automatic delivery and scheduled inputs can inherit the thread selection. Manual
     // promotion uses the active selection unless the owner has authorized a transition.
     yield* dispatchSteerIntoRun({
@@ -14113,7 +14128,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
-      steerFollowUpQueuePosition: queuedRun.queuePosition ?? queuedRun.ordinal,
+      steerFollowUpQueuePredecessors: queue
+        .slice(0, Math.max(position, 0))
+        .map((candidate) => candidate.userMessageId),
       forceRestart: false,
     });
   });
@@ -20135,8 +20152,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     const linkedMessage = captured.linkedMessage;
+    const restoreMembers = yield* SteerBatchFollowUps;
     const incomingTarget =
-      command.type === "message.dispatch" && linkedMessage
+      command.type === "message.dispatch" &&
+      (linkedMessage ||
+        restoreMembers?.some(
+          (member) =>
+            member.createdBy !== "user" &&
+            member.senderThreadId !== undefined &&
+            member.senderThreadId !== member.threadId,
+        ) === true)
         ? command.threadId
         : ((command.type === "message.dispatch" && command.createdBy !== "user") ||
               command.type === "queued-run.edit" ||
@@ -20487,6 +20512,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: commandThreadId(command),
           commandType: command.type,
           acceptedAt,
+          ...(command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined
+            ? { steerFollowUpOfRunId: command.steerFollowUpOfRunId }
+            : {}),
           ...(plan.queuedActionBasis === undefined
             ? {}
             : { queuedActionBasis: plan.queuedActionBasis }),

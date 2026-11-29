@@ -15,10 +15,38 @@ import * as Context from "effect/Context";
 export const processLossCancellation =
   "Cancelled because the server process ended before the effect completed.";
 
-export const SteerFollowUpQueuePosition = Context.Reference<number | undefined>(
-  "t3/jones/orchestration/SteerRecovery/SteerFollowUpQueuePosition",
+export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
+
+type QueuePlacement = {
+  readonly steerFollowUpQueuePosition?: number | undefined;
+  readonly steerFollowUpQueuePredecessors?: ReadonlyArray<MessageId> | undefined;
+};
+
+export const SteerFollowUpQueuePlacement = Context.Reference<QueuePlacement | undefined>(
+  "t3/jones/orchestration/SteerRecovery/SteerFollowUpQueuePlacement",
   { defaultValue: () => undefined },
 );
+
+export function steerFollowUpPosition(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  placement: QueuePlacement | undefined,
+) {
+  if (placement?.steerFollowUpQueuePredecessors === undefined)
+    return placement?.steerFollowUpQueuePosition;
+  const predecessors = new Set(placement.steerFollowUpQueuePredecessors);
+  // Numeric positions belong to the live queue and can be reused after cancellation.
+  return (
+    1 +
+    Math.max(
+      0,
+      ...runs.flatMap((run) =>
+        run.status === "queued" && predecessors.has(run.userMessageId)
+          ? [run.queuePosition ?? run.ordinal]
+          : [],
+      ),
+    )
+  );
+}
 
 type SteerFollowUp = Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>;
 

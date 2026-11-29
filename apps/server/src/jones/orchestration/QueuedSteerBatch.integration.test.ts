@@ -54,7 +54,9 @@ const makeQueuedProviderFixture = ({
   cwd,
   driver,
   modelSelection,
+  declineSteer = false,
 }: {
+  readonly declineSteer?: boolean;
   readonly cwd: string;
   readonly driver: ProviderDriverKind;
   readonly modelSelection: { readonly instanceId: ProviderInstanceId; readonly model: string };
@@ -164,8 +166,14 @@ const makeQueuedProviderFixture = ({
                 });
               }),
             steerTurn: (turn) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 steered.push(turn.message);
+                if (declineSteer)
+                  return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver,
+                    providerThreadId: turn.providerThread.id,
+                    providerTurnId: turn.providerTurnId,
+                  });
               }),
             interruptTurn: (turn) =>
               Effect.sync(() => {
@@ -744,6 +752,8 @@ const batchScenarios = [
   "completed",
   "completed after Stop",
   "completed with a transient fallback write failure",
+  "declined with a transient fallback write failure",
+  "declined with captured Stop after restore planning",
   "switched",
   "bounded",
   "saved-speed",
@@ -757,14 +767,19 @@ it.effect.each(batchScenarios)(
       Effect.gen(function* () {
         const automaticGoal = mode === "automatic-goal-with-saved-speed";
         const automatic = mode === "automatic" || automaticGoal;
-        const fallbackFailure = mode === "completed with a transient fallback write failure";
-        const count = fallbackFailure
-          ? 3
-          : automaticGoal
-            ? 19
-            : mode === "switched" || mode === "saved-speed"
-              ? 4
-              : 22;
+        const declineWithWriteFailure = mode === "declined with a transient fallback write failure";
+        const fallbackFailure =
+          mode === "completed with a transient fallback write failure" || declineWithWriteFailure;
+        const stopAtCommit = mode === "declined with captured Stop after restore planning";
+        const declineSteer = declineWithWriteFailure || stopAtCommit;
+        const count =
+          fallbackFailure || stopAtCommit
+            ? 3
+            : automaticGoal
+              ? 19
+              : mode === "switched" || mode === "saved-speed"
+                ? 4
+                : 22;
         const promotedCount = mode === "bounded" ? 2 : count;
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -774,7 +789,9 @@ it.effect.each(batchScenarios)(
           cwd,
           driver,
           modelSelection,
+          declineSteer,
         });
+        let commitTimeStop: Effect.Effect<void> | undefined;
         const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1227,7 +1244,12 @@ it.effect.each(batchScenarios)(
             effects.map((effect) => effect.effect_type),
             ["provider-turn.steer-batch"],
           );
-          if (mode === "completed" || mode === "completed after Stop" || fallbackFailure) {
+          if (
+            mode === "completed" ||
+            mode === "completed after Stop" ||
+            fallbackFailure ||
+            stopAtCommit
+          ) {
             const turn = before.providerTurns[0]!;
             const run = before.runs.find((row) => row.id === command.targetRunId)!;
             if (mode === "completed after Stop") {
@@ -1240,26 +1262,74 @@ it.effect.each(batchScenarios)(
               });
             }
             const now = yield* DateTime.now;
-            yield* sink.write({
-              events: [
-                {
-                  id: EventId.make("turn:completed"),
-                  type: "provider-turn.updated",
-                  threadId,
-                  runId: run.id,
-                  occurredAt: now,
-                  payload: { ...turn, status: "completed", completedAt: now },
+            if (stopAtCommit) {
+              const stop = yield* RuntimeStop.CurrentRuntimeStop;
+              const sessions = yield* AuthSessions.AuthSessionRepository;
+              const principal = {
+                sessionId: AuthSessionId.make("batch-restore:actor"),
+                subject: "Synthetic queue actor",
+                method: "browser-session-cookie" as const,
+                scopes: new Set(["orchestration:read", "orchestration:operate"] as const),
+              };
+              yield* sessions.create({
+                ...principal,
+                scopes: [...principal.scopes],
+                client: {
+                  label: null,
+                  userAgent: null,
+                  ipAddress: null,
+                  deviceType: "bot",
+                  browser: null,
+                  os: null,
                 },
-                {
-                  id: EventId.make("run:completed"),
-                  type: "run.updated",
-                  threadId,
-                  runId: run.id,
-                  occurredAt: now,
-                  payload: { ...run, status: "completed", completedAt: now },
-                },
-              ],
-            });
+                issuedAt: now,
+                expiresAt: DateTime.add(now, { hours: 1 }),
+              });
+              const target = yield* stop
+                .readTarget(threadId)
+                .pipe(Effect.provideService(EnvironmentAuthenticatedPrincipal, principal));
+              if (target.status !== "available") return yield* Effect.die("Missing Stop target");
+              const stopCommandId = CommandId.make("batch-restore:stop");
+              commitTimeStop = stop
+                .stop({ commandId: stopCommandId, threadId, target: target.target })
+                .pipe(
+                  Effect.provideService(EnvironmentAuthenticatedPrincipal, principal),
+                  Effect.asVoid,
+                  Effect.orDie,
+                );
+              assert.isTrue(yield* worker.runOnce());
+              assert.isUndefined(commitTimeStop);
+              const intent = yield* sink.readRuntimeStop!(stopCommandId);
+              assert.equal(intent?.identity.attributedRunId, run.id);
+              assert.isEmpty(
+                (yield* orchestrator.getThreadProjection(threadId)).runs.filter(
+                  (row) => row.status === "queued",
+                ),
+              );
+              assert.equal(steered.length, 1);
+              return;
+            }
+            if (!declineSteer)
+              yield* sink.write({
+                events: [
+                  {
+                    id: EventId.make("turn:completed"),
+                    type: "provider-turn.updated",
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: { ...turn, status: "completed", completedAt: now },
+                  },
+                  {
+                    id: EventId.make("run:completed"),
+                    type: "run.updated",
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: { ...run, status: "completed", completedAt: now },
+                  },
+                ],
+              });
             if (fallbackFailure) {
               const middle = command.items[1]!.messageId;
               yield* sql`CREATE TEMP TABLE batch_failure_message (id TEXT)`;
@@ -1289,15 +1359,16 @@ it.effect.each(batchScenarios)(
               assert.isTrue(members.every((message) => message.runId === run.id));
               return;
             }
-            assert.equal(started.length, 2);
-            assert.equal(steered.length, 0);
-            assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);
+            assert.equal(started.length, declineSteer ? 1 : 2);
+            assert.equal(steered.length, declineSteer ? 1 : 0);
+            if (!declineSteer)
+              assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);
             assert.deepEqual(
               recovered.runs
                 .filter((row) => row.status === "queued")
                 .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))
                 .map((row) => row.userMessageId),
-              command.items.slice(1).map((item) => item.messageId),
+              command.items.slice(declineSteer ? 0 : 1).map((item) => item.messageId),
             );
             return;
           }
@@ -1349,10 +1420,31 @@ it.effect.each(batchScenarios)(
           Effect.provide(
             Layer.merge(
               database,
-              ProviderReplayHarness.layerWithRegistry(
+              ProviderReplayHarness.layerWithRegistryAndServices(
                 { name: "queued-steer-batch" },
                 ProviderAdapterRegistry.layerFromAdapters([adapter]),
-                { databaseLayer: database, runEffectWorker: false },
+                {
+                  databaseLayer: database,
+                  runEffectWorker: false,
+                  wrapEventSink: (sink) => ({
+                    ...sink,
+                    commitCommand: (input) =>
+                      Effect.suspend(() => {
+                        const stop = commitTimeStop;
+                        if (
+                          stop === undefined ||
+                          input.commandType !== "message.dispatch" ||
+                          !input.events.some(
+                            (event) =>
+                              event.type === "run.created" && event.payload.status === "queued",
+                          )
+                        )
+                          return sink.commitCommand(input);
+                        commitTimeStop = undefined;
+                        return stop.pipe(Effect.andThen(sink.commitCommand(input)));
+                      }),
+                  }),
+                },
               ),
             ),
           ),

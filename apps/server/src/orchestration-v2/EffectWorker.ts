@@ -71,7 +71,8 @@ import * as RestartPreparation from "../jones/orchestration/RestartPreparation.t
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import {
   SteerBatchFollowUps,
-  SteerFollowUpQueuePosition,
+  SteerFollowUpQueuePlacement,
+  restoreSteerBatchRetry,
   planSteerBatchFollowUps,
   steerBatchRestoreReceiptId,
 } from "../jones/orchestration/SteerRecovery.ts";
@@ -124,7 +125,6 @@ class SteerBatchRestoreError extends Schema.TaggedError<
 >()("SteerBatchRestoreError", { cause: Schema.Defect() }) {}
 
 const isSteerBatchRestoreError = Schema.is(SteerBatchRestoreError);
-const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 
 // Keep an owner for starting runs when persistence or restart cleanup fails.
 const ownsStartingRun = (effectType: EffectOutbox.OrchestrationEffectV2["request"]["type"]) =>
@@ -200,6 +200,7 @@ export const layerExecutor: Layer.Layer<
         Effect.catchCauseIf(
           (cause) =>
             !willRetry &&
+            !isRecoveryStartReplacement(effect) &&
             !Cause.hasInterruptsOnly(cause) &&
             findEffectClaimLost(cause) === undefined &&
             findProviderControlOutcomeUnknown(cause) === undefined,
@@ -745,10 +746,7 @@ export const layerExecutor: Layer.Layer<
                             : { linkedSender: message.linkedSender }),
                         })
                         .pipe(
-                          Effect.provideService(
-                            SteerFollowUpQueuePosition,
-                            request.steerFollowUpQueuePosition,
-                          ),
+                          Effect.provideService(SteerFollowUpQueuePlacement, request),
                           // Once the instance is off, the completed turn has no further retry target.
                           // Retain it as the result instead of spending the outbox's bounded retries on a permanent refusal.
                           Effect.catchTags({
@@ -1256,6 +1254,10 @@ export const layerWithOptions = (
       const requeueClaim = (
         effect: EffectOutbox.OrchestrationEffectV2,
         cause: Cause.Cause<unknown>,
+        error = effect.request.type === "provider-turn.steer-batch" &&
+        effect.lastError?.startsWith(restoreSteerBatchRetry) === true
+          ? effect.lastError
+          : `Worker failed before settling the claimed effect: ${Cause.pretty(cause)}`,
       ) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
@@ -1264,7 +1266,7 @@ export const layerWithOptions = (
                 effectId: effect.id,
                 workerId,
                 claim,
-                error: `Worker failed before settling the claimed effect: ${Cause.pretty(cause)}`,
+                error,
                 delayMs: 0,
               }),
             ).pipe(
@@ -1600,7 +1602,15 @@ export const layerWithOptions = (
                             100 * 2 ** Math.max(0, effect.attemptCount - 1),
                           ),
                         }),
-                      ).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+                      ).pipe(
+                        Effect.onError((cause) =>
+                          requeueClaim(
+                            effect,
+                            cause,
+                            batchRestoreFailed ? restoreSteerBatchRetry + error : undefined,
+                          ),
+                        ),
+                      );
               if (!updated) {
                 if (yield* wasCancelled(effect.id)) return true;
                 return yield* new OrchestrationEffectWorkerError({

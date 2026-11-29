@@ -70,6 +70,10 @@
       "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
       "to": "apps/server/src/jones/orchestration/LateSteer.ts"
     },

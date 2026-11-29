@@ -1110,9 +1110,17 @@ it.effect.each([
         yield* Deferred.succeed(beforeNative, undefined);
         assert.isTrue(yield* Fiber.join(dispatch));
         assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
-          status: "succeeded",
+          status: "pending",
           attemptCount: 1,
         });
+        assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+        assert.isTrue(
+          yield* outbox.fail({
+            effectId: f.stopEffectId,
+            workerId: f.stopWorkerId,
+            error: "The fixture blocked fan-out after start capture.",
+          }),
+        );
       } else {
         assert.equal(yield* worker.runOnce(), sends > 0);
       }
@@ -1129,13 +1137,14 @@ it.effect.each([
       ),
     );
     assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
-      status: sends > 0 || stop === "after capture" ? "succeeded" : "failed",
+      status: sends > 0 ? "succeeded" : "failed",
       attemptCount: attempts,
       leaseOwner: null,
     });
     assert.equal(openSession.mock.calls.length, opensBefore);
     assert.equal(nativeSends, sends);
-    const fanOutStatus = stop === "failed fan-out" ? "failed" : "running";
+    const fanOutStatus =
+      stop === "failed fan-out" || stop === "after capture" ? "failed" : "running";
     if (stop !== "none") {
       assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, fanOutStatus);
       assert.isFalse(yield* projections.hasRunInterruptRequest(childId, f.run.id));
@@ -1182,7 +1191,9 @@ it.effect.each([
             item.runId === f.run.id &&
             item.type === "error" &&
             item.title ===
-              (stop === "after capture" ? "Turn failed to start" : "Recovered turn did not start"),
+              (stop === "after capture"
+                ? "Recovered turn could not start"
+                : "Recovered turn did not start"),
         ),
       );
     }

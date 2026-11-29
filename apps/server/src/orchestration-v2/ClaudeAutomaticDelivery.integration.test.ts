@@ -1128,6 +1128,7 @@ it.effect.each([
   "the server restarts before a lone steer claim",
   "the server restarts before a batch claim",
   "the server restarts before a reordered single promotion is claimed",
+  "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
   "Claude cancels it and the user stops",
 ] as const)("handles an unread steer when %s", (outcome) =>
@@ -1136,8 +1137,11 @@ it.effect.each([
     const threadId = ThreadId.make("thread:unread-steer");
     const steerId = MessageId.make("steer");
     const rePromote = outcome === "the server restarts twice before either promotion is claimed";
+    const lostPredecessor =
+      outcome === "the server restarts after a promoted single loses its queue predecessor";
     const reorderedSingle =
-      outcome === "the server restarts before a reordered single promotion is claimed";
+      outcome === "the server restarts before a reordered single promotion is claimed" ||
+      lostPredecessor;
     const loneSteer = outcome === "the server restarts before a lone steer claim" || rePromote;
     const unclaimedSingle =
       outcome === "the server restarts before a steer claim" || loneSteer || reorderedSingle;
@@ -1346,6 +1350,24 @@ it.effect.each([
           queuedRunId: original!.id,
           targetRunId: parent.id,
         });
+        if (lostPredecessor) {
+          yield* orchestrator.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make("cancel-single-steer-predecessor"),
+            threadId,
+            runId: neighbor!.id,
+          });
+          yield* send("steer-tail", { type: "queue_after_active" });
+          const [tail] = queued(yield* orchestrator.getThreadProjection(threadId));
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote-single-without-predecessor"),
+            threadId,
+            queuedRunId: tail!.id,
+            targetRunId: parent.id,
+          });
+          yield* send("later", { type: "queue_after_active" });
+        }
       } else if (unclaimedSingle) {
         yield* send("steer", { type: "steer_active", targetRunId: parent.id });
       } else {
@@ -1531,8 +1553,14 @@ it.effect.each([
           queueOrder(recovered),
           reorderedSingle
             ? [
-                [MessageId.make("after"), true],
+                ...(lostPredecessor ? [] : [[MessageId.make("after"), true]]),
                 [steerId, true],
+                ...(lostPredecessor
+                  ? [
+                      [MessageId.make("steer-tail"), true],
+                      [MessageId.make("later"), true],
+                    ]
+                  : []),
               ]
             : [
                 ...(unclaimedBatch || loneSteer ? [] : [[MessageId.make("before"), true]]),

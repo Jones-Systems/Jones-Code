@@ -461,6 +461,7 @@ export interface EventSinkV2Shape {
     readonly remoteSend?: RemoteSendReceipts.SendCommitContext;
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
+    readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
     readonly dependencyWake?: WakeCommit;
     readonly threadTitle?: ThreadTitleCommitContext;
@@ -1881,12 +1882,18 @@ const layerBase: Layer.Layer<
               continuation?.type === "run.created"
                 ? continuation.payload.restartContinuationOfRunId
                 : undefined;
+            const steerSource = input.steerFollowUpOfRunId;
             if (
-              sourceRunId !== undefined &&
-              (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length === 0
+              (sourceRunId !== undefined &&
+                (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length ===
+                  0) ||
+              (steerSource !== undefined &&
+                ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
+                  (yield* runtimeStops.hasAttributedRunStop(input.threadId, steerSource)) ||
+                  (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
             ) {
-              // The ancestor may have committed Stop after planning. Settle the
-              // automatic request without admitting its proposed run or effects.
+              // Stop may commit after planning. Settle the automatic request
+              // without admitting its proposed runs or effects.
               const receipt: CommandReceiptStore.CommandReceiptV2 = {
                 commandId: input.commandId,
                 threadId: input.threadId,
