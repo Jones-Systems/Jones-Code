@@ -18,6 +18,29 @@ export const AcceptedDelegatedStop = Context.Reference<AcceptedDelegatedStopScop
   { defaultValue: () => undefined },
 );
 
+const acceptedStopReceipt = (sql: SqlClient.SqlClient, scope: AcceptedDelegatedStopScope) => sql`
+  SELECT rowid, result_sequence FROM orchestration_command_receipts
+  WHERE command_id = ${scope.commandId} AND aggregate_kind = 'thread'
+    AND aggregate_id = ${scope.threadId} AND command_type IN ('thread.stop', 'run.interrupt')
+    AND status = 'accepted' AND error IS NULL
+`;
+
+export function delegatedStopIncludesSelfSettlement(
+  sql: SqlClient.SqlClient,
+  scope: AcceptedDelegatedStopScope,
+  threadId: ThreadId,
+  commandId: CommandId,
+) {
+  return sql`
+    SELECT 1 FROM (${acceptedStopReceipt(sql, scope)}) AS stopped
+    JOIN orchestration_command_receipts AS requested ON requested.command_id = ${commandId}
+      AND requested.aggregate_id = ${threadId} AND requested.aggregate_kind = 'thread'
+      AND requested.command_type = 'thread.metadata.update'
+      AND requested.status = 'accepted' AND requested.error IS NULL
+      AND requested.rowid < stopped.rowid
+  `;
+}
+
 // A delayed Stop owns work admitted by its receipt, even if the child thread
 // already existed. Receipt order resolves eventless Stops and equal timestamps.
 // If pruning removed the birth after a possible Stop boundary, preserve the run.
@@ -28,12 +51,7 @@ export function readRunsOutsideDelegatedStop(
   runIds: ReadonlyArray<RunId>,
 ) {
   return sql<{ readonly run_id: RunId }>`
-    WITH stopped AS (
-      SELECT rowid, result_sequence FROM orchestration_command_receipts
-      WHERE command_id = ${scope.commandId} AND aggregate_kind = 'thread'
-        AND aggregate_id = ${scope.threadId} AND command_type IN ('thread.stop', 'run.interrupt')
-        AND status = 'accepted' AND error IS NULL
-    ), admission AS (
+    WITH stopped AS (${acceptedStopReceipt(sql, scope)}), admission AS (
       SELECT birth.event_type, json_extract(birth.payload_json, '$.id') AS entity_id,
         birth.sequence, accepted.rowid AS receipt_order
       FROM orchestration_events AS birth
@@ -47,7 +65,15 @@ export function readRunsOutsideDelegatedStop(
     LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
       ON attempt.run_id = run.run_id AND attempt.thread_id = run.thread_id
         AND attempt.attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
-    WHERE run.thread_id = ${threadId} AND run.run_id IN ${sql.in(runIds)}
+    WHERE run.thread_id = ${threadId}
+      AND (
+        run.run_id IN ${sql.in(runIds)}
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox AS continuation
+          WHERE continuation.effect_id = 'effect:restart-continuation:' || run.run_id
+            AND continuation.status IN ('pending', 'running')
+        )
+      )
       AND (
         stopped.rowid IS NULL
         OR EXISTS (
@@ -67,7 +93,9 @@ export function readRunsOutsideDelegatedStop(
           AND (
             NOT EXISTS (
               SELECT 1 FROM admission
-              WHERE admission.event_type = 'run.created' AND admission.entity_id = run.run_id
+              WHERE (admission.event_type = 'run.created' AND admission.entity_id = run.run_id)
+                OR (admission.event_type = 'run-attempt.created'
+                  AND admission.entity_id = attempt.attempt_id)
             )
             OR (attempt.attempt_ordinal > 1 AND NOT EXISTS (
               SELECT 1 FROM admission

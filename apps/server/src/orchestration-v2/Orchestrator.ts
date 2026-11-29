@@ -325,6 +325,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   AcceptedDelegatedStop,
+  delegatedStopIncludesSelfSettlement,
   readRunsOutsideDelegatedStop,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import {
@@ -16006,14 +16007,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "subagents">;
     readonly cohortRunIds: ReadonlyArray<RunId>;
     readonly now: DateTime.Utc;
-    readonly preserveQueuedRunIds?: ReadonlySet<RunId> | undefined;
+    readonly runsOutsideStop?: ReadonlySet<RunId> | undefined;
   }) {
     const emitEvent = emit(input.events, input.command);
-    const { runs, subagents } = input.projection;
-    let { thread } = input.projection;
+    const { projection, runsOutsideStop } = input;
+    const { subagents } = projection;
+    const runs =
+      runsOutsideStop === undefined
+        ? projection.runs
+        : projection.runs.filter((run) => !runsOutsideStop.has(run.id));
+    let { thread } = projection;
     let recovery = thread.limitRecovery;
     const latest = latestExecutedRun(runs);
-    if (input.preserveQueuedRunIds === undefined && latest?.status === "failed") {
+    if (input.runsOutsideStop === undefined && latest?.status === "failed") {
       const { turnItems } = yield* projectionStore
         .getThreadRecords(thread.id, ["turnItems"], {
           turnItemTypes: ["error"],
@@ -16036,7 +16042,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     if (
-      input.preserveQueuedRunIds === undefined &&
+      input.runsOutsideStop === undefined &&
       recovery &&
       (recovery !== thread.limitRecovery || recovery.autoResume)
     ) {
@@ -16056,9 +16062,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: thread,
       });
     }
-    const queuedRuns = runs.filter(
-      (run) => run.status === "queued" && !input.preserveQueuedRunIds?.has(run.id),
-    );
+    const queuedRuns = runs.filter((run) => run.status === "queued");
     const queuedMessages =
       queuedRuns.length === 0
         ? []
@@ -16080,7 +16084,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
       );
-    for (const run of input.preserveQueuedRunIds === undefined ? runs : queuedRuns) {
+    for (const run of runs) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
       // Stop must reach those sources even when interrupting the resumed run succeeds.
       if (
@@ -16113,7 +16117,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...run, queueHeld: true },
       });
     }
-    if (input.preserveQueuedRunIds !== undefined) return;
+    if (input.runsOutsideStop !== undefined) return;
     const pullRequests = thread.pullRequests ?? [];
     if (pullRequests.some((link) => link.watch !== undefined)) {
       yield* emitEvent({
@@ -16479,7 +16483,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     options?: {
       readonly requireLiveSession?: true;
-      readonly preserveQueuedRunIds?: ReadonlySet<RunId> | undefined;
+      readonly runsOutsideStop?: ReadonlySet<RunId> | undefined;
     },
   ) {
     const projection = yield* loadProjectionForCommand(
@@ -16572,14 +16576,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const completionCohortRunId = completionMessage?.delegatedCompletion?.parentRunId ?? run.id;
     const stopRemainingWork = () =>
-      command.holdQueue === true || options?.preserveQueuedRunIds !== undefined
+      command.holdQueue === true || options?.runsOutsideStop !== undefined
         ? holdStoppedThread({
             command,
             events,
             projection,
             cohortRunIds: [completionCohortRunId],
             now,
-            preserveQueuedRunIds: options?.preserveQueuedRunIds,
+            runsOutsideStop: options?.runsOutsideStop,
           })
         : Effect.gen(function* () {
             for (const parentRunId of new Set([completionCohortRunId, run.id])) {
@@ -17250,13 +17254,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.threadId,
             relevantRuns.map((run) => run.id),
           ).pipe(mapDispatchError(command));
-    // A newer queue submission leaves the older active turn interruptible.
-    // When newer work has reached execution, leave the whole thread alone.
-    if (outsideScope.some(({ run_id }) => run_id === target?.id || run_id === latestRun?.id))
-      return undefined;
-    const preserveQueuedRunIds =
+    // Newer execution rules out a native interrupt. Earlier queued input and
+    // pending restart continuations still belong to the accepted Stop.
+    const protectsExecution = outsideScope.some(
+      ({ run_id }) => run_id === target?.id || run_id === latestRun?.id,
+    );
+    const runsOutsideStop =
       outsideScope.length === 0 ? undefined : new Set(outsideScope.map(({ run_id }) => run_id));
-    if (target !== undefined) {
+    if (target !== undefined && !protectsExecution) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
       const interrupted = yield* Effect.exit(
@@ -17266,12 +17271,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             threadId: command.threadId,
             runId: target.id,
-            holdQueue: preserveQueuedRunIds === undefined,
+            holdQueue: runsOutsideStop === undefined,
             ...(command.reason === undefined ? {} : { reason: command.reason }),
           },
           interruptEvents,
           interruptEffects,
-          { preserveQueuedRunIds },
+          { runsOutsideStop },
         ),
       );
       // A failed interrupt may have written part of its events, so they are kept apart.
@@ -17280,7 +17285,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        if (preserveQueuedRunIds === undefined)
+        if (runsOutsideStop === undefined)
           yield* cancelIdleOrphansBestEffort(command, events, projection);
         yield* stopDelegatedTasks;
         return interrupted.value;
@@ -17292,14 +17297,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const now = yield* DateTime.now;
-    if (preserveQueuedRunIds !== undefined) {
+    if (runsOutsideStop !== undefined) {
       yield* holdStoppedThread({
         command,
         events,
         projection,
         cohortRunIds: [],
         now,
-        preserveQueuedRunIds,
+        runsOutsideStop,
       });
       return undefined;
     }
@@ -20104,6 +20109,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const threadId = commandThreadId(command);
           const current = yield* findThread(threadId);
           if (current?.selfSettlement == null) return planned;
+          const stopScope =
+            command.type === "thread.stop" ? yield* AcceptedDelegatedStop : undefined;
+          if (
+            stopScope !== undefined &&
+            (yield* delegatedStopIncludesSelfSettlement(
+              sql,
+              stopScope,
+              threadId,
+              current.selfSettlement.commandId,
+            ).pipe(mapDispatchError(command))).length === 0
+          )
+            return planned;
           const lastThreadEvent = planned.events.findLast(
             (event) => event.threadId === threadId && "settledOverride" in event.payload,
           );

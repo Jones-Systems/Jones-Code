@@ -317,69 +317,81 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapterV2", () => {
-  it.effect("rechecks recovered checkout after outgoing prompt diagnostics", () =>
-    Effect.gen(function* () {
-      const sessionId = "ses_checkout_changed";
-      const nativeEvents = asyncEventStream();
-      const calls: Array<string> = [];
-      let checkoutChanged = false;
-      const harness = yield* makeOpenCodeRuntimeHarness(
-        sessionId,
-        sessionId,
-        {
-          event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
-          session: {
-            create: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
-            get: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
-            messages: async () => ({ data: [] }),
-            children: async () => ({ data: [] }),
-            promptAsync: async () => {
-              calls.push("prompt");
-              return { data: true };
+  it.effect.each(["prompt", "compact"] as const)(
+    "rechecks recovered checkout after outgoing %s diagnostics",
+    (operation) =>
+      Effect.gen(function* () {
+        const sessionId = "ses_checkout_changed";
+        const nativeEvents = asyncEventStream();
+        const calls: Array<string> = [];
+        let checkoutChanged = false;
+        const harness = yield* makeOpenCodeRuntimeHarness(
+          sessionId,
+          sessionId,
+          {
+            event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+            session: {
+              create: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+              get: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+              messages: async () => ({ data: [] }),
+              children: async () => ({ data: [] }),
+              promptAsync: async () => {
+                calls.push("prompt");
+                return { data: true };
+              },
+              summarize: async () => {
+                calls.push("compact");
+                return { data: true };
+              },
             },
           },
-        },
-        {},
-        {
-          nativeEventLogger: {
-            filePath: "/tmp/opencode-checkout-replay.ndjson",
-            write: (entry) =>
-              Effect.sync(() => {
-                if (encodeUnknownJson(entry).includes('"method":"session.promptAsync"')) {
-                  checkoutChanged = true;
-                }
-              }),
-            close: () => Effect.void,
+          {},
+          {
+            nativeEventLogger: {
+              filePath: "/tmp/opencode-checkout-replay.ndjson",
+              write: (entry) =>
+                Effect.sync(() => {
+                  const method =
+                    operation === "prompt" ? "session.promptAsync" : "session.summarize";
+                  if (encodeUnknownJson(entry).includes(`"method":"${method}"`)) {
+                    checkoutChanged = true;
+                  }
+                }),
+              close: () => Effect.void,
+            },
+            revalidateStartAdmission: Effect.suspend(() =>
+              checkoutChanged
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: OPENCODE_PROVIDER,
+                      detail: "The checkout no longer matches the original start",
+                    }),
+                  )
+                : Effect.void,
+            ),
           },
-          revalidateStartAdmission: Effect.suspend(() =>
-            checkoutChanged
-              ? Effect.fail(
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: OPENCODE_PROVIDER,
-                    detail: "The checkout no longer matches the original start",
-                  }),
-                )
-              : Effect.void,
-          ),
-        },
-      );
-      const terminal = yield* harness.events.pipe(
-        Stream.filter((event) => event.type === "turn.terminal"),
-        Stream.runHead,
-        Effect.forkScoped({ startImmediately: true }),
-      );
-      const result = yield* harness.startTurn().pipe(Effect.exit);
-      assert.isTrue(checkoutChanged);
-      assert.isTrue(Exit.isFailure(result));
-      assert.isEmpty(calls);
-      const ended = Option.getOrThrow(yield* Fiber.join(terminal));
-      assert.include(ended, {
-        status: "failed",
-        promptDropped: true,
-        evidenceKind: "local_failure",
-      });
-      assert.include(ended.providerTurn, { status: "failed", promptDropped: true });
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+        );
+        const terminal = yield* harness.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const result = yield* harness
+          .startTurn(operation === "compact" ? "/compact" : undefined)
+          .pipe(Effect.exit);
+        assert.isTrue(checkoutChanged);
+        assert.isTrue(Exit.isFailure(result));
+        assert.isEmpty(calls);
+        const ended = Option.getOrThrow(yield* Fiber.join(terminal));
+        assert.include(ended, {
+          status: "failed",
+          evidenceKind: "local_failure",
+        });
+        if (operation === "prompt") {
+          assert.include(ended, { promptDropped: true });
+          assert.include(ended.providerTurn, { status: "failed", promptDropped: true });
+        }
+      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 
   it.effect("cleans abandoned native descendants before registering their root thread", () =>

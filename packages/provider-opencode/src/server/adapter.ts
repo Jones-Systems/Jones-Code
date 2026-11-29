@@ -4033,6 +4033,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 }
               }
               if (isCompaction) {
+                let compactionSubmitted = false;
                 yield* sdkCall(
                   "session.summarize",
                   { sessionID: sessionId, ...parsedModel, auto: false },
@@ -4042,6 +4043,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                       admissionAbortController!.signal,
                     ]);
                     if (requestSignal.aborted || !turnIsLive(state, turn)) return;
+                    compactionSubmitted = true;
                     return client.session.summarize(
                       { sessionID: sessionId, ...parsedModel, auto: false },
                       { signal: requestSignal },
@@ -4063,6 +4065,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   Effect.tapError((cause) =>
                     finalizeTurn(state, turn, turn.interrupted ? "interrupted" : "failed", {
                       failure: makeProviderFailure({ cause, class: "provider_error" }),
+                      ...(compactionSubmitted ? {} : { evidenceKind: "local_failure" }),
                     }),
                   ),
                   Effect.ensuring(Deferred.succeed(admissionSettled, undefined)),
