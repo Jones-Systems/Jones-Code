@@ -10,7 +10,7 @@ import { processLossCancellation } from "./SteerRecovery.ts";
 export const answerDeliveryFailureCommandId = (original: CommandId) =>
   CommandId.make(`${original}:delivery-failed`);
 
-/** Read retained evidence even if the previous startup retired it before writing a notice. */
+/** Recover missing notices from retained terminal callbacks, including earlier startup retirement. */
 export const recoverLiveAnswerDelivery = Effect.fn("LiveAnswerRecovery.recover")(function* (
   sql: SqlClient.SqlClient,
   dispatch: OrchestratorV2["Service"]["dispatch"],
@@ -20,9 +20,10 @@ export const recoverLiveAnswerDelivery = Effect.fn("LiveAnswerRecovery.recover")
     readonly thread_id: string;
     readonly request_id: string;
     readonly attempt_count: number;
+    readonly status: "cancelled" | "failed";
   }>`
     SELECT effect.command_id, effect.thread_id, request.runtime_request_id AS request_id,
-      effect.attempt_count
+      effect.attempt_count, effect.status
     FROM orchestration_v2_effect_outbox AS effect
     JOIN orchestration_command_receipts AS answer
       ON answer.command_id = effect.command_id AND answer.aggregate_kind = 'thread'
@@ -38,8 +39,9 @@ export const recoverLiveAnswerDelivery = Effect.fn("LiveAnswerRecovery.recover")
         json_extract(request.payload_json, '$.responseCapability.type') = 'live'
         AND json_extract(request.payload_json, '$.responseCapability.providerSessionId')
           = json_extract(effect.payload_json, '$.providerSessionId') END
-    WHERE effect.status = 'cancelled' AND effect.effect_type = 'runtime-request.respond'
-      AND effect.last_error = ${processLossCancellation}
+    WHERE effect.effect_type = 'runtime-request.respond'
+      AND (effect.status = 'failed'
+        OR (effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}))
       AND effect.effect_id = 'effect:' || effect.command_id || ':runtime-request.respond:' || request.runtime_request_id
       AND NOT EXISTS (
         SELECT 1 FROM orchestration_command_receipts AS notice
@@ -52,12 +54,13 @@ export const recoverLiveAnswerDelivery = Effect.fn("LiveAnswerRecovery.recover")
 
   for (const row of retired) {
     const commandId = answerDeliveryFailureCommandId(CommandId.make(row.command_id));
+    const processLoss = row.attempt_count === 0 ? "unclaimed" : "claimed";
     yield* dispatch({
       type: "runtime-request.delivery.fail",
       commandId,
       threadId: ThreadId.make(row.thread_id),
       requestId: RuntimeRequestId.make(row.request_id),
-      processLoss: row.attempt_count === 0 ? "unclaimed" : "claimed",
+      ...(row.status === "cancelled" ? { processLoss } : {}),
     }).pipe(
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),

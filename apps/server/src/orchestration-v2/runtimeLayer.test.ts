@@ -373,7 +373,7 @@ const layerTest = Layer.mergeAll(
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -2827,6 +2827,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
   const checkLiveAnswerDelivery = (
     delivery:
       | "worker failure"
+      | "failed notice commit"
       | "startup before claim"
       | "startup after claim"
       | "startup with stopped session",
@@ -2939,7 +2940,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           Effect.map((projection) => projection.turnItems.filter((item) => item.type === "error")),
         );
 
-      if (delivery === "worker failure") {
+      const callbackFailed = delivery === "worker failure" || delivery === "failed notice commit";
+      if (callbackFailed) {
+        const sql = yield* SqlClient.SqlClient;
+        if (delivery === "failed notice commit") {
+          yield* sql`
+            CREATE TRIGGER reject_answer_delivery_notice BEFORE INSERT ON orchestration_events
+            WHEN NEW.command_id LIKE '%:delivery-failed'
+            BEGIN SELECT RAISE(ABORT, 'synthetic answer notice failure'); END
+          `;
+        }
         // A delivery that can still be retried reports nothing.
         yield* worker.drain();
         assert.deepEqual(yield* errors, []);
@@ -2947,7 +2957,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           yield* TestClock.adjust("30 seconds");
           yield* worker.drain();
         }
-      } else {
+        if (delivery === "failed notice commit") {
+          assert.deepEqual(yield* errors, []);
+          yield* sql`DROP TRIGGER reject_answer_delivery_notice`;
+        }
+      }
+      if (delivery !== "worker failure") {
         if (delivery === "startup after claim") {
           const claimed = yield* outbox.claimNext({ workerId: "before-process-loss" });
           assert.equal(Option.getOrThrow(claimed).commandId, commandId);
@@ -2977,8 +2992,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
       const [deliveryEffect] = yield* outbox.listByCommandId(commandId);
       assert.equal(deliveryEffect?.request.type, "runtime-request.respond");
-      assert.equal(deliveryEffect?.status, delivery === "worker failure" ? "failed" : "cancelled");
-      if (delivery !== "worker failure") {
+      assert.equal(deliveryEffect?.status, callbackFailed ? "failed" : "cancelled");
+      if (callbackFailed) {
+        assert.equal(deliveryEffect?.attemptCount, 5);
+      } else {
         assert.equal(deliveryEffect?.attemptCount, delivery === "startup after claim" ? 1 : 0);
       }
       const failed = yield* orchestrator.getThreadProjection(threadId);
@@ -3001,6 +3018,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
   it.effect.each([
     "worker failure",
+    "failed notice commit",
     "startup before claim",
     "startup after claim",
     "startup with stopped session",

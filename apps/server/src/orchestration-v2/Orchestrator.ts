@@ -2633,6 +2633,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return { type: "redeliver", effectId: effect.id } as const;
   });
 
+  const loadMailboxSteerTarget = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) {
+    const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+      messageIds: [messageId],
+    });
+    const runId = messages.messages[0]?.runId;
+    if (runId == null) return { ...messages, runs: [], providerTurns: [] };
+    const runs = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+      runIds: [runId],
+    });
+    const attemptId = runs.runs[0]?.activeAttemptId;
+    const turns = yield* projectionStore.getThreadRecords(threadId, ["providerTurns"], {
+      providerTurnAttemptIds: attemptId == null ? [] : [attemptId],
+    });
+    return { ...messages, ...runs, ...turns };
+  });
+
   const wakeCohortStillCurrent = Effect.fnUntraced(function* (
     threadId: ThreadId,
     parentRunId: RunId,
@@ -2661,7 +2680,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const offerDelegatedCompletionDelivery =
     /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
-    Effect.fnUntraced(function* (threadId: ThreadId, parentRunId: RunId) {
+    Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      parentRunId: RunId,
+      recheckMessageId?: MessageId,
+    ) {
       const controls = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runIds: [parentRunId],
       });
@@ -2673,6 +2696,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cohort?.disposition !== "open" ||
         delivery == null ||
         delivery.taskIds.length === 0 ||
+        (recheckMessageId !== undefined && delivery.messageId !== recheckMessageId) ||
         controls.thread.archivedAt !== null ||
         controls.thread.deletedAt !== null
       )
@@ -2687,10 +2711,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }))
       )
         return;
-      const messages = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
-        messageIds: [delivery.messageId],
-      });
-      const message = messages.messages[0];
+      const projection = yield* loadMailboxSteerTarget(threadId, delivery.messageId);
       let steerRecovery: MailboxSteerRecovery | undefined;
       let settling:
         | {
@@ -2698,18 +2719,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             readonly read: Effect.Effect<MailboxSteerRecovery | undefined, EventSinkWriteError>;
           }
         | undefined;
-      if (message !== undefined) {
-        if (message.delegatedCompletion === undefined || message.runId === null) return;
-        const runs = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
-          runIds: [message.runId],
-        });
-        const run = runs.runs[0];
-        const turns = yield* projectionStore.getThreadRecords(threadId, ["providerTurns"], {
-          providerTurnAttemptIds: run?.activeAttemptId == null ? [] : [run.activeAttemptId],
-        });
-        const projection = { ...messages, ...runs, ...turns };
+      if (projection.messages[0] !== undefined) {
         if (!isSettledMailboxSteer(projection, delivery.messageId)) return;
         const recovery = yield* readMailboxSteerRecovery(projection, delivery.messageId);
+        if (
+          recheckMessageId !== undefined &&
+          recovery.type !== "accepted" &&
+          recovery.type !== "redeliver"
+        )
+          return;
         if (recovery.type === "settling") {
           if (pendingMailboxSettlements.has(recovery.effectId)) return;
           const read = effectOutbox.awaitSettled(recovery.effectId).pipe(
@@ -2721,14 +2739,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } else {
           steerRecovery = recovery;
         }
-      }
-      const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
+      } else if (recheckMessageId !== undefined) return;
+      const providers = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
         providerThreadIds: parentRun.providerThreadId === null ? [] : [parentRun.providerThreadId],
       });
       const providerThread =
         parentRun.providerThreadId === null
           ? undefined
-          : projection.providerThreads.find(
+          : providers.providerThreads.find(
               (candidate) => candidate.id === parentRun.providerThreadId,
             );
       if (providerThread === undefined) {
@@ -20136,6 +20154,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
   });
 
+  const advanceRestoredDelegatedWake = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+  ) {
+    if (
+      command.type !== "message.dispatch" ||
+      command.delegatedCompletion === undefined ||
+      command.steerFollowUpOfRunId === undefined ||
+      (yield* DeferSteerBatchQueueAdvance)
+    )
+      return;
+    const created = storedEvents.find(
+      ({ event }) =>
+        event.type === "run.created" &&
+        event.payload.userMessageId === command.messageId &&
+        event.payload.status === "queued",
+    )?.event;
+    if (created?.type !== "run.created") return;
+    yield* mapDispatchError(command)(
+      Effect.gen(function* () {
+        const { runs } = yield* projectionStore.getThreadRecords(command.threadId, ["runs"], {
+          runIds: [created.payload.id],
+        });
+        if (runs[0]?.status === "queued" && runs[0].queueHeld !== true)
+          yield* startNextQueuedRun(command.threadId, { latestRunEnded: true });
+      }),
+    );
+  });
+
+  const reofferResolvedMailboxSteer = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+  ) {
+    if (
+      command.type !== "notification.delivery.record" ||
+      command.unconfirmed !== true ||
+      storedEvents.length !== 0
+    )
+      return;
+    yield* mapDispatchError(command)(
+      Effect.gen(function* () {
+        const { messages } = yield* projectionStore.getThreadRecords(
+          command.threadId,
+          ["messages"],
+          { messageIds: [command.messageId] },
+        );
+        const parentRunId = messages[0]?.delegatedCompletion?.parentRunId;
+        if (parentRunId !== undefined)
+          yield* offerDelegatedCompletionDelivery(command.threadId, parentRunId, command.messageId);
+      }),
+    );
+  });
+
   const replayCommandReceipt = Effect.fn("orchestrationV2.dispatch.replayReceipt")(function* (
     command: OrchestrationV2ServerCommand,
     receipt: CommandReceiptV2,
@@ -20276,6 +20347,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }
+    yield* advanceRestoredDelegatedWake(command, storedEvents);
+    yield* reofferResolvedMailboxSteer(command, storedEvents);
     const batchFollowUps = yield* SteerBatchFollowUps;
     if (
       command.type === "message.dispatch" &&
@@ -21028,18 +21101,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         const message = current.messages[0];
         const ownership = message?.delegatedCompletion;
-        return (
-          message !== undefined &&
-          ownership !== undefined &&
-          ownership.parentRunId === plan.updateDelegatedCompletionOnlyRunId &&
-          (message.runId === null || !(yield* hasRunStop(command.threadId, message.runId))) &&
-          (yield* wakeCohortStillCurrent(
+        if (
+          message === undefined ||
+          ownership === undefined ||
+          ownership.parentRunId !== plan.updateDelegatedCompletionOnlyRunId ||
+          !(yield* wakeCohortStillCurrent(
             command.threadId,
             ownership.parentRunId,
             command.messageId,
             ownership.generation,
           ))
-        );
+        )
+          return false;
+        if (command.type === "notification.delivery.record" && command.unconfirmed === true) {
+          const latest = yield* loadMailboxSteerTarget(command.threadId, command.messageId);
+          // Retire a stopped target's reservation without certifying or restoring its delivery.
+          // Otherwise let a native outcome that reached the writer first determine the next action.
+          return (
+            isSettledMailboxSteer(latest, command.messageId) &&
+            (yield* readMailboxSteerRecovery(latest, command.messageId)).type === "unconfirmed"
+          );
+        }
+        return message.runId === null || !(yield* hasRunStop(command.threadId, message.runId));
       }
       return true;
     }).pipe(Effect.mapError(wakeWriteError(plan.events.length, command.commandId)));
@@ -21160,6 +21243,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: commandThreadId(command),
       });
     }
+    yield* advanceRestoredDelegatedWake(command, committed.storedEvents);
+    yield* reofferResolvedMailboxSteer(command, committed.storedEvents);
     const batchFollowUps = yield* SteerBatchFollowUps;
     if (
       command.type === "message.dispatch" &&
@@ -21188,7 +21273,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       ((command.type === "notification.delivery.accept" ||
         command.type === "notification.delivery.record") &&
-        plan.updateDelegatedCompletionOnlyRunId !== undefined) ||
+        plan.updateDelegatedCompletionOnlyRunId !== undefined &&
+        (command.type !== "notification.delivery.record" ||
+          command.unconfirmed !== true ||
+          committed.storedEvents.length !== 0)) ||
       // A steer restart that settled a wake can reserve the next one for its siblings.
       ((command.type === "message.dispatch" ||
         command.type === "queued-message.promote-to-steer") &&

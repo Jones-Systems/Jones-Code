@@ -35,6 +35,10 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/provider/UnsentStartProof.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+      "to": "apps/server/src/jones/orchestration/DelegatedWakeDelivery.ts"
     }
   ]
 }
