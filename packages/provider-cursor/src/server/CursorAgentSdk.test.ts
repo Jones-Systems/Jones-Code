@@ -713,6 +713,52 @@ describe("CursorAgentSdkRunner", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("waits for reserved shell starts and refuses admission after the send closes", () =>
+    Effect.gen(function* () {
+      const releaseStart = Promise.withResolvers<void>();
+      const checkLate = Promise.withResolvers<void>();
+      const lateAdmission = Promise.withResolvers<false | ((observed: boolean) => void)>();
+      cursorSdkMock.send.mockImplementationOnce(async () => {
+        const admit = Reflect.get(
+          globalThis,
+          Symbol.for("@cursor/sdk.backgroundShellAdmission"),
+        ) as () => false | ((observed: boolean) => void);
+        if (typeof admit !== "function") throw new Error("Missing Cursor shell admission hook");
+        const release = admit();
+        if (release === false) throw new Error("The originating send is still open");
+        void releaseStart.promise.then(() => release(true));
+        void checkLate.promise.then(() => lateAdmission.resolve(admit()));
+        return {
+          id: "run-cursor-agent-sdk-test",
+          agentId: "agent-cursor-agent-sdk-test",
+          wait: cursorSdkMock.runWait,
+          cancel: cursorSdkMock.runCancel,
+          steer: undefined,
+        };
+      });
+      const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
+      const session = yield* runner.open({
+        operation: "create",
+        options: {},
+        threadId: ThreadId.make("thread-cursor-agent-sdk-shell-seal"),
+        providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-shell-seal"),
+      });
+      const run = yield* session.send({
+        message: "shell admission",
+        onBackgroundShell: () => Effect.void,
+      });
+      assert.equal((yield* run.nativeWait).status, "finished");
+      const waiting = yield* run.wait.pipe(Effect.forkChild({ startImmediately: true }));
+      assert.isFalse(yield* run.backgroundShellRosterClosed!);
+      assert.isUndefined(waiting.pollUnsafe());
+      releaseStart.resolve();
+      yield* Fiber.join(waiting);
+      assert.isTrue(yield* run.backgroundShellRosterClosed!);
+      checkLate.resolve();
+      assert.isFalse(yield* Effect.promise(() => lateAdmission.promise));
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("keeps an agent's background shells and reports each start and end in order", () =>
     Effect.gen(function* () {
       const start = (conversationId: string, id: number) => {

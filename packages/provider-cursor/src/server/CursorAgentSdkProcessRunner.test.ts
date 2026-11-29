@@ -32,7 +32,7 @@ const sendRunCompletion = (sendId, result) => {
     const nativeResult = mode === "different-native-run" ? { ...result, id: "another-run" } : result;
     send({ type: "runNativeDone", sendId, ok: true, result: nativeResult });
   }
-  send({ type: "runDone", sendId, ok: true, result });
+  send({ type: "runDone", sendId, ok: true, result, ...(mode === "background-roster-barrier" ? { backgroundShellRosterClosed: true } : {}) });
 };
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -80,6 +80,9 @@ rl.on("line", (line) => {
       return;
     }
     send({ type: "delta", sendId: req.id, update: { type: "text-delta", text: "late" } });
+    if (mode === "background-roster-barrier" && req.listenBackgroundShells) {
+      send({ type: "backgroundShell", sessionId: req.sessionId, sendId: req.id, event: { type: "started", id: "sh-before-close", command: "sleep 60" } });
+    }
     sendRunCompletion(req.id, {
       id: "run-worker-1",
       requestId: "req-1",
@@ -733,6 +736,38 @@ describe("CursorAgentSdkProcessRunner", () => {
           yield* sessionB.close;
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("publishes the closed shell roster only after queued starts are delivered", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: yield* HostProcess.ExecutablePath,
+            args: [yield* writeFakeWorker],
+            env: { FAKE_WORKER_MODE: "background-roster-barrier" },
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const session = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "held callback",
+          onBackgroundShell: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        });
+        yield* Deferred.await(entered);
+        assert.equal((yield* run.nativeWait).status, "finished");
+        assert.isFalse(yield* run.backgroundShellRosterClosed ?? Effect.succeed(false));
+        const waiting = yield* run.wait.pipe(Effect.forkChild({ startImmediately: true }));
+        assert.isUndefined(waiting.pollUnsafe());
+        yield* Deferred.succeed(release, undefined);
+        assert.equal((yield* Fiber.join(waiting)).status, "finished");
+        assert.isTrue(yield* run.backgroundShellRosterClosed ?? Effect.succeed(false));
+        yield* session.close;
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live(

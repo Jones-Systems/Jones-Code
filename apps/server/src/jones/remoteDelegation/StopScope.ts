@@ -1,8 +1,10 @@
 import {
   CommandId,
   NodeId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   RunAttemptId,
@@ -59,7 +61,10 @@ export const capturedTurnEnded = (
   turn !== undefined &&
   turn.status !== "pending" &&
   turn.status !== "running" &&
-  attempt?.providerSettlement != null &&
+  attempt !== undefined &&
+  turn.providerThreadId === attempt.providerThreadId &&
+  turn.runAttemptId === attempt.id &&
+  attempt.providerSettlement != null &&
   attempt.providerSettlement.runAttemptId === attempt.id &&
   attempt.providerSettlement.providerTurnId === turn.id;
 
@@ -81,7 +86,9 @@ export interface TaskStopCommit {
 }
 
 export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
-  const available = makeJonesTablePresence(sql)("jones_task_owned_stops");
+  const present = makeJonesTablePresence(sql);
+  const available = present("jones_task_owned_stops");
+  const evidenceAvailable = present("jones_task_stop_provider_evidence");
   const scope = (threadId: ThreadId) => sql`
     FROM jones_task_owned_stops AS stop
     JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
@@ -91,6 +98,33 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
     JOIN json_each(stop.run_ids_json) AS run
     WHERE stop.thread_id = ${threadId}`;
   return {
+    recordHistoricalTerminal: Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+      if (event.type !== "provider-turn.updated" || !(yield* evidenceAvailable)) return;
+      const turn = event.payload;
+      yield* sql`INSERT INTO jones_task_stop_provider_evidence
+        (attempt_id, provider_thread_id, historical_terminal_id)
+        VALUES (${turn.runAttemptId}, ${turn.providerThreadId}, ${turn.id})
+        ON CONFLICT (attempt_id, provider_thread_id)
+        DO UPDATE SET historical_terminal_id = excluded.historical_terminal_id`;
+    }),
+    recordClosedShellRoster: Effect.fnUntraced(function* (
+      attemptId: RunAttemptId | undefined,
+      storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+    ) {
+      if (attemptId === undefined) return;
+      const roster = storedEvents.find(
+        ({ event }) => event.type === "provider-thread.updated",
+      )?.event;
+      if (roster?.type !== "provider-thread.updated" || roster.payload.driver !== "cursor") return;
+      if (!(yield* evidenceAvailable)) return;
+      yield* sql`INSERT INTO jones_task_stop_provider_evidence
+        (attempt_id, provider_thread_id, shell_roster_closed)
+        SELECT attempt_id, provider_thread_id, 1
+        FROM orchestration_v2_projection_run_attempts
+        WHERE attempt_id = ${attemptId}
+          AND provider_thread_id = ${roster.payload.id} AND thread_id = ${roster.threadId}
+        ON CONFLICT (attempt_id, provider_thread_id) DO UPDATE SET shell_roster_closed = 1`;
+    }),
     record: Effect.fnUntraced(function* (
       input: TaskStopCommit & { commandId: CommandId; threadId: ThreadId; effectCount: number },
     ) {
@@ -144,7 +178,7 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
       sql`UPDATE jones_task_owned_stops SET unsettled_effects = unsettled_effects - 1
         WHERE command_id = ${commandId} AND unsettled_effects > 0`,
     confirmed: Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
-      if (!(yield* available)) return false;
+      if (!(yield* available) || !(yield* evidenceAvailable)) return false;
       const rows = yield* sql`SELECT 1 FROM jones_task_owned_stops AS root
         WHERE root.command_id = ${commandId} AND root.thread_id = ${threadId}
           AND root.root_command_id = root.command_id
@@ -161,9 +195,33 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
               json_extract(provider.payload_json, '$.unconfirmedBackgroundTasks')
             )) AS roster
             JOIN json_each(roster.value) AS shell
+            JOIN json_each(owned.background_attempt_ids_json) AS captured
+            JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = captured.value
             WHERE owned.root_command_id = root.command_id
-              AND json_extract(shell.value, '$.attemptId') IN (
-                SELECT value FROM json_each(owned.background_attempt_ids_json)
+              AND (
+                json_extract(shell.value, '$.attemptId') = attempt.attempt_id
+                OR (json_extract(shell.value, '$.attemptId') IS NULL
+                  AND json_extract(provider.payload_json, '$.driver') = 'cursor'
+                  AND (json_extract(shell.value, '$.runId') = attempt.run_id
+                    OR (json_extract(shell.value, '$.runId') IS NULL
+                      AND attempt.provider_thread_id = provider.provider_thread_id)))
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM jones_task_owned_stops AS owned
+            JOIN json_each(owned.background_attempt_ids_json) AS captured
+            JOIN orchestration_v2_projection_provider_turns AS turn
+              ON turn.thread_id = owned.thread_id AND turn.run_attempt_id = captured.value
+            JOIN orchestration_v2_projection_provider_threads AS provider
+              ON provider.provider_thread_id = turn.provider_thread_id
+            WHERE owned.root_command_id = root.command_id
+              AND json_extract(provider.payload_json, '$.driver') = 'cursor'
+              AND NOT EXISTS (
+                SELECT 1 FROM jones_task_stop_provider_evidence AS evidence
+                WHERE evidence.attempt_id = captured.value
+                  AND evidence.provider_thread_id = turn.provider_thread_id
+                  AND evidence.shell_roster_closed = 1
               )
           )
           AND NOT EXISTS (
@@ -176,10 +234,17 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
                 ON turn.thread_id = attempt.thread_id
                 AND turn.provider_thread_id = attempt.provider_thread_id
                 AND turn.run_attempt_id = attempt.attempt_id
-                AND turn.provider_turn_id = json_extract(attempt.payload_json, '$.providerSettlement.providerTurnId')
               WHERE attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
-                AND json_extract(attempt.payload_json, '$.providerSettlement.runAttemptId') = attempt.attempt_id
                 AND turn.status IN ('completed', 'interrupted', 'failed', 'cancelled')
+                AND ((json_extract(attempt.payload_json, '$.providerSettlement.runAttemptId') = attempt.attempt_id
+                      AND json_extract(attempt.payload_json, '$.providerSettlement.providerTurnId') = turn.provider_turn_id)
+                     OR (attempt.status = 'superseded'
+                      AND attempt.provider_turn_id = turn.provider_turn_id
+                      AND EXISTS (
+                        SELECT 1 FROM jones_task_stop_provider_evidence AS evidence
+                        WHERE evidence.attempt_id = attempt.attempt_id
+                          AND evidence.provider_thread_id = attempt.provider_thread_id
+                          AND evidence.historical_terminal_id = turn.provider_turn_id)))
             )
           )
           AND NOT EXISTS (

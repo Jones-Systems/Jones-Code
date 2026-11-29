@@ -1115,11 +1115,13 @@ it.effect(
       providerThreads: [
         {
           id: idleProviderThreadId,
-          driver: ProviderDriverKind.make("claude"),
+          driver: ProviderDriverKind.make("cursor"),
 
           providerInstanceId: claudeInstanceId,
           status: "idle",
-          pendingBackgroundTasks: [{ taskId: "bg-settled", description: "sleep 30" }],
+          pendingBackgroundTasks: [
+            { taskId: "bg-settled", description: "sleep 30", runId: settledRunId },
+          ],
         },
         {
           id: activeProviderThreadId,
@@ -1265,6 +1267,12 @@ it.effect(
       const idleThreadEvent = providerThreadEvents.find(
         (event) =>
           event.type === "provider-thread.updated" && event.payload.id === idleProviderThreadId,
+      );
+      assert.deepEqual(
+        idleThreadEvent?.type === "provider-thread.updated"
+          ? idleThreadEvent.payload.unconfirmedBackgroundTasks
+          : undefined,
+        [{ taskId: "bg-settled", runId: settledRunId, attemptId: undefined }],
       );
       assert.equal(
         idleThreadEvent?.type === "provider-thread.updated" ? idleThreadEvent.payload.status : null,

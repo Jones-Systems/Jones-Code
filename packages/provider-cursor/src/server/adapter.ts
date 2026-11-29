@@ -1201,6 +1201,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         };
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterV2TurnInput["runId"]>();
+        const stoppedAttempts = new Set<ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"]>();
         // A Stop or rollback bumps this, which drops wakes still queued behind another run.
         let wakeGeneration = 0;
         const publishedProviderThread = yield* Ref.make<OrchestrationV2ProviderThread | null>(null);
@@ -1286,6 +1287,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           providerThread: OrchestrationV2ProviderThread,
           sessionScoped = false,
           producer?: ProviderEventOrigin.ProviderEventProducerOrigin,
+          backgroundShellRosterClosedFor?: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"],
         ) {
           const listed = withBackgroundShells(providerThread);
           yield* Ref.set(publishedProviderThread, listed);
@@ -1294,6 +1296,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               type: "provider_thread.updated",
               driver: CursorAgentSdk.CURSOR_PROVIDER,
               providerThread: listed,
+              ...(backgroundShellRosterClosedFor === undefined
+                ? {}
+                : { backgroundShellRosterClosedFor }),
               ...(sessionScoped ? { sessionScoped: true } : {}),
             },
             producer,
@@ -1326,12 +1331,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         ) {
           const providerThreadId = turnInput.providerThread.id;
           if (shell.type === "started") {
-            if (
+            const stopping =
               agent.retirement !== undefined ||
               !agent.eventProducer.accepting ||
-              stoppedRuns.has(turnInput.runId)
-            )
-              return shell.stop();
+              stoppedRuns.has(turnInput.runId) ||
+              stoppedAttempts.has(turnInput.attemptId);
             const owner = {
               providerThreadId,
               runId: turnInput.runId,
@@ -1345,10 +1349,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               command: shell.command,
               stop: shell.stop,
               completed: yield* Deferred.make<boolean>(),
-              retiring: false,
+              retiring: stopping,
               awaited: false,
             });
-            return yield* publishBackgroundShells(providerThreadId, agent);
+            yield* publishBackgroundShells(providerThreadId, agent);
+            if (stopping) shell.stop();
+            return;
           }
           const started = backgroundShells.get(shell.id);
           if (
@@ -2802,6 +2808,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             (yield* runCheckpointed(input.context.run.runId).pipe(
               Effect.orElseSucceed(() => undefined),
             )) === false;
+          const rosterClosed =
+            input.evidenceKind === "provider_result" &&
+            (yield* input.context.run.backgroundShellRosterClosed ?? Effect.succeed(false));
           const terminalTurnEvent: Extract<
             ProviderAdapter.ProviderAdapterV2Event,
             { readonly type: "provider_turn.updated" }
@@ -2824,9 +2833,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   }),
             }),
           };
-          if (awaitTerminalPersistence)
-            input.context.agent.terminalDrain.capture(terminalTurnEvent);
-          yield* emitProviderEvent(terminalTurnEvent);
+          // A sealed roster carries the shell identities that the confirmation reader needs.
           yield* emitProviderThread(
             {
               ...input.context.input.providerThread,
@@ -2840,7 +2847,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             },
             false,
             input.context.agent.eventProducer.origin,
+            rosterClosed ? input.context.input.attemptId : undefined,
           );
+          if (awaitTerminalPersistence)
+            input.context.agent.terminalDrain.capture(terminalTurnEvent);
+          yield* emitProviderEvent(terminalTurnEvent);
+          if (rosterClosed) stoppedAttempts.delete(input.context.input.attemptId);
           const threadDisposition = input.threadDisposition ?? "reusable";
           const terminalEvent: Extract<
             ProviderAdapter.ProviderAdapterV2Event,
@@ -4100,6 +4112,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   });
                 }
                 capturedTurn.interrupted = true;
+                stoppedAttempts.add(capturedTurn.input.attemptId);
                 return yield* capturedTurn.run.cancel;
               }
               if (

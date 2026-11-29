@@ -942,6 +942,11 @@ export const layer: Layer.Layer<
             ? undefined
             : events.find((event) => event.type === "provider-thread.updated");
         const runtimeGuard = {
+          ...(input.event.type === "provider_thread.updated" &&
+          input.event.backgroundShellRosterClosedFor !== undefined &&
+          (input.writeIfRunCurrent !== undefined || input.writeIfProviderThreadOwner !== undefined)
+            ? { backgroundShellRosterClosedFor: input.event.backgroundShellRosterClosedFor }
+            : {}),
           ...(historicalInput === undefined ? {} : { historicalTerminal: historicalInput }),
           ...(observation === undefined
             ? "runtimeEvidence" in input.event && input.event.runtimeEvidence !== undefined

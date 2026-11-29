@@ -173,6 +173,7 @@ export type CursorWorkerMessage =
       readonly sendId: number;
       readonly ok: true;
       readonly result: SerializedRunResult;
+      readonly backgroundShellRosterClosed?: true;
     }
   | {
       readonly type: "runNativeDone" | "runDone";

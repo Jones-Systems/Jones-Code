@@ -1027,10 +1027,8 @@ export const make = Effect.gen(function* () {
               ? {
                   unconfirmedBackgroundTasks: [
                     ...(providerThread.unconfirmedBackgroundTasks ?? []),
-                    ...(providerThread.pendingBackgroundTasks ?? []).flatMap((task) =>
-                      task.runId === undefined || task.attemptId === undefined
-                        ? []
-                        : [{ taskId: task.taskId, runId: task.runId, attemptId: task.attemptId }],
+                    ...(providerThread.pendingBackgroundTasks ?? []).map(
+                      ({ taskId, runId, attemptId }) => ({ taskId, runId, attemptId }),
                     ),
                   ],
                 }

@@ -320,15 +320,29 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
         const writeRunExit = (
           type: "runNativeDone" | "runDone",
           exit: Exit.Exit<RunResult, CursorAgentSdk.CursorAgentSdkRunnerError>,
+          backgroundShellRosterClosed = false,
         ) =>
           writeMessage(
             Exit.isFailure(exit)
               ? { type, sendId: req.id, ok: false, error: exitFailure("run.wait", exit) }
-              : { type, sendId: req.id, ok: true, result: serializeRunResult(exit.value) },
+              : {
+                  type,
+                  sendId: req.id,
+                  ok: true,
+                  result: serializeRunResult(exit.value),
+                  ...(backgroundShellRosterClosed
+                    ? { backgroundShellRosterClosed: true as const }
+                    : {}),
+                },
           );
         yield* Effect.gen(function* () {
           writeRunExit("runNativeDone", yield* Effect.exit(run.nativeWait));
-          writeRunExit("runDone", yield* Effect.exit(run.wait));
+          const result = yield* Effect.exit(run.wait);
+          writeRunExit(
+            "runDone",
+            result,
+            yield* run.backgroundShellRosterClosed ?? Effect.succeed(false),
+          );
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {

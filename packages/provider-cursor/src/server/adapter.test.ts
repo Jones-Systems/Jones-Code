@@ -3104,6 +3104,7 @@ describe("CursorAdapterV2", () => {
                       agentId,
                       runId: "native-cursor-run",
                       nativeWait: nativeResult,
+                      backgroundShellRosterClosed: Effect.succeed(true),
                       // Shell 6 exits after the agent's turn ended, before the run settles.
                       wait: Effect.gen(function* () {
                         yield* input.onDelta!({ type: "turn-ended" }).pipe(Effect.orDie);
@@ -3216,6 +3217,7 @@ describe("CursorAdapterV2", () => {
         const runId = RunId.make("cursor-background-run");
         const attemptId = RunAttemptId.make("cursor-background-attempt");
         const finalRoster = events.findLast((event) => event.type === "provider_thread.updated");
+        assert.equal(finalRoster?.backgroundShellRosterClosedFor, attemptId);
         assert.deepEqual(
           finalRoster?.providerThread.pendingBackgroundTasks?.map((task) => ({
             taskId: task.taskId,
@@ -3388,9 +3390,17 @@ describe("CursorAdapterV2", () => {
         });
         assert.deepStrictEqual(stopped, ["7"]);
         assert.lengthOf(retired, 1);
-        // A shell of the stopped run that is reported late is stopped, not kept.
+        // The late shell still owes a witnessed exit after its stop is requested.
         yield* report({ ...shell("9"), type: "started", stop: () => stopped.push("9") });
         assert.deepStrictEqual(stopped, ["7", "9"]);
+        assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+        yield* report({
+          ...shell("9"),
+          type: "ended",
+          stopped: true,
+          exitCode: undefined,
+          outputPath: undefined,
+        });
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
 
         assert.deepStrictEqual(

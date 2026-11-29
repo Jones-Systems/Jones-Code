@@ -1356,8 +1356,8 @@ export const OrchestrationV2ProviderThread = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         taskId: TrimmedNonEmptyString,
-        runId: RunId,
-        attemptId: RunAttemptId,
+        runId: Schema.optional(RunId),
+        attemptId: Schema.optional(RunAttemptId),
       }),
     ),
   ),

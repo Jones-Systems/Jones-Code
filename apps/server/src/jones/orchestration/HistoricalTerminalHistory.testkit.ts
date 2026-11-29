@@ -44,6 +44,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import { awaitRestartTerminal } from "./RestartPreparation.ts";
+import { makeTaskStopStore } from "../remoteDelegation/StopScope.ts";
 import * as SqlError from "effect/sql/SqlError";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -924,6 +925,18 @@ export const historyScenario = ({
       "turnItems",
     ]);
     const outboxBefore = yield* sql`SELECT * FROM orchestration_v2_effect_outbox`;
+    const stop = makeTaskStopStore(sql);
+    const stopId = CommandId.make("command:historical-terminal-stop");
+    yield* stop.record({
+      commandId: stopId,
+      rootCommandId: stopId,
+      threadId: ids.threadId,
+      runIds: [],
+      attemptIds: [attempt.id],
+      unconfirmed: false,
+      effectCount: 0,
+    });
+    assert.isFalse(yield* stop.confirmed(ids.threadId, stopId));
     const sequence = yield* sink.latestSequence();
     const publishedAfter = () =>
       published.filter((stored) => stored.sequence > sequence).map((stored) => stored.id);
@@ -1045,6 +1058,7 @@ export const historyScenario = ({
     assert.deepEqual(after.turnItems, before.turnItems);
     assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_effect_outbox`, outboxBefore);
     const admitted = accepts && !exhausted && !missingEvidence && !logicalOnly;
+    if (mode !== "current") assert.equal(yield* stop.confirmed(ids.threadId, stopId), admitted);
     const expectedReasons: Readonly<Record<string, string>> = {
       "wrong-session": "identity",
       "wrong-instance": "identity",
@@ -1102,7 +1116,9 @@ export const historyScenario = ({
         })
         .pipe(Stream.runCollect);
       assert.equal(persisted.length, 1);
-      assert.deepEqual(persisted[0]?.event, retainedInput!.terminal);
+      const terminal = retainedInput!.terminal;
+      assert.ok(terminal.type === "provider-turn.updated");
+      assert.deepEqual(persisted[0]?.event, terminal);
     }
     if (admitted && mode !== "current") {
       yield* Fiber.join(waiter);

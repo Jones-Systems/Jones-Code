@@ -212,6 +212,7 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
 
 interface RuntimeWriteContext {
   readonly skipUnchangedProviderNodes?: boolean;
+  readonly backgroundShellRosterClosedFor?: RunAttemptId;
   readonly historicalTerminal?: HistoricalTerminalHistory.HistoricalTerminalInput;
   readonly runtimeIdentityRequest?: RequestedRuntimeIdentity;
   readonly runtimeIdentityPreviousRequest?: RequestedRuntimeIdentity;
@@ -678,6 +679,7 @@ const layerBase: Layer.Layer<
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const legacyCleanup = yield* Effect.serviceOption(LegacyCleanup.TerminalCleanupWorker);
     const historicalTerminals = yield* HistoricalTerminalHistory.make;
+    const taskStops = makeTaskStopStore(sql);
     const supersededTerminalTrace = SupersededTerminalTrace.make();
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
@@ -934,7 +936,10 @@ const layerBase: Layer.Layer<
           );
           return null;
         }
-        if (historical !== "ordinary") return [historical];
+        if (historical !== "ordinary") {
+          yield* taskStops.recordHistoricalTerminal(historical);
+          return [historical];
+        }
       }
       const capture = input.runtimeEvidence;
       const update = input.events.find((event) => event.type === "provider-thread.updated");
@@ -1490,6 +1495,11 @@ const layerBase: Layer.Layer<
               })
               .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
             const outcomes = yield* applyStoredEvents(storedEvents);
+            if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
+              yield* taskStops.recordClosedShellRoster(
+                input.backgroundShellRosterClosedFor,
+                storedEvents,
+              );
             if (
               input.startRefusalReason !== undefined &&
               input.expectedStatus === "starting" &&
@@ -1589,6 +1599,11 @@ const layerBase: Layer.Layer<
             })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
           const outcomes = yield* applyStoredEvents(storedEvents);
+          if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
+            yield* taskStops.recordClosedShellRoster(
+              input.backgroundShellRosterClosedFor,
+              storedEvents,
+            );
           return { committed: true as const, storedEvents, outcomes };
         }),
         (result) =>
@@ -2269,7 +2284,7 @@ const layerBase: Layer.Layer<
           if (!privateDelete) {
             yield* commandReceipts.upsert(receipt);
             if (input.scopedStop !== undefined)
-              yield* makeTaskStopStore(sql).record({
+              yield* taskStops.record({
                 ...input.scopedStop,
                 commandId: input.commandId,
                 threadId: input.threadId,
@@ -2982,6 +2997,7 @@ const layerBase: Layer.Layer<
               isPublicStoredOrchestrationEvent,
             );
             const outcomes = yield* applyStoredEvents(storedEvents);
+            yield* taskStops.recordHistoricalTerminal(selected);
             const key = SupersededTerminalTrace.terminalKey(input.event);
             if (key !== undefined) supersededTerminalTrace.clear(key);
             return { handled: true, persisted: true, deferred: false, storedEvents, outcomes };
