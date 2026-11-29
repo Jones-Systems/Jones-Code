@@ -100,16 +100,19 @@ export const make = Effect.gen(function* () {
   const finishReservation = Effect.fn("RemoteFollowUp.finishReservation")(function* (
     intent: Store.FollowUpIntent,
     reason: string,
+    status: "cancelled" | "interrupted" = "cancelled",
   ) {
     const port = yield* owner();
-    yield* port.dispatch({
-      type: "delegated_task.remote.complete",
-      commandId: CommandId.make(`${intent.commandId}:release`),
-      parentThreadId: intent.envelope.request.parentThreadId,
-      taskId: intent.taskId!,
-      status: "cancelled",
-      result: reason,
-    });
+    const task = yield* taskFor(intent);
+    if (task?.result === null)
+      yield* port.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make(`${intent.commandId}:release`),
+        parentThreadId: intent.envelope.request.parentThreadId,
+        taskId: task.id,
+        status,
+        result: reason,
+      });
     yield* store.finish(intent.commandId, "denied");
   });
   const bind = Effect.fn("RemoteFollowUp.bind")(function* (intent: Store.FollowUpIntent) {
@@ -216,7 +219,14 @@ export const make = Effect.gen(function* () {
       const port = yield* owner();
       yield* port.inParentTransaction(
         intent.envelope.request.parentThreadId,
-        finishReservation(intent, "The exact remote command was refused before acceptance."),
+        Effect.gen(function* () {
+          const current = yield* store.get(intent.commandId);
+          if (current?.status === "pending" && current.launched === null)
+            yield* finishReservation(
+              current,
+              "The exact remote command was refused before acceptance.",
+            );
+        }),
       );
       return yield* denied(
         "The exact remote command was refused before acceptance; its reservation was released.",
@@ -418,50 +428,70 @@ export const make = Effect.gen(function* () {
     const admitted = yield* port.inParentTransaction(
       intent.envelope.request.parentThreadId,
       Effect.gen(function* () {
-        yield* originalLink(intent);
-        const task = yield* taskFor(intent);
+        // Another caller can claim this key while our capability probe is in flight.
+        // Do not release that caller's reservation, even when Stop already ended the task.
+        const current = yield* store.get(intent.commandId);
+        if (
+          current?.status !== "pending" ||
+          current.launchStarted ||
+          current.launched !== null ||
+          current.taskId === null ||
+          current.taskId !== intent.taskId
+        )
+          return false;
+        yield* originalLink(current);
+        const task = yield* taskFor(current);
+        if (yield* store.stoppedAfterReservation(current)) {
+          yield* finishReservation(current, "Stopped with its parent.", "interrupted");
+          return false;
+        }
         const parent = yield* threads
-          .getThreadRecords(intent.envelope.request.parentThreadId, ["runs"])
+          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"])
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         if (
           task === undefined ||
           task.result !== null ||
-          run?.id !== intent.envelope.request.parentRunId ||
+          run?.id !== current.envelope.request.parentRunId ||
           parent.thread.archivedAt !== null ||
           parent.thread.deletedAt !== null ||
-          runtimeModeRank(intent.envelope.send.limits.runtimeMode) >
+          runtimeModeRank(current.envelope.send.limits.runtimeMode) >
             runtimeModeRank(parent.thread.runtimeMode) ||
-          interactionModeRank(intent.envelope.send.limits.interactionMode) >
+          interactionModeRank(current.envelope.send.limits.interactionMode) >
             interactionModeRank(parent.thread.interactionMode)
         ) {
           if (task !== undefined)
-            yield* finishReservation(intent, "Follow-up cancelled before SEND.");
+            yield* finishReservation(current, "Follow-up cancelled before SEND.");
           return false;
         }
         const authority = yield* port
-          .assertParentCaller(intent.envelope.scope, intent.envelope.request.parentRunId)
+          .assertParentCaller(current.envelope.scope, current.envelope.request.parentRunId)
           .pipe(Effect.result);
         if (Result.isFailure(authority)) {
           if (Threads.isActiveRun(run) || authority.failure.code !== "capability_denied")
             return yield* authority.failure;
-          yield* finishReservation(intent, "The parent no longer owns this unstarted follow-up.");
+          yield* finishReservation(current, "The parent no longer owns this unstarted follow-up.");
           return false;
         }
-        return yield* store.beginSend(intent.commandId, intent.taskId!);
+        return yield* store.beginSend(current.commandId, current.taskId);
       }),
     );
     if (!admitted) return yield* pending();
     // No retry/fork around SEND. The committed marker survives timeout, Stop,
     // crash, interrupted response and accepted-response persistence failure.
     const sent = yield* network(intent.envelope.send, intent.envelope.linkGeneration).pipe(
-      Effect.tapError((error) =>
-        error.remoteAdmission === undefined
-          ? Effect.void
-          : port.inParentTransaction(
-              intent.envelope.request.parentThreadId,
-              store.admission(intent.commandId, error.remoteAdmission),
-            ),
+      Effect.tapError(
+        Effect.fnUntraced(function* (error) {
+          if (error.remoteAdmission === undefined) return;
+          yield* port.inParentTransaction(
+            intent.envelope.request.parentThreadId,
+            store.admission(intent.commandId, error.remoteAdmission),
+          );
+          const current = yield* store.get(intent.commandId);
+          // The original cancellation may have run before this admission was known.
+          if (current?.status === "pending" && (yield* taskFor(current))?.result != null)
+            yield* recoverOne(current).pipe(Effect.ignore);
+        }),
       ),
     );
     yield* port.inParentTransaction(
@@ -489,50 +519,75 @@ export const make = Effect.gen(function* () {
       );
       return;
     }
-    const task = yield* taskFor(intent);
     if (
-      task?.result !== null &&
-      task !== undefined &&
+      (yield* taskFor(intent))?.result != null &&
       intent.admission != null &&
       intent.launched === null
     ) {
       yield* originalLink(intent);
       const capture = intent.envelope.send;
-      const withdrawn = yield* peers.call({
-        environmentId: intent.envelope.environmentId,
-        expectedGeneration: intent.envelope.linkGeneration,
-        tool: CancelRemoteAdmissionTool.name,
-        arguments: { id: intent.admission.id, bindingDigest: intent.admission.bindingDigest },
-        limits: capture.limits,
-        origin: capture.origin,
-        success: CancelRemoteAdmissionTool.successSchema,
-      });
-      if (withdrawn.status === "cancelled" || withdrawn.status === "denied") {
+      const withdrawn = yield* peers
+        .call({
+          environmentId: intent.envelope.environmentId,
+          expectedGeneration: intent.envelope.linkGeneration,
+          tool: CancelRemoteAdmissionTool.name,
+          arguments: { id: intent.admission.id, bindingDigest: intent.admission.bindingDigest },
+          limits: capture.limits,
+          origin: capture.origin,
+          success: CancelRemoteAdmissionTool.successSchema,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        withdrawn !== undefined &&
+        withdrawn.id === intent.admission.id &&
+        withdrawn.bindingDigest === intent.admission.bindingDigest &&
+        (withdrawn.status === "cancelled" || withdrawn.status === "denied")
+      ) {
         const port = yield* owner();
-        yield* port.inParentTransaction(
+        const closed = yield* port.inParentTransaction(
           intent.envelope.request.parentThreadId,
-          store.finish(intent.commandId, "stopped"),
+          Effect.gen(function* () {
+            const current = yield* store.get(intent.commandId);
+            if (
+              current?.status !== "pending" ||
+              current.launched !== null ||
+              current.admission?.id !== withdrawn.id ||
+              current.admission.bindingDigest !== withdrawn.bindingDigest
+            )
+              return false;
+            yield* store.finish(intent.commandId, "stopped");
+            return true;
+          }),
         );
-        return;
+        if (closed) return;
       }
     }
     yield* reconcile(intent);
+  });
+  const resumeStopped = Effect.fn("RemoteFollowUp.resumeStopped")(function* (taskId: NodeId) {
+    const intent = yield* store.byTask(taskId);
+    if (intent?.status === "pending") yield* recoverOne(intent);
   });
   return {
     prepare,
     send,
     reconcile,
     isRecordedTask: store.isRecordedTask,
+    resumeStopped,
     // Foreground status can reconcile an uncertain receipt without replaying SEND
     // or treating a live, unstarted reservation as a startup orphan.
     refresh: Effect.fn("RemoteFollowUp.refresh")(function* (taskId: NodeId) {
       const row = yield* store.byTask(taskId);
       if (row === undefined) return undefined;
       if (row.status === "pending" && (row.launchStarted || row.launched !== null))
-        yield* reconcile(row).pipe(Effect.ignore);
+        yield* recoverOne(row).pipe(Effect.ignore);
       return yield* taskFor(row);
     }),
-    cancel: Effect.fn("RemoteFollowUp.cancel")(function* (taskId: NodeId, reason?: string) {
+    cancel: Effect.fn("RemoteFollowUp.cancel")(function* (
+      taskId: NodeId,
+      commandId: CommandId,
+      reason?: string,
+    ) {
       const intent = yield* store.byTask(taskId);
       if (intent === undefined) return false;
       const port = yield* owner();
@@ -540,14 +595,14 @@ export const make = Effect.gen(function* () {
         intent.envelope.request.parentThreadId,
         port.dispatch({
           type: "delegated_task.remote.complete",
-          commandId: CommandId.make(`${intent.commandId}:cancel`),
+          commandId,
           parentThreadId: intent.envelope.request.parentThreadId,
           taskId,
           status: "cancelled",
           result: reason ?? "Cancelled; exact remote reconciliation and stop debt remain pending.",
         }),
       );
-      yield* recoverOne(intent).pipe(Effect.ignore);
+      yield* resumeStopped(taskId).pipe(Effect.ignore);
       return true;
     }),
     start: store.pending.pipe(

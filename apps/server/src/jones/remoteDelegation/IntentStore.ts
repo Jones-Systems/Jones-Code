@@ -5,6 +5,7 @@ import {
   NodeId,
   OrchestratorMcpFailure,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2Subagent,
   ProviderDriverKind,
   ProviderInstanceId,
   RemoteAdmissionDigest,
@@ -25,7 +26,10 @@ import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { canonicalJson, PRUNE_BATCH_SIZE } from "./shared.ts";
+import { readStopAfterRemoteReservation } from "../provider/RecoveryStartParentStop.ts";
+import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 
 type LaunchTool = typeof ProjectToolkit.tools.t3_thread_launch;
 export type LaunchResult = Tool.Success<LaunchTool>;
@@ -48,7 +52,7 @@ export interface Intent {
   readonly launched: LaunchResult | null;
   readonly taskId: NodeId | null;
   readonly launchStarted: boolean;
-  readonly admission: OrchestratorMcpFailure["remoteAdmission"] | null;
+  readonly admission: typeof StoredAdmission.Type | null;
   readonly status: "pending" | "recorded" | "stopped" | "denied";
 }
 interface Row {
@@ -100,6 +104,7 @@ const StoredAdmission = Schema.Struct({
   id: Schema.NonEmptyString,
   bindingDigest: RemoteAdmissionDigest,
   status: RemoteAdmissionStatus,
+  firstExactHold: Schema.optionalKey(Schema.Boolean),
 });
 const decodeEnvelope = Schema.decodeUnknownSync(StoredEnvelope);
 const decodeLaunched = Schema.decodeUnknownSync(
@@ -127,6 +132,10 @@ const compiledIs1 = Schema.is(OrchestratorMcpFailure);
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const hasSubagentProjection = makeJonesTablePresence(sql)(
+    "orchestration_v2_projection_subagents",
+  );
+  const runtimeStop = makeRuntimeStopMethods(sql);
   const read = (commandId: CommandId) =>
     sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`;
   const find = Effect.fn("RemoteDelegationIntentStore.find")(function* (
@@ -179,7 +188,8 @@ export const make = Effect.gen(function* () {
       ),
     prepare,
     byTask: (taskId: NodeId) =>
-      sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}`.pipe(
+      sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
+        AND json_extract(envelope_json, '$.kind') IS NULL`.pipe(
         Effect.flatMap((rows) =>
           Effect.try({
             try: () => (rows[0] === undefined ? undefined : decode(rows[0])),
@@ -188,10 +198,7 @@ export const make = Effect.gen(function* () {
         ),
         Effect.mapError(storageFailure),
       ),
-    admission: (
-      commandId: CommandId,
-      admission: NonNullable<OrchestratorMcpFailure["remoteAdmission"]>,
-    ) =>
+    admission: (commandId: CommandId, admission: NonNullable<Intent["admission"]>) =>
       sql`UPDATE jones_remote_delegation_intents SET admission_json = ${encodeJson(admission)} WHERE command_id = ${commandId} AND status = 'pending'`.pipe(
         Effect.asVoid,
         Effect.mapError(storageFailure),
@@ -201,11 +208,38 @@ export const make = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(storageFailure),
       ),
-    beginLaunch: (commandId: CommandId) =>
-      sql`UPDATE jones_remote_delegation_intents SET launch_started = 1 WHERE command_id = ${commandId} AND status = 'pending'`.pipe(
-        Effect.asVoid,
-        Effect.mapError(storageFailure),
-      ),
+    // Claim on the writer shared by the accepted Stop and task result. The
+    // network request starts only after this transaction commits.
+    claimLaunch: (
+      intent: Intent,
+      readTask: Effect.Effect<OrchestrationV2Subagent | undefined, OrchestratorMcpFailure>,
+    ) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const task = yield* readTask;
+            if (task?.result !== null || task.runId !== intent.envelope.request.parentRunId)
+              return "task_ended" as const;
+            const { parentThreadId, parentRunId } = intent.envelope.request;
+            const [reservation] = yield* readStopAfterRemoteReservation(
+              sql,
+              parentThreadId,
+              intent.commandId,
+            );
+            if (reservation === undefined) return yield* storageFailure();
+            if (
+              reservation.stopped === 1 ||
+              (yield* runtimeStop.hasRunFence(parentThreadId, parentRunId)) ||
+              (yield* runtimeStop.hasAttributedRunStop(parentThreadId, parentRunId))
+            )
+              return "parent_stopped" as const;
+            const claimed = yield* sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
+            WHERE command_id = ${intent.commandId} AND task_id = ${task.id} AND status = 'pending'
+            RETURNING command_id`;
+            return claimed.length === 1 ? ("claimed" as const) : ("task_ended" as const);
+          }),
+        )
+        .pipe(Effect.mapError(storageFailure)),
     // One undecodable row must not stop recovery of the others. It stays pending,
     // untouched, and is reported; reads of that exact row still fail as storage errors.
     pending:
@@ -238,19 +272,33 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     /**
-     * Deletes intents that have left `pending` and were created before `cutoff`, in bounded
-     * batches. A pending intent is never removed: it may still owe a launch or a stop.
+     * Prunes old finished intents in bounded batches. Keep recorded follow-ups while their
+     * task exists: even a terminal task can receive a later Stop and still owns its key.
      */
     pruneFinished: Effect.fn("RemoteDelegationIntentStore.pruneFinished")(function* (
       cutoff: string,
     ) {
+      const taskExists = (yield* hasSubagentProjection)
+        ? sql`EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents AS task
+            WHERE task.subagent_id = intent.task_id
+              AND task.thread_id = json_extract(intent.envelope_json, '$.request.parentThreadId')
+          )`
+        : sql.literal("1");
       let removed = 0;
       while (true) {
         const batch = yield* sql<{ readonly command_id: string }>`
           DELETE FROM jones_remote_delegation_intents
           WHERE command_id IN (
-            SELECT command_id FROM jones_remote_delegation_intents
-            WHERE status != 'pending' AND created_at < ${cutoff}
+            SELECT intent.command_id FROM jones_remote_delegation_intents AS intent
+            WHERE intent.status != 'pending' AND intent.created_at < ${cutoff}
+              AND NOT (
+                intent.status = 'recorded'
+                AND CASE WHEN json_valid(intent.envelope_json)
+                  THEN json_extract(intent.envelope_json, '$.kind') IS 'remote-followup/v1'
+                    AND ${taskExists}
+                  ELSE 0 END
+              )
             LIMIT ${PRUNE_BATCH_SIZE}
           )
           RETURNING command_id`;
@@ -407,9 +455,23 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),
         Effect.mapError(storageFailure),
       ),
+    stoppedAfterReservation: (intent: FollowUpIntent) =>
+      readStopAfterRemoteReservation(
+        sql,
+        intent.envelope.request.parentThreadId,
+        intent.commandId,
+      ).pipe(
+        Effect.flatMap(([reservation]) =>
+          reservation === undefined
+            ? Effect.fail(storageFailure())
+            : Effect.succeed(reservation.stopped === 1),
+        ),
+        Effect.mapError(storageFailure),
+      ),
     beginSend: (id: CommandId, taskId: NodeId) =>
       sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
-      WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending' AND launch_started = 0 RETURNING command_id`.pipe(
+      WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending'
+        AND launch_started = 0 AND launched_json IS NULL RETURNING command_id`.pipe(
         Effect.map((rows) => rows.length === 1),
         Effect.mapError(storageFailure),
       ),

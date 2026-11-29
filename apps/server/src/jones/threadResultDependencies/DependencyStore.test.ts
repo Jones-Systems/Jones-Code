@@ -373,6 +373,8 @@ it.effect(
       });
       assert.equal((yield* f.store.get(dependency.dependencyId))?.state, "delivered");
       assert.equal((yield* f.store.duties(f.waiter.id)).outgoing, 1);
+      assert.equal((yield* f.store.duties(f.waiter.id, new Set([f.waiterRun.id]))).outgoing, 1);
+      assert.equal((yield* f.store.duties(f.waiter.id, new Set([wakeRun.id]))).outgoing, 0);
       assert.deepEqual(roster(yield* f.store.dependencies(f.waiter.id)), []);
       yield* f.sink.write({
         events: [

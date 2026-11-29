@@ -80,6 +80,41 @@ function delegatedAncestors(sql: SqlClient.SqlClient) {
   )`;
 }
 
+function delegatedAncestorTarget(sql: SqlClient.SqlClient, threadId: Statement.Fragment) {
+  return sql`target AS (
+    SELECT json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id,
+      json_extract(payload_json, '$.lineage.relationshipToParent') AS relationship
+    FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+  )`;
+}
+
+/** The launch reservation and an accepted parent or ancestor Stop share this receipt order. */
+export function readStopAfterRemoteReservation(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  commandId: CommandId,
+) {
+  return sql<{ readonly stopped: number }>`
+    WITH RECURSIVE ${delegatedAncestorTarget(sql, sql`${threadId}`)}, ${delegatedAncestors(sql)}
+    SELECT EXISTS (
+      SELECT 1 FROM orchestration_command_receipts AS stopped
+      JOIN orchestration_v2_effect_outbox AS fanout
+        ON fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop'
+        AND fanout.thread_id = stopped.aggregate_id AND fanout.effect_type = 'delegated-tasks.stop'
+      WHERE stopped.aggregate_kind = 'thread'
+        AND (stopped.aggregate_id = reserved.aggregate_id
+          OR stopped.aggregate_id IN (SELECT thread_id FROM ancestors))
+        AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+        AND stopped.status = 'accepted' AND stopped.error IS NULL
+        AND stopped.rowid > reserved.rowid
+    ) AS stopped FROM orchestration_command_receipts AS reserved
+    WHERE reserved.command_id = ${commandId} AND reserved.aggregate_kind = 'thread'
+      AND reserved.aggregate_id = ${threadId}
+      AND reserved.command_type = 'delegated_task.remote.request'
+      AND reserved.status = 'accepted' AND reserved.error IS NULL
+  `;
+}
+
 /** Called inside the continuation command's receipt transaction. */
 export function admitsRestartContinuation(
   sql: SqlClient.SqlClient,
@@ -99,11 +134,7 @@ export function restartContinuationAllowed(
   pendingStopOnly = false,
 ) {
   return sql`EXISTS (
-    WITH RECURSIVE target AS (
-      SELECT json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id,
-        json_extract(payload_json, '$.lineage.relationshipToParent') AS relationship
-      FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
-    ), ${delegatedAncestors(sql)}, candidate_runs AS (
+    WITH RECURSIVE ${delegatedAncestorTarget(sql, threadId)}, ${delegatedAncestors(sql)}, candidate_runs AS (
       SELECT run_id, payload_json FROM orchestration_v2_projection_runs
       WHERE thread_id = ${threadId} AND run_id = ${runId}
     ), ${continuationOrigins(sql, threadId)}
@@ -524,5 +555,23 @@ export function readChildrenBornAfterStop(
       AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
       AND birth.event_type = 'thread.created'
       AND ${matchesDelegatedChildBirth(sql, sql`${parentId}`)}
+  `;
+}
+
+/** Remote reservations share the same accepted Stop ordering as local child births. */
+export function readRemoteTasksBornAfterStop(
+  sql: SqlClient.SqlClient,
+  parentId: ThreadId,
+  stopThreadId: ThreadId,
+  commandId: CommandId,
+) {
+  return sql<{ readonly command_id: CommandId }>`
+    SELECT admitted.command_id
+    FROM (${acceptedStopReceipt(sql, { threadId: stopThreadId, commandId })}) AS stopped
+    JOIN orchestration_command_receipts AS admitted
+      ON admitted.aggregate_kind = 'thread' AND admitted.aggregate_id = ${parentId}
+      AND admitted.command_type = 'delegated_task.remote.request'
+      AND admitted.status = 'accepted' AND admitted.error IS NULL
+      AND admitted.rowid > stopped.rowid AND admitted.result_sequence > stopped.result_sequence
   `;
 }

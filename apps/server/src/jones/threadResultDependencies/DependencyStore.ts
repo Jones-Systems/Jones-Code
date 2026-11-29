@@ -181,8 +181,16 @@ export function makeDependencyStore(
   const calculateDuties = Effect.fnUntraced(function* (
     threadId: ThreadId,
     cancelledRunIds: ReadonlySet<RunId>,
+    ownedRunIds?: ReadonlySet<RunId>,
   ) {
-    const outgoing = yield* dependencies(threadId);
+    const dependenciesForThread = yield* dependencies(threadId);
+    // Legacy rows without a waiter run cannot be attributed more narrowly.
+    const outgoing =
+      ownedRunIds === undefined
+        ? dependenciesForThread
+        : dependenciesForThread.filter(
+            (item) => item.waiterRunId === null || ownedRunIds.has(item.waiterRunId),
+          );
     const owed = yield* requests(threadId);
     const wakeRuns = new Map<string, { status: string }>();
     for (const item of outgoing) {
@@ -208,8 +216,11 @@ export function makeDependencyStore(
     }
     return forThread(outgoing, owed, wakeRuns);
   });
-  const duties = Effect.fn("DependencyStore.duties")(function* (threadId: ThreadId) {
-    return yield* calculateDuties(threadId, new Set());
+  const duties = Effect.fn("DependencyStore.duties")(function* (
+    threadId: ThreadId,
+    ownedRunIds?: ReadonlySet<RunId>,
+  ) {
+    return yield* calculateDuties(threadId, new Set(), ownedRunIds);
   });
   const dutiesAfterQueuedWakeCancellations = Effect.fn(
     "DependencyStore.dutiesAfterQueuedWakeCancellations",
