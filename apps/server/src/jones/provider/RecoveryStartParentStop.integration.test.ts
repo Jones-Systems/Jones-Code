@@ -20,6 +20,7 @@ import {
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
+  ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
@@ -63,7 +64,10 @@ import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit
 import * as Refusals from "../startRefusal/Store.ts";
 import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
-import { readRunsOutsideDelegatedStop } from "./RecoveryStartParentStop.ts";
+import {
+  admitsRestartContinuation,
+  readRunsOutsideDelegatedStop,
+} from "./RecoveryStartParentStop.ts";
 import { StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 
@@ -1355,6 +1359,151 @@ it.effect("orders an already-admitted continuation by its original source", () =
       [{ run_id: laterSendId }],
     );
   }).pipe(Effect.provide(runtime)),
+);
+
+it.effect.each(["before Stop", "after Stop"] as const)(
+  "orders a continuation's steering restart accepted %s",
+  (ordering) =>
+    Effect.gen(function* () {
+      const f = yield* fixture("delegated", false, false, true);
+      yield* f.send;
+      const outbox = yield* Outbox.EffectOutboxV2;
+      const projections = yield* Projections.ProjectionStoreV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* Worker.OrchestrationEffectWorkerV2;
+      const now = yield* DateTime.now;
+      const settleStart = (id: string) =>
+        Effect.gen(function* () {
+          const workerId = "fixture-completed-start";
+          const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId }));
+          assert.equal(claim.id, id);
+          assert.isTrue(yield* outbox.succeed({ effectId: claim.id, workerId, claim }));
+        });
+      yield* settleStart(f.originalId);
+      yield* projections.apply({
+        type: "run.updated",
+        id: eventId("completed-steered-source"),
+        threadId: childId,
+        runId: f.run.id,
+        occurredAt: now,
+        payload: { ...f.run, status: "completed", startedAt: now, completedAt: now },
+      });
+      const runId = RunId.make("run:steered-continuation");
+      const attemptId = RunAttemptId.make("attempt:steered-continuation");
+      const rootNodeId = NodeId.make("node:steered-continuation");
+      const context = { threadId: childId, runId, occurredAt: now };
+      const continuationCommand = CommandId.make("command:fixture:steered-continuation");
+      const startEffectId = `effect:${continuationCommand}:provider-turn.start:${runId}`;
+      const continuation: OrchestrationV2Run = {
+        ...f.run,
+        id: runId,
+        ordinal: f.run.ordinal + 1,
+        activeAttemptId: attemptId,
+        rootNodeId,
+        restartContinuationOfRunId: f.run.id,
+        status: "running",
+        startedAt: now,
+      };
+      yield* sink.commitCommand({
+        commandId: continuationCommand,
+        commandType: "message.dispatch",
+        threadId: childId,
+        acceptedAt: now,
+        events: [
+          {
+            ...context,
+            id: eventId("steered-continuation"),
+            type: "run.created",
+            payload: continuation,
+          },
+          {
+            ...context,
+            id: eventId("first-continuation-attempt"),
+            type: "run-attempt.created",
+            payload: { ...f.attempt, id: attemptId, runId, rootNodeId },
+          },
+        ],
+        effects: [
+          {
+            id: startEffectId,
+            commandId: continuationCommand,
+            threadId: childId,
+            request: { type: "provider-turn.start", runId },
+          },
+        ],
+      });
+      yield* settleStart(startEffectId);
+      const later = ordering === "after Stop";
+      if (later) yield* f.recordStop;
+      const restartCommand = CommandId.make("command:fixture:restart-steered-continuation");
+      const providerTurnId = ProviderTurnId.make("turn:steered-continuation");
+      const restartEffectId = `effect:${restartCommand}:provider-turn.restart:${providerTurnId}`;
+      const restartAttemptId = RunAttemptId.make("attempt:restarted-continuation");
+      const { nodes } = yield* projections.getThreadRecords(childId, ["nodes"]);
+      const originalRoot = nodes.find((node) => node.id === f.run.rootNodeId)!;
+      yield* sink.commitCommand({
+        commandId: restartCommand,
+        commandType: "message.dispatch",
+        threadId: childId,
+        acceptedAt: now,
+        events: [
+          {
+            ...context,
+            id: eventId("continuation-restart-attempt"),
+            type: "run-attempt.created",
+            payload: {
+              ...f.attempt,
+              id: restartAttemptId,
+              runId,
+              rootNodeId,
+              attemptOrdinal: 2,
+              reason: "steering_restart",
+            },
+          },
+          {
+            ...context,
+            id: eventId("continuation-restart-root"),
+            type: "node.updated",
+            payload: { ...originalRoot, id: rootNodeId, runId, rootNodeId },
+          },
+          {
+            ...context,
+            id: eventId("continuation-restarting"),
+            type: "run.updated",
+            payload: { ...continuation, status: "starting", activeAttemptId: restartAttemptId },
+          },
+        ],
+        effects: [
+          {
+            id: restartEffectId,
+            commandId: restartCommand,
+            threadId: childId,
+            request: {
+              type: "provider-turn.restart",
+              runId,
+              providerThreadId: f.provider.id,
+              providerSessionId: f.provider.providerSessionId!,
+              providerTurnId,
+              interruptedAttemptId: attemptId,
+            },
+          },
+        ],
+      });
+      if (!later) yield* f.recordStop;
+      assert.lengthOf(yield* admitsRestartContinuation(sql, childId, runId), later ? 1 : 0);
+      assert.isTrue(yield* worker.runUrgentOnce());
+      assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
+      assert.equal(yield* projections.hasRunInterruptRequest(childId, runId), !later);
+      assert.equal(
+        (yield* projections.getRun(childId, runId))?.status,
+        later ? "starting" : "interrupted",
+      );
+      assert.deepInclude(Option.getOrThrow(yield* outbox.get(restartEffectId)), {
+        status: later ? "pending" : "cancelled",
+        attemptCount: 0,
+      });
+    }).pipe(Effect.provide(runtime)),
 );
 
 it.effect.each([

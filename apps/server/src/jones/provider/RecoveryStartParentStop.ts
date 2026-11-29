@@ -41,6 +41,32 @@ function continuationOrigins(sql: SqlClient.SqlClient, threadId: Statement.Fragm
   )`;
 }
 
+// A user can explicitly restart any run in a continuation chain. Use the
+// active attempt's accepted birth for both start admission and delayed Stop.
+function hasLaterSteeringAttempt(
+  sql: SqlClient.SqlClient,
+  threadId: Statement.Fragment,
+  runId: Statement.Fragment,
+) {
+  return sql`EXISTS (
+    SELECT 1 FROM origins AS execution
+    JOIN orchestration_v2_projection_run_attempts AS attempt
+      ON attempt.run_id = execution.source_id AND attempt.thread_id = ${threadId}
+      AND attempt.attempt_id = json_extract(execution.payload_json, '$.activeAttemptId')
+    JOIN orchestration_events AS birth
+      ON birth.stream_id = ${threadId} AND birth.aggregate_kind = 'thread'
+      AND birth.application_event_version = 2 AND birth.event_type = 'run-attempt.created'
+      AND birth.sequence > stopped.result_sequence
+      AND json_extract(birth.payload_json, '$.id') = attempt.attempt_id
+      AND json_extract(birth.payload_json, '$.reason') = 'steering_restart'
+    JOIN orchestration_command_receipts AS admitted ON admitted.command_id = birth.command_id
+      AND admitted.aggregate_kind = 'thread' AND admitted.aggregate_id = ${threadId}
+      AND admitted.status = 'accepted' AND admitted.error IS NULL
+      AND admitted.rowid > stopped.rowid AND admitted.result_sequence >= birth.sequence
+    WHERE execution.run_id = ${runId}
+  )`;
+}
+
 function delegatedAncestors(sql: SqlClient.SqlClient) {
   return sql`ancestors(thread_id) AS (
     SELECT parent_id FROM target WHERE relationship = 'subagent' AND parent_id IS NOT NULL
@@ -91,6 +117,7 @@ export function restartContinuationAllowed(
         AND stop.effect_type = 'delegated-tasks.stop'
         AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
         AND ${pendingStopOnly ? sql`stop.status IN ('pending', 'running')` : sql`1 = 1`}
+        AND NOT ${hasLaterSteeringAttempt(sql, threadId, sql`origin.run_id`)}
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_events AS birth
           JOIN orchestration_command_receipts AS admitted ON admitted.command_id = birth.command_id
@@ -102,15 +129,6 @@ export function restartContinuationAllowed(
             AND (
               (birth.event_type = 'run.created'
                 AND json_extract(birth.payload_json, '$.id') = origin.source_id)
-              OR (birth.event_type = 'run-attempt.created' AND admitted.aggregate_id = ${threadId}
-                AND EXISTS (
-                  SELECT 1 FROM origins AS execution
-                  JOIN orchestration_v2_projection_run_attempts AS attempt
-                    ON attempt.run_id = execution.source_id AND attempt.thread_id = ${threadId}
-                    AND attempt.attempt_id = json_extract(execution.payload_json, '$.activeAttemptId')
-                  WHERE attempt.attempt_id = json_extract(birth.payload_json, '$.id')
-                    AND json_extract(birth.payload_json, '$.reason') = 'steering_restart'
-                ))
               OR (birth.event_type = 'thread.created' AND ${matchesDelegatedChildBirth(sql, sql`target.parent_id`)})
             )
         )
@@ -185,6 +203,7 @@ export function readRunsOutsideDelegatedStop(
     WHERE (
         stopped.rowid IS NULL
         OR origin.source_id IS NULL
+        OR ${hasLaterSteeringAttempt(sql, sql`${threadId}`, sql`run.run_id`)}
         OR EXISTS (
           SELECT 1 FROM admission
           WHERE (
