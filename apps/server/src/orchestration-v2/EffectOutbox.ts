@@ -13,6 +13,7 @@ import {
   admitsPendingContinuationStart,
   admitsRecoveryStartClaim,
   pendingRecoveryStartSettlement,
+  pendingRecoveryStartSettlementRow,
   recoveryStartParentAllowed,
   recoveryStartSettlementDelayMs,
   restartContinuationAllowed,
@@ -139,6 +140,7 @@ export interface EffectOutboxV2Shape {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
+    readonly keepEffectIds?: ReadonlyArray<string>;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -565,7 +567,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason }) {
+        function* ({ threadId, effectTypes, reason, keepEffectIds }) {
           if (effectTypes.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
@@ -581,6 +583,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              AND ${keepEffectIds?.length ? sql`effect_id NOT IN ${sql.in(keepEffectIds)}` : sql`1`}
               AND ${allowed}
             RETURNING effect_id
           `,
@@ -631,6 +634,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             last_error = ${processLossCancellation}
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+            AND NOT (${pendingRecoveryStartSettlementRow(sql)})
             AND ${allowed}
           RETURNING effect_id
         `,

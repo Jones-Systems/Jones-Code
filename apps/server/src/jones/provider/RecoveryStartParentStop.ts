@@ -239,6 +239,48 @@ export function readRunsOutsideDelegatedStop(
 export const pendingRecoveryStartSettlement = "Recovered start is waiting for local settlement.";
 export const recoveryStartSettlementDelayMs = 5_000;
 
+// This marker is written only after a consumed start claim fails locally.
+export function pendingRecoveryStartSettlementRow(sql: SqlClient.SqlClient) {
+  const runId = sql`json_extract(payload_json, '$.runId')`;
+  return sql`CASE WHEN effect_type = 'provider-turn.start'
+    AND status = 'pending' AND attempt_count = 1 AND lease_owner IS NULL AND completed_at IS NULL
+    AND last_error IS ${pendingRecoveryStartSettlement} AND json_valid(payload_json)
+    THEN json_extract(payload_json, '$.type') IS 'provider-turn.start'
+      AND json_type(payload_json, '$.runId') IS 'text'
+      AND command_id IS ${recoveryStartCommandPrefix} || ${runId}
+      AND instr(effect_id, 'effect:restart-resend:' || ${runId} || ':command:runtime-reconcile:') = 1
+    ELSE 0 END`;
+}
+
+export function readPendingRecoveryStartSettlements(sql: SqlClient.SqlClient, threadId: ThreadId) {
+  return sql<{ readonly effect_id: string; readonly run_id: RunId }>`
+    SELECT effect_id, json_extract(payload_json, '$.runId') AS run_id
+    FROM orchestration_v2_effect_outbox AS pending WHERE thread_id = ${threadId}
+      AND ${pendingRecoveryStartSettlementRow(sql)}
+      AND EXISTS (
+        SELECT 1 FROM orchestration_command_receipts AS receipt
+        JOIN orchestration_events AS recorded ON recorded.command_id = receipt.command_id
+          AND recorded.stream_id = pending.thread_id AND recorded.aggregate_kind = 'thread'
+          AND recorded.application_event_version = 2 AND recorded.event_type = 'run.updated'
+          AND recorded.sequence <= receipt.result_sequence
+        JOIN orchestration_v2_projection_runs AS current ON current.thread_id = pending.thread_id
+          AND current.run_id = json_extract(recorded.payload_json, '$.id')
+          AND current.status = 'starting'
+          AND json_extract(current.payload_json, '$.activeAttemptId') =
+            json_extract(recorded.payload_json, '$.activeAttemptId')
+          AND json_extract(current.payload_json, '$.rootNodeId') =
+            json_extract(recorded.payload_json, '$.rootNodeId')
+        WHERE receipt.command_id = substr(pending.effect_id,
+          length('effect:restart-resend:' || current.run_id || ':') + 1)
+          AND current.run_id = CASE WHEN json_valid(pending.payload_json)
+            THEN json_extract(pending.payload_json, '$.runId') END
+          AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = pending.thread_id
+          AND receipt.command_type = 'provider-runtime.reconcile'
+          AND receipt.status = 'accepted' AND receipt.error IS NULL
+      )
+  `;
+}
+
 export function isRecoveryStartReplacement(effect: OrchestrationEffectV2): boolean {
   return (
     effect.request.type === "provider-turn.start" &&

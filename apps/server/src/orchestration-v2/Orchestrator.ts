@@ -117,9 +117,12 @@ import {
   provesUnsentSteer,
   recordedSteerBatchFollowUps,
   recordedSteerMembership,
+  recoveredSteerPromotions,
   retiredSteer,
   SteerBatchFollowUps,
   SteerFollowUpQueuePlacement,
+  type SteerRecoveryCandidate,
+  steerBatchRestoreReceiptId,
   steerFollowUpPosition,
   unclaimedRetiredSteer,
 } from "../jones/orchestration/SteerRecovery.ts";
@@ -4258,7 +4261,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       CommandId,
       { receipt: CommandReceiptV2 | undefined; events: ReadonlyArray<OrchestrationV2StoredEvent> }
     >();
-    const placed = [];
+    const placed: SteerRecoveryCandidate[] = [];
     for (const item of candidates) {
       if (item.type !== "user_message") continue;
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
@@ -4282,7 +4285,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         attempts.some(
           (effect) => effect.request.providerTurnId === item.providerTurnId && retiredSteer(effect),
         );
-      let provedUnsent = false;
+      let proof: SteerRecoveryCandidate["proof"];
       if (
         lostProcess &&
         !systemDelivery &&
@@ -4307,11 +4310,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const turn = projection.providerTurns.find(
           (candidate) => candidate.id === item.providerTurnId,
         );
-        provedUnsent =
+        if (
           receipt !== undefined &&
           provesUnsentSteer(latest, receipt, item, run, turn) &&
-          recordedSteerMembership(latest, receipt, run, events);
+          recordedSteerMembership(latest, receipt, run, events)
+        )
+          proof = { effect: latest, resultSequence: receipt.resultSequence };
       }
+      const provedUnsent = proof !== undefined;
       if (item.status !== "pending" && !provedUnsent) continue;
       const stopped = yield* hasRunStop(threadId, run.id);
       if (stopped || (lostProcess && !provedUnsent && !systemDelivery)) {
@@ -4359,7 +4365,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
         continue;
       }
-      const steer = (provedUnsent ? latest : attempts[0])?.request;
+      const steer = (proof?.effect ?? attempts[0])?.request;
       const promotedRun =
         steer?.type === "provider-turn.steer-batch"
           ? projection.runs.findLast((candidate) => candidate.userMessageId === message.id)
@@ -4384,22 +4390,82 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         item,
         run,
         message,
+        proof,
         steer,
         promotedRun,
         afterRunOrdinal,
         placement,
         queuePosition: steerFollowUpPosition(projection.runs, placement),
-        provedUnsent,
       });
     }
-    // Each requeue can advance the queue once it commits, so earlier places go first.
-    placed.sort((left, right) => {
+    const followUp = ({
+      run,
+      message,
+      steer,
+      promotedRun,
+      afterRunOrdinal,
+    }: SteerRecoveryCandidate) => ({
+      type: "message.dispatch" as const,
+      commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
+      threadId,
+      messageId: message.id,
+      steerFollowUpOfRunId: run.id,
+      steerFollowUpAfterRunOrdinal: afterRunOrdinal,
+      ...(message.followsThreadSelection === true
+        ? {}
+        : {
+            modelSelection:
+              steer?.modelSelection ?? promotedRun?.modelSelection ?? run.modelSelection,
+          }),
+      text: message.text,
+      ...(message.context ? { context: message.context } : {}),
+      attachments: message.attachments,
+      ...(message.delegatedCompletion === undefined
+        ? {}
+        : { delegatedCompletion: message.delegatedCompletion }),
+      ...(message.notification === undefined ? {} : { notification: message.notification }),
+      dispatchMode: { type: "queue_after_active" as const },
+      createdBy: message.createdBy,
+      creationSource: message.creationSource,
+      ...(message.scheduledTaskId === undefined
+        ? {}
+        : { scheduledTaskId: message.scheduledTaskId }),
+      ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+      ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+    });
+    for (const { head: delivery, tail, effect } of recoveredSteerPromotions(placed)) {
+      const { message, placement } = delivery;
+      const batch = effect.request.type === "provider-turn.steer-batch";
+      const head = followUp(delivery);
+      if (batch) head.commandId = steerBatchRestoreReceiptId(effect);
+      const restored = yield* dispatchWithReceiptEffect(head).pipe(
+        Effect.provideService(HoldRecoveredSteer, true),
+        Effect.provideService(SteerFollowUpQueuePlacement, placement),
+        Effect.provideService(SteerBatchFollowUps, batch ? tail.map(followUp) : undefined),
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to restore a queued steer promotion", {
+            threadId,
+            messageId: message.id,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      if (!restored) return;
+    }
+    const ordinary = placed.filter(
+      (delivery) =>
+        delivery.proof === undefined ||
+        (delivery.steer?.type !== "provider-turn.steer-batch" &&
+          delivery.placement?.steerFollowUpQueuePredecessors === undefined),
+    );
+    // Live follow-ups can release the queue as they commit.
+    ordinary.sort((left, right) => {
       const slot =
         (left.queuePosition ?? left.afterRunOrdinal) -
         (right.queuePosition ?? right.afterRunOrdinal);
       const leftAnchored = left.placement?.steerFollowUpQueuePredecessors !== undefined;
       const rightAnchored = right.placement?.steerFollowUpQueuePredecessors !== undefined;
-      // Repeated insertion after the same predecessors places each new item first.
       return (
         slot ||
         Number(leftAnchored) - Number(rightAnchored) ||
@@ -4408,50 +4474,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : left.item.ordinal - right.item.ordinal)
       );
     });
-    for (const {
-      run,
-      message,
-      steer,
-      promotedRun,
-      afterRunOrdinal,
-      placement,
-      provedUnsent,
-    } of placed) {
-      yield* dispatchWithReceiptEffect({
-        type: "message.dispatch",
-        commandId: CommandId.make(`command:unread-steer:${run.id}:${message.id}`),
-        threadId,
-        messageId: message.id,
-        steerFollowUpOfRunId: run.id,
-        steerFollowUpAfterRunOrdinal: afterRunOrdinal,
-        ...(message.followsThreadSelection === true
-          ? {}
-          : {
-              modelSelection:
-                steer?.modelSelection ?? promotedRun?.modelSelection ?? run.modelSelection,
-            }),
-        text: message.text,
-        ...(message.context ? { context: message.context } : {}),
-        attachments: message.attachments,
-        ...(message.delegatedCompletion === undefined
-          ? {}
-          : { delegatedCompletion: message.delegatedCompletion }),
-        ...(message.notification === undefined ? {} : { notification: message.notification }),
-        dispatchMode: { type: "queue_after_active" },
-        createdBy: message.createdBy,
-        creationSource: message.creationSource,
-        ...(message.scheduledTaskId === undefined
-          ? {}
-          : { scheduledTaskId: message.scheduledTaskId }),
-        ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
-        ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
-      }).pipe(
-        Effect.provideService(HoldRecoveredSteer, provedUnsent),
-        Effect.provideService(SteerFollowUpQueuePlacement, placement),
+    for (const delivery of ordinary) {
+      yield* dispatchWithReceiptEffect(followUp(delivery)).pipe(
+        Effect.provideService(HoldRecoveredSteer, delivery.proof !== undefined),
+        Effect.provideService(SteerFollowUpQueuePlacement, delivery.placement),
         Effect.catchCause((cause) =>
           Effect.logWarning("Failed to requeue an unread steer", {
             threadId,
-            messageId: message.id,
+            messageId: delivery.message.id,
             cause,
           }),
         ),
@@ -19364,9 +19394,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (batchFollowUps !== undefined) {
           // All members share the head's receipt and transaction. The normal
           // message planner sees the preceding members through pending events.
+          const recovering = yield* HoldRecoveredSteer;
+          const predecessors: MessageId[] = [];
           for (const member of [command, ...batchFollowUps]) {
             yield* refuseNativeSubagentMessage(member);
-            yield* dispatchMessage(member, events, effects);
+            const plan = dispatchMessage(member, events, effects);
+            yield* recovering
+              ? plan.pipe(
+                  Effect.provideService(SteerFollowUpQueuePlacement, {
+                    steerFollowUpQueuePredecessors: predecessors,
+                  }),
+                )
+              : plan;
+            predecessors.push(member.messageId);
             const planned = yield* Ref.get(events);
             if (
               !planned.some(
@@ -19788,6 +19828,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "message.dispatch" &&
       command.steerFollowUpOfRunId !== undefined &&
       batchFollowUps !== undefined &&
+      !(yield* HoldRecoveredSteer) &&
       receipt.commandType === command.type &&
       recordedSteerBatchFollowUps(command, batchFollowUps, storedEvents)
     ) {
@@ -20593,6 +20634,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "message.dispatch" &&
       command.steerFollowUpOfRunId !== undefined &&
       batchFollowUps !== undefined &&
+      !(yield* HoldRecoveredSteer) &&
       recordedSteerBatchFollowUps(command, batchFollowUps, committed.storedEvents)
     ) {
       yield* mapDispatchError(command)(

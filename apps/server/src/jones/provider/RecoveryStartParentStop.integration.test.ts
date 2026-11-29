@@ -956,6 +956,14 @@ it.effect.each([
     sends: 0,
   },
   {
+    name: "a second startup during deferred settlement",
+    source: "delegated",
+    stop: "during open",
+    restartDuringSettlement: true,
+    attempts: 1,
+    sends: 0,
+  },
+  {
     name: "root Stop before claim on a grandchild",
     source: "delegated",
     stop: "before claim",
@@ -1184,6 +1192,17 @@ it.effect.each([
           attemptCount: 1,
         });
         assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+        if ("restartDuringSettlement" in scenario) {
+          yield* TestClock.setTime(time + 2);
+          yield* recovery.reconcile("startup");
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
+            status: "pending",
+            attemptCount: 1,
+          });
+          assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+          assert.equal((yield* outbox.listByThreadId(childId)).length, recoveryRows.length);
+          yield* f.parkStop;
+        }
         assert.isTrue(
           yield* outbox.fail({
             effectId: f.stopEffectId,

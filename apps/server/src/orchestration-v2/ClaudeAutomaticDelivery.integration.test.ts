@@ -1126,6 +1126,8 @@ it.effect.each([
   "the server restarts",
   "the server restarts before a steer claim",
   "the server restarts before a lone steer claim",
+  "the server restarts after mixed batch and single promotions",
+  "the server restarts and batch restoration cannot write the second member",
   "the server restarts before a batch claim",
   "the server restarts before a reordered single promotion is claimed",
   "the server restarts after a promoted single loses its queue predecessor",
@@ -1145,7 +1147,12 @@ it.effect.each([
     const loneSteer = outcome === "the server restarts before a lone steer claim" || rePromote;
     const unclaimedSingle =
       outcome === "the server restarts before a steer claim" || loneSteer || reorderedSingle;
-    const unclaimedBatch = outcome === "the server restarts before a batch claim";
+    const mixedPromotions =
+      outcome === "the server restarts after mixed batch and single promotions";
+    const blockedBatchTail =
+      outcome === "the server restarts and batch restoration cannot write the second member";
+    const unclaimedBatch =
+      outcome === "the server restarts before a batch claim" || mixedPromotions || blockedBatchTail;
     const restartSnapshot =
       outcome === "the server restarts" || unclaimedSingle || unclaimedBatch
         ? (yield* Path.Path).join(
@@ -1332,6 +1339,17 @@ it.effect.each([
             ),
           })),
         });
+        if (mixedPromotions) {
+          yield* send("third", { type: "queue_after_active" });
+          const [third] = queued(yield* orchestrator.getThreadProjection(threadId));
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote-third"),
+            threadId,
+            queuedRunId: third!.id,
+            targetRunId: parent.id,
+          });
+        }
       } else if (reorderedSingle) {
         yield* send("steer", { type: "queue_after_active" });
         yield* send("after", { type: "queue_after_active" });
@@ -1521,6 +1539,12 @@ it.effect.each([
       if (restartSnapshot !== undefined) {
         // Preserve the crash state before gracefully stopping the fixture's original process.
         const sql = yield* SqlClient.SqlClient;
+        if (blockedBatchTail) {
+          yield* sql`CREATE TRIGGER reject_restored_batch_tail
+            BEFORE INSERT ON orchestration_v2_projection_runs
+            WHEN NEW.status = 'queued' AND json_extract(NEW.payload_json, '$.userMessageId') = 'steer'
+            BEGIN SELECT RAISE(ABORT, 'fixture could not restore batch tail'); END`;
+        }
         yield* sql`VACUUM INTO ${restartSnapshot}`;
         yield* orchestrator.dispatch({
           type: "run.interrupt",
@@ -1544,6 +1568,14 @@ it.effect.each([
       const offersBeforeRecovery = offers.length;
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
+        if (blockedBatchTail) {
+          assert.deepEqual(queueOrder(yield* orchestrator.getThreadProjection(threadId)), [
+            [MessageId.make("after"), true],
+          ]);
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DROP TRIGGER reject_restored_batch_tail`;
+          yield* orchestrator.recoverDelegatedTasks;
+        }
         const recovered = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(
           recovered.runs.find((run) => run.userMessageId === "first")?.status,
@@ -1566,6 +1598,7 @@ it.effect.each([
                 ...(unclaimedBatch || loneSteer ? [] : [[MessageId.make("before"), true]]),
                 ...(unclaimedBatch ? [[MessageId.make("steer-tail"), true]] : []),
                 ...(unclaimedSingle || unclaimedBatch ? [[steerId, true]] : []),
+                ...(mixedPromotions ? [[MessageId.make("third"), true]] : []),
                 ...(loneSteer ? [] : [[MessageId.make("after"), true]]),
               ],
         );

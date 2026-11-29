@@ -1,6 +1,7 @@
 import {
   CommandId,
   type MessageId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
@@ -60,6 +61,42 @@ type SteeringRequest = Extract<
   { readonly type: "provider-turn.steer" | "provider-turn.steer-batch" }
 >;
 type SteeringEffect = OrchestrationEffectV2 & { readonly request: SteeringRequest };
+
+export type SteerRecoveryCandidate = {
+  readonly item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>;
+  readonly message: OrchestrationV2ConversationMessage;
+  readonly run: OrchestrationV2Run;
+  readonly steer: SteeringRequest | undefined;
+  readonly promotedRun: OrchestrationV2Run | undefined;
+  readonly afterRunOrdinal: number;
+  readonly placement: QueuePlacement | undefined;
+  readonly queuePosition: number | undefined;
+  readonly proof: { readonly effect: SteeringEffect; readonly resultSequence: number } | undefined;
+};
+
+export function recoveredSteerPromotions(deliveries: ReadonlyArray<SteerRecoveryCandidate>) {
+  const byMessage = new Map(deliveries.map((delivery) => [delivery.message.id, delivery]));
+  const promotions = deliveries.flatMap((head) => {
+    if (head.proof === undefined) return [];
+    const { effect, resultSequence } = head.proof;
+    const { request } = effect;
+    const tail: SteerRecoveryCandidate[] = [];
+    if (request.type === "provider-turn.steer-batch") {
+      if (request.messageId !== head.message.id) return [];
+      for (const id of request.messageIds.slice(1)) {
+        const member = byMessage.get(id);
+        if (member?.proof?.effect.id !== effect.id || member.run.id !== head.run.id) return [];
+        tail.push(member);
+      }
+    } else if (head.placement?.steerFollowUpQueuePredecessors === undefined) {
+      return [];
+    }
+    return [{ head, tail, effect, resultSequence }];
+  });
+  // Undo removals in reverse acceptance order. Later promotions could only
+  // record predecessors that earlier promotions had left in the queue.
+  return promotions.sort((left, right) => right.resultSequence - left.resultSequence);
+}
 
 export function indexSteerEffects(effects: ReadonlyArray<OrchestrationEffectV2>) {
   const byMessageId = new Map<MessageId, SteeringEffect[]>();
