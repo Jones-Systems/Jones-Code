@@ -351,6 +351,13 @@ export const layer = Layer.effect(
             !(yield* outbox.allowsClaimedRecoveryStart(captured, input.run))
           )
             return yield* refused();
+          if (
+            captured.request.type === "provider-turn.start" &&
+            run.restartContinuationOfRunId !== undefined &&
+            continuation === undefined &&
+            !(yield* outbox.allowsClaimedContinuationStart(captured))
+          )
+            return yield* refused();
           producerGeneration = observedGeneration;
           nativeThreadId = observedNativeId;
         }).pipe(

@@ -17258,9 +17258,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ).pipe(mapDispatchError(command));
     // Newer execution rules out a native interrupt. Earlier queued input and
     // pending restart continuations still belong to the accepted Stop.
-    const protectsExecution = outsideScope.some(
-      ({ run_id }) => run_id === target?.id || run_id === latestRun?.id,
-    );
+    const protectsExecution = outsideScope.some(({ run_id }) => run_id === target?.id);
     const runsOutsideStop =
       outsideScope.length === 0 ? undefined : new Set(outsideScope.map(({ run_id }) => run_id));
     if (target !== undefined && !protectsExecution) {

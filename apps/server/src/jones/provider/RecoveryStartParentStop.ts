@@ -27,7 +27,7 @@ const acceptedStopReceipt = (sql: SqlClient.SqlClient, scope: AcceptedDelegatedS
 
 // A retry of an automatic continuation inherits the original run's place in
 // the Stop order. UNION bounds the walk even if a retained chain is malformed.
-function continuationOrigins(sql: SqlClient.SqlClient, threadId: ThreadId) {
+function continuationOrigins(sql: SqlClient.SqlClient, threadId: Statement.Fragment) {
   return sql`origins(run_id, source_id, payload_json) AS (
     SELECT run_id, run_id, payload_json FROM candidate_runs
     UNION
@@ -59,16 +59,28 @@ export function admitsRestartContinuation(
   threadId: ThreadId,
   sourceRunId: RunId,
 ) {
-  return sql`
+  return sql`SELECT 1 WHERE ${restartContinuationAllowed(sql, sql`${threadId}`, sql`${sourceRunId}`)}`;
+}
+
+// Acceptance, claim and native admission use the same original execution order.
+// While fan-out is live, leave an older pending start for that Stop to settle.
+// After it ends, native admission still refuses older work if settlement failed.
+export function restartContinuationAllowed(
+  sql: SqlClient.SqlClient,
+  threadId: Statement.Fragment,
+  runId: Statement.Fragment,
+  pendingStopOnly = false,
+) {
+  return sql`EXISTS (
     WITH RECURSIVE target AS (
       SELECT json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id,
         json_extract(payload_json, '$.lineage.relationshipToParent') AS relationship
       FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
     ), ${delegatedAncestors(sql)}, candidate_runs AS (
       SELECT run_id, payload_json FROM orchestration_v2_projection_runs
-      WHERE thread_id = ${threadId} AND run_id = ${sourceRunId}
+      WHERE thread_id = ${threadId} AND run_id = ${runId}
     ), ${continuationOrigins(sql, threadId)}
-    SELECT 1 FROM original_runs AS origin
+    SELECT 1 FROM original_runs AS origin, target
     WHERE NOT EXISTS (
       SELECT 1 FROM orchestration_v2_effect_outbox AS stop
       JOIN orchestration_command_receipts AS stopped ON stopped.command_id = stop.command_id
@@ -78,6 +90,7 @@ export function admitsRestartContinuation(
       WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
         AND stop.effect_type = 'delegated-tasks.stop'
         AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
+        AND ${pendingStopOnly ? sql`stop.status IN ('pending', 'running')` : sql`1 = 1`}
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_events AS birth
           JOIN orchestration_command_receipts AS admitted ON admitted.command_id = birth.command_id
@@ -85,12 +98,36 @@ export function admitsRestartContinuation(
             AND admitted.error IS NULL AND admitted.rowid > stopped.rowid
             AND admitted.result_sequence >= birth.sequence
           WHERE birth.aggregate_kind = 'thread' AND birth.stream_id = ${threadId}
-            AND birth.application_event_version = 2 AND birth.event_type = 'run.created'
-            AND json_extract(birth.payload_json, '$.id') = origin.source_id
-            AND birth.sequence > stopped.result_sequence
+            AND birth.application_event_version = 2 AND birth.sequence > stopped.result_sequence
+            AND (
+              (birth.event_type = 'run.created'
+                AND json_extract(birth.payload_json, '$.id') = origin.source_id)
+              OR (birth.event_type = 'run-attempt.created' AND admitted.aggregate_id = ${threadId}
+                AND EXISTS (
+                  SELECT 1 FROM origins AS execution
+                  JOIN orchestration_v2_projection_run_attempts AS attempt
+                    ON attempt.run_id = execution.source_id AND attempt.thread_id = ${threadId}
+                    AND attempt.attempt_id = json_extract(execution.payload_json, '$.activeAttemptId')
+                  WHERE attempt.attempt_id = json_extract(birth.payload_json, '$.id')
+                    AND json_extract(birth.payload_json, '$.reason') = 'steering_restart'
+                ))
+              OR (birth.event_type = 'thread.created' AND ${matchesDelegatedChildBirth(sql, sql`target.parent_id`)})
+            )
         )
     )
-  `;
+  )`;
+}
+
+export function admitsPendingContinuationStart(sql: SqlClient.SqlClient) {
+  const runId = sql`json_extract(candidate.payload_json, '$.runId')`;
+  return sql`CASE WHEN candidate.effect_type = 'provider-turn.start' AND json_valid(candidate.payload_json)
+    THEN NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs AS run
+      WHERE run.thread_id = candidate.thread_id AND run.run_id = ${runId}
+        AND json_type(run.payload_json, '$.restartContinuationOfRunId') IS 'text'
+        AND NOT ${restartContinuationAllowed(sql, sql`candidate.thread_id`, runId, true)}
+    )
+    ELSE 1 END`;
 }
 
 export function delegatedStopIncludesSelfSettlement(
@@ -138,7 +175,7 @@ export function readRunsOutsideDelegatedStop(
               AND continuation.status IN ('pending', 'running')
           )
         )
-    ), ${continuationOrigins(sql, threadId)}
+    ), ${continuationOrigins(sql, sql`${threadId}`)}
     SELECT run.run_id FROM candidate_runs AS run
     LEFT JOIN original_runs AS origin ON origin.run_id = run.run_id
     LEFT JOIN stopped ON 1 = 1
@@ -346,6 +383,16 @@ export function recoveryStartParentAllowed(
   )`;
 }
 
+// Maintenance retains this event and the original parent-owned delegation
+// receipt even when pruning removes the start run's admission events.
+function matchesDelegatedChildBirth(sql: SqlClient.SqlClient, parentId: Statement.Fragment) {
+  return sql`admitted.aggregate_id = ${parentId}
+    AND admitted.command_type = 'delegated_task.request'
+    AND json_extract(birth.payload_json, '$.id') = birth.stream_id
+    AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = admitted.aggregate_id
+    AND json_extract(birth.payload_json, '$.lineage.relationshipToParent') = 'subagent'`;
+}
+
 // An immediate or delayed fan-out uses the same parent Stop receipt. Receipt
 // order also distinguishes eventless Stops after pruning. Maintenance retains
 // thread.created, which still binds the child to the accepted delegation.
@@ -368,12 +415,10 @@ export function readChildrenBornAfterStop(
       AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = ${stopThreadId}
       AND stopped.status = 'accepted' AND stopped.error IS NULL
       AND stopped.command_type IN ('thread.stop', 'run.interrupt')
-      AND admitted.aggregate_kind = 'thread' AND admitted.command_type = 'delegated_task.request'
+      AND admitted.aggregate_kind = 'thread'
       AND admitted.status = 'accepted' AND admitted.error IS NULL
       AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
       AND birth.event_type = 'thread.created'
-      AND json_extract(birth.payload_json, '$.id') = birth.stream_id
-      AND json_extract(birth.payload_json, '$.lineage.parentThreadId') = admitted.aggregate_id
-      AND json_extract(birth.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      AND ${matchesDelegatedChildBirth(sql, sql`${parentId}`)}
   `;
 }

@@ -6,8 +6,10 @@ import type { NativeCreationExecutionReferenceV2 } from "../jones/nativeCreation
 import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectCompletion.ts";
 import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperation.ts";
 import {
+  admitsPendingContinuationStart,
   admitsRecoveryStartClaim,
   recoveryStartParentAllowed,
+  restartContinuationAllowed,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import type { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import { makeRuntimeStartDispatch } from "../jones/runtime/RuntimeStartDispatch.ts";
@@ -153,6 +155,9 @@ export interface EffectOutboxV2Shape {
   readonly allowsClaimedRecoveryStart: (
     claim: OrchestrationEffectV2,
     run: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly allowsClaimedContinuationStart: (
+    claim: OrchestrationEffectV2,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly startDispatch?: {
     readonly hasWitness: (claim: OrchestrationEffectV2) => boolean;
@@ -318,6 +323,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const recoveryStartAdmissionError =
       "The recovered provider start no longer has durable execution authority.";
     const recoveryClaimAdmission = admitsRecoveryStartClaim(sql);
+    const continuationClaimAdmission = admitsPendingContinuationStart(sql);
     const notifyAvailable = (count = 1) =>
       Queue.offerAll(
         available,
@@ -338,6 +344,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        AND ${continuationClaimAdmission}
         AND NOT (candidate.effect_type = 'provider-runtime.continue'
           AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
         AND (
@@ -768,6 +775,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) =>
               new EffectOutboxError({
                 operation: "recovery-start-admission",
+                effectId: claim.id,
+                cause,
+              }),
+          ),
+        ),
+      allowsClaimedContinuationStart: (claim) =>
+        sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE ${capturedClaim(claim)} AND status = 'running'
+            AND ${restartContinuationAllowed(sql, sql`effect.thread_id`, sql`json_extract(effect.payload_json, '$.runId')`)}
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({
+                operation: "continuation-start-admission",
                 effectId: claim.id,
                 cause,
               }),

@@ -166,6 +166,7 @@ const fixture = Effect.fnUntraced(function* (
   queued: boolean,
   stopHasEvent: boolean,
   useAncestor = false,
+  childBirthAfterStop = false,
 ) {
   yield* TestClock.setTime(time);
   const now = yield* DateTime.now;
@@ -325,6 +326,10 @@ const fixture = Effect.fnUntraced(function* (
   const ancestorRunId = RunId.make("run:recovery-root");
   const parentEvent = { threadId: parentId, occurredAt: now, providerInstanceId };
   const childEvent = { threadId: childId, occurredAt: now, providerInstanceId };
+  const childBirthEvents = [
+    { ...childEvent, id: eventId("child"), type: "thread.created", payload: child },
+    { ...childEvent, id: eventId("provider"), type: "provider-thread.updated", payload: provider },
+  ] as const;
   yield* sink.write({
     events: [
       ...(useAncestor
@@ -409,13 +414,7 @@ const fixture = Effect.fnUntraced(function* (
           completedAt: now,
         },
       },
-      { ...childEvent, id: eventId("child"), type: "thread.created", payload: child },
-      {
-        ...childEvent,
-        id: eventId("provider"),
-        type: "provider-thread.updated",
-        payload: provider,
-      },
+      ...(childBirthAfterStop ? [] : childBirthEvents),
     ],
   });
   const message: OrchestrationV2ConversationMessage = {
@@ -445,6 +444,15 @@ const fixture = Effect.fnUntraced(function* (
   } satisfies Outbox.PendingOrchestrationEffectV2;
   const runEvent = { ...childEvent, runId: run.id };
   const send = Effect.gen(function* () {
+    if (childBirthAfterStop)
+      yield* sink.commitCommand({
+        commandId: CommandId.make("command:recovery-child:delegate"),
+        commandType: "delegated_task.request",
+        threadId: parentId,
+        acceptedAt: now,
+        events: childBirthEvents,
+        effects: [],
+      });
     yield* sink.write({
       events: [
         { ...parentEvent, id: eventId("follow-up-task"), type: "subagent.updated", payload: task },
@@ -1101,74 +1109,215 @@ it.effect.each([
   }).pipe(Effect.provide(runtime)),
 );
 
-it.effect.each(["fan-out first", "continuation first", "later source"] as const)(
-  "orders a completed child's continuation with %s",
-  (order) =>
-    Effect.gen(function* () {
-      const f = yield* fixture("delegated", false, false, true);
-      const projections = yield* Projections.ProjectionStoreV2;
-      const outbox = yield* Outbox.EffectOutboxV2;
-      const worker = yield* Worker.OrchestrationEffectWorkerV2;
-      const now = yield* DateTime.now;
-      if (order === "later source") yield* f.recordStop;
-      yield* f.send;
-      const { subagents } = yield* projections.getThreadRecords(parentId, ["subagents"]);
-      const task = subagents.find((item) => item.id === taskId)!;
-      yield* projections.apply({
-        type: "subagent.updated",
-        id: eventId("completed-follow-up-task"),
-        threadId: parentId,
-        occurredAt: now,
-        payload: { ...task, status: "completed", result: "Done", completedAt: now },
-      });
-      if (order !== "later source") yield* f.recordStop;
-      yield* outbox.cancelUnsettled({
+it.effect.each([
+  "fan-out first",
+  "continuation first",
+  "later source",
+  "later steering attempt",
+  "pruned later delegation",
+  "Stop after continuation acceptance",
+  "Stop after start capture",
+] as const)("orders a completed child's continuation with %s", (order) =>
+  Effect.gen(function* () {
+    const later =
+      order === "later source" ||
+      order === "later steering attempt" ||
+      order === "pruned later delegation";
+    const stopAfterAdmission =
+      order === "Stop after continuation acceptance" || order === "Stop after start capture";
+    const f = yield* fixture("delegated", false, false, true, order === "pruned later delegation");
+    const projections = yield* Projections.ProjectionStoreV2;
+    const outbox = yield* Outbox.EffectOutboxV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const worker = yield* Worker.OrchestrationEffectWorkerV2;
+    const now = yield* DateTime.now;
+    if (later && order !== "later steering attempt") yield* f.recordStop;
+    yield* f.send;
+    const { subagents } = yield* projections.getThreadRecords(parentId, ["subagents"]);
+    const task = subagents.find((item) => item.id === taskId)!;
+    yield* projections.apply({
+      type: "subagent.updated",
+      id: eventId("completed-follow-up-task"),
+      threadId: parentId,
+      occurredAt: now,
+      payload: { ...task, status: "completed", result: "Done", completedAt: now },
+    });
+    if (!stopAfterAdmission && (!later || order === "later steering attempt")) yield* f.recordStop;
+    let activeAttemptId = f.run.activeAttemptId;
+    if (order === "later steering attempt") {
+      const attempt: OrchestrationV2RunAttempt = {
+        ...f.attempt,
+        id: RunAttemptId.make("attempt:later-steering"),
+        reason: "steering_restart",
+        attemptOrdinal: 2,
+      };
+      activeAttemptId = attempt.id;
+      yield* sink.commitCommand({
+        commandId: CommandId.make("command:fixture:later-steering"),
+        commandType: "message.dispatch",
         threadId: childId,
-        effectTypes: ["provider-turn.start"],
-        reason: "Restore the source as a completed run with lost background work.",
+        acceptedAt: now,
+        events: [
+          {
+            type: "run-attempt.created",
+            id: eventId("later-steering"),
+            threadId: childId,
+            runId: f.run.id,
+            occurredAt: now,
+            payload: attempt,
+          },
+        ],
+        effects: [],
       });
-      yield* projections.apply({
-        type: "run.updated",
-        id: eventId("completed-source"),
-        threadId: childId,
-        runId: f.run.id,
-        occurredAt: now,
-        payload: {
-          ...f.run,
-          status: "completed",
-          startedAt: now,
-          completedAt: now,
-          restartCancelledBackgroundWork: [
-            { kind: "monitor", label: "Awaited check", awaited: true },
-          ],
-        },
-      });
-      const effectId = `effect:restart-continuation:${f.run.id}`;
-      yield* outbox.enqueue([
-        {
-          id: effectId,
-          commandId: CommandId.make("command:fixture:reconcile"),
-          threadId: childId,
-          request: { type: "provider-runtime.continue", sourceRunId: f.run.id },
-        },
-      ]);
-      if (order === "fan-out first") {
-        assert.isTrue(yield* worker.runUrgentOnce());
-        assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
-        assert.isTrue(yield* projections.hasRunInterruptRequest(childId, f.run.id));
-      } else {
-        yield* f.parkStop;
-      }
-      assert.isTrue(yield* worker.runOnce());
-      assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "succeeded");
-      const { runs } = yield* projections.getThreadRecords(childId, ["runs"]);
-      const continuations = runs.filter((run) => run.restartContinuationOfRunId === f.run.id);
-      assert.lengthOf(continuations, order === "later source" ? 1 : 0);
-      const starts = (yield* outbox.listByThreadId(childId)).filter(
-        ({ request, status }) => request.type === "provider-turn.start" && status === "pending",
+    }
+    if (order === "pruned later delegation") {
+      const sql = yield* SqlClient.SqlClient;
+      const [birth] = yield* sql<{ sequence: number }>`
+        SELECT sequence FROM orchestration_events WHERE event_id = ${eventId("start")}
+      `;
+      assert.include(yield* pruneEventLogLikeUpstream(birth!.sequence), birth!.sequence);
+      assert.lengthOf(
+        yield* sql`
+        SELECT 1 FROM orchestration_events WHERE event_id = ${eventId("child")}
+      `,
+        1,
       );
-      assert.lengthOf(starts, continuations.length);
-    }).pipe(Effect.provide(runtime)),
+    }
+    yield* outbox.cancelUnsettled({
+      threadId: childId,
+      effectTypes: ["provider-turn.start"],
+      reason: "Restore the source as a completed run with lost background work.",
+    });
+    yield* projections.apply({
+      type: "run.updated",
+      id: eventId("completed-source"),
+      threadId: childId,
+      runId: f.run.id,
+      occurredAt: now,
+      payload: {
+        ...f.run,
+        activeAttemptId,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+        restartCancelledBackgroundWork: [
+          { kind: "monitor", label: "Awaited check", awaited: true },
+        ],
+      },
+    });
+    const effectId = `effect:restart-continuation:${f.run.id}`;
+    yield* outbox.enqueue([
+      {
+        id: effectId,
+        commandId: CommandId.make("command:fixture:reconcile"),
+        threadId: childId,
+        request: { type: "provider-runtime.continue", sourceRunId: f.run.id },
+      },
+    ]);
+    if (order === "fan-out first") {
+      assert.isTrue(yield* worker.runUrgentOnce());
+      assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
+      assert.isTrue(yield* projections.hasRunInterruptRequest(childId, f.run.id));
+    } else if (!stopAfterAdmission) {
+      yield* f.parkStop;
+    }
+    assert.isTrue(yield* worker.runOnce());
+    assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "succeeded");
+    const { runs } = yield* projections.getThreadRecords(childId, ["runs"]);
+    const continuations = runs.filter((run) => run.restartContinuationOfRunId === f.run.id);
+    assert.lengthOf(continuations, later || stopAfterAdmission ? 1 : 0);
+    const starts = (yield* outbox.listByThreadId(childId)).filter(
+      ({ request, status }) => request.type === "provider-turn.start" && status === "pending",
+    );
+    assert.lengthOf(starts, continuations.length);
+    if (later) {
+      const claim = yield* outbox.claimNext({ workerId: "later-continuation" });
+      assert.deepInclude(Option.getOrThrow(claim), {
+        id: starts[0]!.id,
+        status: "running",
+        attemptCount: 1,
+      });
+    }
+    if (order === "Stop after continuation acceptance") {
+      yield* f.recordStop;
+      yield* f.parkStop;
+      assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "must-not-claim-start" })));
+      assert.deepInclude(Option.getOrThrow(yield* outbox.get(starts[0]!.id)), {
+        status: "pending",
+        attemptCount: 0,
+      });
+      assert.isTrue(
+        yield* outbox.retry({
+          effectId: f.stopEffectId,
+          workerId: f.stopWorkerId,
+          error: "Release the parked fan-out",
+          delayMs: 0,
+        }),
+      );
+      assert.isTrue(yield* worker.runUrgentOnce());
+      assert.equal(
+        (yield* projections.getRun(childId, continuations[0]!.id))?.status,
+        "interrupted",
+      );
+      assert.deepInclude(Option.getOrThrow(yield* outbox.get(starts[0]!.id)), {
+        status: "cancelled",
+        attemptCount: 0,
+      });
+    }
+    if (order === "Stop after start capture") {
+      const run = continuations[0]!;
+      const admission = yield* StartAdmission;
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let refusal: string | undefined;
+      const { providerThreads } = yield* projections.getThreadRecords(childId, ["providerThreads"]);
+      const providerThread = providerThreads.find((item) => item.id === run.providerThreadId)!;
+      const executor = Layer.succeed(Worker.OrchestrationEffectExecutorV2, {
+        execute: (effect) =>
+          Effect.gen(function* () {
+            assert.equal(effect.id, starts[0]!.id);
+            const token = yield* admission.capture({
+              threadId: childId,
+              run,
+              attemptId: run.activeAttemptId!,
+              providerThread,
+            });
+            yield* Deferred.succeed(entered, undefined);
+            yield* Deferred.await(release);
+            const result = yield* Effect.result(token.revalidate);
+            if (Result.isFailure(result)) refusal = result.failure.message;
+          }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new Worker.OrchestrationEffectExecutionError({
+                  effectType: effect.request.type,
+                  effectId: effect.id,
+                  cause,
+                }),
+            ),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const worker = yield* Worker.OrchestrationEffectWorkerV2;
+        const dispatch = yield* worker.runOnce().pipe(Effect.forkChild);
+        yield* Effect.raceFirst(
+          Deferred.await(entered),
+          Fiber.join(dispatch).pipe(Effect.andThen(Effect.die("No start admission."))),
+        );
+        yield* f.recordStop;
+        yield* f.parkStop;
+        yield* Deferred.succeed(release, undefined);
+        assert.isTrue(yield* Fiber.join(dispatch));
+      }).pipe(
+        Effect.provide(
+          Worker.layerWithOptions({ workerId: "claimed-continuation-start" }).pipe(
+            Layer.provide(executor),
+          ),
+        ),
+      );
+      assert.include(refusal ?? "", "no longer has current execution authority");
+    }
+  }).pipe(Effect.provide(runtime)),
 );
 
 it.effect("orders an already-admitted continuation by its original source", () =>
@@ -1211,6 +1360,7 @@ it.effect("orders an already-admitted continuation by its original source", () =
 it.effect.each([
   "older run",
   "later queued input",
+  "cancelled later queue entry",
   "pruned later run",
   "pruned older birth",
   "later attempt",
@@ -1278,6 +1428,27 @@ it.effect.each([
     if (scenario !== "pruned later run") yield* f.recordStop;
     if (scenario === "later queued input" || continuationStatus !== undefined)
       yield* send(laterMessageId);
+    if (scenario === "cancelled later queue entry") {
+      yield* projections.apply({
+        type: "run.updated",
+        id: eventId("older-running"),
+        threadId: childId,
+        runId: f.run.id,
+        occurredAt: yield* DateTime.now,
+        payload: { ...f.run, status: "running" },
+      });
+      yield* send(laterMessageId);
+      const { runs } = yield* projections.getThreadRecords(childId, ["runs"]);
+      const queued = runs.find((run) => run.userMessageId === laterMessageId)!;
+      assert.equal(queued.status, "queued");
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("command:cancel-later-queue-entry"),
+        threadId: childId,
+        runId: queued.id,
+      });
+      assert.equal((yield* projections.getRun(childId, queued.id))?.status, "cancelled");
+    }
     if (scenario === "pruned later run") {
       yield* pruneEventLogLikeUpstream(yield* sink.latestSequence({ threadId: childId }));
     }
