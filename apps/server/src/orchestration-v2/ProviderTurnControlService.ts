@@ -257,9 +257,9 @@ export const layer: Layer.Layer<
       providerTurn !== undefined &&
       providerTurn.status !== "pending" &&
       providerTurn.status !== "running" &&
-      attempt !== undefined &&
-      attempt.status !== "pending" &&
-      attempt.status !== "running";
+      attempt?.providerSettlement != null &&
+      attempt.providerSettlement.runAttemptId === attempt.id &&
+      attempt.providerSettlement.providerTurnId === providerTurn.id;
 
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,
@@ -348,6 +348,16 @@ export const layer: Layer.Layer<
             const background = loaded.providerThread.pendingBackgroundTasks ?? [];
             if (owned.backgroundTaskId === undefined) {
               if (capturedTurnEnded(loaded.providerTurn, loaded.context.attempt)) return;
+              if (
+                loaded.providerTurn.status !== "pending" &&
+                loaded.providerTurn.status !== "running"
+              )
+                return yield* new ProviderTurnControlError({
+                  threadId: input.threadId,
+                  operation: "interrupt",
+                  providerTurnId: input.providerTurnId,
+                  cause: "The captured turn ended locally without exact provider evidence.",
+                });
               const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"], {
                 runStatuses: ["preparing", "starting", "running", "waiting"],
               });
@@ -395,6 +405,7 @@ export const layer: Layer.Layer<
             const task = {
               providerThread: loaded.providerThread,
               runId: owned.runId,
+              attemptId: owned.attemptId,
               taskId: owned.backgroundTaskId,
             };
             const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));

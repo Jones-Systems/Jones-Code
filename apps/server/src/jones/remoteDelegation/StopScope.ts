@@ -51,6 +51,7 @@ export const isTaskStopEffect = (type: string) =>
 
 export interface TaskStopCommit {
   readonly runIds: ReadonlyArray<RunId>;
+  readonly remoteTaskIds?: ReadonlyArray<NodeId>;
   readonly rootCommandId: CommandId;
   readonly unconfirmed: boolean;
 }
@@ -70,9 +71,10 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
       input: TaskStopCommit & { commandId: CommandId; threadId: ThreadId; effectCount: number },
     ) =>
       sql`INSERT INTO jones_task_owned_stops
-        (command_id, thread_id, root_command_id, run_ids_json, unsettled_effects)
+        (command_id, thread_id, root_command_id, run_ids_json, remote_task_ids_json, unsettled_effects)
         VALUES (${input.commandId}, ${input.threadId}, ${input.rootCommandId},
-          ${JSON.stringify(input.runIds)}, ${input.effectCount + Number(input.unconfirmed)})`,
+          ${JSON.stringify(input.runIds)}, ${JSON.stringify(input.remoteTaskIds ?? [])},
+          ${input.effectCount + Number(input.unconfirmed)})`,
     hasRun: Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId | null) {
       if (runId === null || !(yield* available)) return false;
       const rows = yield* sql`SELECT 1 ${scope(threadId)} AND run.value = ${runId} LIMIT 1`;
@@ -95,6 +97,26 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
           AND NOT EXISTS (
             SELECT 1 FROM jones_task_owned_stops AS owned
             WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM jones_task_owned_stops AS owned
+            JOIN json_each(owned.remote_task_ids_json) AS captured
+            WHERE owned.root_command_id = root.command_id AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_subagents AS task
+              WHERE task.thread_id = owned.thread_id AND task.subagent_id = captured.value
+                AND task.origin = 'app_owned'
+                AND json_type(task.payload_json, '$.result') = 'text'
+                AND (
+                  json_extract(task.payload_json, '$.remoteChild.stoppedThere') = 1
+                  OR (json_extract(task.payload_json, '$.remoteChild') IS NULL AND EXISTS (
+                    SELECT 1 FROM jones_remote_delegation_intents AS intent
+                    WHERE intent.task_id = task.subagent_id
+                      AND (intent.status IN ('stopped', 'denied')
+                        OR (intent.status = 'pending' AND intent.launch_started = 0))
+                  ))
+                )
+            )
           )`;
       return rows.length === 1;
     }),
@@ -126,20 +148,58 @@ export const readStopFailoverContinuations = Effect.fn(
 // The first local run predates the explicit task tag used by subsequent sends.
 export function localTaskForRun(sql: SqlClient.SqlClient, run: Statement.Fragment) {
   return sql`COALESCE(json_extract(${run}.payload_json, '$.delegatedTaskId'), (
-    SELECT json_extract(child.payload_json, '$.forkedFrom.nodeId')
-    FROM orchestration_v2_projection_threads AS child
-    JOIN orchestration_events AS birth ON birth.stream_id = child.thread_id
-      AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2 AND birth.event_type = 'run.created'
-      AND json_extract(birth.payload_json, '$.id') = ${run}.run_id
-      AND json_extract(birth.payload_json, '$.ordinal') = 1
+    SELECT json_extract(birth.payload_json, '$.forkedFrom.nodeId')
+    FROM orchestration_events AS birth
     JOIN orchestration_command_receipts AS accepted ON accepted.command_id = birth.command_id
       AND accepted.aggregate_kind = 'thread' AND accepted.command_type = 'delegated_task.request'
-      AND accepted.aggregate_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
+      AND accepted.aggregate_id = json_extract(birth.payload_json, '$.lineage.parentThreadId')
       AND accepted.status = 'accepted' AND accepted.error IS NULL AND accepted.result_sequence >= birth.sequence
-    WHERE child.thread_id = ${run}.thread_id
-      AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-      AND json_extract(child.payload_json, '$.forkedFrom.type') = 'node'
+    JOIN orchestration_v2_projection_messages AS initial ON initial.thread_id = birth.stream_id
+      AND initial.run_id = ${run}.run_id AND initial.role = 'user'
+      AND initial.message_id =
+        'message:delegated-task:' || substr(${run}.thread_id, length('thread:delegated-task:') + 1)
+    WHERE birth.stream_id = ${run}.thread_id
+      AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
+      AND birth.event_type = 'thread.created'
+      AND json_extract(birth.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      AND json_extract(birth.payload_json, '$.forkedFrom.type') = 'node'
+      AND substr(${run}.thread_id, 1, length('thread:delegated-task:')) = 'thread:delegated-task:'
+      AND json_extract(birth.payload_json, '$.forkedFrom.nodeId') =
+        'node:delegated-task:' || substr(${run}.thread_id, length('thread:delegated-task:') + 1)
       AND json_extract(${run}.payload_json, '$.ordinal') = 1
+  ))`;
+}
+
+/** Task node IDs encode the accepted command key. Decode percent escapes as UTF-8 bytes. */
+export function taskAdmittedBefore(
+  sql: SqlClient.SqlClient,
+  task: Statement.Fragment,
+  cutoff: Statement.Fragment,
+) {
+  return sql`(EXISTS (
+    SELECT 1 FROM orchestration_events AS birth
+    WHERE birth.stream_id = ${task}.thread_id AND birth.aggregate_kind = 'thread'
+      AND birth.application_event_version = 2 AND birth.event_type = 'subagent.updated'
+      AND birth.sequence <= ${cutoff} AND json_extract(birth.payload_json, '$.id') = ${task}.subagent_id
+  ) OR EXISTS (
+    WITH RECURSIVE parts(remaining, bytes) AS (
+      SELECT substr(${task}.subagent_id, length('node:delegated-task:') + 1), ''
+      WHERE substr(${task}.subagent_id, 1, length('node:delegated-task:')) = 'node:delegated-task:'
+      UNION ALL
+      SELECT substr(remaining, CASE WHEN substr(remaining, 1, 1) = '%' THEN 4 ELSE 2 END),
+        bytes || CASE WHEN substr(remaining, 1, 1) = '%' THEN substr(remaining, 2, 2)
+          ELSE hex(substr(remaining, 1, 1)) END
+      FROM parts WHERE remaining <> ''
+    )
+    SELECT 1 FROM parts
+    JOIN orchestration_command_receipts AS admitted
+      ON admitted.command_id = CAST(unhex(parts.bytes) AS TEXT)
+    WHERE parts.remaining = '' AND admitted.aggregate_kind = 'thread'
+      AND admitted.status = 'accepted' AND admitted.error IS NULL
+      AND admitted.result_sequence <= ${cutoff}
+      AND ((admitted.aggregate_id = ${task}.thread_id
+          AND admitted.command_type IN ('delegated_task.request', 'delegated_task.remote.request'))
+        OR (admitted.aggregate_id = ${task}.child_thread_id AND admitted.command_type = 'message.dispatch'))
   ))`;
 }
 

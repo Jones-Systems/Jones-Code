@@ -3217,6 +3217,7 @@ describe("CursorAdapterV2", () => {
 
         const scopedRequests: string[] = [];
         const runId = RunId.make("cursor-background-run");
+        const attemptId = RunAttemptId.make("cursor-background-attempt");
         for (const id of ["10", "11"]) {
           yield* report({
             ...shell(id),
@@ -3224,7 +3225,7 @@ describe("CursorAdapterV2", () => {
             stop: () => scopedRequests.push(id),
           });
           yield* nextUpdate;
-          const input = { providerThread, runId, taskId: id };
+          const input = { providerThread, runId, attemptId, taskId: id };
           const stopping = yield* runtime.stopTaskAndConfirm!(input).pipe(
             Effect.exit,
             Effect.forkScoped({ startImmediately: true }),
@@ -3266,6 +3267,19 @@ describe("CursorAdapterV2", () => {
           "native-cursor-background-2",
         );
         assert.deepStrictEqual(rollback.providerThread.pendingBackgroundTasks, []);
+        yield* runtime.stopTaskAndConfirm!({ providerThread, runId, attemptId, taskId: "10" });
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              runtime.stopTaskAndConfirm!({
+                providerThread,
+                runId,
+                attemptId: RunAttemptId.make("replacement-attempt"),
+                taskId: "10",
+              }),
+            ),
+          ),
+        );
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
         // A wake still queued when the rollback landed is dropped.
         assert.deepStrictEqual(

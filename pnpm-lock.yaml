@@ -372,7 +372,7 @@ pnpmfileChecksum: sha256-G0L7+qfid3Wo9BlLIlMyF/+fqBnAnqHKSe0HlWAtlg8=
 patchedDependencies:
   '@alchemy.run/test@2.0.0-beta.85': 29c0539ea71d9cc372f0b16558640599beb9bc609605feb2a493da268d72713e
   '@clerk/expo-native-components@0.4.8': 7a808b92da8460750b85818552e13be3fb73d111691c7db76965970351e124e4
-  '@cursor/sdk@1.5.0': 7fe8889d7916196c56006cf15a39abba4099feb2c567b4030b82a09364cee500
+  '@cursor/sdk@1.5.0': a1bbecd275d99b3ed870cfb67ae6cd01cc4585ccba054167dae89365f821e297
   '@effect/platform-node-shared@4.1.5': 06952843c6f431ca83c78762fd18d23cda76883801049ee311feced2438ecf14
   '@effect/vitest@4.1.5': dd0bf2b1ae0f63aff0d620ebc67b82d19759b3fa69a608ef85e2a5b40b4d46c5
   '@exodus/bytes@1.15.1': ceab67463db8cb74dcb2ced48eff4cc8ae9de925ae4cd2173a59a0dfba667bd8
@@ -885,7 +885,7 @@ importers:
         version: 0.3.321(@anthropic-ai/sdk@0.93.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.29.0(supports-color@8.1.1)(zod@4.6.7))(zod@4.6.7)
       '@cursor/sdk':
         specifier: 1.5.0
-        version: 1.5.0(patch_hash=7fe8889d7916196c56006cf15a39abba4099feb2c567b4030b82a09364cee500)(zod@4.6.7)
+        version: 1.5.0(patch_hash=a1bbecd275d99b3ed870cfb67ae6cd01cc4585ccba054167dae89365f821e297)(zod@4.6.7)
       '@effect/platform-node':
         specifier: 4.1.5
         version: 4.1.5(bufferutil@4.1.0)(effect@4.1.5(patch_hash=33ed6b827ba6e21e0fe7586c9212a2e62c8afdab8852ea16787122bde46aa42c))(redis@6.2.1)(utf-8-validate@6.0.6)
@@ -1821,7 +1821,7 @@ importers:
     dependencies:
       '@cursor/sdk':
         specifier: 1.5.0
-        version: 1.5.0(patch_hash=7fe8889d7916196c56006cf15a39abba4099feb2c567b4030b82a09364cee500)(zod@4.6.7)
+        version: 1.5.0(patch_hash=a1bbecd275d99b3ed870cfb67ae6cd01cc4585ccba054167dae89365f821e297)(zod@4.6.7)
       '@t3tools/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -14529,7 +14529,7 @@ snapshots:
   '@cursor/sdk-win32-x64@1.5.0':
     optional: true
 
-  '@cursor/sdk@1.5.0(patch_hash=7fe8889d7916196c56006cf15a39abba4099feb2c567b4030b82a09364cee500)(zod@4.6.7)':
+  '@cursor/sdk@1.5.0(patch_hash=a1bbecd275d99b3ed870cfb67ae6cd01cc4585ccba054167dae89365f821e297)(zod@4.6.7)':
     dependencies:
       '@bufbuild/protobuf': 1.10.0
       '@connectrpc/connect': 1.7.0(@bufbuild/protobuf@1.10.0)

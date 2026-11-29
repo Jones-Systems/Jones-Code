@@ -257,7 +257,7 @@ const readers: ReadonlyArray<Reader> = [
     file: "remoteDelegation/StopScope.ts",
     classification: "tolerate",
     after:
-      "Missing journal evidence leaves a failover successor or descendant outside the captured Stop. Later task results keep their own completion claim.",
+      "Retained task receipts and immutable child creation preserve descendant Stop scope. Missing task birth proof leaves that Stop unresolved. Failover continuations still require their accepted birth, and later task results keep their own completion claim.",
     proof: "orchestration-v2/ThreadStop.test.ts (scoped descendant Stop and birth cutoff)",
   },
   {

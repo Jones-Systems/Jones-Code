@@ -26,6 +26,7 @@ export type SerializedBackgroundShellEvent =
     }
   | {
       readonly type: "ended";
+      readonly completionUnconfirmed?: true;
       readonly id: string;
       readonly pid: number | undefined;
       readonly command: string;

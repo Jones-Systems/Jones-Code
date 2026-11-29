@@ -1,5 +1,6 @@
 import {
   localTaskForRun,
+  taskAdmittedBefore,
   TASK_OWNED_STOP_RECEIPT,
   type TaskStopReceipt,
 } from "../remoteDelegation/StopScope.ts";
@@ -139,11 +140,10 @@ function scopedRunAncestry(
       AND NOT EXISTS (
         SELECT 1 FROM json_each(msg.payload_json, '$.delegatedCompletion.taskIds') AS member
         WHERE NOT EXISTS (
-          SELECT 1 FROM orchestration_events AS birth, stop_root
-          WHERE birth.stream_id = msg.thread_id AND birth.aggregate_kind = 'thread'
-            AND birth.application_event_version = 2 AND birth.event_type = 'subagent.updated'
-            AND birth.sequence <= stop_root.result_sequence
-            AND json_extract(birth.payload_json, '$.id') = member.value
+          SELECT 1 FROM orchestration_v2_projection_subagents AS task, stop_root
+          WHERE task.thread_id = msg.thread_id AND task.origin = 'app_owned'
+            AND task.subagent_id = member.value
+            AND ${taskAdmittedBefore(sql, sql`task`, sql`stop_root.result_sequence`)}
         )
       )
     UNION
@@ -155,11 +155,8 @@ function scopedRunAncestry(
       ON owner.subagent_id = ${localTaskForRun(sql, sql`run`)}
       AND owner.child_thread_id = run.thread_id AND owner.origin = 'app_owned'
     WHERE owner.run_id IS NOT NULL AND ${excludesManualAttempt(sql, sql`run`)} AND EXISTS (
-      SELECT 1 FROM orchestration_events AS admitted, stop_root
-      WHERE admitted.stream_id = owner.thread_id AND admitted.aggregate_kind = 'thread'
-        AND admitted.application_event_version = 2 AND admitted.event_type = 'subagent.updated'
-        AND admitted.sequence <= stop_root.result_sequence
-        AND json_extract(admitted.payload_json, '$.id') = owner.subagent_id
+      SELECT 1 FROM stop_root
+      WHERE ${taskAdmittedBefore(sql, sql`owner`, sql`stop_root.result_sequence`)}
     )
   )`;
 }

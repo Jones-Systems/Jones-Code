@@ -753,7 +753,7 @@ describe("CursorAgentSdkRunner", () => {
               return;
             }
             events.push(event);
-            if (!event.stopped) yield* Deferred.succeed(reported, undefined);
+            if (event.id === "40") yield* Deferred.succeed(reported, undefined);
           }),
       });
       yield* run.wait;
@@ -761,8 +761,15 @@ describe("CursorAgentSdkRunner", () => {
       const killed = start("agent-cursor-agent-sdk-test", 10);
       const finished = start("agent-cursor-agent-sdk-test", 20);
       const foreign = start("agent-someone-else", 30);
-      killed.complete({ code: null, aborted: true });
-      finished.complete({ code: 3, aborted: false, outputPath: "/terminals/20.txt" });
+      const lost = start("agent-cursor-agent-sdk-test", 40);
+      killed.complete({ exitObserved: true, code: null, aborted: true });
+      finished.complete({
+        exitObserved: true,
+        code: 3,
+        aborted: false,
+        outputPath: "/terminals/20.txt",
+      });
+      lost.complete({ code: null, aborted: true });
       yield* Deferred.await(reported);
       stops[0]!();
 
@@ -772,6 +779,7 @@ describe("CursorAgentSdkRunner", () => {
       assert.deepStrictEqual(events, [
         { ...shell("10", 11), type: "started" },
         { ...shell("20", 21), type: "started" },
+        { ...shell("40", 41), type: "started" },
         {
           ...shell("10", 11),
           type: "ended",
@@ -785,6 +793,14 @@ describe("CursorAgentSdkRunner", () => {
           stopped: false,
           exitCode: 3,
           outputPath: "/terminals/20.txt",
+        },
+        {
+          ...shell("40", 41),
+          type: "ended",
+          completionUnconfirmed: true,
+          stopped: true,
+          exitCode: undefined,
+          outputPath: undefined,
         },
       ]);
     }).pipe(Effect.provide(layerTest)),

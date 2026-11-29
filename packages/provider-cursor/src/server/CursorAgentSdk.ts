@@ -123,7 +123,7 @@ export type CursorBackgroundShellEvent =
   | (CursorBackgroundShellRef & { readonly type: "started"; readonly stop: () => void })
   | (CursorBackgroundShellRef & {
       readonly type: "ended";
-      /** A lost worker can retire the roster without observing shell completion. */
+      /** Iterator or worker loss can retire the roster without observing a shell exit. */
       readonly completionUnconfirmed?: true;
       /** Killed by the agent or by `stop`, rather than exiting by itself. */
       readonly stopped: boolean;
@@ -491,6 +491,7 @@ interface CursorBackgroundShell {
     readonly onComplete: (
       listener: (completion: {
         readonly code?: unknown;
+        readonly exitObserved?: unknown;
         readonly aborted?: unknown;
         readonly outputPath?: unknown;
       }) => void,
@@ -535,6 +536,7 @@ function listenForBackgroundShells(
       notify({
         ...ref,
         type: "ended",
+        ...(completion.exitObserved === true ? {} : { completionUnconfirmed: true }),
         stopped: completion.aborted === true,
         exitCode: typeof completion.code === "number" ? completion.code : undefined,
         outputPath: typeof completion.outputPath === "string" ? completion.outputPath : undefined,

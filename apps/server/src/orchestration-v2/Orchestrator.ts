@@ -18186,13 +18186,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (backgroundStops.length > 0)
       yield* Ref.update(effects, (current) => [...current, ...backgroundStops]);
-    const taskIds = projection.subagents
+    const scopedTasks = projection.subagents.filter(
+      (task) =>
+        task.origin === "app_owned" &&
+        task.runId !== null &&
+        ownedIds.has(task.runId) &&
+        (presentAtStop === undefined || presentAtStop.has(task.id)),
+    );
+    const taskIds = scopedTasks.map((task) => task.id);
+    const remoteTaskIds = scopedTasks
       .filter(
         (task) =>
-          task.origin === "app_owned" &&
-          task.runId !== null &&
-          ownedIds.has(task.runId) &&
-          (presentAtStop === undefined || presentAtStop.has(task.id)),
+          task.childThreadId === null &&
+          (task.remoteChild !== undefined || task.driver === "remote"),
       )
       .map((task) => task.id);
     const stoppedTaskIds = presentAtStop === undefined ? undefined : new Set(taskIds);
@@ -18219,7 +18225,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     return {
-      scope: { runIds: [...ownedIds], rootCommandId: rootStop.commandId, unconfirmed },
+      scope: {
+        runIds: [...ownedIds],
+        remoteTaskIds,
+        rootCommandId: rootStop.commandId,
+        unconfirmed,
+      },
       cancelUnsettledEffects:
         interruptedStartIds.length === 0
           ? undefined

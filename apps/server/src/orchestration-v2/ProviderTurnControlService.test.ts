@@ -620,6 +620,7 @@ const makeStopFixture = (
     ProviderAdapter.ProviderAdapterV2SessionRuntime,
     "stopTask" | "stopTaskAndConfirm"
   >,
+  settlement?: "local" | "native" | "wrong-attempt",
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -653,7 +654,32 @@ const makeStopFixture = (
         ? {}
         : { pendingBackgroundTasks: [{ taskId: "shell", kind: "command", runId }] }),
     };
-    const projection = makeProjection({ now, threadId, providerThread, providerTurnId, attemptId });
+    const records = makeProjection({ now, threadId, providerThread, providerTurnId, attemptId });
+    const projection: OrchestrationV2ThreadProjection =
+      settlement === undefined
+        ? records
+        : {
+            ...records,
+            attempts: records.attempts.map((attempt) => ({
+              ...attempt,
+              status: "failed",
+              providerSettlement:
+                settlement === "local"
+                  ? null
+                  : {
+                      runAttemptId:
+                        settlement === "native" ? attemptId : RunAttemptId.make("other"),
+                      providerTurnId,
+                      status: "failed",
+                      completedAt: now,
+                    },
+            })),
+            providerTurns: records.providerTurns.map((turn) => ({
+              ...turn,
+              status: "failed",
+              completedAt: now,
+            })),
+          };
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
       instanceId: providerInstanceId,
       driver,
@@ -778,6 +804,31 @@ it.effect("keeps a scoped turn Stop unconfirmed without the captured terminal ev
       assert.isTrue(Exit.isFailure(result));
     }).pipe(Effect.scoped, Effect.provide(fixture.layer));
   }),
+);
+
+it.effect.each(["local", "native", "wrong-attempt"] as const)(
+  "requires matching provider evidence for a scoped Stop with a %s terminal record",
+  (settlement) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeStopFixture(
+        () => Effect.die("an ended turn must not interrupt another one"),
+        undefined,
+        settlement,
+      );
+      const result = yield* Effect.gen(function* () {
+        const control = yield* ProviderTurnControlService.ProviderTurnControlServiceV2;
+        return yield* Effect.exit(
+          control.interrupt({
+            threadId: fixture.threadId,
+            providerSessionId: fixture.sessionId,
+            providerThreadId: fixture.providerThreadId,
+            providerTurnId: fixture.providerTurnId,
+            owned: { runId: fixture.runId, attemptId: fixture.attemptId },
+          }),
+        );
+      }).pipe(Effect.provide(fixture.layer));
+      assert.equal(Exit.isSuccess(result), settlement === "native");
+    }),
 );
 
 it.effect(

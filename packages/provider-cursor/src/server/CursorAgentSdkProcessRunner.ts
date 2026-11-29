@@ -460,6 +460,9 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               Queue.offerUnsafe(sessionState.queue, {
                 type: "ended",
                 id: parsed.event.id,
+                ...(parsed.event.completionUnconfirmed === true
+                  ? { completionUnconfirmed: true }
+                  : {}),
                 pid: parsed.event.pid,
                 command: parsed.event.command,
                 stopped: parsed.event.stopped,

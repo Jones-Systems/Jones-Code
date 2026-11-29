@@ -170,11 +170,12 @@ The root Stop compares task birth receipts when earlier updates have been
 pruned. Missing birth evidence leaves the affected Stop unconfirmed. A queued
 wake with results on both sides of the cutoff waits in place for fan-out to
 remove the stopped results before provider admission.
-The receiver confirms Stop after its scoped control effects settle
-successfully. An unavailable exact provider operation, an uncertain outcome, or
-an older peer leaves Stop owed. Provider interruption uses the captured
-attempt, turn, or individually addressable background task. Cursor confirms
-an individual shell Stop from that shell's terminal callback. Public whole-thread
+The receiver confirms Stop after its scoped controls and captured linked
+descendants settle. An unavailable exact provider operation, an uncertain
+outcome, or an older peer leaves Stop owed. A foreground Stop requires
+provider settlement for the captured attempt and turn. Cursor confirms an
+individual shell from a witnessed exit for that shell and its owning attempt.
+Public whole-thread
 Stop remains available to callers that explicitly request it.
 Upgrade the sending environment before relying on this scope. Its older
 follower sends the public whole-thread operation without task or run identity.

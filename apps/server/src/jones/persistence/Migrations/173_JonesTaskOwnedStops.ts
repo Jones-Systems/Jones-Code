@@ -8,6 +8,7 @@ export default Effect.gen(function* () {
     thread_id TEXT NOT NULL,
     root_command_id TEXT NOT NULL,
     run_ids_json TEXT NOT NULL,
+    remote_task_ids_json TEXT NOT NULL DEFAULT '[]',
     unsettled_effects INTEGER NOT NULL CHECK (unsettled_effects >= 0)
   )`;
   yield* sql`CREATE INDEX jones_task_owned_stops_thread ON jones_task_owned_stops(thread_id)`;

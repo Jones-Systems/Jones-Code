@@ -1167,6 +1167,7 @@ export interface ProviderAdapterV2SessionRuntime {
   readonly stopTaskAndConfirm?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
     readonly taskId: string;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
   /**

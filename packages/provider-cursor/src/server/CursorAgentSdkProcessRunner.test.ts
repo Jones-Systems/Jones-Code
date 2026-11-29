@@ -97,7 +97,7 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "stopBackgroundShell") {
-    send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", stopped: true, exitCode: undefined, outputPath: undefined } });
+    send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", completionUnconfirmed: true, stopped: true, exitCode: undefined, outputPath: undefined } });
     send({ type: "response", id: req.id, ok: true, result: null });
     if (mode === "background-shell") {
       rawWrite("", () => process.exit(19));
@@ -770,8 +770,7 @@ describe("CursorAgentSdkProcessRunner", () => {
           });
           yield* run.wait;
 
-          // Stopping sh-1 triggers a worker-side ended event, then the fake worker crashes to
-          // verify sh-2 gets a synthesized ended(stopped: true) event.
+          // The SDK iterator's ended event lacks exit proof. Worker loss then retires sh-2 too.
           const stopFirst = yield* Deferred.await(startedFirst);
           stopFirst();
           yield* Deferred.await(bothEnded);
@@ -784,6 +783,7 @@ describe("CursorAgentSdkProcessRunner", () => {
               id: "sh-1",
               pid: 4101,
               command: "sleep 60",
+              completionUnconfirmed: true,
               stopped: true,
               exitCode: undefined,
               outputPath: undefined,
