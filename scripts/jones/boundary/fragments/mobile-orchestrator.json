@@ -6,7 +6,14 @@
     "apps/mobile/src/jones/mobileOrchestrator/",
     "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
   ],
-  "hookPaths": ["apps/mobile/src/lib/composerAttachmentUploadQueue.ts"],
+  "hookPaths": [
+    "apps/mobile/src/lib/composerAttachmentUploadQueue.ts",
+    "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
+    "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorView.kt",
+    "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
+    "apps/mobile/src/native/T3ComposerEditor.native.tsx",
+    "apps/mobile/src/native/T3ComposerEditor.types.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {

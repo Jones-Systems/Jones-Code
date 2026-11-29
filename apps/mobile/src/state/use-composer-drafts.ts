@@ -140,8 +140,8 @@ function markComposerDraftReset(draftKey: string): void {
 
 /**
  * Raised when a draft's text is replaced outright (sent, discarded), or when the editor switches
- * drafts. iOS editor events read it synchronously, so an edit the editor made before applying the
- * reset cannot restore the text or land in the next draft. Android ignores it.
+ * drafts. Native editor events read it synchronously, so an edit the editor made before applying
+ * the reset cannot restore the text or land in the next draft.
  */
 export function useComposerDraftResetGeneration(draftKey: string | null): () => number {
   const atom = draftKey === null ? NO_COMPOSER_DRAFT_RESET_ATOM : composerDraftResetAtom(draftKey);
@@ -1422,6 +1422,8 @@ export function assignOrchestratorDraft(from: string, to: string): void {
     const source = current[from];
     const target = normalizeDraft(current[to]);
     if (!source?.text || target.text || target.orchestratorSubmission) return current;
+    markComposerDraftReset(from);
+    markComposerDraftReset(to);
     return withComposerDraft(withComposerDraft(current, from, { ...source, text: "" }), to, {
       ...target,
       text: source.text,
@@ -1462,6 +1464,7 @@ export function finishOrchestratorSubmission(
     const draft = current[draftKey];
     if (!draft || draft.orchestratorSubmission?.messageId !== messageId) return current;
     const submission = draft.orchestratorSubmission;
+    if (!queued) markComposerDraftReset(draftKey);
     return withComposerDraft(current, draftKey, {
       ...draft,
       text: queued ? draft.text : prependDraftText(submission.text, draft.text),
@@ -1479,6 +1482,7 @@ export function recoverOrchestratorSubmission(
   updateComposerDrafts((current) => {
     const draft = normalizeDraft(current[draftKey]);
     if (draft.lastOrchestratorRecoveryId === messageId) return current;
+    markComposerDraftReset(draftKey);
     return withComposerDraft(current, draftKey, {
       ...draft,
       text: prependDraftText(text, draft.text),

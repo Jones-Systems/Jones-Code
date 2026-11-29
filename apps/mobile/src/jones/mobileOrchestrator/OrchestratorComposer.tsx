@@ -133,7 +133,6 @@ export function OrchestratorComposer(props: {
   });
   const promptTraits = getPromptControlledTraits(descriptors, text);
   const inFlight = useRef(false);
-  const submittedText = useRef<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState<MessageId | null>(null);
@@ -244,7 +243,6 @@ export function OrchestratorComposer(props: {
         return;
       }
       const messageId = MessageId.make(metadata.messageId);
-      submittedText.current = draft;
       clearThreadComposerError(draftKey);
       await storeOrchestratorRequest(draftKey, draft, {
         environmentId: target.environmentId,
@@ -268,7 +266,6 @@ export function OrchestratorComposer(props: {
       })
       .finally(() => {
         inFlight.current = false;
-        submittedText.current = null;
         setSaving(false);
       });
   };
@@ -334,15 +331,7 @@ export function OrchestratorComposer(props: {
           ref={inputRef}
           multiline
           value={text}
-          onChangeText={(value) => {
-            const submitted = submittedText.current;
-            if (submitted === null) {
-              setComposerDraftText(draftKey, value);
-            } else if (value.startsWith(submitted) && value.length > submitted.length) {
-              // A native event already in flight can still carry text typed after the saved prefix.
-              setComposerDraftText(draftKey, value.slice(submitted.length));
-            }
-          }}
+          onChangeText={(value) => setComposerDraftText(draftKey, value)}
           onSelectionChange={rememberSelection}
           onPasteContext={(paste) => {
             if (inFlight.current) return;

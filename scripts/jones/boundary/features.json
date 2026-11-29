@@ -21,6 +21,7 @@
       "id": "mobile-orchestrator",
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
         "apps/mobile/src/state/thread-outbox.test.ts",
         "apps/mobile/src/state/threadOutboxDelivery.test.ts",
@@ -29,7 +30,7 @@
         "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts",
         "apps/mobile/app.config.test.ts"
       ],
-      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text under its original environment and dispatcher. A persisted draft handoff avoids duplicate sends after restart. Versioned prompt keys correlate MCP tool results with the dispatcher run and use existing work-log detail reads for compacted results. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Wire and database contracts are unchanged."
+      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text under its original environment and dispatcher. A persisted draft handoff avoids duplicate sends after restart. The Android bridge reuses the iOS reset-generation and native snapshot contract to keep delayed edits from overwriting restored or submitted drafts. Versioned prompt keys correlate MCP tool results with the dispatcher run and use existing work-log detail reads for compacted results. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Wire and database contracts are unchanged."
     },
     {
       "id": "thread-title-drag",

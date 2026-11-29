@@ -90,7 +90,7 @@ export function MobileOrchestratorScreen() {
     const thread = threads.find(
       (item) => item.id === owner?.threadId && item.environmentId === owner.environmentId,
     );
-    return [{ key, thread, owner, text: draft.text }];
+    return [{ key, thread, owner }];
   });
   const targetShell = useThreadShell(targetRef);
   const targetConnection = environments.find(
@@ -210,14 +210,18 @@ export function MobileOrchestratorScreen() {
             {otherDrafts.length > 0 ? (
               <View className="mt-3 gap-1">
                 <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
-                {otherDrafts.map(({ key, owner, thread, text }) => (
+                {otherDrafts.map(({ key, owner, thread }) => (
                   <OrchestratorThreadRow
                     key={key}
                     title={
                       thread?.title ??
                       (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
                     }
-                    detail={text.replace(/\s+/g, " ").slice(0, 90)}
+                    detail={
+                      owner
+                        ? savedConnectionsById[owner.environmentId]?.environmentLabel
+                        : undefined
+                    }
                     onPress={() => {
                       Keyboard.dismiss();
                       setOpenedDraftKey(key);
