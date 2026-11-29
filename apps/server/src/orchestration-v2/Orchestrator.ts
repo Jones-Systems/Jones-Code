@@ -8527,18 +8527,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
           Effect.option,
         );
-      if (Option.isNone(plan)) {
-        yield* emit(
-          events,
-          command,
-        )({
-          type: "thread.metadata-updated",
-          threadId: command.threadId,
-          occurredAt: yield* DateTime.now,
-          payload: projection.thread,
-        });
-        return;
-      }
+      if (Option.isNone(plan)) return;
       ownerContinuationHandoff = plan.value.transition.type === "create_with_handoff";
       command = { ...command, modelSelection: pendingOwner };
     }

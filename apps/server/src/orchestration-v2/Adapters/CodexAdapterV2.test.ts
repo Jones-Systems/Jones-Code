@@ -19452,6 +19452,132 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     ),
   );
 
+  it.effect.each(["before-stop", "during-goal-read"] as const)(
+    "late Stop preserves successor (%s)",
+    (successorStarts) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const threadId = `native-capacity-late-stop-${successorStarts}`;
+          const original = "late-stop-original";
+          const successor = "late-stop-successor";
+          const duringGoalRead = successorStarts === "during-goal-read";
+          const replyWaiting = yield* Deferred.make<void>();
+          const allowReply = yield* Deferred.make<void>();
+          const goalReadWaiting = yield* Deferred.make<void>();
+          const allowGoalRead = yield* Deferred.make<void>();
+          const turnRequests: string[] = [];
+          let goalWrites = 0;
+          const goal = {
+            createdAt: 1,
+            objective: "Keep working",
+            status: "active",
+            threadId,
+            timeUsedSeconds: 0,
+            tokenBudget: null,
+            tokensUsed: 0,
+            updatedAt: 1,
+          };
+          const [send, reply] = capacityTurnExchange(threadId, successor, 4, {}, "Successor");
+          if (send?.type !== "expect_outbound" || reply?.type !== "emit_inbound")
+            return assert.fail("Expected a successor start and acknowledgement");
+          const originalTerminal = capacityCompletionEntry(threadId, original, "completed");
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({
+              scenario: threadId,
+              entries: [
+                ...capacityPreamble(threadId, original),
+                ...(duringGoalRead ? [send, originalTerminal] : [originalTerminal, send]),
+                { ...reply, label: "successor acknowledgement" },
+                capacityCompletionEntry(threadId, successor, "completed"),
+              ],
+            }),
+            undefined,
+            (method) =>
+              Effect.sync(() => {
+                if (method === "turn/start" || method === "turn/interrupt")
+                  turnRequests.push(method);
+              }),
+            undefined,
+            (entry) =>
+              entry.label === "successor acknowledgement"
+                ? Deferred.succeed(replyWaiting, undefined).pipe(
+                    Effect.andThen(Deferred.await(allowReply)),
+                  )
+                : Effect.void,
+            (method) =>
+              method === "thread/goal/set"
+                ? Effect.sync(() => {
+                    goalWrites++;
+                    return { goal: { ...goal, status: "paused" } };
+                  })
+                : duringGoalRead
+                  ? Deferred.succeed(goalReadWaiting, undefined).pipe(
+                      Effect.andThen(Deferred.await(allowGoalRead)),
+                      Effect.as({ goal }),
+                    )
+                  : Effect.succeed({ goal: null }),
+          );
+          yield* harness.runtime.startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("late-stop-original-attempt"),
+              text: "Work",
+            }),
+          );
+          const originalTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            nativeTurnId: original,
+          });
+          const stop = harness.runtime
+            .interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId: originalTurnId,
+              retainStopAfterCallerTimeout: true,
+            })
+            .pipe(Effect.ignore);
+          const stopping = duringGoalRead ? yield* stop.pipe(Effect.forkScoped) : undefined;
+          if (duringGoalRead) yield* Deferred.await(goalReadWaiting);
+          else yield* harness.firstTerminal;
+
+          const starting = yield* harness.runtime
+            .startTurn(
+              makeCodexTestTurnInput({
+                threadId: harness.threadId,
+                providerThread: harness.providerThread,
+                now: yield* DateTime.now,
+                attemptId: RunAttemptId.make("late-stop-successor-attempt"),
+                text: "Successor",
+              }),
+            )
+            .pipe(Effect.result, Effect.forkScoped);
+          yield* Deferred.await(replyWaiting);
+          if (stopping === undefined) {
+            yield* stop;
+          } else {
+            yield* harness.firstTerminal;
+            yield* Deferred.succeed(allowGoalRead, undefined);
+            yield* Fiber.join(stopping);
+          }
+          yield* Deferred.succeed(allowReply, undefined);
+          assert.equal((yield* Fiber.join(starting))._tag, "Success");
+          yield* harness.until(() => harness.terminalEvents().length === 2, "successor terminal");
+          assert.equal(goalWrites, 0);
+          assert.deepEqual(turnRequests, ["turn/start", "turn/start"]);
+          assert.deepEqual(
+            harness.terminalEvents().map(({ status }) => status),
+            ["completed", "completed"],
+          );
+          assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        }),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
+      ),
+  );
+
   it.effect.each(["initial", "retry"] as const)(
     "Stop fences a pending capacity %s start without waiting for its reply",
     (pending) =>
