@@ -6,13 +6,15 @@
       "tests": [
         "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
         "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ThreadStop.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdk.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts"
       ],
       "commands": [
-        "cd apps/server && vp test run --maxWorkers=1 src/jones/orchestration/SupersededTerminal.integration.test.ts src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts src/orchestration-v2/ThreadStop.test.ts",
+        "cd apps/server && vp test run --maxWorkers=1 src/jones/orchestration/SupersededTerminal.integration.test.ts src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts src/orchestration-v2/ProviderSessionManager.test.ts src/orchestration-v2/ThreadLaunchService.test.ts src/orchestration-v2/ThreadStop.test.ts",
         "cd packages/provider-cursor && vp test run --maxWorkers=1 src/server/CursorAgentSdk.test.ts src/server/CursorAgentSdkProcessRunner.test.ts src/server/adapter.test.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]

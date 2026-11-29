@@ -166,6 +166,11 @@ export const ProviderAdapterV2Event = Schema.Union([
     runtimeEvidence: Schema.optional(ProviderRuntimeEvidenceCapture),
     threadId: Schema.optional(ThreadId),
     providerTurn: OrchestrationV2ProviderTurn,
+    evidenceKind: Schema.optional(
+      Schema.Literals(["provider_result", "attributed_abort", "local_failure"]),
+    ),
+    /** True only when shell admission has closed and every shell for this attempt has exited. */
+    backgroundShellRosterQuiescent: Schema.optional(Schema.Literal(true)),
     /** Questions the adapter keeps open after this turn ends; the rest of the turn's are dismissed. */
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),

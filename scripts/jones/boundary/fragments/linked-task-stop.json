@@ -58,6 +58,10 @@
       "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+      "to": "apps/server/src/jones/orchestration/RemoteSendReceiptStore.ts"
+    },
+    {
       "from": "apps/server/src/peer/RemoteDelegation.test.ts",
       "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
     },
@@ -80,6 +84,10 @@
     {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
+    },
+    {
+      "from": "packages/provider-cursor/src/server/adapter.test.ts",
+      "to": "packages/provider-core/src/server/jones/ProviderEventOrigin.ts"
     }
   ]
 }

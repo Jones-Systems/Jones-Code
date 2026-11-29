@@ -4,6 +4,7 @@ import {
   readStopFailoverContinuations,
   readTaskStopBirthOrder,
   ScopedTaskStop,
+  taskOwnedBackgroundStop,
   TASK_OWNED_STOP_RECEIPT,
   type TaskStopScope,
   type TaskStopCommit,
@@ -18230,20 +18231,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           unconfirmed = true;
           continue;
         }
-        backgroundStops.push({
-          id: `effect:${command.commandId}:owned-background:${providerThread.id}:${encodeURIComponent(task.taskId)}`,
-          commandId: command.commandId,
-          threadId: command.threadId,
-          request: {
-            type: "provider-turn.interrupt-owned",
+        backgroundStops.push(
+          taskOwnedBackgroundStop(command, {
             providerSessionId: providerThread.providerSessionId,
             providerThreadId: providerThread.id,
             providerTurnId: turn.id,
             attemptId,
             runId: run.id,
             backgroundTaskId: task.taskId,
-          },
-        });
+          }),
+        );
       }
     }
     if (backgroundStops.length > 0)

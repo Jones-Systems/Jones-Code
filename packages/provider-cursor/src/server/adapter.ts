@@ -1224,13 +1224,17 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           (
             event: ProviderAdapter.ProviderAdapterV2Event,
             captured?: ProviderEventOrigin.ProviderEventProducerOrigin,
+            turn?: ProviderEventOrigin.ProviderEventTurnOrigin,
           ) =>
             Effect.gen(function* () {
               const producer =
                 captured ?? (yield* CursorEventProducerContext) ?? sessionEventProducer.origin;
               yield* Queue.offer(
                 events,
-                ProviderEventOrigin.stampProviderEvent(event, { producer }),
+                ProviderEventOrigin.stampProviderEvent(event, {
+                  producer,
+                  ...(turn === undefined ? {} : { turn }),
+                }),
               );
             }).pipe(Effect.asVoid),
         );
@@ -2811,12 +2815,50 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           const rosterClosed =
             input.evidenceKind === "provider_result" &&
             (yield* input.context.run.backgroundShellRosterClosed ?? Effect.succeed(false));
+          const { context } = input;
+          const { runtimeGeneration, eventProducer } = context.agent;
+          const binding =
+            runtimeGeneration === undefined
+              ? undefined
+              : ProviderAdapter.runtimeBinding(context.input.providerThread, runtimeGeneration);
+          const origin =
+            binding === undefined
+              ? undefined
+              : {
+                  binding,
+                  runId: context.input.runId,
+                  attemptId: context.input.attemptId,
+                  providerTurnId: context.providerTurnId,
+                };
+          const witnessed =
+            binding === undefined
+              ? {}
+              : {
+                  runtimeEvidence: {
+                    ...binding,
+                    evidenceRevision:
+                      context.input.providerThread.runtimeIdentity?.evidenceRevision,
+                  },
+                };
+          const ownedByTurn = (shell: {
+            readonly attemptId: ProviderAdapter.ProviderAdapterV2TurnInput["attemptId"];
+            readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+          }) =>
+            shell.attemptId === context.input.attemptId &&
+            shell.providerThreadId === context.input.providerThread.id;
+          const rosterQuiescent =
+            rosterClosed &&
+            ![...backgroundShells.values()].some(ownedByTurn) &&
+            ![...unconfirmedShells.values()].some(ownedByTurn);
           const terminalTurnEvent: Extract<
             ProviderAdapter.ProviderAdapterV2Event,
             { readonly type: "provider_turn.updated" }
           > = {
             type: "provider_turn.updated",
             driver: CursorAgentSdk.CURSOR_PROVIDER,
+            ...witnessed,
+            evidenceKind: input.evidenceKind ?? "local_failure",
+            ...(rosterQuiescent ? { backgroundShellRosterQuiescent: true as const } : {}),
             providerTurn: providerTurnPayload({
               context: input.context,
               status: input.status,
@@ -2851,7 +2893,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           );
           if (awaitTerminalPersistence)
             input.context.agent.terminalDrain.capture(terminalTurnEvent);
-          yield* emitProviderEvent(terminalTurnEvent);
+          yield* emitProviderEvent(terminalTurnEvent, eventProducer.origin, origin);
           if (rosterClosed) stoppedAttempts.delete(input.context.input.attemptId);
           const threadDisposition = input.threadDisposition ?? "reusable";
           const terminalEvent: Extract<

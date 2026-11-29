@@ -9,6 +9,7 @@ import {
   RemoteAdmissionIntakeError,
 } from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
 import { recoveryNamespaceIdentities } from "../jones/remoteAdmissionIntegration/LaunchRecovery.ts";
+import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -36,6 +37,7 @@ import {
   NodeId,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
   RunId,
+  RunAttemptId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -649,6 +651,7 @@ const linkedLaunchStates = [
   "failed-app-live-turn",
   "pruned-combined",
   "pruned-split",
+  "replaced-follow-up",
 ] as const;
 
 it.effect.each(linkedLaunchStates)(
@@ -714,6 +717,7 @@ it.effect.each(linkedLaunchStates)(
         state === "started" ||
         state === "control-pending" ||
         state === "control-failed" ||
+        state === "replaced-follow-up" ||
         liveAfterFailure ||
         pruned;
       if (state === "pruned-split") yield* launches.launch(shell);
@@ -882,6 +886,108 @@ it.effect.each(linkedLaunchStates)(
             RETURNING event_type`;
           assert.lengthOf(deleted, 2);
         }
+        if (state === "replaced-follow-up") {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const before = yield* threads.getThreadProjection(threadId);
+          const now = yield* DateTime.now;
+          yield* projections.apply({
+            id: EventId.make("event:owned-stop:first-run-completed"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...runs[0]!, status: "completed", completedAt: now },
+          });
+          const clientRequestId = "exact-follow-up";
+          const { requestNamespace } = scope;
+          const messageId = RemoteSendReceipts.messageIdFor(requestNamespace, clientRequestId);
+          const commandId = RemoteSendReceipts.commandIdFor(requestNamespace, clientRequestId);
+          const requestDigest = "a".repeat(64);
+          const threadCreatedAt = DateTime.formatIso(before.thread.createdAt);
+          yield* threads
+            .dispatch({
+              type: "message.dispatch",
+              commandId,
+              threadId,
+              messageId,
+              text: "Owned follow-up",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "agent",
+              creationSource: "mcp",
+              linkedSender: {
+                environmentId: origin.environmentId,
+                threadId: origin.threadId,
+                title: "Parent",
+              },
+            })
+            .pipe(
+              Effect.provideService(RemoteSendReceipts.SendCommit, {
+                commandId,
+                originNamespace: requestNamespace,
+                clientRequestId,
+                requestDigest,
+                threadId,
+                messageId,
+                expectedThreadCreatedAt: threadCreatedAt,
+                mode: "separate_turn",
+              }),
+            );
+          const after = yield* threads.getThreadProjection(threadId);
+          const run = after.runs.find((candidate) => candidate.userMessageId === messageId)!;
+          const original = after.attempts.find((attempt) => attempt.id === run.activeAttemptId)!;
+          const replacement = {
+            ...original,
+            id: RunAttemptId.make("attempt:owned-stop:replacement"),
+            attemptOrdinal: original.attemptOrdinal + 1,
+            reason: "steering_restart" as const,
+          };
+          yield* projections.apply({
+            id: EventId.make("event:owned-stop:replacement-attempt"),
+            type: "run-attempt.updated",
+            threadId,
+            occurredAt: now,
+            payload: replacement,
+          });
+          const replacedRun = {
+            ...run,
+            userMessageId: MessageId.make("message:owner-replacement"),
+            activeAttemptId: replacement.id,
+          };
+          yield* projections.apply({
+            id: EventId.make("event:owned-stop:replacement-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: replacedRun,
+          });
+          const input = {
+            threadId,
+            originalRunId: run.id,
+            taskId: NodeId.make("node:linked-follow-up"),
+            generation: 1,
+            followUp: { clientRequestId, requestDigest, threadCreatedAt },
+          };
+          assert.isTrue(
+            Exit.isFailure(
+              yield* acceptDelegatedTaskStop({
+                ...input,
+                followUp: { ...input.followUp, requestDigest: "b".repeat(64) },
+              }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.exit),
+            ),
+          );
+          assert.equal(
+            (yield* acceptDelegatedTaskStop(input).pipe(
+              Effect.provideService(McpInvocationContext, scope),
+            )).state,
+            "accepted",
+          );
+          const stopped = yield* threads.getThreadProjection(threadId);
+          assert.deepEqual(
+            stopped.runs.find(({ id }) => id === run.id),
+            replacedRun,
+          );
+          return;
+        }
         const stopInput = {
           threadId,
           originalRunId: runs[0]!.id,
@@ -942,6 +1048,41 @@ it.effect.each(linkedLaunchStates)(
           assert.isTrue(yield* settle());
           assert.isFalse(yield* settle());
           yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id=${control.id}`;
+          if (liveAfterFailure) {
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            const projections = yield* ProjectionStore.ProjectionStoreV2;
+            const evidence = yield* projections.getThreadRecords(threadId, [
+              "providerTurns",
+              "attempts",
+            ]);
+            const turn = evidence.providerTurns.find(
+              ({ id }) => id === "turn:scoped-stop:provider",
+            )!;
+            const attempt = evidence.attempts.find(({ id }) => id === turn.runAttemptId)!;
+            const completedAt = yield* DateTime.now;
+            yield* projections.apply({
+              id: EventId.make("event:scoped-stop:provider-terminal"),
+              type: "provider-turn.updated",
+              threadId,
+              occurredAt: completedAt,
+              payload: { ...turn, status: "interrupted", completedAt },
+            });
+            yield* projections.apply({
+              id: EventId.make("event:scoped-stop:provider-settlement"),
+              type: "run-attempt.updated",
+              threadId,
+              occurredAt: completedAt,
+              payload: {
+                ...attempt,
+                providerSettlement: {
+                  runAttemptId: attempt.id,
+                  providerTurnId: turn.id,
+                  status: "interrupted",
+                  completedAt,
+                },
+              },
+            });
+          }
         }
         const stopped = yield* stop(stopInput);
         assert.deepEqual(stopped, { ...stopInput, state: "accepted" });

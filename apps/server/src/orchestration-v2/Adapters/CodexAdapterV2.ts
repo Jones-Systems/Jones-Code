@@ -9485,6 +9485,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             threadId: hold.context.projectionThreadId,
             providerTurn: hold.completedTurn,
+            evidenceKind: hold.event.evidenceKind,
           });
           yield* emitRootTerminal(hold.context, { ...hold.event, status });
           yield* Deferred.succeed(hold.next, undefined);
@@ -9723,6 +9724,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   driver: CODEX_PROVIDER,
                   threadId: input.context.projectionThreadId,
                   providerTurn: completedTurn,
+                  ...(input.nativeTerminal === true
+                    ? { evidenceKind: "provider_result" as const }
+                    : {}),
                 });
               }
               if (input.context.subagent !== null) {
@@ -14096,6 +14100,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                           driver: CODEX_PROVIDER,
                           threadId: hold.context.projectionThreadId,
                           providerTurn: { ...hold.completedTurn, status: "failed", completedAt },
+                          evidenceKind: "local_failure",
                         });
                         yield* emitOrDeferRootTerminal({
                           context: hold.context,

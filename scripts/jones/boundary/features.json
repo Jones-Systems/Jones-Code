@@ -8,12 +8,14 @@
       "tests": [
         "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
         "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ThreadStop.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdk.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts"
       ],
-      "scope": "Linked Stop confirms the captured provider attempt and its known shell work. Cursor closes shell admission and drains callbacks before reporting its roster. Shared adapter and ingestion changes carry that proof into the existing writer transaction. The writer stores the proof and verified superseded terminals in Jones-owned rows keyed by attempt and provider thread. The orchestration fixtures use the shared writer harness to verify scoped confirmation and legacy roster recovery."
+      "scope": "Linked Stop confirms the captured provider attempt and its known shell work. Cursor closes shell admission and drains callbacks before reporting its roster. Shared adapter and ingestion changes carry that proof into the existing writer transaction. The writer stores the proof and verified superseded terminals in Jones-owned rows keyed by attempt and provider thread. Late owned shells join the same writer transaction as their roster. The existing session release writer retains unresolved captured shells. Shared fixtures exercise the actual Stop ingress, historical ingestion, effect claims and session release."
     },
     {
       "id": "source-handoff-custody",

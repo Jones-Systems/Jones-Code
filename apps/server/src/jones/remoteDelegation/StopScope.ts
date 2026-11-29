@@ -7,15 +7,20 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
+  type ProviderSessionId,
+  type ProviderThreadId,
+  type ProviderTurnId,
   RunAttemptId,
   RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import type { ProviderAdapterV2Event } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as Schema from "effect/Schema";
 
@@ -68,6 +73,23 @@ export const capturedTurnEnded = (
   attempt.providerSettlement.runAttemptId === attempt.id &&
   attempt.providerSettlement.providerTurnId === turn.id;
 
+export const taskOwnedBackgroundStop = (
+  receipt: TaskStopReceipt,
+  target: {
+    readonly providerThreadId: ProviderThreadId;
+    readonly providerSessionId: ProviderSessionId;
+    readonly providerTurnId: ProviderTurnId;
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
+    readonly backgroundTaskId: string;
+  },
+): PendingOrchestrationEffectV2 => ({
+  commandId: receipt.commandId,
+  threadId: receipt.threadId,
+  id: `effect:${receipt.commandId}:owned-background:${target.providerThreadId}:${encodeURIComponent(target.backgroundTaskId)}`,
+  request: { type: "provider-turn.interrupt-owned", ...target },
+});
+
 const StartAwaitingStop = Schema.Struct({ runId: RunId, attemptId: RunAttemptId });
 type StartAwaitingStop = typeof StartAwaitingStop.Type;
 const encodePreStarts = Schema.encodeSync(Schema.fromJsonString(Schema.Array(StartAwaitingStop)));
@@ -98,14 +120,25 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
     JOIN json_each(stop.run_ids_json) AS run
     WHERE stop.thread_id = ${threadId}`;
   return {
-    recordHistoricalTerminal: Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
-      if (event.type !== "provider-turn.updated" || !(yield* evidenceAvailable)) return;
+    recordHistoricalTerminal: Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+      source: Extract<ProviderAdapterV2Event, { type: "provider_turn.updated" }>,
+    ) {
+      if (
+        event.type !== "provider-turn.updated" ||
+        (source.evidenceKind !== "provider_result" && source.evidenceKind !== "attributed_abort") ||
+        !(yield* evidenceAvailable)
+      )
+        return;
       const turn = event.payload;
+      const shellRosterClosed =
+        source.driver === "cursor" && source.backgroundShellRosterQuiescent === true;
       yield* sql`INSERT INTO jones_task_stop_provider_evidence
-        (attempt_id, provider_thread_id, historical_terminal_id)
-        VALUES (${turn.runAttemptId}, ${turn.providerThreadId}, ${turn.id})
+        (attempt_id, provider_thread_id, historical_terminal_id, shell_roster_closed)
+        VALUES (${turn.runAttemptId}, ${turn.providerThreadId}, ${turn.id}, ${Number(shellRosterClosed)})
         ON CONFLICT (attempt_id, provider_thread_id)
-        DO UPDATE SET historical_terminal_id = excluded.historical_terminal_id`;
+        DO UPDATE SET historical_terminal_id = excluded.historical_terminal_id,
+          shell_roster_closed = max(shell_roster_closed, excluded.shell_roster_closed)`;
     }),
     recordClosedShellRoster: Effect.fnUntraced(function* (
       attemptId: RunAttemptId | undefined,
@@ -124,6 +157,61 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
         WHERE attempt_id = ${attemptId}
           AND provider_thread_id = ${roster.payload.id} AND thread_id = ${roster.threadId}
         ON CONFLICT (attempt_id, provider_thread_id) DO UPDATE SET shell_roster_closed = 1`;
+    }),
+    captureLateShellStops: Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+      if (event.type !== "provider-thread.updated" || event.payload.driver !== "cursor") return [];
+      const { id, providerSessionId, pendingBackgroundTasks } = event.payload;
+      if (
+        providerSessionId === null ||
+        !pendingBackgroundTasks?.length ||
+        !(yield* evidenceAvailable)
+      )
+        return [];
+      const following: PendingOrchestrationEffectV2[] = [];
+      for (const shell of pendingBackgroundTasks) {
+        if (shell.attemptId === undefined || shell.runId === undefined) continue;
+        const owners = yield* sql<{
+          readonly command_id: CommandId;
+          readonly run_id: RunId;
+          readonly attempt_id: RunAttemptId;
+          readonly provider_turn_id: ProviderTurnId;
+        }>`
+          SELECT stop.command_id, attempt.run_id, attempt.attempt_id, turn.provider_turn_id
+          FROM jones_task_owned_stops AS stop
+          JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
+            AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = stop.thread_id
+            AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+            AND receipt.status = 'accepted' AND receipt.error IS NULL
+          JOIN json_each(stop.background_attempt_ids_json) AS captured
+          JOIN orchestration_v2_projection_run_attempts AS attempt
+            ON attempt.attempt_id = captured.value AND attempt.thread_id = stop.thread_id
+          JOIN orchestration_v2_projection_provider_turns AS turn
+            ON turn.provider_turn_id = attempt.provider_turn_id AND turn.run_attempt_id = attempt.attempt_id
+            AND turn.thread_id = attempt.thread_id AND turn.provider_thread_id = attempt.provider_thread_id
+          WHERE stop.thread_id = ${event.threadId} AND attempt.provider_thread_id = ${id}
+            AND attempt.attempt_id = ${shell.attemptId} AND attempt.run_id = ${shell.runId}`;
+        for (const owner of owners) {
+          const effect = taskOwnedBackgroundStop(
+            { commandId: owner.command_id, threadId: event.threadId },
+            {
+              providerThreadId: id,
+              providerSessionId,
+              providerTurnId: owner.provider_turn_id,
+              runId: owner.run_id,
+              attemptId: owner.attempt_id,
+              backgroundTaskId: shell.taskId,
+            },
+          );
+          if (following.some((entry) => entry.id === effect.id)) continue;
+          const reserved =
+            yield* sql`UPDATE jones_task_owned_stops SET unsettled_effects = unsettled_effects + 1
+            WHERE command_id = ${owner.command_id} AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_effect_outbox WHERE effect_id = ${effect.id}
+            ) RETURNING command_id`;
+          if (reserved.length > 0) following.push(effect);
+        }
+      }
+      return following;
     }),
     record: Effect.fnUntraced(function* (
       input: TaskStopCommit & { commandId: CommandId; threadId: ThreadId; effectCount: number },

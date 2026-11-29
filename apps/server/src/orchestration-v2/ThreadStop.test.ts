@@ -35,6 +35,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -302,6 +303,7 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
       const provider = {
         ...projection.providerThreads.find(({ id }) => id === attempt.providerThreadId)!,
         driver: ProviderDriverKind.make("cursor"),
+        providerSessionId: ProviderSessionId.make("session:owned-stop:cursor"),
       };
       const now = yield* DateTime.now;
       const commandId = CommandId.make("command:owned-stop:unconfirmed-shell");
@@ -379,21 +381,56 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
         occurredAt: now,
         payload: {
           ...provider,
-          pendingBackgroundTasks: [{ ...shell, kind: "command" as const, attemptId: attempt.id }],
+          pendingBackgroundTasks: [
+            { ...shell, kind: "command" as const, attemptId: attempt.id },
+            {
+              taskId: "unrelated-shell",
+              kind: "command" as const,
+              runId: RunId.make("run:unrelated-shell"),
+              attemptId: RunAttemptId.make("attempt:unrelated-shell"),
+            },
+          ],
         },
       };
       const sink = yield* EventSink.EventSinkV2;
-      const publishRoster = (closedAttemptId: RunAttemptId) =>
+      const publishRoster = (event: typeof sealed) =>
         sink.writeIfRunCurrent({
           threadId,
           runId: run.id,
           activeAttemptId: attempt.id,
           expectedStatus: "completed",
-          backgroundShellRosterClosedFor: closedAttemptId,
-          events: [sealed],
+          backgroundShellRosterClosedFor: attempt.id,
+          events: [event],
         });
-      assert.isTrue((yield* publishRoster(attempt.id)).committed);
+      assert.isTrue((yield* publishRoster(sealed)).committed);
+      assert.isTrue(
+        (yield* publishRoster({
+          ...sealed,
+          id: EventId.make("event:owned-stop:unconfirmed-shell:repeat-roster"),
+        })).committed,
+      );
       assert.isFalse(yield* confirmed);
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const controls = (yield* outbox.listByCommandId(commandId)).filter(
+        ({ request }) => request.type === "provider-turn.interrupt-owned",
+      );
+      assert.lengthOf(controls, 1);
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "Fixture already projected the completed provider start.",
+      });
+      const workerId = "owned-shell-stop";
+      const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId, urgentOnly: true }));
+      assert.deepEqual(claim.request, {
+        type: "provider-turn.interrupt-owned",
+        providerThreadId: provider.id,
+        providerSessionId: provider.providerSessionId,
+        providerTurnId: turn.id,
+        runId: run.id,
+        attemptId: attempt.id,
+        backgroundTaskId: shell.taskId,
+      });
       if (outcome === "loss of a legacy shell") {
         yield* providerUpdate("worker-lost", {
           ...provider,
@@ -410,6 +447,8 @@ it.effect.each(["witnessed exit", "loss of a legacy shell"] as const)(
         outcome === "loss of a legacy shell" ? [shell] : [],
       );
       assert.equal((yield* stop).sequence, first.sequence);
+      assert.isFalse(yield* confirmed);
+      assert.isTrue(yield* outbox.succeed({ effectId: claim.id, workerId, claim }));
       assert.equal(yield* confirmed, outcome === "witnessed exit");
     }).pipe(Effect.provide(layerTest)),
 );

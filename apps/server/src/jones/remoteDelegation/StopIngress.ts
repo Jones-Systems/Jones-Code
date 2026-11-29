@@ -120,10 +120,11 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
         return false;
       const run = projection.runs.find(({ id }) => id === originalRunId);
       return (
-        run?.userMessageId === receipt.sent.messageId &&
+        run !== undefined &&
         projection.messages.some(
           (message) =>
-            message.id === run.userMessageId &&
+            message.id === receipt.sent.messageId &&
+            message.role === "user" &&
             message.runId === run.id &&
             message.linkedSender?.environmentId === origin.environmentId &&
             message.linkedSender.threadId === origin.threadId,

@@ -61,7 +61,6 @@ import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/Provid
 
 const isProviderEventPublishError = Schema.is(ProviderEventIngestor.ProviderEventPublishError);
 const isProviderEventNormalizeError = Schema.is(ProviderEventIngestor.ProviderEventNormalizeError);
-const driver = ProviderDriverKind.make("codex");
 export const modes = [
   "current",
   "superseded-same-session",
@@ -104,6 +103,8 @@ export const historyScenario = ({
   reusedAccount = false,
   replacementChange = "generation",
   logicalCompanion = false,
+  localTerminalBeforeNative = false,
+  historicalCursorRoster = false,
 }: {
   readonly mode: (typeof modes)[number];
   readonly lockFailures?: number;
@@ -125,7 +126,10 @@ export const historyScenario = ({
     | "old-session"
     | "old-instance";
   readonly logicalCompanion?: boolean;
+  readonly localTerminalBeforeNative?: boolean;
+  readonly historicalCursorRoster?: boolean;
 }) => {
+  const driver = ProviderDriverKind.make(historicalCursorRoster ? "cursor" : "codex");
   const ordinaryRace = mode.startsWith("ordinary-") || normalizationFailure;
   const admissionFailure = new ProjectionStore.ProjectionStoreReadError({
     threadId: ThreadId.make("thread:restart-diagnostic"),
@@ -368,7 +372,7 @@ export const historyScenario = ({
     };
     const now = DateTime.makeUnsafe("2026-09-01T12:00:00Z");
     const terminalAt = DateTime.makeUnsafe("2026-09-01T12:00:05Z");
-    const providerInstanceId = ProviderInstanceId.make("codex");
+    const providerInstanceId = ProviderInstanceId.make(driver);
     const providerSessionId = ProviderSessionId.make("session:raw-terminal");
     const commandId = CommandId.make("command:restart-history");
     const accepts =
@@ -619,6 +623,8 @@ export const historyScenario = ({
         driver,
         threadId: ids.threadId,
         ...(missingEvidence ? {} : { runtimeEvidence: capture }),
+        evidenceKind: "provider_result" as const,
+        ...(historicalCursorRoster ? { backgroundShellRosterQuiescent: true as const } : {}),
         providerTurn: terminalTurn,
       },
       {
@@ -791,6 +797,30 @@ export const historyScenario = ({
           }),
         ],
       });
+    if (localTerminalBeforeNative) {
+      const localTerminal = ProviderEventOrigin.stampProviderEvent(
+        { ...terminalEvent, evidenceKind: "local_failure" as const },
+        ProviderEventOrigin.readProviderEventOrigin(terminalEvent)!,
+      );
+      const stored = yield* ingestor.ingestNormalized({
+        providerSessionId,
+        providerInstanceId,
+        threadId: ids.threadId,
+        runId: ids.runId,
+        nodeId: ids.rootNodeId,
+        writeIfRunCurrent: {
+          runId: run.id,
+          activeAttemptId: attempt.id,
+          expectedStatus: "running",
+        },
+        event: localTerminal,
+      });
+      assert.isEmpty(stored);
+      assert.equal(
+        (yield* projections.getThreadProjection(ids.threadId)).providerTurns[0]?.status,
+        "running",
+      );
+    }
     const logicalTerminalForIngestion = ProviderEventOrigin.stampProviderEvent(
       {
         type: "turn.terminal" as const,
@@ -933,6 +963,7 @@ export const historyScenario = ({
       threadId: ids.threadId,
       runIds: [],
       attemptIds: [attempt.id],
+      ...(historicalCursorRoster ? { backgroundAttemptIds: [attempt.id] } : {}),
       unconfirmed: false,
       effectCount: 0,
     });

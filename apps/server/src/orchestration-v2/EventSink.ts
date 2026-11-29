@@ -937,7 +937,7 @@ const layerBase: Layer.Layer<
           return null;
         }
         if (historical !== "ordinary") {
-          yield* taskStops.recordHistoricalTerminal(historical);
+          yield* taskStops.recordHistoricalTerminal(historical, input.historicalTerminal.event);
           return [historical];
         }
       }
@@ -1162,6 +1162,12 @@ const layerBase: Layer.Layer<
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });
+        for (const { event } of storedEvents) {
+          if (event.type !== "provider-thread.updated" || event.payload.driver !== "cursor")
+            continue;
+          const shellStops = yield* taskStops.captureLateShellStops(event);
+          if (shellStops.length > 0) yield* enqueueEffects(shellStops, [event]);
+        }
         if (Option.isSome(provenance))
           yield* provenance.value
             .events(storedEvents.map((stored) => stored.event))
@@ -2997,7 +3003,7 @@ const layerBase: Layer.Layer<
               isPublicStoredOrchestrationEvent,
             );
             const outcomes = yield* applyStoredEvents(storedEvents);
-            yield* taskStops.recordHistoricalTerminal(selected);
+            yield* taskStops.recordHistoricalTerminal(selected, input.event);
             const key = SupersededTerminalTrace.terminalKey(input.event);
             if (key !== undefined) supersededTerminalTrace.clear(key);
             return { handled: true, persisted: true, deferred: false, storedEvents, outcomes };

@@ -42,7 +42,11 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
+import { readProviderEventOrigin } from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import {
+  confirmProviderControlTerminalIngested,
+  findProviderControlOutcomeUnknown,
+} from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -3129,11 +3133,23 @@ describe("CursorAdapterV2", () => {
           }),
           Effect.provide(TestProviderHost.layer({ cwd: workspace })),
         );
+        let runtimeGeneration = 0;
         const runtime = yield* adapter.openSession({
           threadId,
           providerSessionId: ProviderSessionId.make("cursor-background-session"),
           modelSelection,
           runtimePolicy,
+          runtimeLifecycle: {
+            reserve: () => Effect.sync(() => String(++runtimeGeneration)),
+            admit: () => Effect.void,
+            bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+              Effect.succeed({
+                ...providerThread,
+                runtimeIdentity: { runtimeGeneration, requested, observed, evidenceRevision: 1 },
+              }),
+            abandon: () => Effect.void,
+            invalidate: () => Effect.void,
+          },
         });
         const providerThread = yield* runtime.ensureThread({
           threadId,
@@ -3182,8 +3198,13 @@ describe("CursorAdapterV2", () => {
             attachments: [],
           },
         } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
+        const providerEvents = runtime.events.pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => confirmProviderControlTerminalIngested(event, 1)),
+          ),
+        );
         yield* runtime.startTurn(originalInput);
-        const events = yield* runtime.events.pipe(
+        const events = yield* providerEvents.pipe(
           Stream.takeUntil((event) => event.type === "turn.terminal"),
           Stream.runCollect,
         );
@@ -3216,6 +3237,19 @@ describe("CursorAdapterV2", () => {
         assert.deepStrictEqual(listed(events).at(-1), { tasks: ["7", "8"], sessionScoped: false });
         const runId = RunId.make("cursor-background-run");
         const attemptId = RunAttemptId.make("cursor-background-attempt");
+        const terminalSnapshot = events.findLast((event) => event.type === "provider_turn.updated");
+        assert.ok(terminalSnapshot);
+        assert.equal(terminalSnapshot.evidenceKind, "provider_result");
+        assert.isUndefined(terminalSnapshot.backgroundShellRosterQuiescent);
+        const binding = ProviderAdapter.runtimeBinding(providerThread, "1");
+        assert.ok(binding);
+        assert.deepEqual(readProviderEventOrigin(terminalSnapshot)?.turn, {
+          binding,
+          runId,
+          attemptId,
+          providerTurnId: terminalSnapshot.providerTurn.id,
+        });
+        assert.deepEqual(terminalSnapshot.runtimeEvidence, { ...binding, evidenceRevision: 1 });
         const finalRoster = events.findLast((event) => event.type === "provider_thread.updated");
         assert.equal(finalRoster?.backgroundShellRosterClosedFor, attemptId);
         assert.deepEqual(
@@ -3312,7 +3346,7 @@ describe("CursorAdapterV2", () => {
           providerTurnId: successorTurn,
           requireExactActiveTurn: true,
         });
-        const successorEvents = yield* runtime.events.pipe(
+        const successorEvents = yield* providerEvents.pipe(
           Stream.takeUntil((event) => event.type === "turn.terminal"),
           Stream.runCollect,
         );
