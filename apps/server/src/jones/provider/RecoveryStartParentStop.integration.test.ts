@@ -63,6 +63,7 @@ import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit
 import * as Refusals from "../startRefusal/Store.ts";
 import * as PreparedCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RecoveryStartDenial from "./RecoveryStartDenial.ts";
+import { readRunsOutsideDelegatedStop } from "./RecoveryStartParentStop.ts";
 import { StartAdmission } from "./StartAdmission.ts";
 import * as UnattendedStartAdmission from "./UnattendedStartAdmission.ts";
 
@@ -548,6 +549,7 @@ const fixture = Effect.fnUntraced(function* (
     recordStop,
     parkStop,
     stopEffectId,
+    stopCommandId,
     stopWorkerId,
     originalId,
   };
@@ -807,6 +809,16 @@ it.effect.each([
     attempts: 1,
     sends: 1,
   },
+  {
+    name: "a retained Stop cursor below the prune watermark",
+    source: "delegated",
+    stop: "before queued send",
+    eventlessStop: true,
+    useAncestor: true,
+    pruneCursor: true,
+    attempts: 1,
+    sends: 1,
+  },
 ] as const)("gates a recovered start for $name", (scenario) =>
   Effect.gen(function* () {
     const { source, stop, attempts, sends } = scenario;
@@ -829,6 +841,19 @@ it.effect.each([
     let nativeSends = 0;
     if (stop === "before send" || stop === "before queued send") yield* f.recordStop;
     yield* f.send;
+    if ("pruneCursor" in scenario) {
+      const receipts = yield* Receipts.CommandReceiptStoreV2;
+      const { resultSequence: cursor } = Option.getOrThrow(
+        yield* receipts.getByCommandId(f.stopCommandId),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      const [birth] = yield* sql<{ sequence: number }>`
+        SELECT sequence FROM orchestration_events WHERE event_id = ${eventId("start")}
+      `;
+      assert.isAbove(birth!.sequence - 1, cursor);
+      yield* pruneEventLogLikeUpstream(birth!.sequence - 1);
+      assert.lengthOf(yield* sql`SELECT 1 FROM orchestration_events WHERE sequence = ${cursor}`, 1);
+    }
     if (stop === "before promotion") yield* f.recordStop;
     if (queued) yield* f.promote;
     yield* TestClock.setTime(time + 1);
@@ -1073,6 +1098,113 @@ it.effect.each([
         { status: "pending", attemptCount: 0 },
       );
     }
+  }).pipe(Effect.provide(runtime)),
+);
+
+it.effect.each(["fan-out first", "continuation first", "later source"] as const)(
+  "orders a completed child's continuation with %s",
+  (order) =>
+    Effect.gen(function* () {
+      const f = yield* fixture("delegated", false, false, true);
+      const projections = yield* Projections.ProjectionStoreV2;
+      const outbox = yield* Outbox.EffectOutboxV2;
+      const worker = yield* Worker.OrchestrationEffectWorkerV2;
+      const now = yield* DateTime.now;
+      if (order === "later source") yield* f.recordStop;
+      yield* f.send;
+      const { subagents } = yield* projections.getThreadRecords(parentId, ["subagents"]);
+      const task = subagents.find((item) => item.id === taskId)!;
+      yield* projections.apply({
+        type: "subagent.updated",
+        id: eventId("completed-follow-up-task"),
+        threadId: parentId,
+        occurredAt: now,
+        payload: { ...task, status: "completed", result: "Done", completedAt: now },
+      });
+      if (order !== "later source") yield* f.recordStop;
+      yield* outbox.cancelUnsettled({
+        threadId: childId,
+        effectTypes: ["provider-turn.start"],
+        reason: "Restore the source as a completed run with lost background work.",
+      });
+      yield* projections.apply({
+        type: "run.updated",
+        id: eventId("completed-source"),
+        threadId: childId,
+        runId: f.run.id,
+        occurredAt: now,
+        payload: {
+          ...f.run,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          restartCancelledBackgroundWork: [
+            { kind: "monitor", label: "Awaited check", awaited: true },
+          ],
+        },
+      });
+      const effectId = `effect:restart-continuation:${f.run.id}`;
+      yield* outbox.enqueue([
+        {
+          id: effectId,
+          commandId: CommandId.make("command:fixture:reconcile"),
+          threadId: childId,
+          request: { type: "provider-runtime.continue", sourceRunId: f.run.id },
+        },
+      ]);
+      if (order === "fan-out first") {
+        assert.isTrue(yield* worker.runUrgentOnce());
+        assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
+        assert.isTrue(yield* projections.hasRunInterruptRequest(childId, f.run.id));
+      } else {
+        yield* f.parkStop;
+      }
+      assert.isTrue(yield* worker.runOnce());
+      assert.equal(Option.getOrThrow(yield* outbox.get(effectId)).status, "succeeded");
+      const { runs } = yield* projections.getThreadRecords(childId, ["runs"]);
+      const continuations = runs.filter((run) => run.restartContinuationOfRunId === f.run.id);
+      assert.lengthOf(continuations, order === "later source" ? 1 : 0);
+      const starts = (yield* outbox.listByThreadId(childId)).filter(
+        ({ request, status }) => request.type === "provider-turn.start" && status === "pending",
+      );
+      assert.lengthOf(starts, continuations.length);
+    }).pipe(Effect.provide(runtime)),
+);
+
+it.effect("orders an already-admitted continuation by its original source", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture("delegated", false, false, true);
+    yield* f.send;
+    yield* f.recordStop;
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const continuationId = RunId.make("run:previously-admitted-continuation");
+    const retryId = RunId.make("run:previously-admitted-continuation-retry");
+    const laterSendId = RunId.make("run:later-genuine-send");
+    yield* sink.write({
+      events: [
+        { id: continuationId, restartContinuationOfRunId: f.run.id },
+        { id: retryId, restartContinuationOfRunId: continuationId },
+        { id: laterSendId },
+      ].map((payload, index) => ({
+        type: "run.created" as const,
+        id: eventId(`retained-run-${index}`),
+        threadId: childId,
+        runId: payload.id,
+        occurredAt: now,
+        payload: { ...f.run, ...payload, ordinal: index + 2, activeAttemptId: null },
+      })),
+    });
+    assert.deepEqual(
+      yield* readRunsOutsideDelegatedStop(
+        sql,
+        { threadId: ancestorId, commandId: f.stopCommandId },
+        childId,
+        [continuationId, retryId, laterSendId],
+      ),
+      [{ run_id: laterSendId }],
+    );
   }).pipe(Effect.provide(runtime)),
 );
 

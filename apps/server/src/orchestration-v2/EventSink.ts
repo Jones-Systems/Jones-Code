@@ -75,6 +75,7 @@ import * as RuntimeStop from "../jones/runtime/RuntimeStopSqlite.ts";
 import * as QueuedAction from "../jones/orchestration/QueuedActionBasis.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import { readUnreleasedStartBirth } from "../jones/provider/UnsentStartProof.ts";
+import { admitsRestartContinuation } from "../jones/provider/RecoveryStartParentStop.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
   recordSelfSettlementProjectRemaining,
@@ -1868,6 +1869,42 @@ const layerBase: Layer.Layer<
               committed: true as const,
               cancelledEffectIds: [],
             };
+          }
+          if (input.commandType === "message.dispatch") {
+            const continuation = input.events.find(
+              (event) =>
+                event.type === "run.created" &&
+                event.threadId === input.threadId &&
+                event.payload.restartContinuationOfRunId !== undefined,
+            );
+            const sourceRunId =
+              continuation?.type === "run.created"
+                ? continuation.payload.restartContinuationOfRunId
+                : undefined;
+            if (
+              sourceRunId !== undefined &&
+              (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length === 0
+            ) {
+              // The ancestor may have committed Stop after planning. Settle the
+              // automatic request without admitting its proposed run or effects.
+              const receipt: CommandReceiptStore.CommandReceiptV2 = {
+                commandId: input.commandId,
+                threadId: input.threadId,
+                commandType: input.commandType,
+                acceptedAt: input.acceptedAt,
+                resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+                status: "accepted",
+                error: null,
+              };
+              yield* commandReceipts.upsert(receipt);
+              return {
+                receipt,
+                storedEvents: [],
+                outcomes: [],
+                committed: true as const,
+                cancelledEffectIds: [],
+              };
+            }
           }
           if (input.selfSettlementRevalidate !== undefined) yield* input.selfSettlementRevalidate;
           if (input.queuedActionBasis !== undefined) {

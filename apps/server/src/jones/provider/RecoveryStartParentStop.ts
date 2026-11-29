@@ -25,6 +25,74 @@ const acceptedStopReceipt = (sql: SqlClient.SqlClient, scope: AcceptedDelegatedS
     AND status = 'accepted' AND error IS NULL
 `;
 
+// A retry of an automatic continuation inherits the original run's place in
+// the Stop order. UNION bounds the walk even if a retained chain is malformed.
+function continuationOrigins(sql: SqlClient.SqlClient, threadId: ThreadId) {
+  return sql`origins(run_id, source_id, payload_json) AS (
+    SELECT run_id, run_id, payload_json FROM candidate_runs
+    UNION
+    SELECT origins.run_id, source.run_id, source.payload_json
+    FROM origins
+    JOIN orchestration_v2_projection_runs AS source ON source.thread_id = ${threadId}
+      AND source.run_id = json_extract(origins.payload_json, '$.restartContinuationOfRunId')
+  ), original_runs AS (
+    SELECT run_id, source_id, payload_json FROM origins
+    WHERE json_extract(payload_json, '$.restartContinuationOfRunId') IS NULL
+  )`;
+}
+
+function delegatedAncestors(sql: SqlClient.SqlClient) {
+  return sql`ancestors(thread_id) AS (
+    SELECT parent_id FROM target WHERE relationship = 'subagent' AND parent_id IS NOT NULL
+    UNION
+    SELECT json_extract(parent.payload_json, '$.lineage.parentThreadId')
+    FROM ancestors
+    JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = ancestors.thread_id
+    WHERE json_extract(parent.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      AND json_type(parent.payload_json, '$.lineage.parentThreadId') = 'text'
+  )`;
+}
+
+/** Called inside the continuation command's receipt transaction. */
+export function admitsRestartContinuation(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  sourceRunId: RunId,
+) {
+  return sql`
+    WITH RECURSIVE target AS (
+      SELECT json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id,
+        json_extract(payload_json, '$.lineage.relationshipToParent') AS relationship
+      FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+    ), ${delegatedAncestors(sql)}, candidate_runs AS (
+      SELECT run_id, payload_json FROM orchestration_v2_projection_runs
+      WHERE thread_id = ${threadId} AND run_id = ${sourceRunId}
+    ), ${continuationOrigins(sql, threadId)}
+    SELECT 1 FROM original_runs AS origin
+    WHERE NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_effect_outbox AS stop
+      JOIN orchestration_command_receipts AS stopped ON stopped.command_id = stop.command_id
+        AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = stop.thread_id
+        AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+        AND stopped.status = 'accepted' AND stopped.error IS NULL
+      WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
+        AND stop.effect_type = 'delegated-tasks.stop'
+        AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_events AS birth
+          JOIN orchestration_command_receipts AS admitted ON admitted.command_id = birth.command_id
+            AND admitted.aggregate_kind = 'thread' AND admitted.status = 'accepted'
+            AND admitted.error IS NULL AND admitted.rowid > stopped.rowid
+            AND admitted.result_sequence >= birth.sequence
+          WHERE birth.aggregate_kind = 'thread' AND birth.stream_id = ${threadId}
+            AND birth.application_event_version = 2 AND birth.event_type = 'run.created'
+            AND json_extract(birth.payload_json, '$.id') = origin.source_id
+            AND birth.sequence > stopped.result_sequence
+        )
+    )
+  `;
+}
+
 export function delegatedStopIncludesSelfSettlement(
   sql: SqlClient.SqlClient,
   scope: AcceptedDelegatedStopScope,
@@ -51,7 +119,7 @@ export function readRunsOutsideDelegatedStop(
   runIds: ReadonlyArray<RunId>,
 ) {
   return sql<{ readonly run_id: RunId }>`
-    WITH stopped AS (${acceptedStopReceipt(sql, scope)}), admission AS (
+    WITH RECURSIVE stopped AS (${acceptedStopReceipt(sql, scope)}), admission AS (
       SELECT birth.event_type, json_extract(birth.payload_json, '$.id') AS entity_id,
         birth.sequence, accepted.rowid AS receipt_order
       FROM orchestration_events AS birth
@@ -59,27 +127,31 @@ export function readRunsOutsideDelegatedStop(
         AND accepted.status = 'accepted' AND accepted.error IS NULL
       WHERE birth.aggregate_kind = 'thread' AND birth.stream_id = ${threadId}
         AND birth.application_event_version = 2 AND birth.event_type IN ('run.created', 'run-attempt.created')
-    )
-    SELECT run.run_id FROM orchestration_v2_projection_runs AS run
+    ), candidate_runs AS (
+      SELECT run.run_id, run.payload_json FROM orchestration_v2_projection_runs AS run
+      WHERE run.thread_id = ${threadId}
+        AND (
+          run.run_id IN ${sql.in(runIds)}
+          OR EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox AS continuation
+            WHERE continuation.effect_id = 'effect:restart-continuation:' || run.run_id
+              AND continuation.status IN ('pending', 'running')
+          )
+        )
+    ), ${continuationOrigins(sql, threadId)}
+    SELECT run.run_id FROM candidate_runs AS run
+    LEFT JOIN original_runs AS origin ON origin.run_id = run.run_id
     LEFT JOIN stopped ON 1 = 1
     LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
-      ON attempt.run_id = run.run_id AND attempt.thread_id = run.thread_id
-        AND attempt.attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
-    WHERE run.thread_id = ${threadId}
-      AND (
-        run.run_id IN ${sql.in(runIds)}
-        OR EXISTS (
-          SELECT 1 FROM orchestration_v2_effect_outbox AS continuation
-          WHERE continuation.effect_id = 'effect:restart-continuation:' || run.run_id
-            AND continuation.status IN ('pending', 'running')
-        )
-      )
-      AND (
+      ON attempt.run_id = origin.source_id AND attempt.thread_id = ${threadId}
+        AND attempt.attempt_id = json_extract(origin.payload_json, '$.activeAttemptId')
+    WHERE (
         stopped.rowid IS NULL
+        OR origin.source_id IS NULL
         OR EXISTS (
           SELECT 1 FROM admission
           WHERE (
-            (admission.event_type = 'run.created' AND admission.entity_id = run.run_id)
+            (admission.event_type = 'run.created' AND admission.entity_id = origin.source_id)
             OR (admission.event_type = 'run-attempt.created'
               AND admission.entity_id = attempt.attempt_id)
           ) AND admission.sequence > stopped.result_sequence
@@ -93,7 +165,7 @@ export function readRunsOutsideDelegatedStop(
           AND (
             NOT EXISTS (
               SELECT 1 FROM admission
-              WHERE (admission.event_type = 'run.created' AND admission.entity_id = run.run_id)
+              WHERE (admission.event_type = 'run.created' AND admission.entity_id = origin.source_id)
                 OR (admission.event_type = 'run-attempt.created'
                   AND admission.entity_id = attempt.attempt_id)
             )
@@ -136,10 +208,6 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
     stop_event.sequence = stop_receipt.result_sequence
     AND stop_event.stream_id = stop.thread_id
     AND stop_event.aggregate_kind = 'thread' AND stop_event.application_event_version = 2
-    AND stop_event.sequence > COALESCE((
-      SELECT last_sequence FROM orchestration_v2_projection_metadata
-      WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}
-    ), 0)
   `;
   return sql`EXISTS (
     SELECT 1 FROM orchestration_v2_effect_outbox AS original
@@ -189,6 +257,10 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
           AND EXISTS (
             SELECT 1 FROM orchestration_events AS stop_event
             WHERE ${retainedStopAnchor}
+              AND stop_event.sequence > COALESCE((
+                SELECT last_sequence FROM orchestration_v2_projection_metadata
+                WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}
+              ), 0)
               AND 1 = (
                 SELECT count(*) FROM (${preparedStartBirth(sql, {
                   threadId: sql`target.child_id`,
@@ -241,15 +313,7 @@ export function recoveryStartParentAllowed(
         ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
           AND message.thread_id = child.thread_id AND message.run_id = run.run_id AND message.role = 'user'
       WHERE run.run_id = ${runId} AND run.thread_id = ${threadId} AND ${binding}
-    ), ancestors(thread_id) AS (
-      SELECT parent_id FROM target WHERE relationship = 'subagent' AND parent_id IS NOT NULL
-      UNION
-      SELECT json_extract(parent.payload_json, '$.lineage.parentThreadId')
-      FROM ancestors
-      JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = ancestors.thread_id
-      WHERE json_extract(parent.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-        AND json_type(parent.payload_json, '$.lineage.parentThreadId') = 'text'
-    )
+    ), ${delegatedAncestors(sql)}
     SELECT 1 FROM target
     WHERE (target.task_id IS NULL OR (
       target.relationship IS 'subagent' AND EXISTS (

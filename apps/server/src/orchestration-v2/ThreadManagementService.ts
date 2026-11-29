@@ -103,7 +103,11 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import {
+  cancelledBeforeStart,
+  continuationFailedBeforePrompt,
+  isRestartContinuationSource,
+} from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2189,7 +2193,16 @@ const make = Effect.gen(function* () {
               turnItemStatuses: ["pending", "running", "waiting"],
             },
           );
-          shouldStop = childNeedsStop(child);
+          shouldStop =
+            childNeedsStop(child) ||
+            (child.thread.deletedAt === null &&
+              Option.isSome(
+                yield* Effect.findFirst(child.runs, (run) =>
+                  isRestartContinuationSource(run, []) || continuationFailedBeforePrompt(run, [])
+                    ? orchestrator.restartContinuationPending(run)
+                    : Effect.succeed(false),
+                ),
+              ));
           hasAppOwnedChildren = child.subagents.some(
             (childTask) => childTask.origin === "app_owned",
           );

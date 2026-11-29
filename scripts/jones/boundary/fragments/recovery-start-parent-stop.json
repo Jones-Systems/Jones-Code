@@ -40,6 +40,10 @@
       "to": "apps/server/src/jones/workspaceLifecycle/PreparedStartCheckout.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/provider/RecoveryStartParentStop.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
       "to": "apps/server/src/jones/workspaceLifecycle/PreparedStartCheckout.ts"
     },
