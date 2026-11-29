@@ -702,7 +702,19 @@ it.effect.each([
     delegated: true,
     failures: 3,
   },
-])("$name", ({ delegated, failures }) =>
+  {
+    name: "a steer receipt defect can retry without resending the prompt",
+    delegated: true,
+    failures: 1,
+    defect: true,
+  },
+  {
+    name: "a persistent steer receipt defect fails without resending the prompt",
+    delegated: true,
+    failures: 3,
+    defect: true,
+  },
+])("$name", ({ delegated, failures, defect }) =>
   Effect.gen(function* () {
     const timestamp = DateTime.formatIso(yield* DateTime.now);
     const events = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -760,6 +772,7 @@ it.effect.each([
             assert.equal(command.type, "notification.delivery.accept");
             const tries = yield* Ref.updateAndGet(receipts, (ids) => [...ids, command.commandId]);
             if (tries.length <= failures) {
+              if (defect === true) return yield* Effect.die(new Error("SQLite cleanup defect"));
               return yield* new OrchestratorDispatchError({
                 commandId: command.commandId,
                 commandType: command.type,

@@ -754,18 +754,21 @@ export const layerExecutor: Layer.Layer<
                 steerMessage?.delegatedCompletion === undefined
               )
                 return;
-              yield* threads
-                .dispatch({
+              yield* Effect.suspend(() =>
+                threads.dispatch({
                   type: "notification.delivery.accept",
                   commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
                   threadId: effect.threadId,
                   messageId: steerMessage.id,
-                })
-                .pipe(
-                  // The steer already returned. Only this idempotent write may retry.
-                  Effect.retry({ times: 2 }),
-                  Effect.mapError((cause) => new SteerDeliveryReceiptError({ cause })),
-                );
+                }),
+              ).pipe(
+                // A failed transaction can surface a defect. Once sent, only the receipt may retry.
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) => new SteerDeliveryReceiptError({ cause }),
+                ),
+                Effect.retry({ times: 2 }),
+              );
             }).pipe(
               Effect.mapError(
                 (cause) =>

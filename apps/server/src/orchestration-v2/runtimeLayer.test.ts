@@ -8092,6 +8092,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         assert.equal(replay.sequence, accepted.sequence);
         const admitted = yield* orchestrator.getThreadProjection(threadId);
         if (differentConversation) {
+          assert.isEmpty(accepted.storedEvents);
+          assert.equal(admitted.thread.activeProviderThreadId, otherProviderThreadId);
           assert.lengthOf(admitted.runs, 2);
           assert.isFalse(admitted.messages.some((message) => message.id === command.messageId));
           const outbox = yield* EffectOutbox.EffectOutboxV2;
