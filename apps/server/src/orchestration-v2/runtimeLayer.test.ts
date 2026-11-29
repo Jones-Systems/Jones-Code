@@ -373,7 +373,7 @@ const layerTest = Layer.mergeAll(
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -2824,25 +2824,45 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
-  it.effect("reports an answer that never reaches its provider without reopening it", () =>
+  const checkLiveAnswerDelivery = (
+    delivery:
+      | "worker failure"
+      | "failed notice commit"
+      | "startup before claim"
+      | "startup after claim"
+      | "startup with stopped session",
+  ) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const now = yield* DateTime.now;
-      const threadId = ThreadId.make("runtime-lost-answer");
+      const fixture = `runtime-lost-answer:${delivery.replaceAll(" ", "-")}`;
+      const threadId = ThreadId.make(fixture);
       // Projected as attached, but no live session holds it, so every delivery fails.
-      const providerSessionId = ProviderSessionId.make("runtime-lost-answer-session");
-      const requestId = RuntimeRequestId.make("runtime-lost-answer-request");
-      const nodeId = NodeId.make("runtime-lost-answer-node");
+      const providerSessionId = ProviderSessionId.make(`${fixture}:session`);
+      const providerSession = {
+        id: providerSessionId,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        status: "running" as const,
+        cwd: process.cwd(),
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const requestId = RuntimeRequestId.make(`${fixture}:request`);
+      const nodeId = NodeId.make(`${fixture}:node`);
       yield* orchestrator.dispatch({
         type: "thread.create",
-        commandId: CommandId.make("runtime-lost-answer-create"),
+        commandId: CommandId.make(`${fixture}:create`),
         createdBy: "user",
         creationSource: "web",
         threadId,
-        projectId: ProjectId.make("runtime-lost-answer-project"),
+        projectId: ProjectId.make(`${fixture}:project`),
         title: "Lost answer",
         modelSelection,
         runtimeMode: "full-access",
@@ -2851,29 +2871,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         worktreePath: process.cwd(),
       });
       yield* eventSink.write({
-        commandId: CommandId.make("runtime-lost-answer-seed"),
+        commandId: CommandId.make(`${fixture}:seed`),
         events: [
           {
-            id: EventId.make("runtime-lost-answer-session-event"),
+            id: EventId.make(`${fixture}:session-event`),
             type: "provider-session.attached",
             threadId,
             driver,
             occurredAt: now,
-            payload: {
-              id: providerSessionId,
-              driver,
-              providerInstanceId: modelSelection.instanceId,
-              status: "running",
-              cwd: process.cwd(),
-              model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
-              createdAt: now,
-              updatedAt: now,
-              lastError: null,
-            },
+            payload: providerSession,
           },
           {
-            id: EventId.make("runtime-lost-answer-node-event"),
+            id: EventId.make(`${fixture}:node-event`),
             type: "node.updated",
             threadId,
             nodeId,
@@ -2897,7 +2906,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             },
           },
           {
-            id: EventId.make("runtime-lost-answer-request-event"),
+            id: EventId.make(`${fixture}:request-event`),
             type: "runtime-request.updated",
             threadId,
             nodeId,
@@ -2916,7 +2925,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           },
         ],
       });
-      const commandId = CommandId.make("runtime-lost-answer-answer");
+      const commandId = CommandId.make(`${fixture}:answer`);
       const answers = { color: "Blue" };
       yield* orchestrator.dispatch({
         type: "runtime-request.respond",
@@ -2931,27 +2940,91 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           Effect.map((projection) => projection.turnItems.filter((item) => item.type === "error")),
         );
 
-      // A delivery that can still be retried reports nothing.
-      yield* worker.drain();
-      assert.deepEqual(yield* errors, []);
-      for (let attempt = 1; attempt < 5; attempt++) {
-        yield* TestClock.adjust("30 seconds");
+      const callbackFailed = delivery === "worker failure" || delivery === "failed notice commit";
+      if (callbackFailed) {
+        const sql = yield* SqlClient.SqlClient;
+        if (delivery === "failed notice commit") {
+          yield* sql`
+            CREATE TRIGGER reject_answer_delivery_notice BEFORE INSERT ON orchestration_events
+            WHEN NEW.command_id LIKE '%:delivery-failed'
+            BEGIN SELECT RAISE(ABORT, 'synthetic answer notice failure'); END
+          `;
+        }
+        // A delivery that can still be retried reports nothing.
         yield* worker.drain();
+        assert.deepEqual(yield* errors, []);
+        for (let attempt = 1; attempt < 5; attempt++) {
+          yield* TestClock.adjust("30 seconds");
+          yield* worker.drain();
+        }
+        if (delivery === "failed notice commit") {
+          assert.deepEqual(yield* errors, []);
+          yield* sql`DROP TRIGGER reject_answer_delivery_notice`;
+        }
+      }
+      if (delivery !== "worker failure") {
+        if (delivery === "startup after claim") {
+          const claimed = yield* outbox.claimNext({ workerId: "before-process-loss" });
+          assert.equal(Option.getOrThrow(claimed).commandId, commandId);
+        }
+        if (delivery === "startup with stopped session") {
+          yield* eventSink.write({
+            commandId: CommandId.make(`${fixture}:stop-session`),
+            events: [
+              {
+                id: EventId.make(`${fixture}:session-stopped`),
+                type: "provider-session.updated",
+                threadId,
+                driver,
+                occurredAt: now,
+                payload: { ...providerSession, status: "stopped" },
+              },
+            ],
+          });
+          // A prior startup may have stopped just after retiring the response.
+          yield* outbox.reconcileAfterProcessLoss;
+        }
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        yield* TestClock.adjust("1 second");
+        yield* recovery.reconcile("startup");
       }
 
       const [deliveryEffect] = yield* outbox.listByCommandId(commandId);
       assert.equal(deliveryEffect?.request.type, "runtime-request.respond");
-      assert.equal(deliveryEffect?.status, "failed");
+      assert.equal(deliveryEffect?.status, callbackFailed ? "failed" : "cancelled");
+      if (callbackFailed) {
+        assert.equal(deliveryEffect?.attemptCount, 5);
+      } else {
+        assert.equal(deliveryEffect?.attemptCount, delivery === "startup after claim" ? 1 : 0);
+      }
       const failed = yield* orchestrator.getThreadProjection(threadId);
-      const reported = failed.turnItems.filter((item) => item.type === "error");
-      assert.equal(reported.length, 1);
-      assert.equal(reported[0]?.status, "failed");
-      assert.equal(reported[0]?.nodeId, nodeId);
       // The answer stays recorded; the user is not asked again.
       const request = failed.runtimeRequests.find((row) => row.id === requestId);
       assert.equal(request?.status, "resolved");
       assert.deepEqual(request?.answers, answers);
-    }),
+      const reported = failed.turnItems.filter((item) => item.type === "error");
+      assert.equal(reported.length, 1);
+      assert.equal(reported[0]?.status, "failed");
+      assert.equal(reported[0]?.nodeId, nodeId);
+      assert.equal(
+        reported[0]?.title,
+        delivery === "startup before claim" || delivery === "startup with stopped session"
+          ? "Answer not sent"
+          : "Answer delivery not confirmed",
+      );
+      assert.equal(failed.messages.length, 0);
+    });
+
+  it.effect.each([
+    "worker failure",
+    "failed notice commit",
+    "startup before claim",
+    "startup after claim",
+    "startup with stopped session",
+  ] as const)(
+    "reports an answer without confirmed delivery and keeps it resolved after %s",
+    checkLiveAnswerDelivery,
   );
 
   it.effect("dismisses message-capable questions directly and while settling", () =>

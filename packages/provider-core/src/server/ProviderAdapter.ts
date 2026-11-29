@@ -849,6 +849,15 @@ export function resumeTurnInput(
   };
 }
 
+export type ProviderAdapterV2SteerResult =
+  | "awaiting_native_delivery"
+  | "provider_accepted"
+  | "obsolete";
+export type ProviderAdapterV2SteerOutcomeCallback = (
+  outcome: "accepted" | "refused",
+  nativeOfferId: string,
+) => Effect.Effect<void>;
+
 export interface ProviderAdapterV2SteerInput {
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -861,6 +870,8 @@ export interface ProviderAdapterV2SteerInput {
   readonly appContext?: ProviderAdapterV2TurnInput["appContext"];
   /** Records authoritative refusal of the one native offer carrying a queued batch. */
   readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+  /** Reports native evidence for this exact offer, including after the caller returns. */
+  readonly onNativeSteerOutcome?: ProviderAdapterV2SteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
   readonly revalidateSteerAdmission?: Effect.Effect<void, ProviderAdapterV2Error>;
 }
@@ -1135,7 +1146,7 @@ export interface ProviderAdapterV2SessionRuntime {
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly steerTurn: (
     input: ProviderAdapterV2SteerInput,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void | ProviderAdapterV2SteerResult, ProviderAdapterV2Error>;
   /** Applies a thread's new selection to its running process where the provider can; otherwise it waits for the next turn. */
   readonly applyModelSelection?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;

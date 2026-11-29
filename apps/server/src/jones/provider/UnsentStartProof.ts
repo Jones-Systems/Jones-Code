@@ -37,7 +37,10 @@ const targetsRunStart = (row: Outbox.OrchestrationEffectV2, run: OrchestrationV2
 
 // A cancelled original row with a monotonic zero claim count is positive custody
 // evidence. A missing turn, null startedAt, retry row or held control is not.
-export function makeUnsentStartProof(ports: UnsentStartPorts) {
+export function makeUnsentStartProof(
+  ports: UnsentStartPorts,
+  eligiblePrefix?: "delegated_completion",
+) {
   return (run: OrchestrationV2Run, attempts: ReadonlyArray<OrchestrationV2RunAttempt>) =>
     Effect.gen(function* () {
       const attempt = attempts.find(
@@ -60,7 +63,8 @@ export function makeUnsentStartProof(ports: UnsentStartPorts) {
       if (prefix.state === "refused") return rows.some((row) => row.commandId === prefix.commandId);
 
       if (
-        prefix.state !== "unknown" ||
+        (prefix.state !== "unknown" &&
+          !(prefix.state === "eligible" && prefix.scope === eligiblePrefix)) ||
         run.startedAt !== null ||
         attempt.reason !== "initial" ||
         attempt.attemptOrdinal !== 1 ||
@@ -74,6 +78,7 @@ export function makeUnsentStartProof(ports: UnsentStartPorts) {
         original.id !== `effect:${original.commandId}:provider-turn.start:${run.id}` ||
         original.status !== "cancelled" ||
         original.attemptCount !== 0 ||
+        (prefix.state === "eligible" && prefix.commandId !== original.commandId) ||
         original.leaseOwner !== null ||
         original.payloadIdentity === undefined
       )

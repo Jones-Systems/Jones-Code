@@ -1094,13 +1094,17 @@ it.effect.each([
   { missing: "both tables", runtime: Fixture.legacyRuntime },
   { missing: "eligibility table", runtime: Fixture.missingAttemptsRuntime },
   { missing: "hold table", runtime: Fixture.missingHoldsRuntime },
-])("missing $missing preserves the prior delivered disposition", ({ runtime }) =>
+])("missing $missing preserves the result without certifying delivery", ({ runtime }) =>
   Effect.gen(function* () {
     const f = yield* Fixture.seed;
     yield* f.refuse;
     const p = yield* f.orchestrator.getThreadProjection(f.threadId);
-    assert.equal(p.subagents[0]!.completionDelivery!.state, "delivered");
+    assert.equal(p.subagents[0]!.completionDelivery!.state, "claimed");
     assert.equal(p.runs.find((r) => r.id === f.parent.id)!.delegatedCompletion!.delivery, null);
+    assert.equal(
+      p.turnItems.filter((item) => item.title === "Delegated result delivery not confirmed").length,
+      1,
+    );
   }).pipe(Effect.provide(runtime)),
 );
 

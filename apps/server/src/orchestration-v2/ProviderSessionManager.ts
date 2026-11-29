@@ -1689,7 +1689,7 @@ export const layerWithOptions = (
         }
 
         if (events.length > 0) {
-          yield* eventSink.write({ events });
+          yield* eventSink.write({ events, releasedRequestSession: providerSessionId });
         }
       });
 

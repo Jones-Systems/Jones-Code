@@ -195,6 +195,17 @@ resumes a run, queues behind active work, or steers when the adapter supports it
 retain the provider's live response path. Do not infer that a request has disappeared merely because
 it is outside the recent history window.
 
+When restart retires a live response effect, the answer stays resolved. The
+timeline distinguishes callbacks that were never claimed from callbacks whose
+delivery remains unconfirmed. Startup does not replay a callback owned by a
+lost provider session.
+
+A delegated completion wake carries a reference to a saved task result. For
+providers with deferred Steer delivery, the wake stays claimed until the exact
+offer is acknowledged. Recovery can send a replacement after an explicit
+refusal or a proved unclaimed effect. When delivery is uncertain, the result
+remains available through `task_status` and the timeline records the uncertainty.
+
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the
 [adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) keeps the run open

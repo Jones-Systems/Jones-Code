@@ -12229,7 +12229,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
-              return yield* boundedSteer({
+              yield* boundedSteer({
                 instanceId: adapterOptions.instanceId,
                 target: providerThreadTarget(turnInput.providerThread, turnInput.threadId),
                 prepare: Effect.gen(function* () {
@@ -12351,6 +12351,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   };
                 }),
               }).pipe(Effect.provideService(ControlAdmission.ControlAdmission, controlAdmission));
+              if (turnInput.onNativeSteerOutcome !== undefined) return "provider_accepted" as const;
             },
             (effect, turnInput) =>
               effect.pipe(

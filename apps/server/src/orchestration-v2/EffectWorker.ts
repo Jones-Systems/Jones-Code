@@ -69,6 +69,12 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
+import { answerDeliveryFailureCommandId } from "../jones/orchestration/LiveAnswerRecovery.ts";
+import {
+  makeWakeSteerOutcomes,
+  wakeSteerRedeliveryId,
+  wakeSteerSettlementId,
+} from "../jones/orchestration/DelegatedWakeDelivery.ts";
 import {
   HoldRecoveredSteer,
   SteerBatchFollowUps,
@@ -189,6 +195,8 @@ export const layerExecutor: Layer.Layer<
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const database = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const wakeSteerOutcomes = Option.map(database, makeWakeSteerOutcomes);
+    const wakeSettlementScope = yield* Effect.scope;
     const discardedSteerBatches = Option.getOrUndefined(
       Option.map(database, (sql) => makeDiscardedSteerBatchStore(sql)),
     );
@@ -658,6 +666,33 @@ export const layerExecutor: Layer.Layer<
               );
               const notificationMessage =
                 steerMessage?.notification === undefined ? undefined : steerMessage;
+              const delegatedWake = steerMessage?.delegatedCompletion !== undefined;
+              const retryWakeReceipt = <A, E>(receipt: Effect.Effect<A, E>) =>
+                receipt.pipe(
+                  Effect.catchCauseIf(
+                    (cause) => !Cause.hasInterruptsOnly(cause),
+                    (cause) => new SteerDeliveryReceiptError({ cause }),
+                  ),
+                  Effect.retry({ times: 2 }),
+                  Effect.asVoid,
+                );
+              const persistWakeOutcome = (
+                outcome: "accepted" | "refused" | "legacy",
+                nativeOfferId: string,
+              ) =>
+                Option.isSome(wakeSteerOutcomes)
+                  ? retryWakeReceipt(wakeSteerOutcomes.value.record(effect, outcome, nativeOfferId))
+                  : Effect.void;
+              const settleWake = () =>
+                retryWakeReceipt(
+                  threads.dispatch({
+                    type: "notification.delivery.record",
+                    commandId: wakeSteerSettlementId(effect.id),
+                    threadId: effect.threadId,
+                    messageId: request.messageId,
+                    steerEffectId: effect.id,
+                  }),
+                );
               const sent = yield* providerTurnControl
                 .steer({
                   threadId: effect.threadId,
@@ -665,6 +700,38 @@ export const layerExecutor: Layer.Layer<
                   providerThreadId: request.providerThreadId,
                   providerTurnId: request.providerTurnId,
                   messageId: request.messageId,
+                  ...(delegatedWake
+                    ? {
+                        onNativeSteerOutcome: (
+                          outcome: "accepted" | "refused",
+                          nativeOfferId: string,
+                        ) =>
+                          persistWakeOutcome(outcome, nativeOfferId).pipe(
+                            // Store evidence before the producer can emit a terminal.
+                            // Dispatch takes the app thread lock, which can wait on this producer.
+                            Effect.andThen(
+                              outcome === "accepted"
+                                ? settleWake().pipe(
+                                    Effect.catch((cause) =>
+                                      Effect.logWarning("Failed to settle a delegated wake", {
+                                        effectId: effect.id,
+                                        cause,
+                                      }),
+                                    ),
+                                    Effect.forkIn(wakeSettlementScope),
+                                    Effect.asVoid,
+                                  )
+                                : Effect.void,
+                            ),
+                            Effect.catch((cause) =>
+                              Effect.logWarning("Failed to record a delegated wake outcome", {
+                                effectId: effect.id,
+                                cause,
+                              }),
+                            ),
+                          ),
+                      }
+                    : {}),
                   ...(request.modelSelection === undefined
                     ? {}
                     : { modelSelection: request.modelSelection }),
@@ -688,17 +755,50 @@ export const layerExecutor: Layer.Layer<
                     : {}),
                 })
                 .pipe(
-                  Effect.as(true),
                   Effect.catch((error) =>
                     Effect.gen(function* () {
-                      if (findSteerFailure(error) !== undefined) return yield* error;
-                      if (isGoalNotificationDeliveryUnknown(error)) {
-                        return yield* new GoalNotificationDeliveryUnknown({ cause: error });
-                      }
                       const steerDeclined =
                         "steerDeclined" in error && error.steerDeclined === true;
                       const turnCompleted =
                         "turnCompleted" in error && error.turnCompleted === true;
+                      const steerFailure = findSteerFailure(error);
+                      if (delegatedWake) {
+                        if (
+                          steerDeclined ||
+                          isGoalNotificationNotDelivered(error) ||
+                          steerFailure?._tag === "SteerNotDispatched"
+                        ) {
+                          yield* persistWakeOutcome("refused", `local-refusal:${effect.id}`);
+                          const wake = steerMessage;
+                          if (wake?.delegatedCompletion === undefined || wake.runId === null)
+                            return;
+                          yield* threads
+                            .dispatch({
+                              type: "message.dispatch",
+                              commandId: wakeSteerRedeliveryId(effect.id),
+                              threadId: effect.threadId,
+                              messageId: request.messageId,
+                              steerFollowUpOfRunId: wake.runId,
+                              text: wake.text,
+                              attachments: wake.attachments,
+                              dispatchMode: { type: "queue_after_active" },
+                              createdBy: wake.createdBy,
+                              creationSource: wake.creationSource,
+                              delegatedCompletion: wake.delegatedCompletion,
+                            })
+                            .pipe(
+                              Effect.mapError(
+                                (cause) => new GoalNotificationDeliveryUnknown({ cause }),
+                              ),
+                            );
+                          return;
+                        }
+                        return yield* new GoalNotificationDeliveryUnknown({ cause: error });
+                      }
+                      if (steerFailure !== undefined) return yield* error;
+                      if (isGoalNotificationDeliveryUnknown(error)) {
+                        return yield* new GoalNotificationDeliveryUnknown({ cause: error });
+                      }
                       if (
                         notificationMessage !== undefined &&
                         !turnCompleted &&
@@ -810,30 +910,25 @@ export const layerExecutor: Layer.Layer<
                               ),
                           }),
                         );
-                    }).pipe(Effect.as(false)),
+                    }).pipe(Effect.as("handled_locally" as const)),
+                  ),
+                  Effect.catchCauseIf(
+                    (cause) => delegatedWake && Cause.hasDies(cause),
+                    (cause) => new GoalNotificationDeliveryUnknown({ cause }),
                   ),
                 );
               if (
-                !sent ||
-                notificationMessage !== undefined ||
-                steerMessage?.delegatedCompletion === undefined
+                !delegatedWake ||
+                sent === "handled_locally" ||
+                sent === "obsolete" ||
+                sent === "awaiting_native_delivery"
               )
                 return;
-              yield* Effect.suspend(() =>
-                threads.dispatch({
-                  type: "notification.delivery.accept",
-                  commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
-                  threadId: effect.threadId,
-                  messageId: steerMessage.id,
-                }),
-              ).pipe(
-                // A failed transaction can surface a defect. Once sent, only the receipt may retry.
-                Effect.catchCauseIf(
-                  (cause) => !Cause.hasInterruptsOnly(cause),
-                  (cause) => new SteerDeliveryReceiptError({ cause }),
-                ),
-                Effect.retry({ times: 2 }),
+              yield* persistWakeOutcome(
+                sent === "provider_accepted" ? "accepted" : "legacy",
+                request.providerTurnId,
               );
+              yield* settleWake();
             }).pipe(
               Effect.mapError(
                 (cause) =>
@@ -931,7 +1026,7 @@ export const layerExecutor: Layer.Layer<
                     : threads
                         .dispatch({
                           type: "runtime-request.delivery.fail",
-                          commandId: CommandId.make(`${effect.commandId}:delivery-failed`),
+                          commandId: answerDeliveryFailureCommandId(effect.commandId),
                           threadId: effect.threadId,
                           requestId,
                         })

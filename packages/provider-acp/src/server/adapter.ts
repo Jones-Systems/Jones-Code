@@ -1872,6 +1872,7 @@ interface ActiveAcpTurn {
   promptSentAt: number | null;
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
+  readonly wakeSteerOutcomes: Map<string, ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback>;
   promptUsage: EffectAcpSchema.Usage | undefined;
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
@@ -2625,11 +2626,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         // Keyed by the agent's steer id; an injection can arrive before its send returns.
         const steerInjections = new Map<string, Deferred.Deferred<void>>();
-        const steerInjection = (steerId: string) => {
-          const existing = steerInjections.get(steerId);
+        const steerInjection = (sessionId: string, steerId: string) => {
+          const key = sessionScopedId(sessionId, steerId);
+          const existing = steerInjections.get(key);
           if (existing !== undefined) return existing;
           const created = Deferred.makeUnsafe<void>();
-          steerInjections.set(steerId, created);
+          steerInjections.set(key, created);
           return created;
         };
         let pendingStopCloseTurn: ActiveAcpTurn | null = null;
@@ -8102,7 +8104,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
               const injectedSteerId = flavor.steering?.injectedSteerId?.(rawNotification);
               if (injectedSteerId !== undefined) {
-                yield* Deferred.succeed(steerInjection(injectedSteerId), undefined);
+                const context = yield* Ref.get(activeTurn);
+                if (context?.nativeThreadId === rawNotification.sessionId && !context.finalized) {
+                  const injected = steerInjection(rawNotification.sessionId, injectedSteerId);
+                  const outcome = context.wakeSteerOutcomes.get(injectedSteerId);
+                  context.wakeSteerOutcomes.delete(injectedSteerId);
+                  yield* outcome?.("accepted", injectedSteerId) ?? Effect.void;
+                  yield* Deferred.succeed(injected, undefined);
+                  if (outcome !== undefined)
+                    steerInjections.delete(
+                      sessionScopedId(rawNotification.sessionId, injectedSteerId),
+                    );
+                }
               }
               yield* markPromptStarted(rawNotification);
               const embedded = embeddedTerminalIdsFromSessionUpdate(rawNotification);
@@ -10879,6 +10892,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               outcomeResumed: false,
               promptSentAt: null,
               promptStarted,
+              wakeSteerOutcomes: new Map(),
               promptUsage: undefined,
               backgroundFinalizeGeneration: 0,
               replyOpen: false,
@@ -11658,8 +11672,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 images,
               );
               let steerConfirmed = true;
+              let reportsWakeOutcome = false;
               if (steerId !== undefined) {
-                const injected = steerInjection(steerId);
+                const injected = steerInjection(context.nativeThreadId, steerId);
+                if (
+                  turnInput.onNativeSteerOutcome !== undefined &&
+                  !(yield* Deferred.isDone(injected))
+                ) {
+                  reportsWakeOutcome = true;
+                  context.wakeSteerOutcomes.set(steerId, turnInput.onNativeSteerOutcome);
+                }
                 // The agent reads a steer at its next step. One that lands after the last
                 // step is dropped, and the turn settles right after; the orchestrator then
                 // sends it as a follow-up. The bound keeps Stop from queueing behind a tool.
@@ -11667,8 +11689,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   Deferred.await(injected).pipe(Effect.as("injected" as const)),
                   Deferred.await(context.promptWireSettled).pipe(Effect.as("settled" as const)),
                 ).pipe(Effect.timeoutOption(STEER_DELIVERY_BOUND));
-                steerInjections.delete(steerId);
+                steerInjections.delete(sessionScopedId(context.nativeThreadId, steerId));
                 if (Option.contains(outcome, "settled") && !(yield* Deferred.isDone(injected))) {
+                  context.wakeSteerOutcomes.delete(steerId);
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver,
                     detail: `Provider turn ${turnInput.providerTurnId} ended before it read the steering message.`,
@@ -11695,6 +11718,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   sequence: appContextSequence,
                 });
               }
+              if (turnInput.onNativeSteerOutcome !== undefined)
+                return steerConfirmed && !reportsWakeOutcome
+                  ? ("provider_accepted" as const)
+                  : ("awaiting_native_delivery" as const);
             },
             (effect, turnInput) =>
               effect.pipe(

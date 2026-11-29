@@ -139,6 +139,7 @@ interface FlakyReleaseWrites {
   readonly failing: Ref.Ref<"none" | "session" | "session-and-requests">;
   readonly failures: Queue.Queue<void>;
   readonly pauseRequestWrites?: {
+    readonly onReleaseOnly?: true;
     readonly paused: Deferred.Deferred<void>;
     readonly resume: Deferred.Deferred<void>;
   };
@@ -164,7 +165,12 @@ const layerFlakyReleaseEventSink = (flaky: FlakyReleaseWrites) =>
             const pause = flaky.pauseRequestWrites;
             if (
               pause !== undefined &&
-              input.events.some((event) => event.type === "runtime-request.updated")
+              input.events.some(
+                (event) =>
+                  event.type === "runtime-request.updated" &&
+                  (pause.onReleaseOnly !== true ||
+                    event.payload.responseCapability.type === "not_resumable"),
+              )
             ) {
               yield* Deferred.succeed(pause.paused, undefined);
               yield* Deferred.await(pause.resume);
@@ -4617,99 +4623,156 @@ it.effect("ProviderSessionManagerV2 releases sessions when provider event stream
   }),
 );
 
-it.effect("ProviderSessionManagerV2 marks pending runtime requests non-live on release", () =>
-  Effect.gen(function* () {
-    const state = yield* Ref.make(emptyState);
-    const effect = Effect.gen(function* () {
-      const eventSink = yield* EventSink.EventSinkV2;
-      const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-      const now = yield* DateTime.now;
-      const projectId = yield* idAllocator.allocate.project({
-        fixtureName: "provider-session-manager-request-expire",
-      });
-      const threadId = yield* idAllocator.allocate.thread({
-        fixtureName: "provider-session-manager-request-expire",
-        projectId,
-      });
-      const providerSessionId = yield* idAllocator.allocate.providerSession({
-        providerInstanceId: modelSelection.instanceId,
-        threadId,
-      });
-      const providerThread = makeProviderThread({
-        idAllocator,
-        threadId,
-        providerSessionId,
-        now,
+it.effect.each([false, true])(
+  "ProviderSessionManagerV2 preserves a request resolved after release planning (resolved = %s)",
+  (resolveWhileReleasing) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const pause = {
+        onReleaseOnly: true as const,
+        paused: yield* Deferred.make<void>(),
+        resume: yield* Deferred.make<void>(),
+      };
+      const flaky: FlakyReleaseWrites | undefined = resolveWhileReleasing
+        ? {
+            failing: yield* Ref.make<"none" | "session" | "session-and-requests">("none"),
+            failures: yield* Queue.unbounded<void>(),
+            pauseRequestWrites: pause,
+          }
+        : undefined;
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "provider-session-manager-request-expire",
+        });
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-request-expire",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const pendingRequest = yield* makePendingRuntimeRequestEvents({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          providerThread,
+          now,
+        });
+        yield* eventSink.write({ events: pendingRequest.events });
+        const historical = yield* makePendingRuntimeRequestEvents({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          providerThread,
+          now,
+        });
+        yield* eventSink.write({
+          events: historical.events.map((event) =>
+            event.type === "runtime-request.updated"
+              ? { ...event, payload: { ...event.payload, status: "resolved", resolvedAt: now } }
+              : event,
+          ),
+        });
+        assert.deepEqual(
+          (yield* projectionStore.getThreadRecords(threadId, ["nodes", "turnItems"], {
+            nodeIds: [pendingRequest.nodeId],
+            turnItemRequestIds: [pendingRequest.requestId],
+          })).turnItems.map((item) => item.id),
+          [pendingRequest.events.find((event) => event.type === "turn-item.updated")!.payload.id],
+        );
+        yield* manager.open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const release = manager.release({
+          providerSessionId,
+          reason: "runtime_error",
+          detail: "process exited",
+        });
+        if (resolveWhileReleasing) {
+          const closing = yield* release.pipe(Effect.forkScoped({ startImmediately: true }));
+          yield* Deferred.await(pause.paused);
+          yield* eventSink.write({
+            events: yield* Effect.forEach(pendingRequest.events, (event) =>
+              Effect.gen(function* () {
+                const id = yield* idAllocator.allocate.event({ threadId, providerSessionId });
+                if (event.type === "runtime-request.updated")
+                  return {
+                    ...event,
+                    id,
+                    payload: { ...event.payload, status: "resolved" as const, resolvedAt: now },
+                  };
+                if (event.type === "node.updated")
+                  return {
+                    ...event,
+                    id,
+                    payload: { ...event.payload, status: "completed" as const, completedAt: now },
+                  };
+                return {
+                  ...event,
+                  id,
+                  payload: { ...event.payload, status: "completed" as const, completedAt: now },
+                };
+              }),
+            ),
+          });
+          yield* Deferred.succeed(pause.resume, undefined);
+          yield* Fiber.join(closing);
+        } else {
+          yield* release;
+        }
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        const request = projection.runtimeRequests.find(
+          (request) => request.id === pendingRequest.requestId,
+        );
+        assert.equal(
+          projection.runtimeRequests.find((request) => request.id === historical.requestId)?.status,
+          "resolved",
+        );
+        const requestNode = projection.nodes.find((node) => node.id === request?.nodeId);
+        const requestTurnItem = projection.turnItems.find(
+          (item) => item.type === "approval_request" && item.requestId === request?.id,
+        );
+
+        assert.equal(request?.status, resolveWhileReleasing ? "resolved" : "expired");
+        assert.equal(
+          request?.responseCapability.type,
+          resolveWhileReleasing ? "live" : "not_resumable",
+        );
+        assert.equal(requestNode?.status, resolveWhileReleasing ? "completed" : "failed");
+        assert.equal(requestTurnItem?.status, resolveWhileReleasing ? "completed" : "failed");
       });
 
-      yield* eventSink.write({
-        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-      });
-      const pendingRequest = yield* makePendingRuntimeRequestEvents({
-        idAllocator,
-        threadId,
-        providerSessionId,
-        providerThread,
-        now,
-      });
-      yield* eventSink.write({ events: pendingRequest.events });
-      const historical = yield* makePendingRuntimeRequestEvents({
-        idAllocator,
-        threadId,
-        providerSessionId,
-        providerThread,
-        now,
-      });
-      yield* eventSink.write({
-        events: historical.events.map((event) =>
-          event.type === "runtime-request.updated"
-            ? { ...event, payload: { ...event.payload, status: "resolved", resolvedAt: now } }
-            : event,
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            ...(flaky === undefined ? {} : { flakyReleaseWrites: flaky }),
+          }),
         ),
-      });
-      assert.deepEqual(
-        (yield* projectionStore.getThreadRecords(threadId, ["nodes", "turnItems"], {
-          nodeIds: [pendingRequest.nodeId],
-          turnItemRequestIds: [pendingRequest.requestId],
-        })).turnItems.map((item) => item.id),
-        [pendingRequest.events.find((event) => event.type === "turn-item.updated")!.payload.id],
       );
-      yield* manager.open({
-        ...makeTestAdmission().input,
-        threadId,
-        providerSessionId,
-        modelSelection,
-        runtimePolicy,
-      });
-      yield* manager.release({
-        providerSessionId,
-        reason: "runtime_error",
-        detail: "process exited",
-      });
-
-      const projection = yield* projectionStore.getThreadProjection(threadId);
-      const request = projection.runtimeRequests.find(
-        (request) => request.id === pendingRequest.requestId,
-      );
-      assert.equal(
-        projection.runtimeRequests.find((request) => request.id === historical.requestId)?.status,
-        "resolved",
-      );
-      const requestNode = projection.nodes.find((node) => node.id === request?.nodeId);
-      const requestTurnItem = projection.turnItems.find(
-        (item) => item.type === "approval_request" && item.requestId === request?.id,
-      );
-
-      assert.equal(request?.status, "expired");
-      assert.equal(request?.responseCapability.type, "not_resumable");
-      assert.equal(requestNode?.status, "failed");
-      assert.equal(requestTurnItem?.status, "failed");
-    });
-
-    yield* effect.pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })));
-  }),
+    }),
 );
 it.effect("ProviderSessionManagerV2 retries release records that failed to persist", () =>
   Effect.gen(function* () {

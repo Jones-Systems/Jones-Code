@@ -593,6 +593,7 @@ const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.laye
   Layer.provide(
     Layer.mergeAll(
       layerEffectWorkerProvided,
+      layerOrchestratorProvided,
       layerStores,
       layerEventSink,
       UnattendedStartAdmission.layer.pipe(
