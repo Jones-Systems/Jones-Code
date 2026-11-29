@@ -69,7 +69,12 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
-import { AdvanceSteerBatchQueue } from "../jones/orchestration/SteerRecovery.ts";
+import {
+  SteerBatchFollowUps,
+  SteerFollowUpQueuePosition,
+  planSteerBatchFollowUps,
+  steerBatchRestoreReceiptId,
+} from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import {
   actionWorkerLane,
@@ -112,6 +117,14 @@ class SteerDeliveryReceiptError extends Schema.TaggedError<
 >()("SteerDeliveryReceiptError", { cause: Schema.Defect() }) {}
 
 const isSteerDeliveryReceiptError = Schema.is(SteerDeliveryReceiptError);
+
+class SteerBatchRestoreError extends Schema.TaggedError<
+  SteerBatchRestoreError,
+  { readonly brand: unique symbol }
+>()("SteerBatchRestoreError", { cause: Schema.Defect() }) {}
+
+const isSteerBatchRestoreError = Schema.is(SteerBatchRestoreError);
+const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 
 // Keep an owner for starting runs when persistence or restart cleanup fails.
 const ownsStartingRun = (effectType: EffectOutbox.OrchestrationEffectV2["request"]["type"]) =>
@@ -564,6 +577,45 @@ export const layerExecutor: Layer.Layer<
           case "provider-turn.steer": {
             const request = effect.request;
             return Effect.gen(function* () {
+              const restoreBatch = Effect.gen(function* () {
+                if (request.type !== "provider-turn.steer-batch") return;
+                const receiptId = steerBatchRestoreReceiptId(effect);
+                const receipt = yield* commandReceipts.getByCommandId(receiptId);
+                const records = yield* threads.getThreadRecords(
+                  effect.threadId,
+                  ["messages", "runs", "attempts", "providerTurns"],
+                  {
+                    messageIds: request.messageIds,
+                    providerTurnIds: [request.providerTurnId],
+                  },
+                );
+                const replay = Option.exists(
+                  receipt,
+                  (recorded) =>
+                    recorded.threadId === effect.threadId &&
+                    recorded.commandType === "message.dispatch" &&
+                    recorded.status === "accepted",
+                );
+                const followUps = planSteerBatchFollowUps(effect, request, records, replay);
+                const [head, ...tail] = followUps;
+                if (head !== undefined) {
+                  yield* threads
+                    .dispatch(head)
+                    .pipe(Effect.provideService(SteerBatchFollowUps, tail));
+                }
+              }).pipe(
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) => new SteerBatchRestoreError({ cause }),
+                ),
+              );
+              // A retry of queue restoration has no authority to steer again.
+              if (
+                request.type === "provider-turn.steer-batch" &&
+                effect.lastError?.startsWith(restoreSteerBatchRetry) === true
+              ) {
+                return yield* restoreBatch;
+              }
               // Read notification identity before sending; a later read failure cannot
               // turn a delivered or unknown notification into a retryable send.
               const records =
@@ -613,71 +665,7 @@ export const layerExecutor: Layer.Layer<
                       }
                       if (request.type === "provider-turn.steer-batch") {
                         if (!turnCompleted && !steerDeclined) return yield* error;
-                        const records = yield* threads.getThreadRecords(
-                          effect.threadId,
-                          ["messages", "runs", "attempts", "providerTurns"],
-                          {
-                            messageIds: request.messageIds,
-                            providerTurnIds: [request.providerTurnId],
-                          },
-                        );
-                        const turn = records.providerTurns.find(
-                          (candidate) =>
-                            candidate.id === request.providerTurnId &&
-                            candidate.providerThreadId === request.providerThreadId,
-                        );
-                        const source = records.attempts.find(
-                          (attempt) => attempt.id === turn?.runAttemptId,
-                        );
-                        if (source === undefined) return yield* error;
-                        const members = request.messageIds.map((id) =>
-                          records.messages.find((row) => row.id === id),
-                        );
-                        if (members.some((row) => row?.runId !== source.runId)) return yield* error;
-                        for (const [index, member] of members.entries()) {
-                          const message = member!;
-                          const original = records.runs.findLast(
-                            (run) => run.userMessageId === message.id && run.id !== source.runId,
-                          );
-                          const selection = request.modelSelection ?? original?.modelSelection;
-                          yield* threads
-                            .dispatch({
-                              type: "message.dispatch",
-                              commandId: CommandId.make(
-                                `command:steer-follow-up:${effect.id}:${index}`,
-                              ),
-                              threadId: effect.threadId,
-                              messageId: message.id,
-                              steerFollowUpOfRunId: source.runId,
-                              steerFollowUpAfterRunOrdinal: 0,
-                              text: message.text,
-                              attachments: message.attachments,
-                              ...(message.context ? { context: message.context } : {}),
-                              ...(selection !== undefined && message.followsThreadSelection !== true
-                                ? { modelSelection: selection }
-                                : {}),
-                              dispatchMode: { type: "queue_after_active" },
-                              queuedToolBoundaryEligible: index > 0,
-                              createdBy: message.createdBy,
-                              creationSource: message.creationSource,
-                              ...(message.senderThreadId === undefined
-                                ? {}
-                                : { senderThreadId: message.senderThreadId }),
-                              ...(message.linkedSender === undefined
-                                ? {}
-                                : { linkedSender: message.linkedSender }),
-                              ...(message.scheduledTaskId === undefined
-                                ? {}
-                                : { scheduledTaskId: message.scheduledTaskId }),
-                            })
-                            .pipe(
-                              Effect.provideService(
-                                AdvanceSteerBatchQueue,
-                                index === members.length - 1,
-                              ),
-                            );
-                        }
-                        return;
+                        return yield* restoreBatch;
                       }
                       const projection = yield* threads.getThreadRecords(
                         effect.threadId,
@@ -757,6 +745,10 @@ export const layerExecutor: Layer.Layer<
                             : { linkedSender: message.linkedSender }),
                         })
                         .pipe(
+                          Effect.provideService(
+                            SteerFollowUpQueuePosition,
+                            request.steerFollowUpQueuePosition,
+                          ),
                           // Once the instance is off, the completed turn has no further retry target.
                           // Retain it as the result instead of spending the outbox's bounded retries on a permanent refusal.
                           Effect.catchTags({
@@ -1543,6 +1535,12 @@ export const layerWithOptions = (
               const controlOutcomeUnknown =
                 findProviderControlOutcomeUnknown(exit.cause) !== undefined;
               const executionFailure = Cause.findErrorOption(exit.cause);
+              const batchRestoreFailed = Option.exists(
+                executionFailure,
+                (failure) =>
+                  isOrchestrationEffectExecutionError(failure) &&
+                  isSteerBatchRestoreError(failure.cause),
+              );
               const terminalFailure =
                 Option.exists(
                   executionFailure,
@@ -1596,7 +1594,7 @@ export const layerWithOptions = (
                           effectId: effect.id,
                           workerId,
                           claim: current,
-                          error,
+                          error: batchRestoreFailed ? restoreSteerBatchRetry + error : error,
                           delayMs: Math.min(
                             30_000,
                             100 * 2 ** Math.max(0, effect.attemptCount - 1),

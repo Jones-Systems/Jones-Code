@@ -195,10 +195,17 @@ const make = Effect.gen(function* () {
       return;
     if (
       claimed &&
-      (yield* sql`SELECT 1 WHERE ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, run)}`)
+      (yield* sql`SELECT 1 WHERE ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, run, "in-flight")}`)
         .length === 0
-    )
-      return;
+    ) {
+      // Keep a settlement owner while fan-out can still commit the child's Stop.
+      // Once fan-out settles, only the captured child Stop supersedes this local failure.
+      return yield* new EffectOutboxError({
+        operation: "claim",
+        effectId: effect.id,
+        cause: "Recovered start settlement is waiting for an accepted ancestor Stop.",
+      });
+    }
 
     const notice: OrchestrationV2TurnItem = {
       id: ids.derive.runSignalTurnItem({

@@ -350,7 +350,9 @@ export function recoveryStartParentAllowed(
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
   expectedRun?: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  stopScope: "all" | "in-flight" = "all",
 ) {
+  const inFlightOnly = stopScope === "in-flight" ? 1 : 0;
   const binding =
     expectedRun === undefined
       ? sql`1 = 1`
@@ -374,7 +376,7 @@ export function recoveryStartParentAllowed(
       WHERE run.run_id = ${runId} AND run.thread_id = ${threadId} AND ${binding}
     ), ${delegatedAncestors(sql)}
     SELECT 1 FROM target
-    WHERE (target.task_id IS NULL OR (
+    WHERE (${inFlightOnly} = 1 OR target.task_id IS NULL OR (
       target.relationship IS 'subagent' AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_subagents AS task
         JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = task.run_id
@@ -399,6 +401,9 @@ export function recoveryStartParentAllowed(
           WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
             AND stop.effect_type = 'delegated-tasks.stop'
             AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
+            AND (${inFlightOnly} = 0 OR (
+              stop.status IN ('pending', 'running') AND stop_receipt.command_id IS NOT NULL
+            ))
             AND NOT (${originalStartAfterStop(sql)})
         )
       END

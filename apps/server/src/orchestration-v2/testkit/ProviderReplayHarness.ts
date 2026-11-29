@@ -1096,7 +1096,7 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-  if (options.runEffectWorker === false) {
+  if (options.runEffectWorker === false && options.recoverOnStartup !== true) {
     return layerReplayRuntime;
   }
   // Build recovery before runtime so it commits before the effect worker claims work.
@@ -1129,7 +1129,7 @@ export function layerWithRegistryAndServices<Error>(
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       yield* orchestrator.recoverDelegatedTasks;
-      yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
+      if (options.runEffectWorker !== false) yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
       return orchestrator;
     }),
   ).pipe(Layer.provideMerge(layerReplayRuntime), Layer.provide(layerStartupRecovery));

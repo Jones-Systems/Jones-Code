@@ -743,6 +743,7 @@ const batchScenarios = [
   "automatic",
   "completed",
   "completed after Stop",
+  "completed with a transient fallback write failure",
   "switched",
   "bounded",
   "saved-speed",
@@ -756,7 +757,14 @@ it.effect.each(batchScenarios)(
       Effect.gen(function* () {
         const automaticGoal = mode === "automatic-goal-with-saved-speed";
         const automatic = mode === "automatic" || automaticGoal;
-        const count = automaticGoal ? 19 : mode === "switched" || mode === "saved-speed" ? 4 : 22;
+        const fallbackFailure = mode === "completed with a transient fallback write failure";
+        const count = fallbackFailure
+          ? 3
+          : automaticGoal
+            ? 19
+            : mode === "switched" || mode === "saved-speed"
+              ? 4
+              : 22;
         const promotedCount = mode === "bounded" ? 2 : count;
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -1219,7 +1227,7 @@ it.effect.each(batchScenarios)(
             effects.map((effect) => effect.effect_type),
             ["provider-turn.steer-batch"],
           );
-          if (mode === "completed" || mode === "completed after Stop") {
+          if (mode === "completed" || mode === "completed after Stop" || fallbackFailure) {
             const turn = before.providerTurns[0]!;
             const run = before.runs.find((row) => row.id === command.targetRunId)!;
             if (mode === "completed after Stop") {
@@ -1252,6 +1260,22 @@ it.effect.each(batchScenarios)(
                 },
               ],
             });
+            if (fallbackFailure) {
+              const middle = command.items[1]!.messageId;
+              yield* sql`CREATE TEMP TABLE batch_failure_message (id TEXT)`;
+              yield* sql`INSERT INTO batch_failure_message (id) VALUES (${middle})`;
+              yield* sql`CREATE TEMP TRIGGER refuse_middle_batch_message
+                BEFORE INSERT ON orchestration_v2_projection_runs
+                WHEN NEW.status = 'queued' AND json_extract(NEW.payload_json, '$.userMessageId')
+                  IN (SELECT id FROM batch_failure_message)
+                BEGIN SELECT RAISE(ABORT, 'could not restore the middle batch member'); END`;
+              yield* worker.runOnce();
+              yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+              const afterFailure = yield* orchestrator.getThreadProjection(threadId);
+              assert.isEmpty(afterFailure.runs.filter((row) => row.status === "queued"));
+              assert.equal(started.length, 1);
+              yield* TestClock.adjust("1 second");
+            }
             yield* worker.drain();
             const recovered = yield* orchestrator.getThreadProjection(threadId);
             if (mode === "completed after Stop") {
@@ -1268,7 +1292,13 @@ it.effect.each(batchScenarios)(
             assert.equal(started.length, 2);
             assert.equal(steered.length, 0);
             assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);
-            assert.equal(recovered.runs.filter((row) => row.status === "queued").length, 21);
+            assert.deepEqual(
+              recovered.runs
+                .filter((row) => row.status === "queued")
+                .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))
+                .map((row) => row.userMessageId),
+              command.items.slice(1).map((item) => item.messageId),
+            );
             return;
           }
           yield* worker.drain();

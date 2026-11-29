@@ -84,6 +84,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     messageId: MessageId,
     modelSelection: Schema.optional(ModelSelection),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
+    steerFollowUpQueuePosition: Schema.optional(NonNegativeInt),
   }),
   // A distinct tag makes older workers fail closed instead of dropping batch members.
   // Drain these effects with a capable worker before downgrading.

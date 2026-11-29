@@ -1,9 +1,12 @@
-import type {
-  MessageId,
-  OrchestrationV2ProviderTurn,
-  OrchestrationV2Run,
-  OrchestrationV2StoredEvent,
-  OrchestrationV2TurnItem,
+import {
+  CommandId,
+  type MessageId,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
@@ -12,9 +15,16 @@ import * as Context from "effect/Context";
 export const processLossCancellation =
   "Cancelled because the server process ended before the effect completed.";
 
-export const AdvanceSteerBatchQueue = Context.Reference<boolean>(
-  "t3/jones/orchestration/SteerRecovery/AdvanceSteerBatchQueue",
-  { defaultValue: () => false },
+export const SteerFollowUpQueuePosition = Context.Reference<number | undefined>(
+  "t3/jones/orchestration/SteerRecovery/SteerFollowUpQueuePosition",
+  { defaultValue: () => undefined },
+);
+
+type SteerFollowUp = Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>;
+
+export const SteerBatchFollowUps = Context.Reference<ReadonlyArray<SteerFollowUp> | undefined>(
+  "t3/jones/orchestration/SteerRecovery/SteerBatchFollowUps",
+  { defaultValue: () => undefined },
 );
 
 type SteeringRequest = Extract<
@@ -45,6 +55,16 @@ export function retiredSteer(effect: OrchestrationEffectV2) {
   return effect.status === "cancelled" && effect.lastError === processLossCancellation;
 }
 
+export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
+  return (
+    retiredSteer(effect) &&
+    effect.attemptCount === 0 &&
+    effect.leaseOwner === null &&
+    effect.completedAt !== null &&
+    effect.nativeCreationExecutionReference === undefined
+  );
+}
+
 export function provesUnsentSteer(
   effect: SteeringEffect,
   receipt: CommandReceiptV2 | undefined,
@@ -54,11 +74,7 @@ export function provesUnsentSteer(
 ) {
   const { request } = effect;
   return (
-    retiredSteer(effect) &&
-    effect.attemptCount === 0 &&
-    effect.leaseOwner === null &&
-    effect.completedAt !== null &&
-    effect.nativeCreationExecutionReference === undefined &&
+    unclaimedRetiredSteer(effect) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&
@@ -100,4 +116,80 @@ export function recordedSteerMembership(
   const expected =
     request.type === "provider-turn.steer" ? [request.messageId] : request.messageIds;
   return membership.length === expected.length && membership.every((id, i) => id === expected[i]);
+}
+
+export const steerBatchRestoreReceiptId = (effect: Pick<OrchestrationEffectV2, "id">) =>
+  CommandId.make(`command:steer-batch-restore:${effect.id}`);
+
+export function recordedSteerBatchFollowUps(
+  head: SteerFollowUp,
+  tail: ReadonlyArray<SteerFollowUp>,
+  events: ReadonlyArray<OrchestrationV2StoredEvent>,
+) {
+  const queued = events.flatMap(({ event }) =>
+    event.type === "run.created" &&
+    event.threadId === head.threadId &&
+    event.payload.status === "queued"
+      ? [event.payload.userMessageId]
+      : [],
+  );
+  const commands = [head, ...tail];
+  return (
+    queued.length === commands.length &&
+    commands.every((member, i) => member.messageId === queued[i])
+  );
+}
+
+export function planSteerBatchFollowUps(
+  effect: OrchestrationEffectV2,
+  request: Extract<SteeringRequest, { readonly type: "provider-turn.steer-batch" }>,
+  records: Pick<
+    OrchestrationV2ThreadProjection,
+    "providerTurns" | "attempts" | "runs" | "messages"
+  >,
+  replay: boolean,
+): ReadonlyArray<SteerFollowUp> {
+  const turn = records.providerTurns.find(
+    (candidate) =>
+      candidate.id === request.providerTurnId &&
+      candidate.providerThreadId === request.providerThreadId,
+  );
+  const source = records.attempts.find((attempt) => attempt.id === turn?.runAttemptId);
+  if (source === undefined) return [];
+  const followUps: SteerFollowUp[] = [];
+  for (const [index, messageId] of request.messageIds.entries()) {
+    const message = records.messages.find((row) => row.id === messageId);
+    if (message === undefined || (!replay && message.runId !== source.runId)) return [];
+    const original = records.runs.findLast(
+      (run) => run.userMessageId === message.id && run.id !== source.runId,
+    );
+    const selection = request.modelSelection ?? original?.modelSelection;
+    followUps.push({
+      type: "message.dispatch",
+      commandId:
+        index === 0
+          ? steerBatchRestoreReceiptId(effect)
+          : CommandId.make(`${steerBatchRestoreReceiptId(effect)}:${index}`),
+      threadId: effect.threadId,
+      messageId,
+      steerFollowUpOfRunId: source.runId,
+      steerFollowUpAfterRunOrdinal: 0,
+      text: message.text,
+      attachments: message.attachments,
+      ...(message.context ? { context: message.context } : {}),
+      ...(selection !== undefined && message.followsThreadSelection !== true
+        ? { modelSelection: selection }
+        : {}),
+      dispatchMode: { type: "queue_after_active" },
+      queuedToolBoundaryEligible: index > 0,
+      createdBy: message.createdBy,
+      creationSource: message.creationSource,
+      ...(message.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+      ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+      ...(message.scheduledTaskId === undefined
+        ? {}
+        : { scheduledTaskId: message.scheduledTaskId }),
+    });
+  }
+  return followUps;
 }

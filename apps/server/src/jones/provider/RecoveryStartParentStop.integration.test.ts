@@ -734,7 +734,14 @@ it.effect.each(["ordinary", "empty"] as const)(
     }).pipe(Effect.provide(runtime)),
 );
 
-it.effect.each(["before executor entry", "before attempt capture", "while settling"] as const)(
+const recoveryFailureScenarios = [
+  "before executor entry",
+  "before attempt capture",
+  "while settling",
+  "after an ancestor Stop",
+] as const;
+
+it.effect.each(recoveryFailureScenarios)(
   "settles a one-claim recovery failure %s without running the start again",
   (failure) =>
     Effect.gen(function* () {
@@ -753,19 +760,23 @@ it.effect.each(["before executor entry", "before attempt capture", "while settli
       assert.isDefined(replacement);
       const opensBefore = openSession.mock.calls.length;
       let executions = 0;
+      const entered = yield* Deferred.make<void>();
+      const failStart = yield* Deferred.make<void>();
       const executor = Worker.OrchestrationEffectExecutorV2.of({
         execute: (effect, options) =>
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             assert.equal(effect.id, replacement.id);
             assert.isFalse(options?.willRetry);
             executions++;
-            return Effect.fail(
-              new Worker.OrchestrationEffectExecutionError({
-                effectId: effect.id,
-                effectType: effect.request.type,
-                cause: "The fixture failed before capturing the attempt.",
-              }),
-            );
+            if (failure === "after an ancestor Stop") {
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(failStart);
+            }
+            return yield* new Worker.OrchestrationEffectExecutionError({
+              effectId: effect.id,
+              effectType: effect.request.type,
+              cause: "The fixture failed before capturing the attempt.",
+            });
           }),
       });
       const workerOutbox = {
@@ -791,11 +802,33 @@ it.effect.each(["before executor entry", "before attempt capture", "while settli
         const worker = yield* Worker.OrchestrationEffectWorkerV2;
         if (failure === "while settling") {
           yield* sql`CREATE TEMP TRIGGER reject_recovery_failure
-            BEFORE UPDATE OF status ON orchestration_v2_projection_runs WHEN NEW.status = 'failed'
-            BEGIN SELECT RAISE(ABORT, 'fixture could not persist the run failure'); END`;
+              BEFORE UPDATE OF status ON orchestration_v2_projection_runs WHEN NEW.status = 'failed'
+              BEGIN SELECT RAISE(ABORT, 'fixture could not persist the run failure'); END`;
         }
 
-        yield* Effect.exit(worker.runOnce());
+        if (failure === "after an ancestor Stop") {
+          const start = yield* worker.runOnce().pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(entered);
+          yield* f.recordStop;
+          yield* f.parkStop;
+          yield* Deferred.succeed(failStart, undefined);
+          yield* Fiber.join(start);
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
+            status: "pending",
+            attemptCount: 1,
+          });
+          assert.isTrue(
+            yield* outbox.fail({
+              effectId: f.stopEffectId,
+              workerId: f.stopWorkerId,
+              error: "The fixture blocked fan-out.",
+            }),
+          );
+          yield* TestClock.setTime(time + 60_000);
+          assert.isFalse(yield* worker.runOnce());
+        } else {
+          yield* Effect.exit(worker.runOnce());
+        }
 
         if (failure === "while settling") {
           assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
