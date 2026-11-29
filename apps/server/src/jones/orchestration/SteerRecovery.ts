@@ -24,11 +24,25 @@ export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 export const restoreSteerBatchAfterProcessLoss =
   restoreSteerBatchRetry + "Recovered after process loss: ";
 
-export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
+export function recordedSteerBatchRestoration(sql: SqlClient.SqlClient) {
   return sql`effect_type = 'provider-turn.steer-batch'
-    AND status IN ('pending', 'running')
-    AND attempt_count > 0 AND completed_at IS NULL
+    AND status IN ('pending', 'running', 'failed')
+    AND attempt_count > 0
     AND instr(COALESCE(last_error, ''), ${restoreSteerBatchRetry}) = 1`;
+}
+
+export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
+  return sql`${recordedSteerBatchRestoration(sql)}
+    AND status IN ('pending', 'running') AND completed_at IS NULL`;
+}
+
+export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
+  return (
+    effect.request.type === "provider-turn.steer-batch" &&
+    (effect.status === "pending" || effect.status === "running" || effect.status === "failed") &&
+    effect.attemptCount > 0 &&
+    effect.lastError?.startsWith(restoreSteerBatchRetry) === true
+  );
 }
 
 export function makeDiscardedSteerBatchStore(
@@ -56,9 +70,9 @@ export function makeDiscardedSteerBatchStore(
     if (!(yield* available)) return new Set<string>();
     const rows = yield* sql<{ readonly effect_id: string }>`
     SELECT effect.effect_id
-    FROM orchestration_v2_effect_outbox AS effect
-    JOIN jones_discarded_steer_batches AS discard ON discard.effect_id = effect.effect_id
-      AND discard.claim_attempt = effect.attempt_count
+    FROM jones_discarded_steer_batches AS discard
+    CROSS JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
+      AND effect.attempt_count = discard.claim_attempt
     WHERE effect.thread_id = ${threadId} AND effect.effect_type = 'provider-turn.steer-batch'`.pipe(
       NodeSqliteClient.readOnly,
     );
@@ -237,14 +251,12 @@ export function provesRecoverableSteer(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
   run: OrchestrationV2Run,
   turn: OrchestrationV2ProviderTurn | undefined,
-  discardedBatch: boolean,
+  refusedBatch: boolean,
 ) {
   const { request } = effect;
   return (
     (unclaimedRetiredSteer(effect) ||
-      (discardedBatch &&
-        request.type === "provider-turn.steer-batch" &&
-        effect.attemptCount > 0)) &&
+      (refusedBatch && request.type === "provider-turn.steer-batch" && effect.attemptCount > 0)) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&

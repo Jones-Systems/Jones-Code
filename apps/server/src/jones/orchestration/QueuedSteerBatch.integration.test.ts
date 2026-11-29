@@ -758,6 +758,7 @@ const batchScenarios = [
   "completed with a transient fallback write failure",
   "declined with a transient fallback write failure",
   "declined before restart with a transient fallback write failure",
+  "declined before completion with a later queued message",
   "restart after skipping notices and then saving a new model",
   "restart after re-promoting a restored decline",
   "restart after re-promoting a committed restore with an unsettled claim",
@@ -789,8 +790,12 @@ it.effect.each(batchScenarios)(
         const automatic = mode === "automatic" || automaticGoal;
         const restartAfterDecline =
           mode === "declined before restart with a transient fallback write failure";
+        const declinedBeforeCompletion =
+          mode === "declined before completion with a later queued message";
         const declineWithWriteFailure =
-          mode === "declined with a transient fallback write failure" || restartAfterDecline;
+          mode === "declined with a transient fallback write failure" ||
+          restartAfterDecline ||
+          declinedBeforeCompletion;
         const fallbackFailure =
           mode === "completed with a transient fallback write failure" || declineWithWriteFailure;
         const stopAtCommit = mode === "declined with captured Stop after restore planning";
@@ -1544,6 +1549,66 @@ it.effect.each(batchScenarios)(
                   IN (SELECT id FROM batch_failure_message)
                 BEGIN SELECT RAISE(ABORT, 'could not restore the middle batch member'); END`;
               yield* worker.runOnce();
+              if (declinedBeforeCompletion) {
+                const later = MessageId.make("message:after-decline");
+                yield* orchestrator.dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make("batch:queue-after-decline"),
+                  threadId,
+                  messageId: later,
+                  text: "Send after the batch",
+                  attachments: [],
+                  dispatchMode: { type: "queue_after_active" },
+                  createdBy: "user",
+                  creationSource: "web",
+                });
+                yield* sink.write({
+                  events: [
+                    {
+                      id: EventId.make("turn:completed-after-decline"),
+                      type: "provider-turn.updated",
+                      threadId,
+                      runId: run.id,
+                      occurredAt: now,
+                      payload: { ...turn, status: "completed", completedAt: now },
+                    },
+                    {
+                      id: EventId.make("run:completed-after-decline"),
+                      type: "run.updated",
+                      threadId,
+                      runId: run.id,
+                      occurredAt: now,
+                      payload: { ...run, status: "completed", completedAt: now },
+                    },
+                  ],
+                });
+                const resume = () =>
+                  orchestrator.dispatch({
+                    type: "queue.resume",
+                    commandId: CommandId.make("batch:resume-after-decline"),
+                    threadId,
+                  });
+                assert.equal((yield* resume().pipe(Effect.exit))._tag, "Failure");
+                const blocked = yield* orchestrator.getThreadProjection(threadId);
+                assert.isFalse(blocked.runs.some((row) => row.status === "starting"));
+                assert.deepEqual(
+                  queuedRunsInDeliveryOrder(blocked).map((row) => row.userMessageId),
+                  [later],
+                );
+                yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+                yield* resume();
+                const resumed = yield* orchestrator.getThreadProjection(threadId);
+                assert.equal(
+                  resumed.runs.find((row) => row.status === "starting")?.userMessageId,
+                  command.items[0]!.messageId,
+                );
+                assert.deepEqual(
+                  queuedRunsInDeliveryOrder(resumed).map((row) => row.userMessageId),
+                  [...command.items.slice(1).map((item) => item.messageId), later],
+                );
+                assert.lengthOf(steered, 1);
+                return;
+              }
               yield* sql`DROP TRIGGER refuse_middle_batch_message`;
               const afterFailure = yield* orchestrator.getThreadProjection(threadId);
               assert.isEmpty(afterFailure.runs.filter((row) => row.status === "queued"));

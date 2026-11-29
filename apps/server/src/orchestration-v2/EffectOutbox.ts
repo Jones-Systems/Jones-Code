@@ -9,6 +9,7 @@ import {
   pendingSteerBatchRestoration,
   makeDiscardedSteerBatchStore,
   processLossCancellation,
+  recordedSteerBatchRestoration,
   restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
 } from "../jones/orchestration/SteerRecovery.ts";
@@ -135,6 +136,7 @@ export interface EffectOutboxV2Shape {
   readonly listSteersByMessageIds: (
     threadId: ThreadId,
     messageIds: ReadonlyArray<MessageId>,
+    restorationEvidence?: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly listByThreadId: (
     threadId: ThreadId,
@@ -181,6 +183,9 @@ export interface EffectOutboxV2Shape {
     readonly excludeTitleGeneration?: boolean;
     readonly urgentOnly?: boolean;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
+  readonly markSteerBatchRestoration: (
+    claim: OrchestrationEffectV2,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly succeed: (input: {
     readonly effectId: string;
     readonly workerId: string;
@@ -540,18 +545,39 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "list", cause }),
           ),
         ),
-      listSteersByMessageIds: (threadId, messageIds) =>
+      listSteersByMessageIds: (threadId, messageIds, restorationEvidence) =>
         sql<EffectRow>`
           WITH messages AS MATERIALIZED (SELECT value AS id FROM json_each(${JSON.stringify(messageIds)}))
-          SELECT * FROM orchestration_v2_effect_outbox
-          WHERE thread_id = ${threadId}
-            AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
-            AND CASE WHEN json_valid(payload_json) THEN
-              json_extract(payload_json, '$.messageId') IN (SELECT id FROM messages)
-              OR EXISTS (SELECT 1 FROM json_each(payload_json, '$.messageIds')
+          ${
+            restorationEvidence === undefined
+              ? sql``
+              : sql`, evidence AS MATERIALIZED (
+            SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND status = 'cancelled' AND attempt_count = 0
+              AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+              AND last_error = ${processLossCancellation}
+            UNION
+            SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND ${recordedSteerBatchRestoration(sql)}
+            UNION
+            SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
+            WHERE effect_id IN (SELECT value FROM json_each(${JSON.stringify(restorationEvidence)}))
+          )`
+          }
+          SELECT effect.* FROM ${
+            restorationEvidence === undefined
+              ? sql`orchestration_v2_effect_outbox AS effect`
+              : sql`evidence CROSS JOIN orchestration_v2_effect_outbox AS effect
+                ON effect.rowid = evidence.effect_rowid`
+          }
+          WHERE effect.thread_id = ${threadId}
+            AND effect.effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+            AND CASE WHEN json_valid(effect.payload_json) THEN
+              json_extract(effect.payload_json, '$.messageId') IN (SELECT id FROM messages)
+              OR EXISTS (SELECT 1 FROM json_each(effect.payload_json, '$.messageIds')
                 WHERE value IN (SELECT id FROM messages))
               ELSE 0 END
-          ORDER BY rowid ASC
+          ORDER BY effect.rowid ASC
         `.pipe(
           NodeSqliteClient.readOnly,
           Effect.flatMap((rows) => decodeRows("list-steers", rows)),
@@ -994,6 +1020,34 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "succeed", effectId, cause }),
+            ),
+          ),
+      ),
+      markSteerBatchRestoration: Effect.fn("EffectOutbox.markSteerBatchRestoration")(
+        function* (claim) {
+          // Preserve the claim timestamp so marking a local-only phase does not change its lease.
+          const rows = yield* guardedRows(
+            sql`orchestration_v2_effect_outbox.thread_id`,
+            (allowed) => sql<{ readonly effect_id: string }>`
+              UPDATE orchestration_v2_effect_outbox
+              SET last_error = ${restoreSteerBatchRetry + "Provider turn could not take the batch."}
+              WHERE effect_type = 'provider-turn.steer-batch'
+                AND status = 'running' AND ${ordinaryPayload}
+                AND ${allowed} AND ${capturedClaim(claim)}
+              RETURNING effect_id
+            `,
+          );
+          return rows.length === 1;
+        },
+        (effect, claim) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({
+                  operation: "mark-steer-batch-restoration",
+                  effectId: claim.id,
+                  cause,
+                }),
             ),
           ),
       ),

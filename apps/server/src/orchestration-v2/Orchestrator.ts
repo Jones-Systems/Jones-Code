@@ -116,6 +116,7 @@ import {
 import {
   DeferSteerBatchQueueAdvance,
   HoldRecoveredSteer,
+  hasSteerBatchRestoration,
   indexSteerEffects,
   originalSteerRequestTime,
   provesPriorSteerRestoration,
@@ -127,6 +128,7 @@ import {
   recordedSteerMembership,
   recoveredSteerPromotions,
   retiredSteer,
+  restoreSteerBatchAfterProcessLoss,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -3043,7 +3045,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly queuedRunId?: RunId;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
-    readonly orderedSteersRestored?: boolean;
+    readonly restoredSteerSourceRunId?: RunId;
     readonly completedRestartContinuation?: OrchestrationV2Run;
     readonly userStarted?: boolean;
     readonly reviewed?: {
@@ -4225,20 +4227,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
     );
     if (unread.length === 0) return;
-    const steersByMessage = indexSteerEffects(
-      yield* effectOutbox.listSteersByMessageIds(
-        threadId,
-        unread.flatMap((item) => (item.type === "user_message" ? [item.messageId] : [])),
-      ),
+    const messageIds = unread.flatMap((item) =>
+      item.type === "user_message" ? [item.messageId] : [],
     );
     const discarded = yield* discardedSteerBatches.list(threadId);
+    if (!unread.some((item) => item.status === "pending")) {
+      // Completed items require retained recovery evidence. Probe the indexed outbox
+      // states before scanning historical steer attempts for their membership proof.
+      const evidence = yield* effectOutbox.listSteersByMessageIds(threadId, messageIds, [
+        ...discarded,
+      ]);
+      if (evidence.length === 0) return;
+    }
+    const steersByMessage = indexSteerEffects(
+      yield* effectOutbox.listSteersByMessageIds(threadId, messageIds),
+    );
     const candidates = unread.filter(
       (item) =>
         item.status === "pending" ||
         (item.type === "user_message" &&
           steersByMessage
             .get(item.messageId)
-            ?.some((effect) => unclaimedRetiredSteer(effect) || discarded.has(effect.id)) === true),
+            ?.some(
+              (effect) =>
+                unclaimedRetiredSteer(effect) ||
+                hasSteerBatchRestoration(effect) ||
+                discarded.has(effect.id),
+            ) === true),
     );
     if (candidates.length === 0) return;
     const projection = yield* projectionStore.getThreadRecords(
@@ -4291,14 +4306,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const lostProcess =
         recovering ||
         attempts.some(
-          (effect) => effect.request.providerTurnId === item.providerTurnId && retiredSteer(effect),
+          (effect) =>
+            effect.request.providerTurnId === item.providerTurnId &&
+            (retiredSteer(effect) ||
+              effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true),
         );
-      const discardedBatch = latest !== undefined && discarded.has(latest.id);
+      const refusedBatch =
+        latest !== undefined && (discarded.has(latest.id) || hasSteerBatchRestoration(latest));
       let proof: SteerRecoveryCandidate["proof"];
       if (
         !systemDelivery &&
         latest !== undefined &&
-        ((lostProcess && unclaimedRetiredSteer(latest)) || discardedBatch)
+        ((lostProcess && unclaimedRetiredSteer(latest)) || refusedBatch)
       ) {
         const { receipt, events } = yield* readSteerReceipt(latest.commandId);
         const turn = projection.providerTurns.find(
@@ -4306,7 +4325,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           receipt !== undefined &&
-          provesRecoverableSteer(latest, receipt, item, run, turn, discardedBatch) &&
+          provesRecoverableSteer(latest, receipt, item, run, turn, refusedBatch) &&
           recordedSteerMembership(latest, receipt, run, events)
         ) {
           proof = { effect: latest, resultSequence: receipt.resultSequence, hold: lostProcess };
@@ -4503,10 +4522,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     }
-    if (orderedOnly) return;
     const ordinary = placed.filter(
       (delivery) =>
         delivery.livePromotion === undefined &&
+        (!orderedOnly || delivery.proof !== undefined) &&
         (delivery.proof === undefined ||
           (delivery.steer?.type !== "provider-turn.steer-batch" &&
             delivery.placement?.steerFollowUpQueuePredecessors === undefined)),
@@ -4527,17 +4546,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     });
     for (const delivery of ordinary) {
-      yield* dispatchWithReceiptEffect(followUp(delivery)).pipe(
+      const restore = dispatchWithReceiptEffect(followUp(delivery)).pipe(
         Effect.provideService(HoldRecoveredSteer, delivery.proof?.hold === true),
         Effect.provideService(SteerFollowUpQueuePlacement, delivery.placement),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to requeue an unread steer", {
-            threadId,
-            messageId: delivery.message.id,
-            cause,
-          }),
-        ),
       );
+      if (delivery.proof !== undefined) {
+        yield* restore;
+      } else {
+        yield* restore.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to requeue an unread steer", {
+              threadId,
+              messageId: delivery.message.id,
+              cause,
+            }),
+          ),
+        );
+      }
     }
   });
 
@@ -4548,11 +4573,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
     );
 
-  const startNextQueuedRun = Effect.fn("Orchestrator.startNextQueuedRun")(function* (
-    threadId: ThreadId,
-    options?: StartQueuedOptions,
-  ) {
-    if (options?.reviewed === undefined && options?.orderedSteersRestored !== true) {
+  const restoreSteersBeforeQueueAdvance = Effect.fn("Orchestrator.restoreSteersBeforeQueueAdvance")(
+    function* (threadId: ThreadId, restoredRunId?: RunId) {
       const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
         runStatuses: ["preparing", "starting", "running", "waiting"],
         includeLatestExecutedRun: true,
@@ -4560,12 +4582,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const source = latestExecutedRun(runs);
       if (
         source != null &&
+        source.id !== restoredRunId &&
         delegatedTaskTerminalStatus(source.status) !== null &&
         !runs.some(isActiveRun)
       ) {
-        // Sends and Resume can race a failed run-end restore. Honor the same prerequisite.
         yield* restoreLiveSteers(threadId, source.id, true);
       }
+    },
+  );
+
+  const startNextQueuedRun = Effect.fn("Orchestrator.startNextQueuedRun")(function* (
+    threadId: ThreadId,
+    options?: StartQueuedOptions,
+  ) {
+    if (options?.reviewed === undefined) {
+      yield* restoreSteersBeforeQueueAdvance(threadId, options?.restoredSteerSourceRunId);
     }
     let attemptOptions = options;
     let retry: boolean | "provider-wake";
@@ -20358,15 +20389,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "message.dispatch" &&
       command.restartContinuationOfRunId === undefined &&
       command.steerFollowUpOfRunId === undefined &&
-      (command.dispatchMode.type === "start_immediately" ||
-        command.dispatchMode.type === "queue_after_active" ||
-        command.dispatchMode.type === "defer_start") &&
       (yield* codexFailover.continuationSourceRunId(command).pipe(mapDispatchError(command))) ===
         undefined
     ) {
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, { latestRunEnded: true }),
       );
+    }
+
+    // Resume releases the queue snapshot in its receipt. Restore missing rows before it commits.
+    if (command.type === "queue.resume" || command.type === "queued-run.start") {
+      yield* restoreSteersBeforeQueueAdvance(command.threadId).pipe(mapDispatchError(command));
     }
 
     // Prefinalization serializes only already-certified refusals. During starting,
@@ -21425,7 +21458,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               Effect.andThen(
                 startNextQueuedRun(threadId, {
                   endedRunId: run.id,
-                  orderedSteersRestored: true,
+                  restoredSteerSourceRunId: run.id,
                   ...(run.status === "failed" ? { failedRunId: run.id } : {}),
                   ...(isCompletedRestartContinuation(run)
                     ? { completedRestartContinuation: run }

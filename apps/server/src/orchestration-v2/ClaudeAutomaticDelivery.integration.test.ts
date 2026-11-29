@@ -1134,6 +1134,7 @@ it.effect.each([
   "Claude discards a batch offer",
   "Claude discards a batch and a later promoted single",
   "Claude discards mixed promotions and the older batch write fails",
+  "a late draft cancellation arrives while the older batch restore is blocked",
   "Claude exits with an unconfirmed batch offer",
   "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
@@ -1149,8 +1150,11 @@ it.effect.each([
     const inheritedSingle =
       outcome === "the server restarts after an inherited single promotion and a new saved model";
     const newer = { ...modelSelection, model: "claude-opus-4-1" };
+    const lateDraftCancellation =
+      outcome === "a late draft cancellation arrives while the older batch restore is blocked";
     const blockedLiveBatch =
-      outcome === "Claude discards mixed promotions and the older batch write fails";
+      outcome === "Claude discards mixed promotions and the older batch write fails" ||
+      lateDraftCancellation;
     const discardedMixed =
       outcome === "Claude discards a batch and a later promoted single" || blockedLiveBatch;
     const discardedBatch = outcome === "Claude discards a batch offer" || discardedMixed;
@@ -1434,6 +1438,38 @@ it.effect.each([
                   commandId: CommandId.make("resume-after-live-restore-error"),
                   threadId,
                 });
+              if (lateDraftCancellation) {
+                const sink = yield* EventSink.EventSinkV2;
+                const oldDraft = beforeReorder[0]!;
+                const cancelled = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+                  (run) => run.id === oldDraft.id,
+                )!;
+                assert.equal(cancelled.status, "cancelled");
+                yield* sink.write({
+                  events: [
+                    {
+                      id: EventId.make("late-draft-cancellation"),
+                      type: "run.updated",
+                      threadId,
+                      runId: cancelled.id,
+                      occurredAt: cancelled.completedAt!,
+                      payload: cancelled,
+                    },
+                  ],
+                });
+                yield* TestClock.adjust("1 millis");
+                assert.isFalse(
+                  (yield* orchestrator.getThreadProjection(threadId)).runs.some(
+                    (run) => run.status === "starting" || run.status === "running",
+                  ),
+                );
+              } else {
+                const staleSteer = yield* send("stale-steer", {
+                  type: "steer_active",
+                  targetRunId: parent.id,
+                }).pipe(Effect.exit);
+                assert.equal(staleSteer._tag, "Failure");
+              }
               const blocked = yield* resume().pipe(Effect.exit);
               assert.equal(blocked._tag, "Failure");
               const held = yield* orchestrator.getThreadProjection(threadId);
@@ -1744,8 +1780,29 @@ it.effect.each([
             [MessageId.make("after"), true],
           ]);
           const sql = yield* SqlClient.SqlClient;
+          const resume = () =>
+            orchestrator.dispatch({
+              type: "queue.resume",
+              commandId: CommandId.make("resume-after-startup-restore-error"),
+              threadId,
+            });
+          assert.equal((yield* resume().pipe(Effect.exit))._tag, "Failure");
+          assert.deepEqual(queueOrder(yield* orchestrator.getThreadProjection(threadId)), [
+            [MessageId.make("after"), true],
+          ]);
           yield* sql`DROP TRIGGER reject_restored_batch_tail`;
-          yield* orchestrator.recoverDelegatedTasks;
+          yield* resume();
+          const resumed = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            resumed.runs.find((run) => run.status === "starting")?.userMessageId,
+            "steer-tail",
+          );
+          assert.deepEqual(queueOrder(resumed), [
+            [steerId, false],
+            [MessageId.make("after"), false],
+          ]);
+          assert.equal(offers.length, offersBeforeRecovery);
+          return;
         }
         const recovered = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(

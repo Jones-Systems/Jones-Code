@@ -152,7 +152,13 @@ export interface OrchestrationEffectExecutorV2Shape {
   ) => Effect.Effect<void, RestartPreparation.RestartPreparationWriteError>;
   readonly execute: (
     effect: EffectOutbox.OrchestrationEffectV2,
-    options?: { readonly willRetry: boolean },
+    options?: {
+      readonly willRetry: boolean;
+      readonly retainSteerBatchRestoration?: Effect.Effect<
+        void,
+        EffectOutbox.EffectOutboxError | EffectClaimLost
+      >;
+    },
   ) => Effect.Effect<void, OrchestrationEffectExecutionError>;
 }
 
@@ -589,6 +595,9 @@ export const layerExecutor: Layer.Layer<
             return Effect.gen(function* () {
               const restoreBatch = Effect.gen(function* () {
                 if (request.type !== "provider-turn.steer-batch") return;
+                if (effect.lastError?.startsWith(restoreSteerBatchRetry) !== true) {
+                  yield* options?.retainSteerBatchRestoration ?? Effect.void;
+                }
                 const receiptId = steerBatchRestoreReceiptId(effect);
                 const receipt = yield* commandReceipts.getByCommandId(receiptId);
                 const records = yield* threads.getThreadRecords(
@@ -1505,7 +1514,21 @@ export const layerWithOptions = (
               if (cancelledBeforeExecution) return true;
 
               const execution = executor
-                .execute(effect, { willRetry: !singleAttempt && effect.attemptCount < maxAttempts })
+                .execute(effect, {
+                  willRetry: !singleAttempt && effect.attemptCount < maxAttempts,
+                  ...(effect.request.type === "provider-turn.steer-batch"
+                    ? {
+                        retainSteerBatchRestoration: settleClaim(effect, (current) =>
+                          outbox.markSteerBatchRestoration(current),
+                        ).pipe(
+                          retryWhileLocked,
+                          Effect.flatMap((marked) =>
+                            marked ? Effect.void : new EffectClaimLost({ effectId: effect.id }),
+                          ),
+                        ),
+                      }
+                    : {}),
+                })
                 .pipe(
                   (execution) =>
                     withOriginalTransition(
@@ -1632,7 +1655,12 @@ export const layerWithOptions = (
                     ? yield* settleClaim(
                         effect,
                         (current) =>
-                          outbox.fail({ effectId: effect.id, workerId, error, claim: current }),
+                          outbox.fail({
+                            effectId: effect.id,
+                            workerId,
+                            error: restoreError ?? error,
+                            claim: current,
+                          }),
                         true,
                       ).pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
                     : yield* settleClaim(effect, (current) =>

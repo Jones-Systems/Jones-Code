@@ -8,6 +8,7 @@ import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts
 import {
   makeDiscardedSteerBatchStore,
   processLossCancellation,
+  recordedSteerBatchRestoration,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
@@ -5431,6 +5432,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
                   AND status = 'cancelled' AND attempt_count = 0
                   AND last_error = ${processLossCancellation}
+                UNION
+                SELECT thread_id FROM orchestration_v2_effect_outbox
+                WHERE ${recordedSteerBatchRestoration(sql)}
                 ${discardRecovery}
               `;
             case "delegated-completions":
