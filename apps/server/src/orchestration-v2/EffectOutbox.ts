@@ -7,7 +7,7 @@ import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectC
 import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperation.ts";
 import {
   pendingSteerBatchRestoration,
-  pruneDiscardedSteerBatches,
+  makeDiscardedSteerBatchStore,
   processLossCancellation,
   restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
@@ -276,6 +276,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   EffectOutboxV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const discardedSteerBatches = makeDiscardedSteerBatchStore(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
@@ -1117,7 +1118,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const deleted = (yield* deleteBatch).length;
           pruned += deleted;
           if (deleted < PRUNE_BATCH_SIZE) {
-            yield* pruneDiscardedSteerBatches(sql);
+            yield* discardedSteerBatches.prune;
             return pruned;
           }
           yield* Effect.yieldNow;

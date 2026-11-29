@@ -121,7 +121,8 @@ import {
   provesPriorSteerRestoration,
   recordedSteerSource,
   provesRecoverableSteer,
-  discardedSteerBatches,
+  findPromotedSteerRun,
+  makeDiscardedSteerBatchStore,
   recordedSteerBatchFollowUps,
   recordedSteerMembership,
   recoveredSteerPromotions,
@@ -2002,6 +2003,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const legacyStorage = LegacyStorage.make(sql);
   const checkoutIntent = yield* Effect.serviceOption(CheckoutIntent.CheckoutIntent);
   const tables = makeJonesTablePresence(sql);
+  const discardedSteerBatches = makeDiscardedSteerBatchStore(sql, tables);
   const idleWorktreeAdmission = IdleWorktreeAdmission.makeIdleWorktreeAdmission(sql);
   const queueHolds = makeQueueHoldStore(sql, tables);
   const runtimeStopFences = RuntimeStopStore.makeRuntimeStopMethods(sql, tables);
@@ -4243,7 +4245,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         unread.flatMap((item) => (item.type === "user_message" ? [item.messageId] : [])),
       ),
     );
-    const discarded = yield* discardedSteerBatches(sql, threadId);
+    const discarded = yield* discardedSteerBatches.list(threadId);
     const candidates = unread.filter(
       (item) =>
         item.status === "pending" ||
@@ -4408,16 +4410,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ]);
         continue;
       }
-      const steer = (proof?.effect ?? attempts[0])?.request;
+      // Keep live single promotions in the same ordering as proved batch restores.
+      // The live unread policy already admitted this item. The journal only determines its order.
+      let livePromotion: SteerRecoveryCandidate["livePromotion"];
+      if (
+        !lostProcess &&
+        !systemDelivery &&
+        item.inputIntent === "promoted_queued_to_steer" &&
+        latest?.request.type === "provider-turn.steer" &&
+        latest.request.steerFollowUpQueuePredecessors !== undefined &&
+        latest.request.providerTurnId === item.providerTurnId &&
+        latest.request.providerThreadId === item.providerThreadId
+      ) {
+        const { receipt, events } = yield* readSteerReceipt(latest.commandId);
+        if (receipt !== undefined && recordedSteerMembership(latest, receipt, run, events)) {
+          livePromotion = { effect: latest, resultSequence: receipt.resultSequence };
+        }
+      }
+      const steer = (proof?.effect ?? livePromotion?.effect ?? attempts[0])?.request;
       const promotedRun =
         item.inputIntent === "promoted_queued_to_steer"
-          ? projection.runs.findLast(
-              (candidate) =>
-                candidate.id !== run.id &&
-                candidate.userMessageId === message.id &&
-                candidate.status === "cancelled" &&
-                candidate.startedAt === null,
-            )
+          ? findPromotedSteerRun(projection.runs, message.id, run.id)
           : undefined;
       // Batch membership follows the promoted order, which can differ from run birth order.
       const afterRunOrdinal =
@@ -4439,6 +4452,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         run,
         message,
         proof,
+        ...(livePromotion === undefined ? {} : { livePromotion }),
         steer,
         promotedRun,
         afterRunOrdinal,
@@ -4506,9 +4520,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const ordinary = placed.filter(
       (delivery) =>
-        delivery.proof === undefined ||
-        (delivery.steer?.type !== "provider-turn.steer-batch" &&
-          delivery.placement?.steerFollowUpQueuePredecessors === undefined),
+        delivery.livePromotion === undefined &&
+        (delivery.proof === undefined ||
+          (delivery.steer?.type !== "provider-turn.steer-batch" &&
+            delivery.placement?.steerFollowUpQueuePredecessors === undefined)),
     );
     // Live follow-ups can release the queue as they commit.
     ordinary.sort((left, right) => {

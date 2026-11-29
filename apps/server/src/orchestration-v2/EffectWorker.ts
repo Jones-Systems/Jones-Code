@@ -79,7 +79,8 @@ import {
   planSteerBatchFollowUps,
   steerBatchRestoreReceiptId,
   steerFollowUpReceiptId,
-  recordDiscardedSteerBatch,
+  findPromotedSteerRun,
+  makeDiscardedSteerBatchStore,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import {
@@ -182,6 +183,9 @@ export const layerExecutor: Layer.Layer<
     const runFinalization = yield* RunFinalizationService.RunFinalizationService;
     const resourceCleanup = yield* ResourceCleanupService.ResourceCleanupService;
     const database = yield* Effect.serviceOption(SqlClient.SqlClient);
+    const discardedSteerBatches = Option.getOrUndefined(
+      Option.map(database, (sql) => makeDiscardedSteerBatchStore(sql)),
+    );
     const legacyStorage = Option.isSome(database) ? LegacyStorage.make(database.value) : undefined;
     const checkpointRollback = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -658,14 +662,10 @@ export const layerExecutor: Layer.Layer<
                   ...(request.type === "provider-turn.steer-batch"
                     ? {
                         messageIds: request.messageIds,
-                        ...(Option.isSome(database)
+                        ...(discardedSteerBatches !== undefined
                           ? {
                               onBatchDiscarded: (nativeOfferId: string) =>
-                                recordDiscardedSteerBatch(
-                                  database.value,
-                                  effect,
-                                  nativeOfferId,
-                                ).pipe(
+                                discardedSteerBatches.record(effect, nativeOfferId).pipe(
                                   Effect.catchCause((cause) =>
                                     Effect.logWarning("Could not record a discarded steer batch", {
                                       effectId: effect.id,
@@ -729,6 +729,9 @@ export const layerExecutor: Layer.Layer<
                           message.notification === undefined &&
                           message.delegatedCompletion === undefined &&
                           request.steerFollowUpAfterRunOrdinal !== undefined);
+                      const selection =
+                        findPromotedSteerRun(projection.runs, message.id, run.id)?.modelSelection ??
+                        request.modelSelection;
                       // Reuse the message identity and a stable command receipt so an outbox
                       // retry cannot append a duplicate message or start a second follow-up.
                       yield* threads
@@ -747,9 +750,9 @@ export const layerExecutor: Layer.Layer<
                           // A delegated-task question is a new turn on the thread's selection;
                           // other notifications stay on the run they were meant to reach.
                           ...(orderedFollowUp &&
-                          request.modelSelection !== undefined &&
+                          selection !== undefined &&
                           message.followsThreadSelection !== true
-                            ? { modelSelection: request.modelSelection }
+                            ? { modelSelection: selection }
                             : message.delegatedCompletion === undefined &&
                                 (message.notification === undefined ||
                                   message.notification.source.kind === "delegated_task")

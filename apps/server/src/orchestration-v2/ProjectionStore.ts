@@ -6,7 +6,7 @@ import {
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
 import {
-  discardedSteerRecoveryThreads,
+  makeDiscardedSteerBatchStore,
   processLossCancellation,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
@@ -2512,6 +2512,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const legacyStorage = LegacyStorage.make(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const jonesTables = makeJonesTablePresence(sql);
+    const discardedSteerBatches = makeDiscardedSteerBatchStore(sql, jonesTables);
     const resultDependencies = makeDependencyStore(sql, jonesTables);
     const runtimeStops = makeRuntimeStopMethods(sql, jonesTables);
 
@@ -5397,6 +5398,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           readonly exclude?: ReadonlyArray<string>;
         },
       ) {
+        const discardRecovery =
+          kind === "unread-steers" ? yield* discardedSteerBatches.recoveryUnion : sql``;
         const candidates = (() => {
           switch (kind) {
             case "self-settlement":
@@ -5428,8 +5431,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
                   AND status = 'cancelled' AND attempt_count = 0
                   AND last_error = ${processLossCancellation}
-                UNION
-                ${discardedSteerRecoveryThreads(sql)}
+                ${discardRecovery}
               `;
             case "delegated-completions":
               return sql`

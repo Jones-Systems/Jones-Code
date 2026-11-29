@@ -1132,6 +1132,7 @@ it.effect.each([
   "the server restarts before a reordered single promotion is claimed",
   "the server restarts after an inherited single promotion and a new saved model",
   "Claude discards a batch offer",
+  "Claude discards a batch and a later promoted single",
   "Claude exits with an unconfirmed batch offer",
   "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
@@ -1147,7 +1148,8 @@ it.effect.each([
     const inheritedSingle =
       outcome === "the server restarts after an inherited single promotion and a new saved model";
     const newer = { ...modelSelection, model: "claude-opus-4-1" };
-    const discardedBatch = outcome === "Claude discards a batch offer";
+    const discardedMixed = outcome === "Claude discards a batch and a later promoted single";
+    const discardedBatch = outcome === "Claude discards a batch offer" || discardedMixed;
     const unknownBatch = outcome === "Claude exits with an unconfirmed batch offer";
     const reorderSingle =
       outcome === "the server restarts before a reordered single promotion is claimed" ||
@@ -1246,12 +1248,12 @@ it.effect.each([
             event.payload.id === runId &&
             event.payload.status === status,
         );
-      const pending = () =>
+      const pending = (messageId = steerId) =>
         watch(
           (event) =>
             event.type === "turn-item.updated" &&
             event.payload.type === "user_message" &&
-            event.payload.messageId === steerId &&
+            event.payload.messageId === messageId &&
             event.payload.status === "pending",
         );
       const answer = (offer: SDKUserMessage) =>
@@ -1352,9 +1354,24 @@ it.effect.each([
         });
         if (discardedBatch || unknownBatch) {
           const unread = yield* pending();
+          const thirdId = MessageId.make("third");
+          const thirdUnread = discardedMixed ? yield* pending(thirdId) : undefined;
+          if (discardedMixed) {
+            yield* send("third", { type: "queue_after_active" });
+            const [third] = queued(yield* orchestrator.getThreadProjection(threadId));
+            yield* orchestrator.dispatch({
+              type: "queued-message.promote-to-steer",
+              commandId: CommandId.make("promote-discarded-third"),
+              threadId,
+              queuedRunId: third!.id,
+              targetRunId: parent.id,
+            });
+            yield* send("after", { type: "queue_after_active" });
+          }
           yield* worker.drain();
           yield* Fiber.join(unread);
-          assert.lengthOf(offers, 2);
+          if (thirdUnread !== undefined) yield* Fiber.join(thirdUnread);
+          assert.lengthOf(offers, discardedMixed ? 3 : 2);
           assert.include(offeredText(offers[1]), "Message steer");
           assert.include(offeredText(offers[1]), "Message steer-tail");
           if (discardedBatch) {
@@ -1373,10 +1390,32 @@ it.effect.each([
                 session_id: sessionId,
               }),
             );
+            if (discardedMixed) {
+              assert.include(offeredText(offers[2]), "Message third");
+              yield* Queue.offer(
+                sdkMessages,
+                frame({
+                  type: "command_lifecycle",
+                  command_uuid: offers[2]!.uuid,
+                  state: "discarded",
+                  uuid: "discarded-third",
+                  session_id: sessionId,
+                }),
+              );
+            }
             yield* Fiber.join(ended);
             yield* worker.drain();
             yield* Fiber.join(restored);
             const projection = yield* orchestrator.getThreadProjection(threadId);
+            if (discardedMixed) {
+              const active = projection.runs.filter(
+                (run) => run.status === "running" || run.status === "starting",
+              );
+              assert.deepEqual(
+                [...active, ...queued(projection)].map((run) => run.userMessageId),
+                [steerId, "steer-tail", thirdId, "after"],
+              );
+            }
             assert.isTrue(
               projection.runs.some(
                 (run) =>

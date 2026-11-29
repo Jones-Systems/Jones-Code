@@ -762,6 +762,7 @@ const batchScenarios = [
   "restart after re-promoting a restored decline",
   "restart after re-promoting a committed restore with an unsettled claim",
   "restart after re-promoting a restored single decline",
+  "a declined single retains its explicit model",
   "restart with a later-position completion at the same request time",
   "restart after re-promoting with missing prior restoration evidence",
   "declined with captured Stop after restore planning",
@@ -783,6 +784,7 @@ it.effect.each(batchScenarios)(
         const unsettledRestore =
           mode === "restart after re-promoting a committed restore with an unsettled claim";
         const priorSingle = mode === "restart after re-promoting a restored single decline";
+        const singleModel = mode === "a declined single retains its explicit model";
         const automaticGoal = mode === "automatic-goal-with-saved-speed";
         const automatic = mode === "automatic" || automaticGoal;
         const restartAfterDecline =
@@ -799,9 +801,9 @@ it.effect.each(batchScenarios)(
           missingRestoration ||
           unsettledRestore ||
           priorSingle;
-        const declineSteer = declineWithWriteFailure || stopAtCommit || repromote;
+        const declineSteer = declineWithWriteFailure || stopAtCommit || repromote || singleModel;
         const count =
-          fallbackFailure || stopAtCommit || repromote
+          fallbackFailure || stopAtCommit || repromote || singleModel
             ? 3
             : automaticGoal
               ? 19
@@ -949,10 +951,12 @@ it.effect.each(batchScenarios)(
                         },
                       }
                     : { modelSelection: originalBatchModel }
-                  : {}),
+                  : singleModel && i === 0
+                    ? { modelSelection: originalBatchModel }
+                    : {}),
               });
           }
-          if (priorSingle) {
+          if (priorSingle || singleModel) {
             const initial = yield* orchestrator.getThreadProjection(threadId);
             const members = queuedSteerBatchCandidates(initial, started[0]!.runId);
             yield* orchestrator.dispatch({
@@ -962,8 +966,24 @@ it.effect.each(batchScenarios)(
               targetRunId: started[0]!.runId,
               queuedRunId: members[0]!.run.id,
             });
+            if (singleModel) {
+              yield* TestClock.adjust("1 millis");
+              yield* saveSpeed();
+            }
             yield* worker.drain();
             const restored = yield* orchestrator.getThreadProjection(threadId);
+            if (singleModel) {
+              assert.deepEqual(
+                restored.runs.find(
+                  (run) =>
+                    run.userMessageId === members[0]!.run.userMessageId && run.status === "queued",
+                )?.modelSelection,
+                originalBatchModel,
+              );
+              assert.deepEqual(restored.thread.modelSelection, savedSelection);
+              assert.lengthOf(steered, 1);
+              return;
+            }
             const nextMembers = queuedSteerBatchCandidates(restored, started[0]!.runId);
             assert.lengthOf(nextMembers, count);
             yield* threads.promoteQueuedBatch!({

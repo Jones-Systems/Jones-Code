@@ -15,6 +15,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as SqlClient from "effect/sql/SqlClient";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
 export const processLossCancellation =
   "Cancelled because the server process ended before the effect completed.";
@@ -30,47 +31,62 @@ export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
     AND instr(COALESCE(last_error, ''), ${restoreSteerBatchRetry}) = 1`;
 }
 
-export function recordDiscardedSteerBatch(
+export function makeDiscardedSteerBatchStore(
   sql: SqlClient.SqlClient,
-  effect: OrchestrationEffectV2,
-  nativeOfferId: string,
+  tables = makeJonesTablePresence(sql),
 ) {
-  return sql`INSERT INTO jones_discarded_steer_batches (effect_id, claim_attempt, native_offer_id)
+  const available = tables("jones_discarded_steer_batches");
+
+  const record = Effect.fnUntraced(function* (
+    effect: OrchestrationEffectV2,
+    nativeOfferId: string,
+  ) {
+    if (!(yield* available)) return;
+    yield* sql`INSERT INTO jones_discarded_steer_batches (effect_id, claim_attempt, native_offer_id)
     SELECT effect_id, attempt_count, ${nativeOfferId}
     FROM orchestration_v2_effect_outbox
     WHERE effect_id = ${effect.id} AND thread_id = ${effect.threadId}
       AND command_id = ${effect.commandId} AND effect_type = 'provider-turn.steer-batch'
       AND attempt_count = ${effect.attemptCount} AND attempt_count > 0
       AND (status = 'succeeded' OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
-    ON CONFLICT(effect_id) DO NOTHING`.pipe(Effect.asVoid);
-}
+    ON CONFLICT(effect_id) DO NOTHING`;
+  });
 
-export function discardedSteerBatches(
-  sql: SqlClient.SqlClient,
-  threadId: SteeringEffect["threadId"],
-) {
-  return sql<{ readonly effect_id: string }>`
+  const list = Effect.fnUntraced(function* (threadId: SteeringEffect["threadId"]) {
+    if (!(yield* available)) return new Set<string>();
+    const rows = yield* sql<{ readonly effect_id: string }>`
     SELECT effect.effect_id
     FROM orchestration_v2_effect_outbox AS effect
     JOIN jones_discarded_steer_batches AS discard ON discard.effect_id = effect.effect_id
       AND discard.claim_attempt = effect.attempt_count
     WHERE effect.thread_id = ${threadId} AND effect.effect_type = 'provider-turn.steer-batch'`.pipe(
-    NodeSqliteClient.readOnly,
-    Effect.map((rows) => new Set(rows.map((row) => row.effect_id))),
+      NodeSqliteClient.readOnly,
+    );
+    return new Set(rows.map((row) => row.effect_id));
+  });
+
+  const recoveryUnion = available.pipe(
+    Effect.map((present) =>
+      present
+        ? sql`UNION
+            SELECT effect.thread_id FROM jones_discarded_steer_batches AS discard
+            JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
+              AND effect.attempt_count = discard.claim_attempt`
+        : sql``,
+    ),
   );
+
+  const prune = Effect.gen(function* () {
+    if (!(yield* available)) return;
+    yield* sql`DELETE FROM jones_discarded_steer_batches AS discard
+      WHERE NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+        WHERE effect.effect_id = discard.effect_id
+      )`;
+  });
+
+  return { record, list, recoveryUnion, prune };
 }
-
-export const discardedSteerRecoveryThreads = (sql: SqlClient.SqlClient) =>
-  sql`SELECT effect.thread_id FROM jones_discarded_steer_batches AS discard
-    JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
-      AND effect.attempt_count = discard.claim_attempt`;
-
-export const pruneDiscardedSteerBatches = (sql: SqlClient.SqlClient) =>
-  sql`DELETE FROM jones_discarded_steer_batches AS discard
-    WHERE NOT EXISTS (
-      SELECT 1 FROM orchestration_v2_effect_outbox AS effect
-      WHERE effect.effect_id = discard.effect_id
-    )`;
 
 export const HoldRecoveredSteer = Context.Reference<boolean>(
   "t3/jones/orchestration/SteerRecovery/HoldRecoveredSteer",
@@ -145,6 +161,10 @@ export type SteerRecoveryCandidate = {
   readonly afterRunOrdinal: number;
   readonly placement: QueuePlacement | undefined;
   readonly queuePosition: number | undefined;
+  readonly livePromotion?: {
+    readonly effect: SteeringEffect;
+    readonly resultSequence: number;
+  };
   readonly proof:
     | {
         readonly effect: SteeringEffect;
@@ -157,8 +177,9 @@ export type SteerRecoveryCandidate = {
 export function recoveredSteerPromotions(deliveries: ReadonlyArray<SteerRecoveryCandidate>) {
   const byMessage = new Map(deliveries.map((delivery) => [delivery.message.id, delivery]));
   const promotions = deliveries.flatMap((head) => {
-    if (head.proof === undefined) return [];
-    const { effect, resultSequence } = head.proof;
+    const promotion = head.proof ?? head.livePromotion;
+    if (promotion === undefined) return [];
+    const { effect, resultSequence } = promotion;
     const { request } = effect;
     const tail: SteerRecoveryCandidate[] = [];
     if (request.type === "provider-turn.steer-batch") {
@@ -353,6 +374,20 @@ export function provesPriorSteerRestoration(
       (run, index) =>
         run.userMessageId === ids[index] && messages.get(run.userMessageId) === run.id,
     )
+  );
+}
+
+export function findPromotedSteerRun(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  messageId: MessageId,
+  sourceRunId: OrchestrationV2Run["id"],
+) {
+  return runs.findLast(
+    (run) =>
+      run.id !== sourceRunId &&
+      run.userMessageId === messageId &&
+      run.status === "cancelled" &&
+      run.startedAt === null,
   );
 }
 
