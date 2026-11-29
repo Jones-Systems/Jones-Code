@@ -1237,6 +1237,7 @@ export const make = Effect.gen(function* () {
             );
           const needsProofSnapshot =
             !grouped &&
+            Option.isSome(sql) &&
             projection.runs.some((run) => run.status === "starting" && neverStarted(run));
           // Read retained evidence and publish its replacement on the same SQL snapshot.
           const result = yield* needsProofSnapshot
