@@ -742,6 +742,7 @@ const batchScenarios = [
   "manual",
   "automatic",
   "completed",
+  "completed after Stop",
   "switched",
   "bounded",
   "saved-speed",
@@ -1218,9 +1219,18 @@ it.effect.each(batchScenarios)(
             effects.map((effect) => effect.effect_type),
             ["provider-turn.steer-batch"],
           );
-          if (mode === "completed") {
+          if (mode === "completed" || mode === "completed after Stop") {
             const turn = before.providerTurns[0]!;
             const run = before.runs.find((row) => row.id === command.targetRunId)!;
+            if (mode === "completed after Stop") {
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("stop-before-batch-fallback"),
+                threadId,
+                runId: run.id,
+                holdQueue: true,
+              });
+            }
             const now = yield* DateTime.now;
             yield* sink.write({
               events: [
@@ -1244,6 +1254,17 @@ it.effect.each(batchScenarios)(
             });
             yield* worker.drain();
             const recovered = yield* orchestrator.getThreadProjection(threadId);
+            if (mode === "completed after Stop") {
+              assert.equal(started.length, 1);
+              assert.equal(steered.length, 0);
+              assert.isEmpty(recovered.runs.filter((row) => row.status === "queued"));
+              const members = recovered.messages.filter((message) =>
+                command.items.some((item) => item.messageId === message.id),
+              );
+              assert.lengthOf(members, command.items.length);
+              assert.isTrue(members.every((message) => message.runId === run.id));
+              return;
+            }
             assert.equal(started.length, 2);
             assert.equal(steered.length, 0);
             assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);

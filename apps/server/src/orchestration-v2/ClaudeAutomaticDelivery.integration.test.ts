@@ -1123,14 +1123,20 @@ it.effect.each([
   "Claude cancels it twice",
   "the Claude process exits",
   "the server restarts",
+  "the server restarts before a steer claim",
+  "the server restarts before a lone steer claim",
+  "the server restarts before a batch claim",
   "Claude cancels it and the user stops",
 ] as const)("handles an unread steer when %s", (outcome) =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("claude-unread-steer");
     const threadId = ThreadId.make("thread:unread-steer");
     const steerId = MessageId.make("steer");
+    const loneSteer = outcome === "the server restarts before a lone steer claim";
+    const unclaimedSingle = outcome === "the server restarts before a steer claim" || loneSteer;
+    const unclaimedBatch = outcome === "the server restarts before a batch claim";
     const restartSnapshot =
-      outcome === "the server restarts"
+      outcome === "the server restarts" || unclaimedSingle || unclaimedBatch
         ? (yield* Path.Path).join(
             yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
               prefix: "claude-unread-steer-restart-",
@@ -1283,15 +1289,51 @@ it.effect.each([
       yield* worker.drain();
       yield* Fiber.join(running);
       const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      yield* send("before", { type: "queue_after_active" });
-      const unread = yield* pending();
-      yield* send("steer", { type: "steer_active", targetRunId: parent.id });
-      yield* worker.drain();
-      yield* Fiber.join(unread);
-      yield* send("after", { type: "queue_after_active" }, "claude-opus-4-1");
+      if (!unclaimedBatch && !loneSteer) yield* send("before", { type: "queue_after_active" });
+      if (unclaimedBatch) {
+        yield* send("steer", { type: "queue_after_active" });
+        yield* send("steer-tail", { type: "queue_after_active" });
+        const beforeReorder = queued(yield* orchestrator.getThreadProjection(threadId));
+        yield* orchestrator.dispatch({
+          type: "queued-run.reorder",
+          commandId: CommandId.make("reorder-batch"),
+          threadId,
+          runId: beforeReorder[1]!.id,
+          beforeRunId: beforeReorder[0]!.id,
+        });
+        const batchProjection = yield* orchestrator.getThreadProjection(threadId);
+        const queuedMembers = queued(batchProjection).filter(
+          (run) => run.userMessageId === steerId || run.userMessageId === "steer-tail",
+        );
+        assert.lengthOf(queuedMembers, 2);
+        yield* orchestrator.dispatch({
+          type: "queued-message.promote-batch-to-steer",
+          commandId: CommandId.make("promote-batch"),
+          threadId,
+          targetRunId: parent.id,
+          items: queuedMembers.map((run) => ({
+            queuedRunId: run.id,
+            messageId: run.userMessageId,
+            messageUpdatedAt: DateTime.formatIso(
+              batchProjection.messages.find((message) => message.id === run.userMessageId)!
+                .updatedAt,
+            ),
+          })),
+        });
+      } else if (unclaimedSingle) {
+        yield* send("steer", { type: "steer_active", targetRunId: parent.id });
+      } else {
+        const unread = yield* pending();
+        yield* send("steer", { type: "steer_active", targetRunId: parent.id });
+        yield* worker.drain();
+        yield* Fiber.join(unread);
+      }
+      if (!loneSteer) {
+        yield* send("after", { type: "queue_after_active" }, "claude-opus-4-1");
+      }
       assert.deepEqual(
         offers.map((offer) => offer.priority),
-        [undefined, "next"],
+        unclaimedSingle || unclaimedBatch ? [undefined] : [undefined, "next"],
       );
 
       if (outcome === "Claude cancels it twice") {
@@ -1451,6 +1493,7 @@ it.effect.each([
       ),
     );
     if (restartSnapshot !== undefined) {
+      const offersBeforeRecovery = offers.length;
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const recovered = yield* orchestrator.getThreadProjection(threadId);
@@ -1459,11 +1502,27 @@ it.effect.each([
           "cancelled",
         );
         assert.deepEqual(queueOrder(recovered), [
-          [MessageId.make("before"), true],
-          [steerId, true],
-          [MessageId.make("after"), true],
+          ...(unclaimedBatch || loneSteer ? [] : [[MessageId.make("before"), true]]),
+          ...(unclaimedBatch ? [[MessageId.make("steer-tail"), true]] : []),
+          ...(unclaimedSingle || unclaimedBatch ? [[steerId, true]] : []),
+          ...(loneSteer ? [] : [[MessageId.make("after"), true]]),
         ]);
-        assert.equal(offers.length, 2);
+        if (!unclaimedSingle && !unclaimedBatch) {
+          assert.isTrue(
+            recovered.turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.title === "Steer delivery not confirmed" &&
+                item.message?.includes("Message steer"),
+            ),
+          );
+        }
+        assert.equal(offers.length, offersBeforeRecovery);
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.deepEqual(
+          queueOrder(yield* orchestrator.getThreadProjection(threadId)),
+          queueOrder(recovered),
+        );
       }).pipe(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(

@@ -235,6 +235,9 @@ export function readRunsOutsideDelegatedStop(
   `;
 }
 
+export const pendingRecoveryStartSettlement = "Recovered start is waiting for local settlement.";
+export const recoveryStartSettlementDelayMs = 5_000;
+
 export function isRecoveryStartReplacement(effect: OrchestrationEffectV2): boolean {
   return (
     effect.request.type === "provider-turn.start" &&

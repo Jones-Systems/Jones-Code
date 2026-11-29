@@ -22,7 +22,9 @@ import {
 } from "../../orchestration-v2/EffectOutbox.ts";
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { sameOperationRequest } from "../workspaceLifecycle/NativeOperation.ts";
+import { recoveryStartParentAllowed } from "./RecoveryStartParentStop.ts";
 import { recoveryResendEffect } from "./UnsentStartProof.ts";
 
 const decodePayload = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -34,6 +36,7 @@ export class RecoveryStartDenial extends Context.Service<
     readonly settle: (
       effect: OrchestrationEffectV2,
       now: DateTime.Utc,
+      phase?: "claimed-failure",
     ) => Effect.Effect<void, unknown>;
   }
 >()("t3/jones/provider/RecoveryStartDenial") {}
@@ -43,6 +46,7 @@ const make = Effect.gen(function* () {
   const receipts = yield* CommandReceiptStoreV2;
   const projections = yield* ProjectionStoreV2;
   const sql = yield* SqlClient.SqlClient;
+  const stops = makeRuntimeStopMethods(sql);
   const ids = yield* IdAllocator.IdAllocatorV2;
 
   // A start or restart with no reliable run attribution still counts as possible custody.
@@ -63,11 +67,14 @@ const make = Effect.gen(function* () {
   const settle = Effect.fn("RecoveryStartDenial.settle")(function* (
     effect: OrchestrationEffectV2,
     now: DateTime.Utc,
+    phase?: "claimed-failure",
   ) {
     const { request, threadId } = effect;
+    const claimed = phase === "claimed-failure";
     if (
       request.type !== "provider-turn.start" ||
-      effect.nativeCreationExecutionReference !== undefined
+      effect.nativeCreationExecutionReference !== undefined ||
+      effect.attemptCount !== (claimed ? 1 : 0)
     )
       return;
     const { runId } = request;
@@ -179,13 +186,32 @@ const make = Effect.gen(function* () {
         return;
     }
 
+    if (
+      claimed &&
+      ((yield* stops.hasRunFence(threadId, runId)) ||
+        (yield* stops.hasAttributedRunStop(threadId, runId)) ||
+        (yield* projections.hasRunInterruptRequest(threadId, runId)))
+    )
+      return;
+    if (
+      claimed &&
+      (yield* sql`SELECT 1 WHERE ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, run)}`)
+        .length === 0
+    )
+      return;
+
     const notice: OrchestrationV2TurnItem = {
-      id: ids.derive.runSignalTurnItem({ runId, signal: "recovery-start-denied" }),
+      id: ids.derive.runSignalTurnItem({
+        runId,
+        signal: claimed ? "recovery-start-failed" : "recovery-start-denied",
+      }),
       type: "error",
-      title: "Recovered turn did not start",
+      title: claimed ? "Recovered turn could not start" : "Recovered turn did not start",
       failure: makeProviderFailure({
         class: "provider_error",
-        message: "The recovered start was blocked before contacting the provider.",
+        message: claimed
+          ? "The recovered start could not be confirmed. It will not be retried automatically."
+          : "The recovered start was blocked before contacting the provider.",
         retryable: false,
       }),
       threadId,
@@ -230,7 +256,7 @@ const make = Effect.gen(function* () {
       return yield* new EffectOutboxError({
         operation: "claim",
         effectId: effect.id,
-        cause: "Recovered start denial could not settle the exact active attempt.",
+        cause: "Recovered start failure could not settle the exact active attempt.",
       });
   });
   return RecoveryStartDenial.of({ withClaimTransaction: sink.withProviderBatch, settle });

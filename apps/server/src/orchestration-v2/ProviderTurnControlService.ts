@@ -622,19 +622,18 @@ export const layer: Layer.Layer<
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
-                  const current = yield* projections.getProviderControlContext(
-                    input.threadId,
-                    input,
-                  );
-                  // A plain rejection from a turn the projection shows completed took nothing in.
-                  // Typed steer outcomes stay unknown, as does any other notification failure;
-                  // only the provider's explicit not-delivered result proves no delivery.
+                  const explicitlyNotDelivered = isGoalNotificationNotDelivered(cause);
+                  // A diagnostic read must not replace a typed outcome that prevents replay.
                   const rejectedByCompletedTurn =
+                    !explicitlyNotDelivered &&
                     findSteerFailure(cause) === undefined &&
-                    current.providerTurn?.status === "completed";
+                    (yield* projections.getProviderControlContext(input.threadId, input).pipe(
+                      Effect.map(({ providerTurn }) => providerTurn?.status === "completed"),
+                      Effect.orElseSucceed(() => false),
+                    ));
                   if (
                     message.notification !== undefined &&
-                    !isGoalNotificationNotDelivered(cause) &&
+                    !explicitlyNotDelivered &&
                     !rejectedByCompletedTurn
                   ) {
                     return yield* new ProviderTurnControlError({
@@ -648,7 +647,7 @@ export const layer: Layer.Layer<
                     threadId: input.threadId,
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
-                    turnCompleted: isGoalNotificationNotDelivered(cause) || rejectedByCompletedTurn,
+                    turnCompleted: explicitlyNotDelivered || rejectedByCompletedTurn,
                     cause,
                   });
                 }),

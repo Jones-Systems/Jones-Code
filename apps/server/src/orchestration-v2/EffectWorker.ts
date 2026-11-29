@@ -1,7 +1,11 @@
 import { interactiveRead } from "../jones/serverParallelism/readClassification.ts";
 import { withRuntimeUseClaim } from "../jones/cleanup/RuntimeUseClaim.ts";
 import { isAccountTransferDetach } from "../jones/providerRetirement/accountTransferRetirement.ts";
-import { isRecoveryStartReplacement } from "../jones/provider/RecoveryStartParentStop.ts";
+import {
+  isRecoveryStartReplacement,
+  pendingRecoveryStartSettlement,
+  recoveryStartSettlementDelayMs,
+} from "../jones/provider/RecoveryStartParentStop.ts";
 import { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import {
   GoalNotificationDeliveryUnknown,
@@ -65,6 +69,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
+import { AdvanceSteerBatchQueue } from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import {
   actionWorkerLane,
@@ -610,53 +615,67 @@ export const layerExecutor: Layer.Layer<
                         if (!turnCompleted && !steerDeclined) return yield* error;
                         const records = yield* threads.getThreadRecords(
                           effect.threadId,
-                          ["messages", "runs"],
-                          { messageIds: request.messageIds },
+                          ["messages", "runs", "attempts", "providerTurns"],
+                          {
+                            messageIds: request.messageIds,
+                            providerTurnIds: [request.providerTurnId],
+                          },
                         );
+                        const turn = records.providerTurns.find(
+                          (candidate) =>
+                            candidate.id === request.providerTurnId &&
+                            candidate.providerThreadId === request.providerThreadId,
+                        );
+                        const source = records.attempts.find(
+                          (attempt) => attempt.id === turn?.runAttemptId,
+                        );
+                        if (source === undefined) return yield* error;
                         const members = request.messageIds.map((id) =>
                           records.messages.find((row) => row.id === id),
                         );
-                        if (members.some((row) => row === undefined)) return yield* error;
+                        if (members.some((row) => row?.runId !== source.runId)) return yield* error;
                         for (const [index, member] of members.entries()) {
                           const message = member!;
-                          yield* threads.dispatch({
-                            type: "message.dispatch",
-                            commandId: CommandId.make(
-                              `command:steer-follow-up:${effect.id}:${index}`,
-                            ),
-                            threadId: effect.threadId,
-                            messageId: message.id,
-                            ...(steerDeclined && message.runId !== null
-                              ? { steerFollowUpOfRunId: message.runId }
-                              : {}),
-                            ...(steerDeclined && request.steerFollowUpAfterRunOrdinal !== undefined
-                              ? {
-                                  steerFollowUpAfterRunOrdinal:
-                                    request.steerFollowUpAfterRunOrdinal,
-                                }
-                              : {}),
-                            text: message.text,
-                            attachments: message.attachments,
-                            ...(message.context ? { context: message.context } : {}),
-                            ...(steerDeclined && request.modelSelection !== undefined
-                              ? { modelSelection: request.modelSelection }
-                              : {}),
-                            dispatchMode: {
-                              type:
-                                index === 0 && !steerDeclined
-                                  ? "start_immediately"
-                                  : "queue_after_active",
-                            },
-                            queuedToolBoundaryEligible: index > 0,
-                            createdBy: message.createdBy,
-                            creationSource: message.creationSource,
-                            ...(message.senderThreadId === undefined
-                              ? {}
-                              : { senderThreadId: message.senderThreadId }),
-                            ...(message.scheduledTaskId === undefined
-                              ? {}
-                              : { scheduledTaskId: message.scheduledTaskId }),
-                          });
+                          const original = records.runs.findLast(
+                            (run) => run.userMessageId === message.id && run.id !== source.runId,
+                          );
+                          const selection = request.modelSelection ?? original?.modelSelection;
+                          yield* threads
+                            .dispatch({
+                              type: "message.dispatch",
+                              commandId: CommandId.make(
+                                `command:steer-follow-up:${effect.id}:${index}`,
+                              ),
+                              threadId: effect.threadId,
+                              messageId: message.id,
+                              steerFollowUpOfRunId: source.runId,
+                              steerFollowUpAfterRunOrdinal: 0,
+                              text: message.text,
+                              attachments: message.attachments,
+                              ...(message.context ? { context: message.context } : {}),
+                              ...(selection !== undefined && message.followsThreadSelection !== true
+                                ? { modelSelection: selection }
+                                : {}),
+                              dispatchMode: { type: "queue_after_active" },
+                              queuedToolBoundaryEligible: index > 0,
+                              createdBy: message.createdBy,
+                              creationSource: message.creationSource,
+                              ...(message.senderThreadId === undefined
+                                ? {}
+                                : { senderThreadId: message.senderThreadId }),
+                              ...(message.linkedSender === undefined
+                                ? {}
+                                : { linkedSender: message.linkedSender }),
+                              ...(message.scheduledTaskId === undefined
+                                ? {}
+                                : { scheduledTaskId: message.scheduledTaskId }),
+                            })
+                            .pipe(
+                              Effect.provideService(
+                                AdvanceSteerBatchQueue,
+                                index === members.length - 1,
+                              ),
+                            );
                         }
                         return;
                       }
@@ -1326,6 +1345,43 @@ export const layerWithOptions = (
         )
           ? requeueClaim(effect, cause)
           : terminalizeClaim(effect, cause);
+      const settleFailedRecoveryStart = (
+        effect: EffectOutbox.OrchestrationEffectV2,
+        cause: Cause.Cause<unknown>,
+      ) =>
+        settleClaim(effect, (claim) =>
+          outbox
+            .fail({
+              effectId: effect.id,
+              workerId,
+              claim,
+              error: Cause.pretty(cause),
+              ...(recoveryStartDenial === undefined ? {} : { recoveryStartDenial }),
+            })
+            .pipe(
+              Effect.catchCauseIf(
+                (settlementCause) => !Cause.hasInterruptsOnly(settlementCause),
+                (settlementCause) =>
+                  Effect.logWarning(
+                    "Recovered start settlement will retry without starting a turn",
+                    {
+                      effectId: effect.id,
+                      cause: Cause.pretty(settlementCause),
+                    },
+                  ).pipe(
+                    Effect.andThen(
+                      outbox.retry({
+                        effectId: effect.id,
+                        workerId,
+                        claim,
+                        error: pendingRecoveryStartSettlement,
+                        delayMs: recoveryStartSettlementDelayMs,
+                      }),
+                    ),
+                  ),
+              ),
+            ),
+        ).pipe(retryWhileLocked);
 
       // The worker probes for work repeatedly, including when the outbox is empty.
       const runOnce = Effect.fnUntraced(
@@ -1399,9 +1455,19 @@ export const layerWithOptions = (
                 }
                 return false;
               }).pipe(
-                Effect.onError((cause) =>
-                  singleAttempt ? terminalizeClaim(effect, cause) : requeueClaim(effect, cause),
-                ),
+                Effect.onError((cause) => {
+                  if (!singleAttempt) return requeueClaim(effect, cause);
+                  if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+                  return settleFailedRecoveryStart(effect, cause).pipe(
+                    Effect.asVoid,
+                    Effect.catchCause((settlementCause) =>
+                      Effect.logError("Could not retain recovered start settlement", {
+                        effectId: effect.id,
+                        cause: Cause.pretty(settlementCause),
+                      }),
+                    ),
+                  );
+                }),
               );
               if (cancelledBeforeExecution) return true;
 
@@ -1510,25 +1576,33 @@ export const layerWithOptions = (
                 ? yield* settleClaim(effect, (current) =>
                     outbox.succeed({ effectId: effect.id, workerId, claim: current }),
                   ).pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-                : notificationDeliveryUnknown ||
-                    terminalFailure ||
-                    (effect.attemptCount >= maxAttempts &&
-                      (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
-                  ? yield* settleClaim(
-                      effect,
-                      (current) =>
-                        outbox.fail({ effectId: effect.id, workerId, error, claim: current }),
-                      true,
-                    ).pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-                  : yield* settleClaim(effect, (current) =>
-                      outbox.retry({
-                        effectId: effect.id,
-                        workerId,
-                        claim: current,
-                        error,
-                        delayMs: Math.min(30_000, 100 * 2 ** Math.max(0, effect.attemptCount - 1)),
-                      }),
-                    ).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
+                : singleAttempt &&
+                    !custodyLost &&
+                    !controlOutcomeUnknown &&
+                    !Cause.hasInterruptsOnly(exit.cause)
+                  ? yield* settleFailedRecoveryStart(effect, exit.cause)
+                  : notificationDeliveryUnknown ||
+                      terminalFailure ||
+                      (effect.attemptCount >= maxAttempts &&
+                        (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
+                    ? yield* settleClaim(
+                        effect,
+                        (current) =>
+                          outbox.fail({ effectId: effect.id, workerId, error, claim: current }),
+                        true,
+                      ).pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
+                    : yield* settleClaim(effect, (current) =>
+                        outbox.retry({
+                          effectId: effect.id,
+                          workerId,
+                          claim: current,
+                          error,
+                          delayMs: Math.min(
+                            30_000,
+                            100 * 2 ** Math.max(0, effect.attemptCount - 1),
+                          ),
+                        }),
+                      ).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
               if (!updated) {
                 if (yield* wasCancelled(effect.id)) return true;
                 return yield* new OrchestrationEffectWorkerError({

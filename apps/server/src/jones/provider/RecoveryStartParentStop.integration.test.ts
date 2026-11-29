@@ -734,6 +734,118 @@ it.effect.each(["ordinary", "empty"] as const)(
     }).pipe(Effect.provide(runtime)),
 );
 
+it.effect.each(["before executor entry", "before attempt capture", "while settling"] as const)(
+  "settles a one-claim recovery failure %s without running the start again",
+  (failure) =>
+    Effect.gen(function* () {
+      const f = yield* fixture("delegated", false, false);
+      const outbox = yield* Outbox.EffectOutboxV2;
+      const projections = yield* Projections.ProjectionStoreV2;
+      const recovery = yield* Recovery.ProviderRuntimeRecoveryService;
+      const denial = yield* RecoveryStartDenial.RecoveryStartDenial;
+      const sql = yield* SqlClient.SqlClient;
+      yield* f.send;
+      yield* TestClock.setTime(time + 1);
+      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+      const replacement = (yield* outbox.listByThreadId(childId)).find(
+        (row) => row.status === "pending",
+      )!;
+      assert.isDefined(replacement);
+      const opensBefore = openSession.mock.calls.length;
+      let executions = 0;
+      const executor = Worker.OrchestrationEffectExecutorV2.of({
+        execute: (effect, options) =>
+          Effect.suspend(() => {
+            assert.equal(effect.id, replacement.id);
+            assert.isFalse(options?.willRetry);
+            executions++;
+            return Effect.fail(
+              new Worker.OrchestrationEffectExecutionError({
+                effectId: effect.id,
+                effectType: effect.request.type,
+                cause: "The fixture failed before capturing the attempt.",
+              }),
+            );
+          }),
+      });
+      const workerOutbox = {
+        ...outbox,
+        ...(failure === "before executor entry"
+          ? {
+              startDispatch: {
+                hasWitness: () => false,
+                begin: () =>
+                  Effect.fail(
+                    new Outbox.EffectOutboxError({
+                      operation: "begin-start-dispatch",
+                      effectId: replacement.id,
+                      cause: "The fixture could not read the claim.",
+                    }),
+                  ),
+              },
+            }
+          : {}),
+      };
+
+      yield* Effect.gen(function* () {
+        const worker = yield* Worker.OrchestrationEffectWorkerV2;
+        if (failure === "while settling") {
+          yield* sql`CREATE TEMP TRIGGER reject_recovery_failure
+            BEFORE UPDATE OF status ON orchestration_v2_projection_runs WHEN NEW.status = 'failed'
+            BEGIN SELECT RAISE(ABORT, 'fixture could not persist the run failure'); END`;
+        }
+
+        yield* Effect.exit(worker.runOnce());
+
+        if (failure === "while settling") {
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
+            status: "pending",
+            attemptCount: 1,
+            leaseOwner: null,
+          });
+          assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+          yield* TestClock.setTime(time + 60_000);
+          assert.isFalse(yield* worker.runOnce());
+          assert.isFalse(yield* worker.runOnce());
+          assert.equal(Option.getOrThrow(yield* outbox.get(replacement.id)).status, "pending");
+          yield* sql`DROP TRIGGER reject_recovery_failure`;
+          yield* TestClock.setTime(time + 120_000);
+          assert.isFalse(yield* worker.runOnce());
+        }
+        const child = yield* projections.getThreadProjection(childId);
+        assert.equal(child.runs.find((run) => run.id === f.run.id)?.status, "failed");
+        const attempt = child.attempts.find((attempt) => attempt.id === f.attempt.id)!;
+        assert.equal(attempt.status, "failed");
+        assert.isNull(attempt.providerSettlement ?? null);
+        assert.equal(child.nodes.find((node) => node.id === f.run.rootNodeId)?.status, "failed");
+        assert.isEmpty(child.providerTurns);
+        assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
+          status: "failed",
+          attemptCount: 1,
+          leaseOwner: null,
+        });
+        assert.isFalse(yield* worker.runOnce());
+      }).pipe(
+        Effect.provide(
+          Worker.layerWithOptions({ workerId: "recovered-start-failure-test" }).pipe(
+            Layer.provide(Layer.succeed(Worker.OrchestrationEffectExecutorV2, executor)),
+            Layer.provide(Layer.succeed(Outbox.EffectOutboxV2, workerOutbox)),
+            Layer.provide(Layer.succeed(RecoveryStartDenial.RecoveryStartDenial, denial)),
+          ),
+        ),
+      );
+      assert.equal(executions, failure === "before executor entry" ? 0 : 1);
+      assert.equal(openSession.mock.calls.length, opensBefore);
+      yield* recovery.reconcile("startup");
+      assert.lengthOf(
+        (yield* outbox.listByThreadId(childId)).filter((row) =>
+          row.id.startsWith("effect:restart-resend:"),
+        ),
+        1,
+      );
+    }).pipe(Effect.provide(runtime)),
+);
+
 it.effect.each([
   { name: "Stop before claim", source: "delegated", stop: "before claim", attempts: 0, sends: 0 },
   {
