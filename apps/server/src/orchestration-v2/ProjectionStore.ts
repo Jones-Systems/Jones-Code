@@ -5,6 +5,11 @@ import {
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
+import {
+  makeDiscardedSteerBatchStore,
+  processLossCancellation,
+  recordedSteerBatchRestoration,
+} from "../jones/orchestration/SteerRecovery.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
@@ -2508,6 +2513,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const legacyStorage = LegacyStorage.make(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const jonesTables = makeJonesTablePresence(sql);
+    const discardedSteerBatches = makeDiscardedSteerBatchStore(sql, jonesTables);
     const resultDependencies = makeDependencyStore(sql, jonesTables);
     const runtimeStops = makeRuntimeStopMethods(sql, jonesTables);
 
@@ -5393,6 +5399,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           readonly exclude?: ReadonlyArray<string>;
         },
       ) {
+        const discardRecovery =
+          kind === "unread-steers" ? yield* discardedSteerBatches.recoveryUnion : sql``;
         const candidates = (() => {
           switch (kind) {
             case "self-settlement":
@@ -5419,6 +5427,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
                     ELSE 0 END
+                UNION
+                SELECT thread_id FROM orchestration_v2_effect_outbox
+                WHERE effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+                  AND status = 'cancelled' AND attempt_count = 0
+                  AND last_error = ${processLossCancellation}
+                UNION
+                SELECT thread_id FROM orchestration_v2_effect_outbox
+                WHERE ${recordedSteerBatchRestoration(sql)}
+                ${discardRecovery}
               `;
             case "delegated-completions":
               return sql`

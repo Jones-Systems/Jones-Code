@@ -266,24 +266,30 @@ const runDelegation = (input: {
         yield* Fiber.join(parentEnded);
       }
 
-      armed = true;
+      const parentWoken = yield* watch(
+        (event) =>
+          event.type === "message.updated" &&
+          event.threadId === parentThreadId &&
+          event.payload.delegatedCompletion?.taskIds.includes(task.id) === true,
+      );
       const childFailed = yield* watch(
         (event) =>
           event.type === "run.updated" &&
           event.payload.threadId === childThreadId &&
           event.payload.status === "failed",
       );
-      for (let attempt = 0; attempt < 5; attempt++) {
-        yield* worker.drain();
-        yield* TestClock.adjust("1 second");
-      }
-      yield* Fiber.join(childFailed);
 
-      if (!input.parentEndsFirst) yield* endParentTurn;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        yield* worker.drain();
-        yield* TestClock.adjust("30 seconds");
-      }
+      armed = true;
+      // SQLite callbacks can finish after a fixed sequence of test-clock advances.
+      // Observe the wake while the production retry timers and manual worker both run.
+      yield* Effect.raceFirst(
+        Effect.gen(function* () {
+          yield* Fiber.join(childFailed);
+          if (!input.parentEndsFirst) yield* endParentTurn;
+          yield* Fiber.join(parentWoken);
+        }),
+        worker.drain().pipe(Effect.andThen(Effect.sleep("100 millis")), Effect.forever),
+      ).pipe(Effect.timeout("15 seconds"));
 
       assert.isFalse(armed, "the injected read failed once");
       const parent = yield* orchestrator.getThreadProjection(parentThreadId);
@@ -296,7 +302,7 @@ const runDelegation = (input: {
         ),
         "the parent is woken with the child's failure",
       );
-    }).pipe(Effect.provide(layerTest));
+    }).pipe(Effect.provide(layerTest), TestClock.withLive);
   });
 
 it.effect("a delegated child that fails to start reaches its parent after a failed read", () =>

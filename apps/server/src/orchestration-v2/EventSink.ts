@@ -75,7 +75,10 @@ import * as RuntimeStop from "../jones/runtime/RuntimeStopSqlite.ts";
 import * as QueuedAction from "../jones/orchestration/QueuedActionBasis.ts";
 import * as StartRefusal from "../jones/startRefusal/Store.ts";
 import { readUnreleasedStartBirth } from "../jones/provider/UnsentStartProof.ts";
-import { admitsRestartContinuation } from "../jones/provider/RecoveryStartParentStop.ts";
+import {
+  admitsRestartContinuation,
+  maySettleRecoveryStartFailure,
+} from "../jones/provider/RecoveryStartParentStop.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
   recordSelfSettlementProjectRemaining,
@@ -148,12 +151,19 @@ export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>
     eventCount: Schema.Number,
     commandId: Schema.optional(CommandId),
     cause: Schema.optional(Schema.Defect()),
+    queueAdvanceDeferred: Schema.optional(Schema.Literal(true)),
   },
 ) {
   override get message(): string {
     return `Failed to write ${this.eventCount} orchestration V2 event(s).`;
   }
 }
+
+const isEventSinkWriteError = Schema.is(EventSinkWriteError);
+export const isQueueAdvanceDeferred = (
+  cause: unknown,
+): cause is EventSinkWriteError & { readonly queueAdvanceDeferred: true } =>
+  isEventSinkWriteError(cause) && cause.queueAdvanceDeferred === true;
 
 export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamError>()(
   "EventSinkStreamError",
@@ -342,6 +352,7 @@ export interface EventSinkV2Shape {
     input: RuntimeWriteContext & {
       readonly startRefusalHold?: HoldReservation;
       readonly queueHold?: QueueHoldIntent;
+      readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
       /** Record acceptance of an internal queue promotion in its event and outbox transaction. */
       readonly queuePromotion?: {
         readonly commandId: CommandId;
@@ -366,6 +377,7 @@ export interface EventSinkV2Shape {
   readonly writeIfRunCurrent: (
     input: RuntimeWriteContext & {
       readonly startRefusalReason?: RefusalReason;
+      readonly deferRecoveryFailureForAncestorStop?: true;
       /** Jones: commit only while the thread still records this checkout; the events must bind it. */
       readonly checkoutRecreation?: ExpectedCheckout;
       readonly guardPendingUserInputCancellations?: boolean;
@@ -461,6 +473,8 @@ export interface EventSinkV2Shape {
     readonly remoteSend?: RemoteSendReceipts.SendCommitContext;
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
+    readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
+    readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
     readonly dependencyWake?: WakeCommit;
     readonly threadTitle?: ThreadTitleCommitContext;
@@ -474,10 +488,10 @@ export interface EventSinkV2Shape {
     readonly acceptedAt: DateTime.Utc;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
-    readonly cancelUnsettledEffects?: {
-      readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
-      readonly reason: string;
-    };
+    readonly cancelUnsettledEffects?: Omit<
+      Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
+      "threadId"
+    >;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
   }) => Effect.Effect<
@@ -1203,14 +1217,17 @@ const layerBase: Layer.Layer<
             const current = yield* projectionStore.getRun(threadId, runId);
             if (
               current?.status !== "queued" ||
+              current.queueHeld === true ||
               Option.isSome(yield* commandReceipts.getByCommandId(commandId))
             )
               return yield* new EventSinkWriteError({
                 commandId,
                 eventCount: input.events.length,
                 cause: "The queue promotion no longer owns the queued run.",
+                queueAdvanceDeferred: true,
               });
           }
+          if (input.queueAdvanceRevalidate !== undefined) yield* input.queueAdvanceRevalidate;
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
@@ -1348,6 +1365,17 @@ const layerBase: Layer.Layer<
                 committed: false as const,
                 storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
               };
+            }
+            if (
+              input.deferRecoveryFailureForAncestorStop === true &&
+              !(yield* maySettleRecoveryStartFailure(sql, input.threadId, input.runId, {
+                activeClaimOnly: true,
+              }))
+            ) {
+              return yield* new EventSinkWriteError({
+                eventCount: input.events.length,
+                cause: "Recovered start settlement is waiting for an accepted Stop.",
+              });
             }
             if (input.unlessInterruptRequested !== undefined) {
               const { requestId, resultId } = input.unlessInterruptRequested;
@@ -1881,12 +1909,18 @@ const layerBase: Layer.Layer<
               continuation?.type === "run.created"
                 ? continuation.payload.restartContinuationOfRunId
                 : undefined;
+            const steerSource = input.steerFollowUpOfRunId;
             if (
-              sourceRunId !== undefined &&
-              (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length === 0
+              (sourceRunId !== undefined &&
+                (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length ===
+                  0) ||
+              (steerSource !== undefined &&
+                ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
+                  (yield* runtimeStops.hasAttributedRunStop(input.threadId, steerSource)) ||
+                  (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
             ) {
-              // The ancestor may have committed Stop after planning. Settle the
-              // automatic request without admitting its proposed run or effects.
+              // Stop may commit after planning. Settle the automatic request
+              // without admitting its proposed runs or effects.
               const receipt: CommandReceiptStore.CommandReceiptV2 = {
                 commandId: input.commandId,
                 threadId: input.threadId,
@@ -1921,6 +1955,8 @@ const layerBase: Layer.Layer<
                 cause: rejection,
               });
           }
+
+          if (input.queueAdvanceRevalidate !== undefined) yield* input.queueAdvanceRevalidate;
 
           // Planning does not lock the source. Once deletion commits, maintenance
           // can remove its checkpoints, so a new fork must not revive that history.
@@ -2941,13 +2977,14 @@ const layerBase: Layer.Layer<
         ),
       writeWithEffects: (input) =>
         writeEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                eventCount: input.events.length,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            isQueueAdvanceDeferred(cause)
+              ? cause
+              : new EventSinkWriteError({
+                  eventCount: input.events.length,
+                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+                  cause,
+                }),
           ),
         ),
       writeIfRunCurrent: (input) =>

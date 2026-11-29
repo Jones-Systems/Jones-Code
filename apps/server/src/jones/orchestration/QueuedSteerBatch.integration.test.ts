@@ -6,6 +6,7 @@ import {
   AuthSessionId,
   ChatAttachmentId,
   type ChatAttachment,
+  CheckpointScopeId,
   CommandId,
   MessageId,
   EventId,
@@ -43,6 +44,10 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ProviderTurnStartService from "../../orchestration-v2/ProviderTurnStartService.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { restoreSteerBatchRetry, steerBatchRestoreReceiptId } from "./SteerRecovery.ts";
+import { queuedRunsInDeliveryOrder } from "../../orchestration-v2/QueuedRunOrder.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBoundary.ts";
@@ -54,7 +59,9 @@ const makeQueuedProviderFixture = ({
   cwd,
   driver,
   modelSelection,
+  declineSteer = false,
 }: {
+  readonly declineSteer?: boolean;
   readonly cwd: string;
   readonly driver: ProviderDriverKind;
   readonly modelSelection: { readonly instanceId: ProviderInstanceId; readonly model: string };
@@ -164,8 +171,14 @@ const makeQueuedProviderFixture = ({
                 });
               }),
             steerTurn: (turn) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 steered.push(turn.message);
+                if (declineSteer)
+                  return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver,
+                    providerThreadId: turn.providerThread.id,
+                    providerTurnId: turn.providerTurnId,
+                  });
               }),
             interruptTurn: (turn) =>
               Effect.sync(() => {
@@ -742,6 +755,23 @@ const batchScenarios = [
   "manual",
   "automatic",
   "completed",
+  "completed after Stop",
+  "completed with a transient fallback write failure",
+  "declined with a transient fallback write failure",
+  "declined before restart with a transient fallback write failure",
+  "declined before completion with a later queued message",
+  "declined while a checkpoint blocks Resume",
+  "decline recorded immediately before the Resume receipt",
+  "decline recorded immediately before the queued start",
+  "restart after skipping notices and then saving a new model",
+  "restart after re-promoting a restored decline",
+  "restart after re-promoting a committed restore with an unsettled claim",
+  "restart after re-promoting a committed restore with an exhausted claim",
+  "restart after re-promoting a restored single decline",
+  "a declined single retains its explicit model",
+  "restart with a later-position completion at the same request time",
+  "restart after re-promoting with missing prior restoration evidence",
+  "declined with captured Stop after restore planning",
   "switched",
   "bounded",
   "saved-speed",
@@ -753,9 +783,58 @@ it.effect.each(batchScenarios)(
   (mode) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const recoverSkippedNotices =
+          mode === "restart after skipping notices and then saving a new model";
+        const sameTimeCompletion =
+          mode === "restart with a later-position completion at the same request time";
+        const unsettledRestore =
+          mode === "restart after re-promoting a committed restore with an unsettled claim";
+        const exhaustedRestore =
+          mode === "restart after re-promoting a committed restore with an exhausted claim";
+        const priorSingle = mode === "restart after re-promoting a restored single decline";
+        const singleModel = mode === "a declined single retains its explicit model";
         const automaticGoal = mode === "automatic-goal-with-saved-speed";
         const automatic = mode === "automatic" || automaticGoal;
-        const count = automaticGoal ? 19 : mode === "switched" || mode === "saved-speed" ? 4 : 22;
+        const restartAfterDecline =
+          mode === "declined before restart with a transient fallback write failure";
+        const checkpointBlocksResume = mode === "declined while a checkpoint blocks Resume";
+        const lateRefusal =
+          mode === "decline recorded immediately before the Resume receipt"
+            ? "resume"
+            : mode === "decline recorded immediately before the queued start"
+              ? "start"
+              : undefined;
+        const declinedBeforeCompletion =
+          mode === "declined before completion with a later queued message" ||
+          checkpointBlocksResume ||
+          lateRefusal !== undefined;
+        const declineWithWriteFailure =
+          mode === "declined with a transient fallback write failure" ||
+          restartAfterDecline ||
+          declinedBeforeCompletion;
+        const fallbackFailure =
+          mode === "completed with a transient fallback write failure" || declineWithWriteFailure;
+        const stopAtCommit = mode === "declined with captured Stop after restore planning";
+        const missingRestoration =
+          mode === "restart after re-promoting with missing prior restoration evidence";
+        const repromote =
+          mode === "restart after re-promoting a restored decline" ||
+          missingRestoration ||
+          unsettledRestore ||
+          exhaustedRestore ||
+          priorSingle;
+        const declineSteer = declineWithWriteFailure || stopAtCommit || repromote || singleModel;
+        const count =
+          fallbackFailure || stopAtCommit || repromote || singleModel
+            ? 3
+            : automaticGoal
+              ? 19
+              : mode === "switched" ||
+                  mode === "saved-speed" ||
+                  recoverSkippedNotices ||
+                  sameTimeCompletion
+                ? 4
+                : 22;
         const promotedCount = mode === "bounded" ? 2 : count;
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -765,7 +844,10 @@ it.effect.each(batchScenarios)(
           cwd,
           driver,
           modelSelection,
+          declineSteer,
         });
+        let commitTimeStop: Effect.Effect<void> | undefined;
+        let recordLateRefusal: Effect.Effect<void> | undefined;
         const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -841,7 +923,9 @@ it.effect.each(batchScenarios)(
               ),
             ),
           );
+          const originalBatchModel = { ...modelSelection, model: "original-batch-model" };
           for (let i = 0; i < count; i++) {
+            if (recoverSkippedNotices) yield* TestClock.adjust("1 millis");
             if (automaticGoal && i === 1) {
               const beforeSave = yield* orchestrator.getThreadProjection(threadId);
               assert.deepEqual(
@@ -879,7 +963,175 @@ it.effect.each(batchScenarios)(
                 ...input,
                 type: "message.dispatch",
                 dispatchMode: { type: "queue_after_active" },
+                ...(recoverSkippedNotices
+                  ? i % 2 === 1
+                    ? {
+                        creationSource: "server",
+                        notification: {
+                          source: { kind: "system" },
+                          outcome: "updated",
+                          summary: `Queued notice ${i}`,
+                        },
+                      }
+                    : { modelSelection: originalBatchModel }
+                  : singleModel && i === 0
+                    ? { modelSelection: originalBatchModel }
+                    : {}),
               });
+          }
+          if (priorSingle || singleModel) {
+            const initial = yield* orchestrator.getThreadProjection(threadId);
+            const members = queuedSteerBatchCandidates(initial, started[0]!.runId);
+            yield* orchestrator.dispatch({
+              type: "queued-message.promote-to-steer",
+              commandId: CommandId.make("batch:prior-single"),
+              threadId,
+              targetRunId: started[0]!.runId,
+              queuedRunId: members[0]!.run.id,
+            });
+            if (singleModel) {
+              yield* TestClock.adjust("1 millis");
+              yield* saveSpeed();
+            }
+            yield* worker.drain();
+            const restored = yield* orchestrator.getThreadProjection(threadId);
+            if (singleModel) {
+              assert.deepEqual(
+                restored.runs.find(
+                  (run) =>
+                    run.userMessageId === members[0]!.run.userMessageId && run.status === "queued",
+                )?.modelSelection,
+                originalBatchModel,
+              );
+              assert.deepEqual(restored.thread.modelSelection, savedSelection);
+              assert.lengthOf(steered, 1);
+              return;
+            }
+            const nextMembers = queuedSteerBatchCandidates(restored, started[0]!.runId);
+            assert.lengthOf(nextMembers, count);
+            yield* threads.promoteQueuedBatch!({
+              commandId: CommandId.make("batch:after-single"),
+              threadId,
+              targetRunId: started[0]!.runId,
+              queuedRunIds: nextMembers.map(({ run }) => run.id),
+            });
+            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            yield* recovery.reconcile("startup");
+            yield* orchestrator.recoverDelegatedTasks;
+            const again = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              queuedRunsInDeliveryOrder(again).map((row) => [row.userMessageId, row.queueHeld]),
+              nextMembers.map(({ run }) => [run.userMessageId, true]),
+            );
+            assert.lengthOf(steered, 1);
+            return;
+          }
+          if (recoverSkippedNotices || sameTimeCompletion) {
+            const before = yield* orchestrator.getThreadProjection(threadId);
+            const queuedByPosition = (runs: typeof before.runs) =>
+              runs
+                .filter((row) => row.status === "queued")
+                .toSorted(
+                  (a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal),
+                );
+            const original = queuedByPosition(before.runs);
+            assert.deepEqual(
+              original.map((row) => row.userMessageId),
+              ["message:0", "message:1", "message:2", "message:3"],
+            );
+            const completion = before.messages.find(
+              ({ id }) => id === (sameTimeCompletion ? "message:3" : "message:1"),
+            )!;
+            const sink = yield* EventSink.EventSinkV2;
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("batch:completion-message"),
+                  type: "message.updated",
+                  threadId,
+                  occurredAt: yield* DateTime.now,
+                  payload: {
+                    ...completion,
+                    delegatedCompletion: {
+                      parentRunId: started[0]!.runId,
+                      generation: 1,
+                      taskIds: [NodeId.make("batch:completed-delegation")],
+                    },
+                  },
+                },
+              ],
+            });
+            const withCompletion = yield* orchestrator.getThreadProjection(threadId);
+            const members = queuedSteerBatchCandidates(withCompletion, started[0]!.runId);
+            assert.deepEqual(
+              members.map(({ run }) => run.userMessageId),
+              sameTimeCompletion
+                ? ["message:0", "message:1", "message:2"]
+                : ["message:0", "message:2"],
+            );
+            const expected = sameTimeCompletion
+              ? ["message:3", "message:0", "message:1", "message:2"]
+              : original.map((run) => run.userMessageId);
+            assert.deepEqual(
+              queuedRunsInDeliveryOrder(withCompletion).map((run) => run.userMessageId),
+              expected,
+            );
+            yield* threads.promoteQueuedBatch!({
+              commandId: CommandId.make("batch:skip-notices"),
+              threadId,
+              targetRunId: started[0]!.runId,
+              queuedRunIds: members.slice(0, 2).map(({ run }) => run.id),
+            });
+            yield* TestClock.adjust("1 millis");
+            const newer = { ...modelSelection, model: "saved-for-later" };
+            yield* orchestrator
+              .dispatch({
+                type: "thread.model-selection.set",
+                commandId: CommandId.make("batch:save-model"),
+                threadId,
+                modelSelection: newer,
+              })
+              .pipe(withOwnerSelectionIngress);
+            yield* TestClock.adjust("1 millis");
+            const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+            yield* recovery.reconcile("startup");
+            yield* orchestrator.recoverDelegatedTasks;
+            const restored = yield* orchestrator.getThreadProjection(threadId);
+            const queue = queuedByPosition(restored.runs);
+            assert.deepEqual(
+              {
+                queue: queuedRunsInDeliveryOrder(restored).map((row) => row.userMessageId),
+                savedModel: restored.thread.modelSelection,
+              },
+              {
+                queue: expected,
+                savedModel: newer,
+              },
+            );
+            if (sameTimeCompletion) return;
+            for (const { run } of members) {
+              const recovered = queue.find((row) => row.userMessageId === run.userMessageId);
+              assert.deepInclude(recovered, {
+                queueHeld: true,
+                modelSelection: originalBatchModel,
+              });
+            }
+            assert.lengthOf(started, 1);
+            assert.isEmpty(steered);
+            yield* orchestrator.dispatch({
+              type: "queue.resume",
+              commandId: CommandId.make("batch:resume-restored"),
+              threadId,
+            });
+            yield* worker.drain();
+            assert.lengthOf(started, 2);
+            assert.equal(started[1]!.message.messageId, "message:0");
+            assert.deepEqual(started[1]!.modelSelection, originalBatchModel);
+            assert.deepEqual(
+              (yield* orchestrator.getThreadProjection(threadId)).thread.modelSelection,
+              newer,
+            );
+            return;
           }
           if (mode === "switched") {
             const projection = yield* orchestrator.getThreadProjection(threadId);
@@ -1218,36 +1470,343 @@ it.effect.each(batchScenarios)(
             effects.map((effect) => effect.effect_type),
             ["provider-turn.steer-batch"],
           );
-          if (mode === "completed") {
+          if (
+            mode === "completed" ||
+            mode === "completed after Stop" ||
+            fallbackFailure ||
+            repromote ||
+            stopAtCommit
+          ) {
             const turn = before.providerTurns[0]!;
             const run = before.runs.find((row) => row.id === command.targetRunId)!;
+            if (mode === "completed after Stop") {
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("stop-before-batch-fallback"),
+                threadId,
+                runId: run.id,
+                holdQueue: true,
+              });
+            }
             const now = yield* DateTime.now;
-            yield* sink.write({
-              events: [
-                {
-                  id: EventId.make("turn:completed"),
-                  type: "provider-turn.updated",
-                  threadId,
-                  runId: run.id,
-                  occurredAt: now,
-                  payload: { ...turn, status: "completed", completedAt: now },
+            if (stopAtCommit) {
+              const stop = yield* RuntimeStop.CurrentRuntimeStop;
+              const sessions = yield* AuthSessions.AuthSessionRepository;
+              const principal = {
+                sessionId: AuthSessionId.make("batch-restore:actor"),
+                subject: "Synthetic queue actor",
+                method: "browser-session-cookie" as const,
+                scopes: new Set(["orchestration:read", "orchestration:operate"] as const),
+              };
+              yield* sessions.create({
+                ...principal,
+                scopes: [...principal.scopes],
+                client: {
+                  label: null,
+                  userAgent: null,
+                  ipAddress: null,
+                  deviceType: "bot",
+                  browser: null,
+                  os: null,
                 },
-                {
-                  id: EventId.make("run:completed"),
-                  type: "run.updated",
+                issuedAt: now,
+                expiresAt: DateTime.add(now, { hours: 1 }),
+              });
+              const target = yield* stop
+                .readTarget(threadId)
+                .pipe(Effect.provideService(EnvironmentAuthenticatedPrincipal, principal));
+              if (target.status !== "available") return yield* Effect.die("Missing Stop target");
+              const stopCommandId = CommandId.make("batch-restore:stop");
+              commitTimeStop = stop
+                .stop({ commandId: stopCommandId, threadId, target: target.target })
+                .pipe(
+                  Effect.provideService(EnvironmentAuthenticatedPrincipal, principal),
+                  Effect.asVoid,
+                  Effect.orDie,
+                );
+              assert.isTrue(yield* worker.runOnce());
+              assert.isUndefined(commitTimeStop);
+              const intent = yield* sink.readRuntimeStop!(stopCommandId);
+              assert.equal(intent?.identity.attributedRunId, run.id);
+              assert.isEmpty(
+                (yield* orchestrator.getThreadProjection(threadId)).runs.filter(
+                  (row) => row.status === "queued",
+                ),
+              );
+              assert.equal(steered.length, 1);
+              return;
+            }
+            if (!declineSteer)
+              yield* sink.write({
+                events: [
+                  {
+                    id: EventId.make("turn:completed"),
+                    type: "provider-turn.updated",
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: { ...turn, status: "completed", completedAt: now },
+                  },
+                  {
+                    id: EventId.make("run:completed"),
+                    type: "run.updated",
+                    threadId,
+                    runId: run.id,
+                    occurredAt: now,
+                    payload: { ...run, status: "completed", completedAt: now },
+                  },
+                ],
+              });
+            if (fallbackFailure) {
+              const middle = command.items[1]!.messageId;
+              yield* sql`CREATE TEMP TABLE batch_failure_message (id TEXT)`;
+              yield* sql`INSERT INTO batch_failure_message (id) VALUES (${middle})`;
+              yield* sql`CREATE TEMP TRIGGER refuse_middle_batch_message
+                BEFORE INSERT ON orchestration_v2_projection_runs
+                WHEN NEW.status = 'queued' AND json_extract(NEW.payload_json, '$.userMessageId')
+                  IN (SELECT id FROM batch_failure_message)
+                BEGIN SELECT RAISE(ABORT, 'could not restore the middle batch member'); END`;
+              yield* worker.runOnce();
+              if (declinedBeforeCompletion) {
+                const later = MessageId.make("message:after-decline");
+                yield* orchestrator.dispatch({
+                  type: "message.dispatch",
+                  commandId: CommandId.make("batch:queue-after-decline"),
                   threadId,
-                  runId: run.id,
-                  occurredAt: now,
-                  payload: { ...run, status: "completed", completedAt: now },
-                },
-              ],
-            });
+                  messageId: later,
+                  text: "Send after the batch",
+                  attachments: [],
+                  dispatchMode: { type: "queue_after_active" },
+                  createdBy: "user",
+                  creationSource: "web",
+                });
+                const projection = yield* orchestrator.getThreadProjection(threadId);
+                const laterRun = projection.runs.find((row) => row.userMessageId === later)!;
+                const checkpointEffectId = `effect:checkpoint.capture:${run.id}`;
+                if (checkpointBlocksResume) {
+                  const outbox = yield* EffectOutbox.EffectOutboxV2;
+                  yield* outbox.enqueue([
+                    {
+                      id: checkpointEffectId,
+                      commandId: CommandId.make("batch:checkpoint"),
+                      threadId,
+                      request: {
+                        type: "checkpoint.capture",
+                        runId: run.id,
+                        scopeId: CheckpointScopeId.make("batch:scope"),
+                      },
+                    },
+                  ]);
+                  yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+                }
+                if (lateRefusal !== undefined) {
+                  const [refused] = yield* sql<{ effect_id: string; last_error: string }>`
+                    SELECT effect_id, last_error FROM orchestration_v2_effect_outbox
+                    WHERE effect_type = 'provider-turn.steer-batch'`;
+                  assert.isTrue(refused!.last_error.startsWith(restoreSteerBatchRetry));
+                  yield* sql`UPDATE orchestration_v2_effect_outbox SET last_error = NULL
+                    WHERE effect_id = ${refused!.effect_id}`;
+                  recordLateRefusal = sql`UPDATE orchestration_v2_effect_outbox
+                    SET last_error = ${refused!.last_error} WHERE effect_id = ${refused!.effect_id}`.pipe(
+                    Effect.asVoid,
+                    Effect.orDie,
+                  );
+                }
+                yield* sink.write({
+                  events: [
+                    {
+                      id: EventId.make("later:held-before-resume"),
+                      type: "run.updated",
+                      threadId,
+                      runId: laterRun.id,
+                      occurredAt: now,
+                      payload: { ...laterRun, queueHeld: true },
+                    },
+                    {
+                      id: EventId.make("turn:completed-after-decline"),
+                      type: "provider-turn.updated",
+                      threadId,
+                      runId: run.id,
+                      occurredAt: now,
+                      payload: { ...turn, status: "completed", completedAt: now },
+                    },
+                    {
+                      id: EventId.make("run:completed-after-decline"),
+                      type: "run.updated",
+                      threadId,
+                      runId: run.id,
+                      occurredAt: now,
+                      payload: {
+                        ...run,
+                        status: "completed",
+                        completedAt: now,
+                        checkpointId: null,
+                      },
+                    },
+                  ],
+                });
+                const resumeCommandId = CommandId.make("batch:resume-after-decline");
+                const resume = (commandId = resumeCommandId) =>
+                  orchestrator.dispatch({
+                    type: "queue.resume",
+                    commandId,
+                    threadId,
+                  });
+                assert.equal((yield* resume().pipe(Effect.exit))._tag, "Failure");
+                assert.isUndefined(recordLateRefusal);
+                const receipts = yield* sql`SELECT status FROM orchestration_command_receipts
+                  WHERE command_id = ${resumeCommandId}`;
+                assert.deepEqual(receipts, lateRefusal === "start" ? [{ status: "accepted" }] : []);
+                const blocked = yield* orchestrator.getThreadProjection(threadId);
+                assert.isFalse(blocked.runs.some((row) => row.status === "starting"));
+                assert.deepEqual(
+                  queuedRunsInDeliveryOrder(blocked).map((row) => [
+                    row.userMessageId,
+                    row.queueHeld,
+                  ]),
+                  [[later, lateRefusal !== "start"]],
+                );
+                if (checkpointBlocksResume) {
+                  yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+                    WHERE effect_id = ${checkpointEffectId}`;
+                } else {
+                  yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+                }
+                if (lateRefusal === "start") {
+                  const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                  yield* recovery.reconcile("startup");
+                  yield* orchestrator.recoverDelegatedTasks;
+                  const replay = yield* resume();
+                  assert.isTrue(replay.replayed);
+                  const restored = yield* orchestrator.getThreadProjection(threadId);
+                  assert.isFalse(restored.runs.some((row) => row.status === "starting"));
+                  assert.deepEqual(
+                    queuedRunsInDeliveryOrder(restored).map((row) => [
+                      row.userMessageId,
+                      row.queueHeld,
+                    ]),
+                    [...command.items.map((item) => [item.messageId, true]), [later, true]],
+                  );
+                  yield* resume(CommandId.make("batch:resume-restored"));
+                } else {
+                  yield* resume();
+                }
+                const resumed = yield* orchestrator.getThreadProjection(threadId);
+                assert.equal(
+                  resumed.runs.find((row) => row.status === "starting")?.userMessageId,
+                  command.items[0]!.messageId,
+                );
+                assert.deepEqual(
+                  queuedRunsInDeliveryOrder(resumed).map((row) => row.userMessageId),
+                  [...command.items.slice(1).map((item) => item.messageId), later],
+                );
+                assert.lengthOf(steered, 1);
+                return;
+              }
+              yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+              const afterFailure = yield* orchestrator.getThreadProjection(threadId);
+              assert.isEmpty(afterFailure.runs.filter((row) => row.status === "queued"));
+              assert.equal(started.length, 1);
+              if (restartAfterDecline) {
+                const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                const readRestore = sql<{
+                  status: string;
+                  attempt_count: number;
+                  last_error: string;
+                }>`
+                  SELECT status, attempt_count, last_error FROM orchestration_v2_effect_outbox
+                  WHERE effect_type = 'provider-turn.steer-batch'`;
+                const [beforeLoss] = yield* readRestore;
+                assert.include(beforeLoss, { status: "pending", attempt_count: 1 });
+                assert.isTrue(beforeLoss!.last_error.startsWith(restoreSteerBatchRetry));
+                yield* recovery.reconcile("startup");
+                const [afterLoss] = yield* readRestore;
+                assert.include(afterLoss, { status: "pending", attempt_count: 1 });
+                assert.isTrue(afterLoss!.last_error.startsWith(restoreSteerBatchRetry));
+              }
+              yield* TestClock.adjust("1 second");
+            }
             yield* worker.drain();
             const recovered = yield* orchestrator.getThreadProjection(threadId);
-            assert.equal(started.length, 2);
-            assert.equal(steered.length, 0);
-            assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);
-            assert.equal(recovered.runs.filter((row) => row.status === "queued").length, 21);
+            if (mode === "completed after Stop") {
+              assert.equal(started.length, 1);
+              assert.equal(steered.length, 0);
+              assert.isEmpty(recovered.runs.filter((row) => row.status === "queued"));
+              const members = recovered.messages.filter((message) =>
+                command.items.some((item) => item.messageId === message.id),
+              );
+              assert.lengthOf(members, command.items.length);
+              assert.isTrue(members.every((message) => message.runId === run.id));
+              return;
+            }
+            assert.equal(started.length, declineSteer ? 1 : 2);
+            assert.equal(steered.length, declineSteer ? 1 : 0);
+            if (restartAfterDecline)
+              assert.isTrue(
+                recovered.runs
+                  .filter((row) => row.status === "queued")
+                  .every((row) => row.queueHeld === true),
+              );
+            if (!declineSteer)
+              assert.equal(started[1]!.message.messageId, command.items[0]!.messageId);
+            assert.deepEqual(
+              recovered.runs
+                .filter((row) => row.status === "queued")
+                .toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal))
+                .map((row) => row.userMessageId),
+              command.items.slice(declineSteer ? 0 : 1).map((item) => item.messageId),
+            );
+            if (repromote) {
+              const members = queuedSteerBatchCandidates(recovered, run.id);
+              yield* threads.promoteQueuedBatch!({
+                commandId: CommandId.make("batch:promote-again"),
+                threadId,
+                targetRunId: run.id,
+                queuedRunIds: members.map(({ run }) => run.id),
+              });
+              const outbox = yield* EffectOutbox.EffectOutboxV2;
+              const rows = yield* outbox.listByThreadId(threadId);
+              const prior = rows.find((effect) => effect.commandId === command.commandId)!;
+              const next = rows.find((effect) => effect.commandId === "batch:promote-again")!;
+              assert.include(prior, { status: "succeeded", attemptCount: 1 });
+              assert.include(next, { status: "pending", attemptCount: 0 });
+              if (unsettledRestore) {
+                yield* sql`UPDATE orchestration_v2_effect_outbox
+                  SET status = 'pending', completed_at = NULL,
+                      last_error = ${restoreSteerBatchRetry + "interrupted before worker settlement"}
+                  WHERE effect_id = ${prior.id}`;
+              }
+              if (exhaustedRestore) {
+                yield* sql`UPDATE orchestration_v2_effect_outbox
+                  SET status = 'failed', attempt_count = 5,
+                      last_error = ${restoreSteerBatchRetry + "exhausted local retries"}
+                  WHERE effect_id = ${prior.id}`;
+              }
+              if (missingRestoration)
+                yield* sql`DELETE FROM orchestration_events WHERE command_id = ${steerBatchRestoreReceiptId(prior)}`;
+              const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+              yield* recovery.reconcile("startup");
+              yield* orchestrator.recoverDelegatedTasks;
+              const again = yield* orchestrator.getThreadProjection(threadId);
+              assert.deepEqual(
+                queuedRunsInDeliveryOrder(again).map((row) => [row.userMessageId, row.queueHeld]),
+                missingRestoration ? [] : command.items.map((item) => [item.messageId, true]),
+              );
+              if (unsettledRestore) {
+                yield* TestClock.adjust("1 second");
+                yield* worker.drain();
+                const afterReplay = yield* orchestrator.getThreadProjection(threadId);
+                assert.deepEqual(
+                  queuedRunsInDeliveryOrder(afterReplay).map((row) => [
+                    row.userMessageId,
+                    row.queueHeld,
+                  ]),
+                  command.items.map((item) => [item.messageId, true]),
+                );
+              }
+              assert.lengthOf(started, 1);
+              assert.lengthOf(steered, 1);
+            }
             return;
           }
           yield* worker.drain();
@@ -1298,10 +1857,57 @@ it.effect.each(batchScenarios)(
           Effect.provide(
             Layer.merge(
               database,
-              ProviderReplayHarness.layerWithRegistry(
+              ProviderReplayHarness.layerWithRegistryAndServices(
                 { name: "queued-steer-batch" },
                 ProviderAdapterRegistry.layerFromAdapters([adapter]),
-                { databaseLayer: database, runEffectWorker: false },
+                {
+                  databaseLayer: database,
+                  runEffectWorker: false,
+                  ...(restartAfterDecline ||
+                  lateRefusal === "start" ||
+                  recoverSkippedNotices ||
+                  sameTimeCompletion ||
+                  repromote
+                    ? { continueThreadsAfterServerUpdate: false }
+                    : {}),
+                  wrapEventSink: (sink) => ({
+                    ...sink,
+                    writeWithEffects: (input) =>
+                      Effect.suspend(() => {
+                        if (lateRefusal !== "start" || input.queuePromotion === undefined)
+                          return sink.writeWithEffects(input);
+                        const record = recordLateRefusal;
+                        recordLateRefusal = undefined;
+                        return record === undefined
+                          ? sink.writeWithEffects(input)
+                          : record.pipe(Effect.andThen(sink.writeWithEffects(input)));
+                      }),
+                    commitCommand: (input) =>
+                      Effect.suspend(() => {
+                        if (
+                          lateRefusal === "resume" &&
+                          recordLateRefusal !== undefined &&
+                          input.commandType === "queue.resume"
+                        ) {
+                          const record = recordLateRefusal;
+                          recordLateRefusal = undefined;
+                          return record.pipe(Effect.andThen(sink.commitCommand(input)));
+                        }
+                        const stop = commitTimeStop;
+                        if (
+                          stop === undefined ||
+                          input.commandType !== "message.dispatch" ||
+                          !input.events.some(
+                            (event) =>
+                              event.type === "run.created" && event.payload.status === "queued",
+                          )
+                        )
+                          return sink.commitCommand(input);
+                        commitTimeStop = undefined;
+                        return stop.pipe(Effect.andThen(sink.commitCommand(input)));
+                      }),
+                  }),
+                },
               ),
             ),
           ),

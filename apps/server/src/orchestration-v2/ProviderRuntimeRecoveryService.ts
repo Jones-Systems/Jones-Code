@@ -1,5 +1,6 @@
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as CommandReceipts from "./CommandReceiptStore.ts";
+import { readPendingRecoveryStartSettlements } from "../jones/provider/RecoveryStartParentStop.ts";
 import {
   commitRecoveryResends,
   makeRecoveryUnsentStartProof,
@@ -482,8 +483,20 @@ export const make = Effect.gen(function* () {
               projection.nodes.some((node) => node.id === request.nodeId && node.runId === run.id),
           ),
       );
+      // A consumed claim can still own local settlement after process loss.
+      const pendingSettlements =
+        unstartedRuns.length > 0 && Option.isSome(sql)
+          ? yield* readPendingRecoveryStartSettlements(sql.value, projection.thread.id)
+          : [];
+      const settlementRuns = unstartedRuns.filter(
+        (run) => pendingSettlements.filter((row) => row.run_id === run.id).length === 1,
+      );
+      const keepEffectIds = pendingSettlements
+        .filter((row) => settlementRuns.some((run) => run.id === row.run_id))
+        .map((row) => row.effect_id);
+      const startCandidates = unstartedRuns.filter((run) => !settlementRuns.includes(run));
       const queuedRuns = projection.runs.filter((run) => run.status === "queued");
-      const pendingRuns = [...unstartedRuns, ...queuedRuns];
+      const pendingRuns = [...startCandidates, ...queuedRuns];
       const queuedMessages =
         pendingRuns.length === 0
           ? []
@@ -520,12 +533,12 @@ export const make = Effect.gen(function* () {
       );
       // Only an original durable no-effect certificate can keep input eligible for replay.
       const retryableRuns = yield* Effect.filter(
-        unstartedRuns.filter((run) => retryableMessageIds.has(run.userMessageId)),
+        startCandidates.filter((run) => retryableMessageIds.has(run.userMessageId)),
         (run) => certifiedUnsent(projection, run),
       );
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
-      for (const run of continueAfterRestart ? unstartedRuns : []) {
+      for (const run of continueAfterRestart ? startCandidates : []) {
         const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
         if (
           message === undefined ||
@@ -626,7 +639,7 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      runs = runs.filter((run) => !keptRuns.some((kept) => kept.id === run.id));
+      runs = runs.filter((run) => !keptRuns.includes(run) && !settlementRuns.includes(run));
       const heldRuns = [
         ...retryableRuns,
         ...queuedRunsInDeliveryOrder({ runs: queuedRuns, messages: queuedMessages }),
@@ -828,7 +841,7 @@ export const make = Effect.gen(function* () {
             candidate.type !== "link_request" &&
             // So does a feedback card, answered from what it recorded.
             candidate.type !== "feedback_request" &&
-            // The orchestrator queues a steer the provider never reported reading.
+            // The orchestrator checks pending steers against their delivery evidence.
             !(
               candidate.type === "user_message" &&
               candidate.status === "pending" &&
@@ -1105,6 +1118,8 @@ export const make = Effect.gen(function* () {
           .cancelUnsettled({
             threadId: projection.thread.id,
             effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+            keepEffectIds,
+            preserveSteerBatchRestorations: true as const,
             reason: detail,
           })
           .pipe(
@@ -1129,6 +1144,8 @@ export const make = Effect.gen(function* () {
           effects,
           cancelUnsettledEffects: {
             effectTypes: EffectOutbox.PROCESS_BOUND_EFFECT_TYPES,
+            keepEffectIds,
+            preserveSteerBatchRestorations: true as const,
             reason: detail,
           },
         };
@@ -1222,8 +1239,7 @@ export const make = Effect.gen(function* () {
             );
           const needsProofSnapshot =
             !grouped &&
-            enabled &&
-            proveRecoveryUnsent !== undefined &&
+            Option.isSome(sql) &&
             projection.runs.some((run) => run.status === "starting" && neverStarted(run));
           // Read retained evidence and publish its replacement on the same SQL snapshot.
           const result = yield* needsProofSnapshot

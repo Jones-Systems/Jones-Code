@@ -27,6 +27,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { ProviderAdapterOpenSessionError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -86,7 +87,33 @@ const checkout = PreparedCheckout.layer.pipe(
   Layer.provide(database),
   Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
-const openSession = vi.fn(() => Effect.die("A denied start must not reach the adapter."));
+const StartFailureGate = Context.Reference<
+  | {
+      readonly boundary: "session-open" | "preflight";
+      readonly entered: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
+    }
+  | undefined
+>("test/RecoveryStartParentStop/StartFailureGate", { defaultValue: () => undefined });
+const RefuseChildInterruptRead = Context.Reference<boolean>(
+  "test/RecoveryStartParentStop/RefuseChildInterruptRead",
+  { defaultValue: () => false },
+);
+const openSession = vi.fn(
+  ({ providerSessionId }: { readonly providerSessionId: ProviderSessionId }) =>
+    Effect.gen(function* () {
+      const gate = yield* StartFailureGate;
+      if (gate?.boundary !== "session-open")
+        return yield* Effect.die("A denied start must not reach the adapter.");
+      yield* Deferred.succeed(gate.entered, undefined);
+      yield* Deferred.await(gate.release);
+      return yield* new ProviderAdapterOpenSessionError({
+        driver,
+        providerSessionId,
+        cause: "The synthetic session could not open.",
+      });
+    }),
+);
 const PublicationGate = Context.Reference<
   | {
       readonly started: Deferred.Deferred<void>;
@@ -111,25 +138,62 @@ const eventStoreLayer = Layer.effect(
     }),
   ),
 ).pipe(Layer.provide(EventStore.layer));
-const replay = Replay.layerWithRegistryAndServices(
-  { name: "recovery-parent-stop" },
-  Registry.layerFromAdapters([
-    {
-      instanceId: providerInstanceId,
-      driver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
-      planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-      openSession,
-    },
-  ]),
-  {
-    databaseLayer: database,
-    eventStoreLayer,
-    runEffectWorker: false,
-    continueThreadsAfterServerUpdate: true,
-    useProductionThreadManagement: true,
-  },
-);
+class FixtureCwd extends Context.Service<FixtureCwd, string>()(
+  "t3/jones/provider/RecoveryStartParentStop.integration.test/FixtureCwd",
+) {}
+
+const replay = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "recovery-parent-cwd-" }),
+    );
+    return Replay.layerWithRegistryAndServices(
+      { name: "recovery-parent-stop", runtimePolicyOverride: { cwd } },
+      Registry.layerFromAdapters([
+        {
+          instanceId: providerInstanceId,
+          driver,
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession,
+        },
+      ]),
+      {
+        databaseLayer: database,
+        eventStoreLayer,
+        preparedStartCheckoutLayer: checkout,
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: (threadId, fields, filter) =>
+            Effect.gen(function* () {
+              if (
+                threadId === childId &&
+                filter?.omitSettledLeafNodes === true &&
+                fields.some((field) => field === "providerTurns") &&
+                fields.some((field) => field === "runtimeRequests") &&
+                (yield* RefuseChildInterruptRead)
+              )
+                return yield* new Projections.ProjectionStoreReadError({ threadId });
+              return yield* store.getThreadRecords(threadId, fields, filter);
+            }),
+          getRuntimeRecoveryProjection: (threadId) =>
+            Effect.gen(function* () {
+              const gate = yield* StartFailureGate;
+              if (gate?.boundary !== "preflight" || threadId !== childId)
+                return yield* store.getRuntimeRecoveryProjection(threadId);
+              yield* Deferred.succeed(gate.entered, undefined);
+              yield* Deferred.await(gate.release);
+              return yield* new Projections.ProjectionStoreReadError({ threadId });
+            }),
+        }),
+        runEffectWorker: false,
+        continueThreadsAfterServerUpdate: true,
+        useProductionThreadManagement: true,
+      },
+    ).pipe(Layer.provideMerge(Layer.succeed(FixtureCwd, cwd)));
+  }),
+).pipe(Layer.provide(NodeServices.layer));
 const runtime = Layer.mergeAll(
   Recovery.layer,
   NativeStartAdmission.layer,
@@ -175,10 +239,7 @@ const fixture = Effect.fnUntraced(function* (
   yield* TestClock.setTime(time);
   const now = yield* DateTime.now;
   const sink = yield* EventSink.EventSinkV2;
-  const fs = yield* FileSystem.FileSystem;
-  const cwd = yield* fs.realPath(
-    yield* fs.makeTempDirectoryScoped({ prefix: "recovery-parent-cwd-" }),
-  );
+  const cwd = yield* FixtureCwd;
   const projectId = ProjectId.make("project:recovery-parent-stop");
   const sql = yield* SqlClient.SqlClient;
   const timestamp = DateTime.formatIso(now);
@@ -734,6 +795,151 @@ it.effect.each(["ordinary", "empty"] as const)(
     }).pipe(Effect.provide(runtime)),
 );
 
+const recoveryFailureScenarios = [
+  "before executor entry",
+  "before attempt capture",
+  "while settling",
+  "after an ancestor Stop",
+] as const;
+
+it.effect.each(recoveryFailureScenarios)(
+  "settles a one-claim recovery failure %s without running the start again",
+  (failure) =>
+    Effect.gen(function* () {
+      const f = yield* fixture("delegated", false, false);
+      const outbox = yield* Outbox.EffectOutboxV2;
+      const projections = yield* Projections.ProjectionStoreV2;
+      const recovery = yield* Recovery.ProviderRuntimeRecoveryService;
+      const denial = yield* RecoveryStartDenial.RecoveryStartDenial;
+      const sql = yield* SqlClient.SqlClient;
+      yield* f.send;
+      yield* TestClock.setTime(time + 1);
+      assert.equal((yield* recovery.reconcile("startup")).terminalizedRuns, 0);
+      const replacement = (yield* outbox.listByThreadId(childId)).find(
+        (row) => row.status === "pending",
+      )!;
+      assert.isDefined(replacement);
+      const opensBefore = openSession.mock.calls.length;
+      let executions = 0;
+      const entered = yield* Deferred.make<void>();
+      const failStart = yield* Deferred.make<void>();
+      const executor = Worker.OrchestrationEffectExecutorV2.of({
+        execute: (effect, options) =>
+          Effect.gen(function* () {
+            assert.equal(effect.id, replacement.id);
+            assert.isFalse(options?.willRetry);
+            executions++;
+            if (failure === "after an ancestor Stop") {
+              yield* Deferred.succeed(entered, undefined);
+              yield* Deferred.await(failStart);
+            }
+            return yield* new Worker.OrchestrationEffectExecutionError({
+              effectId: effect.id,
+              effectType: effect.request.type,
+              cause: "The fixture failed before capturing the attempt.",
+            });
+          }),
+      });
+      const workerOutbox = {
+        ...outbox,
+        ...(failure === "before executor entry"
+          ? {
+              startDispatch: {
+                hasWitness: () => false,
+                begin: () =>
+                  Effect.fail(
+                    new Outbox.EffectOutboxError({
+                      operation: "begin-start-dispatch",
+                      effectId: replacement.id,
+                      cause: "The fixture could not read the claim.",
+                    }),
+                  ),
+              },
+            }
+          : {}),
+      };
+
+      yield* Effect.gen(function* () {
+        const worker = yield* Worker.OrchestrationEffectWorkerV2;
+        if (failure === "while settling") {
+          yield* sql`CREATE TEMP TRIGGER reject_recovery_failure
+              BEFORE UPDATE OF status ON orchestration_v2_projection_runs WHEN NEW.status = 'failed'
+              BEGIN SELECT RAISE(ABORT, 'fixture could not persist the run failure'); END`;
+        }
+
+        if (failure === "after an ancestor Stop") {
+          const start = yield* worker.runOnce().pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(entered);
+          yield* f.recordStop;
+          yield* f.parkStop;
+          yield* Deferred.succeed(failStart, undefined);
+          yield* Fiber.join(start);
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
+            status: "pending",
+            attemptCount: 1,
+          });
+          assert.isTrue(
+            yield* outbox.fail({
+              effectId: f.stopEffectId,
+              workerId: f.stopWorkerId,
+              error: "The fixture blocked fan-out.",
+            }),
+          );
+          yield* TestClock.setTime(time + 60_000);
+          assert.isFalse(yield* worker.runOnce());
+        } else {
+          yield* Effect.exit(worker.runOnce());
+        }
+
+        if (failure === "while settling") {
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
+            status: "pending",
+            attemptCount: 1,
+            leaseOwner: null,
+          });
+          assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+          yield* TestClock.setTime(time + 60_000);
+          assert.isFalse(yield* worker.runOnce());
+          assert.isFalse(yield* worker.runOnce());
+          assert.equal(Option.getOrThrow(yield* outbox.get(replacement.id)).status, "pending");
+          yield* sql`DROP TRIGGER reject_recovery_failure`;
+          yield* TestClock.setTime(time + 120_000);
+          assert.isFalse(yield* worker.runOnce());
+        }
+        const child = yield* projections.getThreadProjection(childId);
+        assert.equal(child.runs.find((run) => run.id === f.run.id)?.status, "failed");
+        const attempt = child.attempts.find((attempt) => attempt.id === f.attempt.id)!;
+        assert.equal(attempt.status, "failed");
+        assert.isNull(attempt.providerSettlement ?? null);
+        assert.equal(child.nodes.find((node) => node.id === f.run.rootNodeId)?.status, "failed");
+        assert.isEmpty(child.providerTurns);
+        assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement.id)), {
+          status: "failed",
+          attemptCount: 1,
+          leaseOwner: null,
+        });
+        assert.isFalse(yield* worker.runOnce());
+      }).pipe(
+        Effect.provide(
+          Worker.layerWithOptions({ workerId: "recovered-start-failure-test" }).pipe(
+            Layer.provide(Layer.succeed(Worker.OrchestrationEffectExecutorV2, executor)),
+            Layer.provide(Layer.succeed(Outbox.EffectOutboxV2, workerOutbox)),
+            Layer.provide(Layer.succeed(RecoveryStartDenial.RecoveryStartDenial, denial)),
+          ),
+        ),
+      );
+      assert.equal(executions, failure === "before executor entry" ? 0 : 1);
+      assert.equal(openSession.mock.calls.length, opensBefore);
+      yield* recovery.reconcile("startup");
+      assert.lengthOf(
+        (yield* outbox.listByThreadId(childId)).filter((row) =>
+          row.id.startsWith("effect:restart-resend:"),
+        ),
+        1,
+      );
+    }).pipe(Effect.provide(runtime)),
+);
+
 it.effect.each([
   { name: "Stop before claim", source: "delegated", stop: "before claim", attempts: 0, sends: 0 },
   {
@@ -751,6 +957,44 @@ it.effect.each([
     sends: 0,
   },
   { name: "Stop after capture", source: "delegated", stop: "after capture", attempts: 1, sends: 0 },
+  {
+    name: "Stop while opening the session",
+    source: "delegated",
+    stop: "during open",
+    attempts: 1,
+    sends: 0,
+  },
+  {
+    name: "Stop during the pre-session recovery read",
+    source: "delegated",
+    stop: "during preflight",
+    attempts: 1,
+    sends: 0,
+  },
+  {
+    name: "a marker-only child Stop during deferred settlement",
+    source: "delegated",
+    stop: "during preflight",
+    markerOnlyStop: "after failure",
+    attempts: 1,
+    sends: 0,
+  },
+  {
+    name: "a marker-only child Stop before start failure",
+    source: "delegated",
+    stop: "during preflight",
+    markerOnlyStop: "before failure",
+    attempts: 1,
+    sends: 0,
+  },
+  {
+    name: "a second startup during deferred settlement",
+    source: "delegated",
+    stop: "during open",
+    restartDuringSettlement: true,
+    attempts: 1,
+    sends: 0,
+  },
   {
     name: "root Stop before claim on a grandchild",
     source: "delegated",
@@ -834,6 +1078,8 @@ it.effect.each([
 ] as const)("gates a recovered start for $name", (scenario) =>
   Effect.gen(function* () {
     const { source, stop, attempts, sends } = scenario;
+    const stopDuringStart = stop === "during open" || stop === "during preflight";
+    const stopAfterClaim = stop === "after capture" || stopDuringStart;
     const queued = stop === "before promotion" || stop === "before queued send";
     const f = yield* fixture(
       source,
@@ -847,6 +1093,33 @@ it.effect.each([
     const recoveryStartDenial = yield* RecoveryStartDenial.RecoveryStartDenial;
     const admission = yield* StartAdmission;
     const realExecutor = yield* Worker.OrchestrationEffectExecutorV2;
+    const realWorker = yield* Worker.OrchestrationEffectWorkerV2;
+    const markerOnlyStop = "markerOnlyStop" in scenario ? scenario.markerOnlyStop : undefined;
+    const commitMarkerOnlyStop = Effect.gen(function* () {
+      const claim = Option.getOrThrow(yield* outbox.get(f.stopEffectId));
+      assert.isTrue(
+        yield* outbox.retry({
+          effectId: claim.id,
+          workerId: f.stopWorkerId,
+          claim,
+          delayMs: 0,
+          error: "Release Stop fan-out",
+        }),
+      );
+      assert.isTrue(
+        yield* realWorker
+          .runUrgentOnce()
+          .pipe(Effect.provideService(RefuseChildInterruptRead, true)),
+      );
+      assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
+      assert.isTrue(yield* projections.hasRunInterruptRequest(childId, f.run.id));
+      assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+      assert.isFalse(
+        (yield* outbox.listByThreadId(childId)).some(
+          (effect) => effect.request.type === "provider-turn.interrupt",
+        ),
+      );
+    });
     const captured = yield* Deferred.make<void>();
     const beforeNative = yield* Deferred.make<void>();
     const opensBefore = openSession.mock.calls.length;
@@ -890,7 +1163,7 @@ it.effect.each([
     }
     if (stop === "before claim" || stop === "failed fan-out" || stop === "after prior lease")
       yield* f.recordStop;
-    if (stop !== "none" && stop !== "after capture") yield* f.parkStop;
+    if (stop !== "none" && !stopAfterClaim) yield* f.parkStop;
     if (stop === "failed fan-out")
       assert.isTrue(
         yield* outbox.fail({
@@ -909,6 +1182,15 @@ it.effect.each([
             attemptId: f.attempt.id,
             providerThread: f.provider,
           });
+          if (stopDuringStart) {
+            return yield* realExecutor.execute(effect, options).pipe(
+              Effect.provideService(StartFailureGate, {
+                boundary: stop === "during open" ? "session-open" : "preflight",
+                entered: captured,
+                release: beforeNative,
+              }),
+            );
+          }
           if (stop === "after capture") {
             yield* Deferred.succeed(captured, undefined);
             yield* Deferred.await(beforeNative);
@@ -948,7 +1230,7 @@ it.effect.each([
         assert.equal(yield* sink.latestSequence({ threadId: childId }), sequence);
         yield* sql`DROP TRIGGER reject_recovery_denial`;
       }
-      if (stop === "after capture") {
+      if (stopAfterClaim) {
         const dispatch = yield* worker.runOnce().pipe(Effect.forkChild);
         yield* Effect.raceFirst(
           Deferred.await(captured),
@@ -962,12 +1244,36 @@ it.effect.each([
         });
         yield* f.recordStop;
         yield* f.parkStop;
+        if (markerOnlyStop === "before failure") yield* commitMarkerOnlyStop;
         yield* Deferred.succeed(beforeNative, undefined);
         assert.isTrue(yield* Fiber.join(dispatch));
-        assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
-          status: "succeeded",
-          attemptCount: 1,
-        });
+        if (markerOnlyStop !== "before failure") {
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
+            status: "pending",
+            attemptCount: 1,
+          });
+          assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+        }
+        if (markerOnlyStop === "after failure") yield* commitMarkerOnlyStop;
+        if ("restartDuringSettlement" in scenario) {
+          yield* TestClock.setTime(time + 2);
+          yield* recovery.reconcile("startup");
+          assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
+            status: "pending",
+            attemptCount: 1,
+          });
+          assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+          assert.equal((yield* outbox.listByThreadId(childId)).length, recoveryRows.length);
+          yield* f.parkStop;
+        }
+        if (markerOnlyStop === undefined)
+          assert.isTrue(
+            yield* outbox.fail({
+              effectId: f.stopEffectId,
+              workerId: f.stopWorkerId,
+              error: "The fixture blocked fan-out after start capture.",
+            }),
+          );
       } else {
         assert.equal(yield* worker.runOnce(), sends > 0);
       }
@@ -984,16 +1290,24 @@ it.effect.each([
       ),
     );
     assert.deepInclude(Option.getOrThrow(yield* outbox.get(replacement!.id)), {
-      status: sends > 0 || stop === "after capture" ? "succeeded" : "failed",
+      status: sends > 0 ? "succeeded" : "failed",
       attemptCount: attempts,
       leaseOwner: null,
     });
-    assert.equal(openSession.mock.calls.length, opensBefore);
+    assert.equal(openSession.mock.calls.length, opensBefore + (stop === "during open" ? 1 : 0));
     assert.equal(nativeSends, sends);
-    const fanOutStatus = stop === "failed fan-out" ? "failed" : "running";
+    const fanOutStatus =
+      markerOnlyStop !== undefined
+        ? "succeeded"
+        : stop === "failed fan-out" || stopAfterClaim
+          ? "failed"
+          : "running";
     if (stop !== "none") {
       assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, fanOutStatus);
-      assert.isFalse(yield* projections.hasRunInterruptRequest(childId, f.run.id));
+      assert.equal(
+        yield* projections.hasRunInterruptRequest(childId, f.run.id),
+        markerOnlyStop !== undefined,
+      );
     }
     if (stop === "before send" && "useAncestor" in scenario) {
       const claim = Option.getOrThrow(yield* outbox.get(f.stopEffectId));
@@ -1010,7 +1324,27 @@ it.effect.each([
       assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
       assert.isFalse(yield* projections.hasRunInterruptRequest(childId, f.run.id));
     }
-    if (sends === 0 && stop !== "after prior lease") {
+    if (markerOnlyStop !== undefined) {
+      const child = yield* projections.getThreadProjection(childId);
+      assert.deepInclude(
+        child.runs.find((run) => run.id === f.run.id),
+        {
+          status: "interrupted",
+          startedAt: null,
+        },
+      );
+      const attempt = child.attempts.find((attempt) => attempt.id === f.attempt.id)!;
+      assert.deepInclude(attempt, { status: "interrupted", providerTurnId: null });
+      assert.isNull(attempt.providerSettlement ?? null);
+      assert.equal(child.nodes.find((node) => node.id === f.run.rootNodeId)?.status, "interrupted");
+      assert.isEmpty(child.providerTurns);
+      assert.lengthOf(
+        child.turnItems.filter(
+          (item) => item.runId === f.run.id && item.type === "run_interrupt_result",
+        ),
+        1,
+      );
+    } else if (sends === 0 && stop !== "after prior lease") {
       const child = yield* projections.getThreadProjection(childId);
       assert.deepInclude(
         child.runs.find((run) => run.id === f.run.id),
@@ -1037,7 +1371,7 @@ it.effect.each([
             item.runId === f.run.id &&
             item.type === "error" &&
             item.title ===
-              (stop === "after capture" ? "Turn failed to start" : "Recovered turn did not start"),
+              (stopAfterClaim ? "Recovered turn could not start" : "Recovered turn did not start"),
         ),
       );
     }

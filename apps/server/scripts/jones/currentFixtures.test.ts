@@ -267,6 +267,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 167, name: "WorkflowAgentJournal" },
           { id: 168, name: "PersonalWorkstreamFleet" },
           { id: 169, name: "PreparedStartCheckouts" },
+          { id: 170, name: "DiscardedSteerBatches" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

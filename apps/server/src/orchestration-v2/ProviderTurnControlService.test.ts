@@ -41,6 +41,11 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import { STOP_CHILD_BUDGET_MS } from "../jones/provider/stopBudgets.ts";
 import {
+  findSteerFailure,
+  SteerNotDispatched,
+  SteerOutcomeUnknown,
+} from "../jones/orchestration/LateSteer.ts";
+import {
   GoalNotificationNotDelivered,
   GoalNotificationDeliveryUnknown,
 } from "../jones/goals/GoalNotificationDelivery.ts";
@@ -390,6 +395,12 @@ it.effect.each([
   "goal_changed",
   "delivery_unknown",
   "not_delivered",
+  "typed_unknown_single",
+  "typed_unknown_batch",
+  "typed_unknown_notification",
+  "typed_not_dispatched",
+  "generic_projection_error",
+  "generic_completed",
 ] as const)("steer retains original target and notification delivery evidence: %s", (scenario) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -418,6 +429,9 @@ it.effect.each([
       modelSelection,
       providerThreadId,
     } as OrchestrationV2ThreadProjection["runs"][number];
+    const hasNotification =
+      (!scenario.startsWith("typed_") && !scenario.startsWith("generic_")) ||
+      scenario === "typed_unknown_notification";
     const message: OrchestrationV2ThreadProjection["messages"][number] = {
       id: messageId,
       threadId,
@@ -431,13 +445,38 @@ it.effect.each([
       streaming: false,
       createdAt: now,
       updatedAt: now,
-      notification: {
-        source: { kind: "delegated_task", taskIds: [NodeId.make("steer-original-task")] },
-        outcome: "completed",
-        summary: "Child finished",
-      },
+      ...(hasNotification
+        ? {
+            notification: {
+              source: { kind: "delegated_task", taskIds: [NodeId.make("steer-original-task")] },
+              outcome: "completed",
+              summary: "Child finished",
+            },
+          }
+        : {}),
     };
+    const batch = scenario === "typed_unknown_batch";
+    const tail = { ...message, id: MessageId.make("steer-tail"), text: "Second queued message" };
+    const messages = batch ? [message, tail] : [message];
     const turn = { ...projection.providerTurns[0]!, runAttemptId: attemptId };
+    const cause =
+      scenario === "typed_not_dispatched"
+        ? new SteerNotDispatched({ instanceId: providerInstanceId })
+        : scenario.startsWith("typed_unknown_")
+          ? new SteerOutcomeUnknown({
+              instanceId: providerInstanceId,
+              nativeThreadId: "original-native",
+              nativeTurnId: "native-turn:restart-session",
+            })
+          : scenario === "not_delivered"
+            ? new GoalNotificationNotDelivered()
+            : new Error("native delivery unknown");
+    const adapterFailure = new ProviderAdapter.ProviderAdapterSteerRunError({
+      driver,
+      providerThreadId,
+      providerTurnId,
+      cause,
+    });
     let reads = 0;
     let runtimeReads = 0;
     let stopReads = 0;
@@ -447,17 +486,13 @@ it.effect.each([
         Effect.gen(function* () {
           sent++;
           assert.equal(input.providerThread.nativeThreadRef?.nativeId, "original-native");
-          assert.equal(input.message.text, message.text);
-          if (scenario === "delivery_unknown" || scenario === "not_delivered")
-            return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
-              driver,
-              providerThreadId,
-              providerTurnId,
-              cause:
-                scenario === "not_delivered"
-                  ? new GoalNotificationNotDelivered()
-                  : new Error("native delivery unknown"),
-            });
+          if (batch) {
+            assert.include(input.message.text, message.text);
+            assert.include(input.message.text, tail.text);
+          } else {
+            assert.equal(input.message.text, message.text);
+          }
+          if (scenario !== "current") return yield* adapterFailure;
         }),
     } as ProviderAdapter.ProviderAdapterV2SessionRuntime;
     const layer = ProviderTurnControlService.layer.pipe(
@@ -482,7 +517,13 @@ it.effect.each([
           }),
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getProviderControlContext: () =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
+                if (
+                  sent > 0 &&
+                  (scenario.startsWith("typed_") || scenario === "generic_projection_error")
+                ) {
+                  return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
+                }
                 const changed = ++reads > 2;
                 return {
                   providerThread:
@@ -498,7 +539,10 @@ it.effect.each([
                       : changed && scenario === "goal_changed"
                         ? { ...providerThread, goal: { status: "paused" } as never }
                         : providerThread,
-                  providerTurn: turn,
+                  providerTurn:
+                    sent > 0 && scenario === "generic_completed"
+                      ? { ...turn, status: "completed" as const }
+                      : turn,
                   attempt: projection.attempts[0],
                   message,
                   run:
@@ -513,7 +557,7 @@ it.effect.each([
                 messages:
                   sections.some((section) => section === "messages") && scenario === "batch_changed"
                     ? [{ ...message, text: "Changed after capture" }]
-                    : [message],
+                    : messages,
                 turnItems:
                   sections.some((section) => section === "turnItems") &&
                   ++stopReads > 1 &&
@@ -534,20 +578,36 @@ it.effect.each([
           providerThreadId,
           providerTurnId,
           messageId,
+          ...(batch ? { messageIds: messages.map((member) => member.id) } : {}),
         })
         .pipe(Effect.result);
     }).pipe(Effect.provide(layer));
-    const attempted = ["current", "delivery_unknown", "not_delivered"].includes(scenario);
+    const attempted =
+      ["current", "delivery_unknown", "not_delivered"].includes(scenario) ||
+      scenario.startsWith("typed_") ||
+      scenario.startsWith("generic_");
     assert.equal(sent, attempted ? 1 : 0);
     if (scenario === "current") assert.equal(result._tag, "Success");
     else {
       assert.equal(result._tag, "Failure");
       if (result._tag === "Failure") {
-        if (scenario === "delivery_unknown") {
+        if (scenario === "delivery_unknown" || scenario === "typed_unknown_notification") {
           assert.instanceOf(result.failure.cause, GoalNotificationDeliveryUnknown);
           assert.isFalse(result.failure.turnCompleted === true);
         }
-        if (scenario === "not_delivered") assert.isTrue(result.failure.turnCompleted);
+        if (scenario.startsWith("typed_")) {
+          assert.equal(
+            findSteerFailure(result.failure)?._tag,
+            scenario === "typed_not_dispatched" ? "SteerNotDispatched" : "SteerOutcomeUnknown",
+          );
+          assert.isFalse(result.failure.turnCompleted === true);
+        }
+        if (scenario === "generic_projection_error") {
+          assert.strictEqual(result.failure.cause, adapterFailure);
+          assert.isFalse(result.failure.turnCompleted === true);
+        }
+        if (scenario === "not_delivered" || scenario === "generic_completed")
+          assert.isTrue(result.failure.turnCompleted);
       }
     }
   }),

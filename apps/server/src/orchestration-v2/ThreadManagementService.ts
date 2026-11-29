@@ -8,6 +8,7 @@ import type {
 import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { queuedSteerBatchCandidates } from "../jones/orchestration/QueuedSteerBatch.ts";
+import { SteerBatchFollowUps } from "../jones/orchestration/SteerRecovery.ts";
 import * as ThreadActivityProjection from "../jones/mcp/ThreadActivityProjection.ts";
 import * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
@@ -943,15 +944,25 @@ const make = Effect.gen(function* () {
               ),
             );
       case "message.dispatch":
-        return orchestrator.getThreadRecords(command.threadId, []).pipe(
-          Effect.flatMap((projection) =>
-            assertProviderInstanceEnabled({
-              projectId: projection.thread.projectId,
-              commandId: command.commandId,
-              instanceId: (command.modelSelection ?? projection.thread.modelSelection).instanceId,
-            }),
-          ),
-        );
+        return Effect.gen(function* () {
+          const { thread } = yield* orchestrator.getThreadRecords(command.threadId, []);
+          const followUps = yield* SteerBatchFollowUps;
+          const instanceIds = new Set(
+            [command, ...(followUps ?? [])].map(
+              (member) => (member.modelSelection ?? thread.modelSelection).instanceId,
+            ),
+          );
+          yield* Effect.forEach(
+            instanceIds,
+            (instanceId) =>
+              assertProviderInstanceEnabled({
+                projectId: thread.projectId,
+                commandId: command.commandId,
+                instanceId,
+              }),
+            { discard: true },
+          );
+        });
       case "delegated_task.request":
         return orchestrator.getThreadRecords(command.parentThreadId, []).pipe(
           Effect.flatMap((parent) =>
@@ -988,9 +999,13 @@ const make = Effect.gen(function* () {
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command, preparation)),
     );
-    return command.type === "message.dispatch" && command.scheduledTaskId !== undefined
-      ? UpdateAdmissionFence.holdScheduledDispatch(updateAdmission, dispatched)
-      : dispatched;
+    if (command.type !== "message.dispatch") return dispatched;
+    return Effect.flatMap(SteerBatchFollowUps, (followUps) =>
+      command.scheduledTaskId !== undefined ||
+      followUps?.some((member) => member.scheduledTaskId !== undefined) === true
+        ? UpdateAdmissionFence.holdScheduledDispatch(updateAdmission, dispatched)
+        : dispatched,
+    );
   };
 
   const promoteQueuedBatch: NonNullable<ThreadManagementServiceShape["promoteQueuedBatch"]> =

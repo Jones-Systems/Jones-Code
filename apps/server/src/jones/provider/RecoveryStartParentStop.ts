@@ -1,5 +1,6 @@
 import type { CommandId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
@@ -235,6 +236,51 @@ export function readRunsOutsideDelegatedStop(
   `;
 }
 
+export const pendingRecoveryStartSettlement = "Recovered start is waiting for local settlement.";
+export const recoveryStartSettlementDelayMs = 5_000;
+
+// This marker is written only after a consumed start claim fails locally.
+export function pendingRecoveryStartSettlementRow(sql: SqlClient.SqlClient) {
+  const runId = sql`json_extract(payload_json, '$.runId')`;
+  return sql`CASE WHEN effect_type = 'provider-turn.start'
+    AND status = 'pending' AND attempt_count = 1 AND lease_owner IS NULL AND completed_at IS NULL
+    AND last_error IS ${pendingRecoveryStartSettlement} AND json_valid(payload_json)
+    THEN json_extract(payload_json, '$.type') IS 'provider-turn.start'
+      AND json_type(payload_json, '$.runId') IS 'text'
+      AND command_id IS ${recoveryStartCommandPrefix} || ${runId}
+      AND instr(effect_id, 'effect:restart-resend:' || ${runId} || ':command:runtime-reconcile:') = 1
+    ELSE 0 END`;
+}
+
+export function readPendingRecoveryStartSettlements(sql: SqlClient.SqlClient, threadId: ThreadId) {
+  return sql<{ readonly effect_id: string; readonly run_id: RunId }>`
+    SELECT effect_id, json_extract(payload_json, '$.runId') AS run_id
+    FROM orchestration_v2_effect_outbox AS pending WHERE thread_id = ${threadId}
+      AND ${pendingRecoveryStartSettlementRow(sql)}
+      AND EXISTS (
+        SELECT 1 FROM orchestration_command_receipts AS receipt
+        JOIN orchestration_events AS recorded ON recorded.command_id = receipt.command_id
+          AND recorded.stream_id = pending.thread_id AND recorded.aggregate_kind = 'thread'
+          AND recorded.application_event_version = 2 AND recorded.event_type = 'run.updated'
+          AND recorded.sequence <= receipt.result_sequence
+        JOIN orchestration_v2_projection_runs AS current ON current.thread_id = pending.thread_id
+          AND current.run_id = json_extract(recorded.payload_json, '$.id')
+          AND current.status = 'starting'
+          AND json_extract(current.payload_json, '$.activeAttemptId') =
+            json_extract(recorded.payload_json, '$.activeAttemptId')
+          AND json_extract(current.payload_json, '$.rootNodeId') =
+            json_extract(recorded.payload_json, '$.rootNodeId')
+        WHERE receipt.command_id = substr(pending.effect_id,
+          length('effect:restart-resend:' || current.run_id || ':') + 1)
+          AND current.run_id = CASE WHEN json_valid(pending.payload_json)
+            THEN json_extract(pending.payload_json, '$.runId') END
+          AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = pending.thread_id
+          AND receipt.command_type = 'provider-runtime.reconcile'
+          AND receipt.status = 'accepted' AND receipt.error IS NULL
+      )
+  `;
+}
+
 export function isRecoveryStartReplacement(effect: OrchestrationEffectV2): boolean {
   return (
     effect.request.type === "provider-turn.start" &&
@@ -347,7 +393,9 @@ export function recoveryStartParentAllowed(
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
   expectedRun?: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  stopScope: "all" | "in-flight" = "all",
 ) {
+  const inFlightOnly = stopScope === "in-flight" ? 1 : 0;
   const binding =
     expectedRun === undefined
       ? sql`1 = 1`
@@ -371,7 +419,7 @@ export function recoveryStartParentAllowed(
       WHERE run.run_id = ${runId} AND run.thread_id = ${threadId} AND ${binding}
     ), ${delegatedAncestors(sql)}
     SELECT 1 FROM target
-    WHERE (target.task_id IS NULL OR (
+    WHERE (${inFlightOnly} = 1 OR target.task_id IS NULL OR (
       target.relationship IS 'subagent' AND EXISTS (
         SELECT 1 FROM orchestration_v2_projection_subagents AS task
         JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = task.run_id
@@ -396,10 +444,47 @@ export function recoveryStartParentAllowed(
           WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
             AND stop.effect_type = 'delegated-tasks.stop'
             AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
+            AND (${inFlightOnly} = 0 OR (
+              stop.status IN ('pending', 'running') AND stop_receipt.command_id IS NOT NULL
+            ))
             AND NOT (${originalStartAfterStop(sql)})
         )
       END
   )`;
+}
+
+export function maySettleRecoveryStartFailure(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  runId: RunId,
+  scope:
+    | { readonly activeClaimOnly: true }
+    | { readonly expectedRun: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId"> },
+) {
+  // The start service defers to Stop only for the active replacement.
+  // Outbox settlement has already moved that claim to failed in this transaction.
+  const claim =
+    "activeClaimOnly" in scope
+      ? sql`EXISTS (
+        SELECT 1 FROM orchestration_v2_effect_outbox
+        WHERE command_id = ${recoveryStartCommandPrefix + runId}
+          AND thread_id = ${threadId} AND effect_type = 'provider-turn.start'
+          AND status = 'running' AND attempt_count = 1 AND lease_owner IS NOT NULL
+          AND completed_at IS NULL AND json_extract(payload_json, '$.runId') = ${runId}
+      )`
+      : sql`1`;
+  const expectedRun = "expectedRun" in scope ? scope.expectedRun : undefined;
+  const markerOnlyStop =
+    "activeClaimOnly" in scope
+      ? sql`NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${threadId} AND run_id = ${runId} AND type = 'run_interrupt_request'
+      )`
+      : sql`1`;
+  return sql`SELECT 1 WHERE NOT (${claim}) OR (
+    ${markerOnlyStop}
+    AND ${recoveryStartParentAllowed(sql, sql`${threadId}`, sql`${runId}`, expectedRun, "in-flight")}
+  )`.pipe(Effect.map((rows) => rows.length !== 0));
 }
 
 // Maintenance retains this event and the original parent-owned delegation

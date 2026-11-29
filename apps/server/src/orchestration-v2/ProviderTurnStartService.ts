@@ -790,6 +790,7 @@ export const layer: Layer.Layer<
           readonly request: OrchestrationV2RuntimeRequest;
         };
         readonly requireStartClaim?: true;
+        readonly startFailureCause?: unknown;
       }) {
         const { run, rootNode, attempt, turnItems, now, status } = input;
         const runId = run.id;
@@ -883,6 +884,9 @@ export const layer: Layer.Layer<
           activeAttemptId: attempt.id,
           expectedStatus: "starting",
           events,
+          ...(status === "failed" && !terminalStartFailure(input.startFailureCause)
+            ? { deferRecoveryFailureForAncestorStop: true as const }
+            : {}),
           ...(input.startRefusalReason === undefined
             ? {}
             : {
@@ -1521,6 +1525,7 @@ export const layer: Layer.Layer<
             attempt,
             turnItems: projection.turnItems,
             requireStartClaim: true,
+            startFailureCause: failed.error,
             signal:
               unavailable !== undefined
                 ? "provider-run-state-unavailable"
@@ -4662,6 +4667,7 @@ export const layer: Layer.Layer<
               turnItems: projection.turnItems,
               signal: "provider-start-execution-failure",
               status: "failed",
+              startFailureCause: cause,
               now: yield* DateTime.now,
               providerInstanceId: run.providerInstanceId,
               itemProviderThreadId: run.providerThreadId,
