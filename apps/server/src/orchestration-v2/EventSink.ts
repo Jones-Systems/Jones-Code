@@ -151,12 +151,19 @@ export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>
     eventCount: Schema.Number,
     commandId: Schema.optional(CommandId),
     cause: Schema.optional(Schema.Defect()),
+    queueAdvanceDeferred: Schema.optional(Schema.Literal(true)),
   },
 ) {
   override get message(): string {
     return `Failed to write ${this.eventCount} orchestration V2 event(s).`;
   }
 }
+
+const isEventSinkWriteError = Schema.is(EventSinkWriteError);
+export const isQueueAdvanceDeferred = (
+  cause: unknown,
+): cause is EventSinkWriteError & { readonly queueAdvanceDeferred: true } =>
+  isEventSinkWriteError(cause) && cause.queueAdvanceDeferred === true;
 
 export class EventSinkStreamError extends Schema.TaggedError<EventSinkStreamError>()(
   "EventSinkStreamError",
@@ -345,6 +352,7 @@ export interface EventSinkV2Shape {
     input: RuntimeWriteContext & {
       readonly startRefusalHold?: HoldReservation;
       readonly queueHold?: QueueHoldIntent;
+      readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
       /** Record acceptance of an internal queue promotion in its event and outbox transaction. */
       readonly queuePromotion?: {
         readonly commandId: CommandId;
@@ -465,6 +473,7 @@ export interface EventSinkV2Shape {
     readonly remoteSend?: RemoteSendReceipts.SendCommitContext;
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
+    readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
     readonly dependencyWake?: WakeCommit;
@@ -1208,14 +1217,17 @@ const layerBase: Layer.Layer<
             const current = yield* projectionStore.getRun(threadId, runId);
             if (
               current?.status !== "queued" ||
+              current.queueHeld === true ||
               Option.isSome(yield* commandReceipts.getByCommandId(commandId))
             )
               return yield* new EventSinkWriteError({
                 commandId,
                 eventCount: input.events.length,
                 cause: "The queue promotion no longer owns the queued run.",
+                queueAdvanceDeferred: true,
               });
           }
+          if (input.queueAdvanceRevalidate !== undefined) yield* input.queueAdvanceRevalidate;
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
@@ -1943,6 +1955,8 @@ const layerBase: Layer.Layer<
                 cause: rejection,
               });
           }
+
+          if (input.queueAdvanceRevalidate !== undefined) yield* input.queueAdvanceRevalidate;
 
           // Planning does not lock the source. Once deletion commits, maintenance
           // can remove its checkpoints, so a new fork must not revive that history.
@@ -2963,13 +2977,14 @@ const layerBase: Layer.Layer<
         ),
       writeWithEffects: (input) =>
         writeEffect(input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new EventSinkWriteError({
-                eventCount: input.events.length,
-                ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            isQueueAdvanceDeferred(cause)
+              ? cause
+              : new EventSinkWriteError({
+                  eventCount: input.events.length,
+                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+                  cause,
+                }),
           ),
         ),
       writeIfRunCurrent: (input) =>

@@ -6,6 +6,7 @@ import {
   AuthSessionId,
   ChatAttachmentId,
   type ChatAttachment,
+  CheckpointScopeId,
   CommandId,
   MessageId,
   EventId,
@@ -759,9 +760,13 @@ const batchScenarios = [
   "declined with a transient fallback write failure",
   "declined before restart with a transient fallback write failure",
   "declined before completion with a later queued message",
+  "declined while a checkpoint blocks Resume",
+  "decline recorded immediately before the Resume receipt",
+  "decline recorded immediately before the queued start",
   "restart after skipping notices and then saving a new model",
   "restart after re-promoting a restored decline",
   "restart after re-promoting a committed restore with an unsettled claim",
+  "restart after re-promoting a committed restore with an exhausted claim",
   "restart after re-promoting a restored single decline",
   "a declined single retains its explicit model",
   "restart with a later-position completion at the same request time",
@@ -784,14 +789,25 @@ it.effect.each(batchScenarios)(
           mode === "restart with a later-position completion at the same request time";
         const unsettledRestore =
           mode === "restart after re-promoting a committed restore with an unsettled claim";
+        const exhaustedRestore =
+          mode === "restart after re-promoting a committed restore with an exhausted claim";
         const priorSingle = mode === "restart after re-promoting a restored single decline";
         const singleModel = mode === "a declined single retains its explicit model";
         const automaticGoal = mode === "automatic-goal-with-saved-speed";
         const automatic = mode === "automatic" || automaticGoal;
         const restartAfterDecline =
           mode === "declined before restart with a transient fallback write failure";
+        const checkpointBlocksResume = mode === "declined while a checkpoint blocks Resume";
+        const lateRefusal =
+          mode === "decline recorded immediately before the Resume receipt"
+            ? "resume"
+            : mode === "decline recorded immediately before the queued start"
+              ? "start"
+              : undefined;
         const declinedBeforeCompletion =
-          mode === "declined before completion with a later queued message";
+          mode === "declined before completion with a later queued message" ||
+          checkpointBlocksResume ||
+          lateRefusal !== undefined;
         const declineWithWriteFailure =
           mode === "declined with a transient fallback write failure" ||
           restartAfterDecline ||
@@ -805,6 +821,7 @@ it.effect.each(batchScenarios)(
           mode === "restart after re-promoting a restored decline" ||
           missingRestoration ||
           unsettledRestore ||
+          exhaustedRestore ||
           priorSingle;
         const declineSteer = declineWithWriteFailure || stopAtCommit || repromote || singleModel;
         const count =
@@ -830,6 +847,7 @@ it.effect.each(batchScenarios)(
           declineSteer,
         });
         let commitTimeStop: Effect.Effect<void> | undefined;
+        let recordLateRefusal: Effect.Effect<void> | undefined;
         const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1562,8 +1580,48 @@ it.effect.each(batchScenarios)(
                   createdBy: "user",
                   creationSource: "web",
                 });
+                const projection = yield* orchestrator.getThreadProjection(threadId);
+                const laterRun = projection.runs.find((row) => row.userMessageId === later)!;
+                const checkpointEffectId = `effect:checkpoint.capture:${run.id}`;
+                if (checkpointBlocksResume) {
+                  const outbox = yield* EffectOutbox.EffectOutboxV2;
+                  yield* outbox.enqueue([
+                    {
+                      id: checkpointEffectId,
+                      commandId: CommandId.make("batch:checkpoint"),
+                      threadId,
+                      request: {
+                        type: "checkpoint.capture",
+                        runId: run.id,
+                        scopeId: CheckpointScopeId.make("batch:scope"),
+                      },
+                    },
+                  ]);
+                  yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+                }
+                if (lateRefusal !== undefined) {
+                  const [refused] = yield* sql<{ effect_id: string; last_error: string }>`
+                    SELECT effect_id, last_error FROM orchestration_v2_effect_outbox
+                    WHERE effect_type = 'provider-turn.steer-batch'`;
+                  assert.isTrue(refused!.last_error.startsWith(restoreSteerBatchRetry));
+                  yield* sql`UPDATE orchestration_v2_effect_outbox SET last_error = NULL
+                    WHERE effect_id = ${refused!.effect_id}`;
+                  recordLateRefusal = sql`UPDATE orchestration_v2_effect_outbox
+                    SET last_error = ${refused!.last_error} WHERE effect_id = ${refused!.effect_id}`.pipe(
+                    Effect.asVoid,
+                    Effect.orDie,
+                  );
+                }
                 yield* sink.write({
                   events: [
+                    {
+                      id: EventId.make("later:held-before-resume"),
+                      type: "run.updated",
+                      threadId,
+                      runId: laterRun.id,
+                      occurredAt: now,
+                      payload: { ...laterRun, queueHeld: true },
+                    },
                     {
                       id: EventId.make("turn:completed-after-decline"),
                       type: "provider-turn.updated",
@@ -1578,25 +1636,61 @@ it.effect.each(batchScenarios)(
                       threadId,
                       runId: run.id,
                       occurredAt: now,
-                      payload: { ...run, status: "completed", completedAt: now },
+                      payload: {
+                        ...run,
+                        status: "completed",
+                        completedAt: now,
+                        checkpointId: null,
+                      },
                     },
                   ],
                 });
-                const resume = () =>
+                const resumeCommandId = CommandId.make("batch:resume-after-decline");
+                const resume = (commandId = resumeCommandId) =>
                   orchestrator.dispatch({
                     type: "queue.resume",
-                    commandId: CommandId.make("batch:resume-after-decline"),
+                    commandId,
                     threadId,
                   });
                 assert.equal((yield* resume().pipe(Effect.exit))._tag, "Failure");
+                assert.isUndefined(recordLateRefusal);
+                const receipts = yield* sql`SELECT status FROM orchestration_command_receipts
+                  WHERE command_id = ${resumeCommandId}`;
+                assert.deepEqual(receipts, lateRefusal === "start" ? [{ status: "accepted" }] : []);
                 const blocked = yield* orchestrator.getThreadProjection(threadId);
                 assert.isFalse(blocked.runs.some((row) => row.status === "starting"));
                 assert.deepEqual(
-                  queuedRunsInDeliveryOrder(blocked).map((row) => row.userMessageId),
-                  [later],
+                  queuedRunsInDeliveryOrder(blocked).map((row) => [
+                    row.userMessageId,
+                    row.queueHeld,
+                  ]),
+                  [[later, lateRefusal !== "start"]],
                 );
-                yield* sql`DROP TRIGGER refuse_middle_batch_message`;
-                yield* resume();
+                if (checkpointBlocksResume) {
+                  yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'
+                    WHERE effect_id = ${checkpointEffectId}`;
+                } else {
+                  yield* sql`DROP TRIGGER refuse_middle_batch_message`;
+                }
+                if (lateRefusal === "start") {
+                  const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
+                  yield* recovery.reconcile("startup");
+                  yield* orchestrator.recoverDelegatedTasks;
+                  const replay = yield* resume();
+                  assert.isTrue(replay.replayed);
+                  const restored = yield* orchestrator.getThreadProjection(threadId);
+                  assert.isFalse(restored.runs.some((row) => row.status === "starting"));
+                  assert.deepEqual(
+                    queuedRunsInDeliveryOrder(restored).map((row) => [
+                      row.userMessageId,
+                      row.queueHeld,
+                    ]),
+                    [...command.items.map((item) => [item.messageId, true]), [later, true]],
+                  );
+                  yield* resume(CommandId.make("batch:resume-restored"));
+                } else {
+                  yield* resume();
+                }
                 const resumed = yield* orchestrator.getThreadProjection(threadId);
                 assert.equal(
                   resumed.runs.find((row) => row.status === "starting")?.userMessageId,
@@ -1682,6 +1776,12 @@ it.effect.each(batchScenarios)(
                       last_error = ${restoreSteerBatchRetry + "interrupted before worker settlement"}
                   WHERE effect_id = ${prior.id}`;
               }
+              if (exhaustedRestore) {
+                yield* sql`UPDATE orchestration_v2_effect_outbox
+                  SET status = 'failed', attempt_count = 5,
+                      last_error = ${restoreSteerBatchRetry + "exhausted local retries"}
+                  WHERE effect_id = ${prior.id}`;
+              }
               if (missingRestoration)
                 yield* sql`DELETE FROM orchestration_events WHERE command_id = ${steerBatchRestoreReceiptId(prior)}`;
               const recovery = yield* Recovery.make.pipe(Effect.provide(IdAllocator.layer));
@@ -1764,6 +1864,7 @@ it.effect.each(batchScenarios)(
                   databaseLayer: database,
                   runEffectWorker: false,
                   ...(restartAfterDecline ||
+                  lateRefusal === "start" ||
                   recoverSkippedNotices ||
                   sameTimeCompletion ||
                   repromote
@@ -1771,8 +1872,27 @@ it.effect.each(batchScenarios)(
                     : {}),
                   wrapEventSink: (sink) => ({
                     ...sink,
+                    writeWithEffects: (input) =>
+                      Effect.suspend(() => {
+                        if (lateRefusal !== "start" || input.queuePromotion === undefined)
+                          return sink.writeWithEffects(input);
+                        const record = recordLateRefusal;
+                        recordLateRefusal = undefined;
+                        return record === undefined
+                          ? sink.writeWithEffects(input)
+                          : record.pipe(Effect.andThen(sink.writeWithEffects(input)));
+                      }),
                     commitCommand: (input) =>
                       Effect.suspend(() => {
+                        if (
+                          lateRefusal === "resume" &&
+                          recordLateRefusal !== undefined &&
+                          input.commandType === "queue.resume"
+                        ) {
+                          const record = recordLateRefusal;
+                          recordLateRefusal = undefined;
+                          return record.pipe(Effect.andThen(sink.commitCommand(input)));
+                        }
                         const stop = commitTimeStop;
                         if (
                           stop === undefined ||

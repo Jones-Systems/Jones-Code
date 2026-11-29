@@ -343,10 +343,10 @@ export function provesPriorSteerRestoration(
   const ids = request.type === "provider-turn.steer" ? [request.messageId] : request.messageIds;
   // The worker can lose its lease after the restoration transaction commits.
   const restoreOnly =
-    request.type === "provider-turn.steer-batch" &&
-    effect.completedAt === null &&
-    (effect.status === "pending" || effect.status === "running") &&
-    effect.lastError?.startsWith(restoreSteerBatchRetry) === true;
+    hasSteerBatchRestoration(effect) &&
+    (effect.status === "failed"
+      ? effect.leaseOwner === null && effect.completedAt !== null
+      : effect.completedAt === null);
   const settled =
     effect.leaseOwner === null &&
     effect.completedAt !== null &&
