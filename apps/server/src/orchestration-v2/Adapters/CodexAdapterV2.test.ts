@@ -28357,6 +28357,126 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
       ),
     );
 
+    it.effect.each(["running", "held"] as const)(
+      "retained Stop reaches its own native Goal successor (%s)",
+      (successorState) =>
+        Effect.gen(function* () {
+          const predecessor = "retained-goal-first";
+          const successor = "retained-goal-next";
+          const requests: Array<{ method: string; params: unknown }> = [];
+          const handlers = new Map<string, (payload: unknown) => Effect.Effect<unknown>>();
+          const harness = yield* makeCodexReplayHarness(
+            makeCodexReplayTranscript({
+              scenario: `retained-goal-successor-${successorState}`,
+              entries: [
+                ...capacityPreamble(nativeThreadId, predecessor),
+                notification("goal active", "thread/goal/updated", {
+                  threadId: nativeThreadId,
+                  turnId: predecessor,
+                  goal: codexGoal("active", 0),
+                }),
+                capacityCompletionEntry(nativeThreadId, predecessor, "completed"),
+                notification("native followup", "turn/started", {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: successor, status: "inProgress" }),
+                }),
+                ...request(
+                  4,
+                  "thread/goal/set",
+                  { threadId: nativeThreadId, status: "paused" },
+                  { goal: codexGoal("paused", 1) },
+                ),
+                ...(successorState === "running"
+                  ? [
+                      ...request(
+                        5,
+                        "turn/interrupt",
+                        { threadId: nativeThreadId, turnId: successor },
+                        {},
+                      ),
+                      notification("successor interrupted", "turn/completed", {
+                        threadId: nativeThreadId,
+                        turn: makeCodexReplayTurn({ id: successor, status: "interrupted" }),
+                      }),
+                    ]
+                  : []),
+              ],
+            }),
+            undefined,
+            (method, params) =>
+              Effect.sync(() => {
+                if (method === "thread/goal/set" || method === "turn/interrupt")
+                  requests.push({ method, params });
+              }),
+            undefined,
+            {
+              onNotification: (method, handler) => {
+                handlers.set(method, handler);
+              },
+            },
+          );
+          const turnInput = yield* goalTurnInput(harness, "Work");
+          yield* harness.runtime.startTurn(turnInput);
+          yield* harness.until(
+            () =>
+              harness.events.some(
+                (event) =>
+                  event.type === "provider_turn.updated" &&
+                  event.providerTurn.nativeTurnRef?.nativeId === successor &&
+                  event.providerTurn.runAttemptId === turnInput.attemptId,
+              ),
+            "same-attempt successor",
+          );
+          if (successorState === "held") {
+            yield* handlers.get("turn/completed")!({
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: successor, status: "completed" }),
+            });
+          }
+
+          const result = yield* harness.runtime
+            .interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId: (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                nativeTurnId: predecessor,
+              }),
+              retainStopAfterCallerTimeout: true,
+            })
+            .pipe(Effect.result);
+          assert.deepEqual(requests, [
+            {
+              method: "thread/goal/set",
+              params: { threadId: nativeThreadId, status: "paused" },
+            },
+            ...(successorState === "running"
+              ? [
+                  {
+                    method: "turn/interrupt",
+                    params: { threadId: nativeThreadId, turnId: successor },
+                  },
+                ]
+              : []),
+          ]);
+          if (result._tag === "Failure") return yield* result.failure;
+          yield* harness.firstTerminal;
+          assert.deepEqual(
+            harness.terminalEvents().map(({ status }) => status),
+            ["interrupted"],
+          );
+          assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              layerNodeServicesWithCrypto,
+            ),
+          ),
+        ),
+    );
+
     it.effect("keeps retry UI settled after an autonomous goal successor", () =>
       Effect.gen(function* () {
         const handlers = new Map<string, (payload: unknown) => Effect.Effect<unknown>>();

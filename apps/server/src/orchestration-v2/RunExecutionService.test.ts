@@ -3904,15 +3904,39 @@ it.effect.each([
   },
   { name: "stops a late acknowledgement after all immediate reads fail", stops: true, failures: 5 },
   {
+    name: "stops the original attempt after a native successor during retry",
+    stops: true,
+    failures: 5,
+    successor: "same-attempt",
+  },
+  {
+    name: "ignores a different attempt during late Stop recovery",
+    stops: true,
+    failures: 5,
+    successor: "other-attempt",
+  },
+  {
     name: "lets a live turn complete while ownership reads remain unavailable",
     stops: false,
     failures: 100,
   },
-])("$name", ({ stops, failures }) =>
+])("$name", ({ stops, failures, successor }) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const key = "turn-after-stop";
     const ids = backgroundScenarioIds(key);
+    const nextId = ProviderTurnId.make("native-goal-successor");
+    const runningTurn = {
+      id: ids.rootProviderTurnId,
+      providerThreadId: ids.providerThreadId,
+      nodeId: ids.rootNodeId,
+      runAttemptId: ids.attemptId,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "running" as const,
+      startedAt: now,
+      completedAt: null,
+    };
     const reads = yield* Ref.make(0);
     const accepted = yield* Deferred.make<void>();
     const turnConsumed = yield* Deferred.make<void>();
@@ -3938,28 +3962,40 @@ it.effect.each([
         Stream.unwrap(
           Deferred.await(accepted).pipe(
             Effect.as(
-              Stream.make({
-                type: "provider_turn.updated" as const,
-                driver,
-                providerTurn: {
-                  id: ids.rootProviderTurnId,
-                  providerThreadId: ids.providerThreadId,
-                  nodeId: ids.rootNodeId,
-                  runAttemptId: ids.attemptId,
-                  nativeTurnRef: null,
-                  ordinal: 1,
-                  status: "running" as const,
-                  startedAt: now,
-                  completedAt: null,
-                },
-              }).pipe(
+              Stream.make(
+                { type: "provider_turn.updated" as const, driver, providerTurn: runningTurn },
+                ...(successor
+                  ? [
+                      {
+                        type: "provider_turn.updated" as const,
+                        driver,
+                        providerTurn: {
+                          ...runningTurn,
+                          id: nextId,
+                          ordinal: 2,
+                          runAttemptId:
+                            successor === "same-attempt"
+                              ? ids.attemptId
+                              : RunAttemptId.make("foreign-attempt"),
+                        },
+                      },
+                    ]
+                  : []),
+              ).pipe(
                 Stream.concat(
                   Stream.fromEffect(
                     Deferred.succeed(turnConsumed, undefined).pipe(
                       Effect.andThen(
                         Deferred.await(interrupted).pipe(Effect.timeoutOption("6 seconds")),
                       ),
-                      Effect.as(rootTerminalEvent(ids, stops ? "interrupted" : "completed")),
+                      Effect.as(
+                        rootTerminalEvent(
+                          successor === "same-attempt"
+                            ? { ...ids, rootProviderTurnId: nextId }
+                            : ids,
+                          stops ? "interrupted" : "completed",
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -3980,7 +4016,10 @@ it.effect.each([
       return;
     }
     const call = yield* Deferred.await(interrupted);
-    assert.equal(call.providerTurnId, ids.rootProviderTurnId);
+    assert.equal(
+      call.providerTurnId,
+      successor === "same-attempt" ? nextId : ids.rootProviderTurnId,
+    );
     assert.equal(call.providerThread.id, ids.providerThreadId);
     assert.isTrue(call.retainStopAfterCallerTimeout);
     assert.isUndefined(call.requestRuntimeRestart);

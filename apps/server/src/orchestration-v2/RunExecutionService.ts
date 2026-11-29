@@ -2232,14 +2232,16 @@ export const layer: Layer.Layer<
             );
             rootTurnOwnershipTracked = true;
             storedEventCount = stored;
-            const interruptStoppedTurn = Ref.get(latestProviderThread).pipe(
-              Effect.flatMap((providerThread) =>
-                input.session.interruptTurn({
-                  providerThread,
-                  providerTurnId: startedRootTurn.id,
-                  retainStopAfterCallerTimeout: true,
-                }),
-              ),
+            const interruptStoppedTurn = Effect.gen(function* () {
+              const providerThread = yield* Ref.get(latestProviderThread);
+              const routing = yield* Ref.get(eventRouting);
+              if (routing.rootTurnEnded) return;
+              yield* input.session.interruptTurn({
+                providerThread,
+                providerTurnId: routing.rootProviderTurnId ?? startedRootTurn.id,
+                retainStopAfterCallerTimeout: true,
+              });
+            }).pipe(
               Effect.catchCauseIf(
                 (cause) => !Cause.hasInterruptsOnly(cause),
                 (cause) =>
@@ -2254,16 +2256,15 @@ export const layer: Layer.Layer<
             } else if (owned === undefined) {
               // Keep consuming native events while ownership is unavailable. Retry the read
               // under the Stop lock without holding it across the delay.
-              const originalTurnIsLive = Ref.get(eventRouting).pipe(
-                Effect.map(
-                  (routing) =>
-                    !routing.rootTurnEnded && routing.rootProviderTurnId === startedRootTurn.id,
-                ),
+              // This routing state belongs to the run attempt. A native successor can
+              // replace the first turn without ending that attempt.
+              const attemptIsLive = Ref.get(eventRouting).pipe(
+                Effect.map((routing) => !routing.rootTurnEnded),
               );
               rootTurnOwnershipRetry = yield* threadCommands
                 .withLock(
                   input.run.threadId,
-                  Effect.flatMap(originalTurnIsLive, (live) =>
+                  Effect.flatMap(attemptIsLive, (live) =>
                     live ? checkOwnership : Effect.succeed(true),
                   ),
                 )
@@ -2275,13 +2276,7 @@ export const layer: Layer.Layer<
                       ),
                     ),
                   }),
-                  Effect.flatMap((stillOwned) =>
-                    stillOwned
-                      ? Effect.void
-                      : Effect.flatMap(originalTurnIsLive, (live) =>
-                          live ? interruptStoppedTurn : Effect.void,
-                        ),
-                  ),
+                  Effect.flatMap((stillOwned) => (stillOwned ? Effect.void : interruptStoppedTurn)),
                   Effect.forkIn(scope),
                 );
             }
