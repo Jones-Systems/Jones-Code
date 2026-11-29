@@ -785,8 +785,29 @@ it.effect.each(linkedLaunchStates)(
           [{ status: "held" }],
         );
       }
+      if (pruned) {
+        const carrier = state === "pruned-split" ? `${launchId}:initial-message` : launchId;
+        const deleted = yield* sql`DELETE FROM orchestration_events
+          WHERE command_id = ${carrier} AND event_type IN ('run.created', 'message.updated')
+          RETURNING event_type`;
+        assert.lengthOf(deleted, 2);
+        if (state === "pruned-combined")
+          assert.deepEqual(
+            yield* sql`SELECT 1 AS retained FROM orchestration_events AS event
+              JOIN orchestration_command_receipts AS receipt ON receipt.command_id = event.command_id
+                AND receipt.result_sequence = event.sequence
+              WHERE event.command_id = ${launchId}
+                AND EXISTS (SELECT 1 FROM orchestration_events
+                  WHERE command_id = event.command_id AND event_type = 'thread.created')`,
+            [{ retained: 1 }],
+          );
+      }
       const resolved = yield* resolve;
       assert.deepEqual(yield* resolve, resolved);
+      if (pruned) {
+        assert.deepEqual(resolved, { state: "unknown", projectId });
+        assert.isEmpty(yield* sql`SELECT 1 FROM jones_delegated_launch_fences`);
+      }
       assert.equal(withdrawals, state === "held" ? 1 : 0);
       if (state === "held") {
         const [foreign] = yield* sql<{ status: string }>`SELECT status FROM jones_remote_admissions
@@ -870,7 +891,8 @@ it.effect.each(linkedLaunchStates)(
             },
           });
         }
-        assert.deepEqual(resolved, { state: "started", projectId, threadId, runId: runs[0]!.id });
+        if (!pruned)
+          assert.deepEqual(resolved, { state: "started", projectId, threadId, runId: runs[0]!.id });
         assert.lengthOf(runs, 1);
         assert.deepEqual(
           yield* reconcileDelegatedLaunchCancellation(
@@ -883,13 +905,6 @@ it.effect.each(linkedLaunchStates)(
           ),
           { state: "unknown", projectId },
         );
-        if (pruned) {
-          const carrier = state === "pruned-split" ? `${launchId}:initial-message` : launchId;
-          const deleted = yield* sql`DELETE FROM orchestration_events
-            WHERE command_id = ${carrier} AND event_type IN ('run.created', 'message.updated')
-            RETURNING event_type`;
-          assert.lengthOf(deleted, 2);
-        }
         if (state === "replaced-follow-up" || state === "in-place-restart-follow-up") {
           const projections = yield* ProjectionStore.ProjectionStoreV2;
           const before = yield* threads.getThreadProjection(threadId);

@@ -189,6 +189,21 @@ export const readLaunchMessage = Effect.fn("jones.orchestration.readLaunchMessag
         }
       : { status: "conflict" as const };
   }
+  if (
+    input.reuseExistingThread !== true &&
+    (Option.isNone(separate) || separate.value.status === "rejected")
+  ) {
+    // Pruning can leave both the thread birth and the command's final event.
+    // Only a complete creation span proves the original claim had no prompt.
+    const birth = claimEvents[0];
+    if (
+      birth?.event.type !== "thread.created" ||
+      birth.event.threadId !== threadId ||
+      !eventsMatch(claimReceipt, claimEvents) ||
+      !claimEvents.every(({ sequence }, offset) => sequence === birth.sequence + offset)
+    )
+      return { status: "conflict" as const };
+  }
   if (Option.isNone(separate)) return { status: "absent" as const };
   const receipt = separate.value;
   if (!receiptMatches(receipt, commandId, "message.dispatch", threadId))
