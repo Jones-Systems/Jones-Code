@@ -2,12 +2,25 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "mobile-orchestrator",
   "jonesOwnedPaths": [
+    ".github/workflows/jones-mobile-testflight.yml",
     "apps/mobile/src/jones/mobileOrchestrator/",
     "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
   ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherAvailability.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
+    },
     {
       "from": "apps/mobile/src/Stack.tsx",
       "to": "apps/mobile/src/jones/mobileOrchestrator/OrchestratorThreadScreen.tsx"

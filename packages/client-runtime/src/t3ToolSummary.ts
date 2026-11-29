@@ -76,6 +76,11 @@ function readInput(value: unknown): Record<string, unknown> | undefined {
   return input && typeof input.toolName === "string" ? asRecord(input.args) : input;
 }
 
+/** Read the native provider's recorded MCP arguments and result without interpreting prose. */
+export function readT3ToolCall(input: unknown, output: unknown) {
+  return { args: readInput(input), result: readResult(output) };
+}
+
 /** MCP errors can be returned as data even when the provider completed the tool call. */
 export function t3ToolResultIndicatesFailure(output: unknown): boolean {
   return readResult(output).failed;

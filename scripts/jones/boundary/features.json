@@ -21,11 +21,14 @@
       "id": "mobile-orchestrator",
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
         "apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts",
         "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts",
         "apps/mobile/app.config.test.ts"
       ],
-      "scope": "The native Orchestrator workspace sends dictated requests to a saved scoped routing thread through the existing mobile outbox. Input reuses native approval and question handling. Done orders unsettled main conversations by recorded completion in the last hour. Queue navigation resolves adjacent scoped threads and leaves read state independent of membership. Shared edits register the native tab and full-screen thread route, persist optional mobile preferences, and reuse the existing model picker and provider descriptors. Separate opt-in iOS signing uses Jones-owned Expo and Apple identifiers. No server, wire protocol, or database changes."
+      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore rejected text into the Orchestrator draft. Versioned prompt keys correlate observed MCP tool results with the dispatcher run and scope destination links. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Wire and database contracts are unchanged."
     },
     {
       "id": "thread-title-drag",

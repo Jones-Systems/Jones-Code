@@ -153,6 +153,10 @@ vi.mock("./thread-outbox", async () => {
 });
 
 import * as Option from "effect/Option";
+import {
+  ORCHESTRATOR_TEXT_DRAFT_KEY,
+  orchestratorRequest,
+} from "../jones/mobileOrchestrator/draft";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
@@ -1099,6 +1103,40 @@ describe("thread outbox recovery rollback", () => {
           `${message.environmentId}:${message.threadId}`
         ],
       ).toEqual({ kind: "failed", message, reason: "rejected by server" });
+    }),
+  );
+
+  it.effect("returns a rejected Orchestrator request to its own draft without changing Chats", () =>
+    Effect.gen(function* () {
+      const prompt = "Please follow up on the VPS task.";
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: "mobile-router-failed",
+          text: orchestratorRequest(prompt, "route-1"),
+        }),
+        fromOrchestrator: true,
+        runtimeMode: "full-access",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+        modelSelectionExplicit: true,
+      };
+      const threadKey = scopedThreadKey(message.environmentId, message.threadId);
+      appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+        [threadKey]: { text: "My Chats draft", attachments: [], runtimeMode: "approval-required" },
+      });
+      const chatDraft = composerDrafts.getComposerDraftSnapshot(threadKey);
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      expect(composerDrafts.getComposerDraftSnapshot(threadKey)).toEqual(chatDraft);
+      const recovered = composerDrafts.getComposerDraftSnapshot(ORCHESTRATOR_TEXT_DRAFT_KEY);
+      expect(recovered.text).toBe(prompt);
+      expect(recovered.runtimeMode).toBeUndefined();
+      expect(recovered.modelSelection).toBeUndefined();
+      expect(remainingMessages()).toEqual([]);
+      expect(
+        appAtomRegistry.get(threadComposerErrorsAtom)[ORCHESTRATOR_TEXT_DRAFT_KEY]?.messageId,
+      ).toBe(message.messageId);
+      expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]).toBeUndefined();
     }),
   );
 

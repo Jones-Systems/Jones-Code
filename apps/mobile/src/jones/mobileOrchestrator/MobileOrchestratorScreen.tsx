@@ -2,9 +2,10 @@ import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -12,22 +13,29 @@ import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useControlTheme } from "../../components/ui/useControlTheme";
+import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
-import { startOpeningEnvironmentThread } from "../../state/threads";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentsWithScope } from "../../state/session";
+import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+import { useWorkspaceState } from "../../state/workspace";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import {
   finishedAt,
   isOrchestratorConversation,
   orchestratorNeedsApproval,
   orchestratorThreadRef,
-  sameOrchestratorThread,
 } from "./queues";
 import { orchestratorViewAtom, useOrchestratorQueues } from "./useOrchestratorQueues";
 
@@ -45,20 +53,71 @@ export function MobileOrchestratorScreen() {
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const [choosingThread, setChoosingThread] = useState(false);
   const [targetError, setTargetError] = useState<string | null>(null);
-  const bottomClearance = useWorkspaceTabs()?.bottomClearance;
+  const [savingTarget, setSavingTarget] = useState(false);
+  const savingTargetRef = useRef(false);
+  const tabs = useWorkspaceTabs();
+  const bottomClearance = tabs?.bottomClearance;
+  const { environments, state: workspace } = useWorkspaceState();
+  const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
+  const retryEnvironment = useRetryEnvironment();
   const target = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileOrchestratorTarget
     : undefined;
-  const routingThread = target
-    ? threads.find(
-        (thread) =>
-          isOrchestratorConversation(thread) &&
-          sameOrchestratorThread(orchestratorThreadRef(thread), target),
-      )
-    : undefined;
+  const targetRef = target
+    ? {
+        environmentId: EnvironmentId.make(target.environmentId),
+        threadId: ThreadId.make(target.threadId),
+      }
+    : null;
+  const targetShell = useThreadShell(targetRef);
+  const targetConnection = environments.find(
+    (item) => item.environmentId === target?.environmentId,
+  );
+  // Reduced server snapshots can omit an older, settled dispatcher until its family is loaded.
+  const family = useEnvironmentQuery(
+    targetRef && !targetShell && targetConnection?.connectionState === "connected"
+      ? threadFamilies.familyAtom(targetRef.environmentId, targetRef.threadId)
+      : null,
+  );
+  const routingThread =
+    targetShell && isOrchestratorConversation(targetShell) ? targetShell : undefined;
+  const loading = AsyncResult.isInitial(preferences) || workspace.isLoadingConnections;
+  const canAddEnvironment = !loading && !workspace.hasConnections;
+  const setupMessage = routingThread
+    ? null
+    : loading
+      ? gt("Loading dispatcher…")
+      : canAddEnvironment
+        ? gt("Pair with the Jones Code environment that will route your requests.")
+        : !target
+          ? gt("Choose your Jarvis chat or create a dedicated chat to dispatch requests.")
+          : targetConnection && targetConnection.connectionState !== "connected"
+            ? gt("Your saved dispatcher’s environment is disconnected.")
+            : targetShell || !targetConnection || family.isSuccess
+              ? gt("Your saved dispatcher is unavailable. Choose a chat to continue.")
+              : family.error
+                ? gt("Could not load the saved dispatcher. Retry or choose a chat.")
+                : gt("Loading your saved dispatcher…");
+  const incompleteQueues =
+    workspace.hasPendingShellSnapshot ||
+    environments.some((item) => item.isEnabled && item.connectionState !== "connected");
   const format = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
   const environmentLabel = (thread: EnvironmentThreadShell) =>
     savedConnectionsById[thread.environmentId]?.environmentLabel;
+  const completionLabel = (thread: EnvironmentThreadShell) => {
+    switch (thread.latestRun?.status) {
+      case "failed":
+        return thread.source.lastErrorClass === "usage_limit" ? gt("Usage limit") : gt("Failed");
+      case "interrupted":
+        return gt("Interrupted");
+      case "cancelled":
+        return gt("Cancelled");
+      case "rolled_back":
+        return gt("Rolled back");
+      default:
+        return undefined;
+    }
+  };
   const selectThread = (thread: EnvironmentThreadShell) => {
     if (view === "compose") return;
     startOpeningEnvironmentThread(thread.environmentId, thread.id);
@@ -83,27 +142,40 @@ export function MobileOrchestratorScreen() {
         contentContainerStyle={{ flexGrow: 1 }}
       >
         <View className="w-full max-w-[720px] flex-1 self-center px-4 py-4">
-          {view === "compose" ? (
-            <View className="flex-1 justify-center py-3">
-              <OrchestratorComposer
-                thread={routingThread}
-                hasSavedTarget={target !== undefined}
-                environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
-                onChooseThread={() => {
-                  setTargetError(null);
-                  setChoosingThread(true);
-                }}
+          <View className={view === "compose" ? "flex-1 justify-end py-3" : "hidden"}>
+            <OrchestratorComposer
+              thread={routingThread}
+              setupMessage={setupMessage}
+              hidden={
+                view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
+              }
+              environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
+              onAddEnvironment={
+                canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
+              }
+              onCreateChat={
+                !routingThread && workspace.hasReadyEnvironment
+                  ? () => navigation.dispatch(StackActions.push("NewTaskProject"))
+                  : undefined
+              }
+              onChooseThread={() => {
+                setTargetError(null);
+                setChoosingThread(true);
+              }}
+            />
+            {!routingThread &&
+            targetConnection &&
+            targetConnection.connectionState !== "connected" ? (
+              <Button
+                label={gt("Reconnect dispatcher")}
+                size="compact"
+                onPress={() => void retryEnvironment(targetConnection.environmentId)}
               />
-              {targetError ? (
-                <Text
-                  accessibilityLiveRegion="polite"
-                  className="mt-2 text-sm text-foreground-muted"
-                >
-                  {targetError}
-                </Text>
-              ) : null}
-            </View>
-          ) : (
+            ) : !routingThread && family.error ? (
+              <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
+            ) : null}
+          </View>
+          {view !== "compose" ? (
             <View className="flex-1 gap-3">
               <View className="flex-row flex-wrap items-center justify-between gap-2">
                 <Text
@@ -112,31 +184,40 @@ export function MobileOrchestratorScreen() {
                 >
                   {view === "done" ? gt("Done") : gt("Needs input")}
                 </Text>
-                <Button
-                  label={gt("Composer")}
-                  icon="square.and.pencil"
-                  size="compact"
-                  onPress={() => setView("compose")}
-                />
               </View>
+              {incompleteQueues ? (
+                <Notice message={gt("Some environments are offline or still syncing.")} />
+              ) : null}
               {queues[view].length === 0 ? (
-                <Text className="py-8 text-center text-foreground-muted">
-                  {view === "done"
-                    ? gt("No threads finished in the last hour.")
-                    : gt("No threads are waiting for your input.")}
-                </Text>
+                <EmptyState
+                  variant="plain"
+                  title={
+                    view === "done" ? gt("No recent completions") : gt("No requests for input")
+                  }
+                  detail={
+                    incompleteQueues
+                      ? gt("Check again when your environments are connected.")
+                      : view === "done"
+                        ? gt("Threads appear here for one hour after they finish.")
+                        : gt("Approvals and questions appear here when they need you.")
+                  }
+                />
               ) : (
                 <View className="overflow-hidden rounded-2xl bg-grouped-card">
                   {queues[view].map((thread) => {
                     const completed = view === "done" ? finishedAt(thread) : null;
-                    const detail =
+                    const status =
                       view === "input"
                         ? orchestratorNeedsApproval(thread)
                           ? gt("Approval")
                           : gt("Question")
-                        : completed === null
-                          ? undefined
-                          : format.format(completed);
+                        : completionLabel(thread);
+                    const detail = [
+                      status,
+                      completed === null ? undefined : format.format(completed),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
                     return (
                       <OrchestratorThreadRow
                         key={threadKey(thread)}
@@ -149,54 +230,53 @@ export function MobileOrchestratorScreen() {
                 </View>
               )}
             </View>
-          )}
+          ) : null}
         </View>
       </ScreenScrollView>
       <View
         className="w-full max-w-[720px] self-center px-4 pt-2"
         style={{ paddingBottom: bottomClearance ?? 16 }}
       >
-        <View className="flex-row rounded-full bg-grouped-card p-1">
-          {(["done", "input"] as const).map((queue) => (
-            <Pressable
-              key={queue}
-              accessibilityRole="button"
-              accessibilityState={{ selected: view === queue }}
-              onPress={() => {
-                Keyboard.dismiss();
-                setView(view === queue ? "compose" : queue);
-              }}
-              className={
-                view === queue
-                  ? "min-h-[44px] flex-1 flex-row items-center justify-center gap-2 rounded-full bg-subtle-strong px-3"
-                  : "min-h-[44px] flex-1 flex-row items-center justify-center gap-2 rounded-full px-3"
-              }
-            >
-              <SymbolView
-                name={queue === "done" ? "checkmark.circle" : "tray.and.arrow.down"}
-                size={17}
-                tintColorClassName="accent-icon-muted"
-              />
-              <Text className="font-t3-medium text-foreground">
-                {queue === "done" ? gt("Done") : gt("Input")}
-              </Text>
-              <Text className="text-xs text-foreground-muted">{queues[queue].length}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <SegmentedControl<"compose" | "done" | "input">
+          role="tab"
+          variant="card"
+          selected={view}
+          options={[
+            { value: "done", label: gt("Done {count}", { count: queues.done.length }) },
+            { value: "compose", label: gt("Composer") },
+            { value: "input", label: gt("Input {count}", { count: queues.input.length }) },
+          ]}
+          onSelect={(next) => {
+            if (next === view) return;
+            Keyboard.dismiss();
+            setView(next);
+          }}
+        />
       </View>
       {choosingThread ? (
         <RoutingThreadPicker
-          threads={threads}
+          threads={threads.filter((thread) => permitted.has(thread.environmentId))}
           environmentLabel={environmentLabel}
-          onClose={() => setChoosingThread(false)}
+          saving={savingTarget}
+          error={targetError}
+          onClose={() => {
+            if (!savingTargetRef.current) setChoosingThread(false);
+          }}
           onSelect={(thread) => {
+            if (savingTargetRef.current) return;
             const mobileOrchestratorTarget = orchestratorThreadRef(thread);
-            setChoosingThread(false);
-            void savePreferences({ mobileOrchestratorTarget }).then((result) => {
-              if (result._tag !== "Success")
-                setTargetError(gt("Could not save the routing thread."));
-            });
+            savingTargetRef.current = true;
+            setSavingTarget(true);
+            setTargetError(null);
+            void savePreferences({ mobileOrchestratorTarget })
+              .then((result) => {
+                if (result._tag === "Success") setChoosingThread(false);
+                else setTargetError(gt("Could not save the dispatcher."));
+              })
+              .finally(() => {
+                savingTargetRef.current = false;
+                setSavingTarget(false);
+              });
           }}
         />
       ) : null}
@@ -207,11 +287,14 @@ export function MobileOrchestratorScreen() {
 function OrchestratorThreadRow(props: {
   readonly title: string;
   readonly detail?: string;
+  readonly disabled?: boolean;
   readonly onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ disabled: props.disabled }}
+      disabled={props.disabled}
       onPress={props.onPress}
       className="min-h-[58px] flex-row items-center gap-3 border-b border-subtle-strong px-4 py-2 active:bg-subtle-strong"
     >
@@ -233,6 +316,8 @@ function RoutingThreadPicker(props: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly environmentLabel: (thread: EnvironmentThreadShell) => string | undefined;
   readonly onClose: () => void;
+  readonly saving: boolean;
+  readonly error: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
 }) {
   const gt = useGT();
@@ -261,9 +346,14 @@ function RoutingThreadPicker(props: {
         <View className="gap-3 px-4 py-3">
           <View className="flex-row flex-wrap items-center justify-between gap-2">
             <Text accessibilityRole="header" className="text-xl font-t3-semibold text-foreground">
-              {gt("Choose routing thread")}
+              {gt("Choose dispatcher")}
             </Text>
-            <Button label={gt("Close")} size="compact" onPress={props.onClose} />
+            <Button
+              label={gt("Close")}
+              size="compact"
+              onPress={props.onClose}
+              disabled={props.saving}
+            />
           </View>
           <TextInput
             accessibilityLabel={gt("Search threads")}
@@ -273,11 +363,12 @@ function RoutingThreadPicker(props: {
             onChangeText={setQuery}
             className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
           />
+          {props.error ? <Notice message={props.error} tone="danger" /> : null}
         </View>
         <LegendList
           data={candidates}
           estimatedItemSize={58}
-          extraData={props.environmentLabel}
+          extraData={props.saving}
           keyExtractor={threadKey}
           keyboardShouldPersistTaps="handled"
           renderScrollComponent={NativeScrollView}
@@ -285,6 +376,7 @@ function RoutingThreadPicker(props: {
             <OrchestratorThreadRow
               title={item.title}
               detail={props.environmentLabel(item)}
+              disabled={props.saving}
               onPress={() => props.onSelect(item)}
             />
           )}
@@ -292,7 +384,7 @@ function RoutingThreadPicker(props: {
             <Text className="px-6 py-4 text-foreground-muted">
               {search
                 ? gt("No matching threads.")
-                : gt("Open or create a routing thread in Chats first.")}
+                : gt("Choose an environment with send access and create a chat.")}
             </Text>
           }
         />
