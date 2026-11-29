@@ -26,6 +26,7 @@ import {
 import type { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import { makeRuntimeStartDispatch } from "../jones/runtime/RuntimeStartDispatch.ts";
 import { makeWakeSteerOutcomes } from "../jones/orchestration/DelegatedWakeDelivery.ts";
+import { isTaskStopEffect, makeTaskStopStore } from "../jones/remoteDelegation/StopScope.ts";
 import {
   CommandId,
   type MessageId,
@@ -299,6 +300,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const sql = yield* SqlClient.SqlClient;
     const discardedSteerBatches = makeDiscardedSteerBatchStore(sql);
     const wakeSteerOutcomes = makeWakeSteerOutcomes(sql);
+    const scopedStops = makeTaskStopStore(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
@@ -1009,9 +1011,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({ effectId, workerId, claim }) {
           const now = DateTime.formatIso(yield* DateTime.now);
           const settle = (guard: typeof ordinaryPayload) =>
-            guardedRows(
-              sql`orchestration_v2_effect_outbox.thread_id`,
-              (allowed) => sql<{ readonly effect_id: string }>`
+            guardedRows(sql`orchestration_v2_effect_outbox.thread_id`, (allowed) =>
+              Effect.gen(function* () {
+                const rows = yield* sql<{
+                  readonly effect_type: string;
+                  readonly command_id: CommandId;
+                }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'succeeded',
@@ -1025,8 +1030,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${capturedClaim(claim)}
               AND ${guard}
               AND ${allowed}
-            RETURNING effect_id
-          `,
+            RETURNING effect_type, command_id
+          `;
+                const row = rows[0];
+                if (row !== undefined && isTaskStopEffect(row.effect_type))
+                  yield* scopedStops.confirmEffect(row.command_id);
+                return rows;
+              }),
             );
           let rows = yield* settle(ordinaryPayload);
           if (rows.length === 0) {

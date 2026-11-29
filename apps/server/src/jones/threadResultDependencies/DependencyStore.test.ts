@@ -736,3 +736,72 @@ it.effect(
       assert.equal((yield* f.store.get("dependency:binding"))?.state, "awaiting");
     }).pipe(Effect.provide(Fixture.layer)),
 );
+
+it.effect("Stop fences late local and linked waits for only the captured run", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const lateLocal = f.requestInput("captured-before-stop");
+    const successor = f.run("waiter-successor", f.waiter.id, "running", 2);
+    yield* f.sink.write({
+      events: [
+        f.event({
+          type: "run.created",
+          threadId: f.waiter.id,
+          runId: successor.id,
+          payload: successor,
+        }),
+      ],
+    });
+    const stop = CommandId.make("scoped-waiter-stop");
+    yield* f.sink.commitCommand({
+      commandId: stop,
+      commandType: "thread.stop",
+      threadId: f.waiter.id,
+      acceptedAt: Fixture.time,
+      scopedStopSequence: yield* f.sink.latestSequence({ threadId: f.waiter.id }),
+      scopedStop: { runIds: [f.waiterRun.id], rootCommandId: stop, unconfirmed: false },
+      events: [],
+      effects: [],
+    });
+    const linkWait = (waiterRunId: typeof successor.id) =>
+      f.sql.withTransaction(
+        f.store.prepare({
+          dependencyId: "late-linked",
+          operationId: "late-operation",
+          waiterThreadId: f.waiter.id,
+          waiterRunId,
+          waiterGeneration: 0,
+          targetEnvironmentId: "peer",
+          targetThreadId: f.receiver.id,
+          targetLabel: "Remote receiver",
+          requestDigest: "late-digest",
+          forwardedRequestKey: "fwd:late-operation",
+          scope: {
+            environmentId: EnvironmentId.make("local"),
+            requestNamespace: "result-test",
+            thread: {
+              threadId: f.waiter.id,
+              providerInstanceId: f.waiter.providerInstanceId,
+              providerSessionId: "fixture-session",
+            },
+          },
+        }),
+      );
+    const localResult = yield* Effect.exit(
+      f.send("captured-before-stop", f.receiverRun, lateLocal),
+    );
+    assert.isTrue(Exit.isFailure(localResult));
+    assert.isUndefined(yield* f.store.get(lateLocal.localDependency!.dependencyId));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(linkWait(f.waiterRun.id))));
+    assert.equal((yield* linkWait(successor.id)).waiterRunId, successor.id);
+    const successorLocal = f.requestInput("successor");
+    yield* f.send("successor", f.receiverRun, {
+      ...successorLocal,
+      localDependency: { ...successorLocal.localDependency!, waiterRunId: successor.id },
+    });
+    assert.equal(
+      (yield* f.store.get(successorLocal.localDependency!.dependencyId))?.waiterRunId,
+      successor.id,
+    );
+  }).pipe(Effect.provide(Fixture.layer)),
+);

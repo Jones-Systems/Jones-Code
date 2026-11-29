@@ -79,7 +79,12 @@ import {
   admitsRestartContinuation,
   maySettleRecoveryStartFailure,
 } from "../jones/provider/RecoveryStartParentStop.ts";
-import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
+import {
+  isTaskStopEffect,
+  makeTaskStopStore,
+  TASK_OWNED_STOP_RECEIPT,
+  type TaskStopCommit,
+} from "../jones/remoteDelegation/StopScope.ts";
 import { makeDelegatedLaunchFences } from "../jones/remoteDelegation/LaunchFences.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
@@ -480,7 +485,7 @@ export interface EventSinkV2Shape {
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
     readonly scopedStopSequence?: number;
-    readonly scopedStopRunIds?: ReadonlyArray<RunId>;
+    readonly scopedStop?: TaskStopCommit;
     readonly usageLimitContinuation?: {
       readonly runId: RunId;
       readonly requestId: CommandId | undefined;
@@ -2175,8 +2180,8 @@ const layerBase: Layer.Layer<
           }
           const receiptCommandType =
             input.scopedStopSequence === undefined ? input.commandType : TASK_OWNED_STOP_RECEIPT;
-          if (input.scopedStopRunIds !== undefined)
-            yield* dependencies.releaseRunWaits(input.threadId, input.scopedStopRunIds);
+          if (input.scopedStop !== undefined)
+            yield* dependencies.releaseRunWaits(input.threadId, input.scopedStop.runIds);
           yield* acceptDependencyEvents(
             dependencies,
             storedEvents.map((stored) => stored.event),
@@ -2263,6 +2268,14 @@ const layerBase: Layer.Layer<
             });
           if (!privateDelete) {
             yield* commandReceipts.upsert(receipt);
+            if (input.scopedStop !== undefined)
+              yield* makeTaskStopStore(sql).record({
+                ...input.scopedStop,
+                commandId: input.commandId,
+                threadId: input.threadId,
+                effectCount: input.effects.filter(({ request }) => isTaskStopEffect(request.type))
+                  .length,
+              });
             yield* captureSettlementProof(receipt, storedEvents);
             if (recordPreparedCheckout !== undefined)
               yield* recordPreparedCheckout({ receipt, storedEvents });

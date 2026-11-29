@@ -435,7 +435,7 @@ export const layerExecutor: Layer.Layer<
                 receipt.value.commandType !== TASK_OWNED_STOP_RECEIPT ||
                 receipt.value.threadId !== effect.threadId
               )
-                return;
+                return yield* Effect.fail("The task-owned Stop receipt is unavailable.");
               yield* providerTurnControl.interrupt({
                 threadId: effect.threadId,
                 providerSessionId: request.providerSessionId,

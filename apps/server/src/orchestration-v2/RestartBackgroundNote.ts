@@ -313,7 +313,7 @@ interface DelegatedRunProjection {
 }
 
 interface AutomaticRunContinuations {
-  readonly failover: ReadonlyArray<{ readonly originRunId: RunId; readonly runId: RunId }>;
+  readonly failover?: ReadonlyArray<{ readonly originRunId: RunId; readonly runId: RunId }>;
   readonly excludedRunIds: ReadonlySet<RunId>;
 }
 
@@ -333,7 +333,7 @@ function delegatedRunClosure(
   for (const run of projection.runs) {
     if (run.delegatedTaskId === undefined) untagged.set(run.id, run.userMessageId);
     if (run.restartContinuationOfRunId !== undefined) link(run.restartContinuationOfRunId, run.id);
-    if (automatic !== undefined && run.usageLimitContinuationOfRunId !== undefined)
+    if (automatic?.failover !== undefined && run.usageLimitContinuationOfRunId !== undefined)
       link(run.usageLimitContinuationOfRunId, run.id);
   }
   for (const edge of automatic?.failover ?? []) link(edge.originRunId, edge.runId);

@@ -250,7 +250,7 @@ it.effect("a delayed task Stop preserves unrelated runs, queued input and the wa
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect.each(["before", "after"] as const)(
+it.effect.each(["before", "after", "queued"] as const)(
   "task Stop preserves a younger descendant that completes %s fan-out",
   (completion) =>
     Effect.gen(function* () {
@@ -352,11 +352,13 @@ it.effect.each(["before", "after"] as const)(
           });
           return run!.id;
         });
-      if (completion === "before") {
+      if (completion !== "after") {
         yield* orchestrator.recoverDelegatedTask(ownedGrandchild, {
           sourceRunId: yield* finishRun(ownedGrandchild),
         });
         const parentRunId = yield* finishRun(capturedChild);
+        if (completion === "queued")
+          yield* send(capturedChild, "unrelated work holds the queue", "start_immediately");
         const child = yield* orchestrator.getThreadProjection(capturedChild);
         const delivery = child.runs[0]!.delegatedCompletion!.delivery!;
         yield* orchestrator.dispatch({
@@ -376,15 +378,27 @@ it.effect.each(["before", "after"] as const)(
             taskIds: delivery.taskIds,
           },
         });
-        yield* orchestrator.resumeQueuedRuns;
-        assert.deepEqual((yield* threadState(capturedChild)).runs, ["completed", "starting"]);
+        if (completion === "before") yield* orchestrator.resumeQueuedRuns;
+        assert.deepEqual(
+          (yield* threadState(capturedChild)).runs,
+          completion === "before" ? ["completed", "starting"] : ["completed", "starting", "queued"],
+        );
         yield* orchestrator.recoverDelegatedTask(lateGrandchild, {
           sourceRunId: yield* finishRun(lateGrandchild),
         });
         const pending = (yield* orchestrator.getThreadProjection(capturedChild)).subagents.find(
           (task) => task.childThreadId === lateGrandchild,
         );
-        assert.equal(pending?.completionDelivery?.state, "pending");
+        assert.equal(
+          pending?.completionDelivery?.state,
+          completion === "before" ? "pending" : "claimed",
+        );
+        if (completion === "queued")
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(capturedChild)).runs[0]?.delegatedCompletion
+              ?.delivery?.taskIds.length,
+            2,
+          );
       }
       yield* threads.stopDelegatedTasks({ threadId: parentId, commandId, ownedTaskIds: taskIds });
       const nested = (yield* outbox.listByThreadId(capturedChild)).find(
@@ -404,10 +418,14 @@ it.effect.each(["before", "after"] as const)(
       });
       assert.deepEqual(
         (yield* threadState(capturedChild)).runs,
-        completion === "before" ? ["completed", "interrupted"] : ["interrupted"],
+        completion === "after"
+          ? ["interrupted"]
+          : completion === "queued"
+            ? ["completed", "starting", "queued"]
+            : ["completed", "interrupted"],
       );
       assert.deepEqual((yield* threadState(ownedGrandchild)).runs, [
-        completion === "before" ? "completed" : "interrupted",
+        completion === "after" ? "interrupted" : "completed",
       ]);
       assert.deepEqual((yield* threadState(laterChild)).runs, ["starting"]);
       if (completion === "after") {
@@ -420,7 +438,12 @@ it.effect.each(["before", "after"] as const)(
       const lateTask = child.subagents.find((task) => task.childThreadId === lateGrandchild)!;
       assert.equal(lateTask.status, "completed");
       assert.equal(lateTask.completionDelivery?.state, "claimed");
-      assert.deepEqual(child.runs[0]?.delegatedCompletion?.delivery?.taskIds, [lateTask.id]);
+      const survivingDelivery = child.runs[0]?.delegatedCompletion?.delivery;
+      assert.deepEqual(survivingDelivery?.taskIds, [lateTask.id]);
+      if (completion === "queued") {
+        const wake = child.messages.find(({ id }) => id === survivingDelivery?.messageId);
+        assert.deepEqual(wake?.delegatedCompletion?.taskIds, [lateTask.id]);
+      }
       assert.include(
         yield* projections.getRecoveryThreadIds("delegated-completions"),
         capturedChild,

@@ -39,6 +39,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderTurnId,
   OrchestrationV2ThreadProjectionJson,
   ScheduledTaskId,
   type ServerProvider,
@@ -638,7 +639,16 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
   }).pipe(Effect.provide(harness.layer));
 });
 
-it.effect.each(["started", "absent", "shell", "held"] as const)(
+const linkedLaunchStates = [
+  "started",
+  "absent",
+  "shell",
+  "held",
+  "control-pending",
+  "control-failed",
+] as const;
+
+it.effect.each(linkedLaunchStates)(
   "reconciles a delegated launch with %s receiver evidence",
   (state) => {
     const harness = makeHarness();
@@ -694,8 +704,9 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
           attachments: [],
         },
       };
-      if (state === "shell" || state === "started")
-        yield* launches.launch(state === "started" ? prompt : shell);
+      const starts =
+        state === "started" || state === "control-pending" || state === "control-failed";
+      if (state === "shell" || starts) yield* launches.launch(starts ? prompt : shell);
       const heldAt = "2026-11-29T00:00:00.000Z";
       if (state === "held") {
         const envelope = JSON.stringify({
@@ -705,8 +716,8 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
         });
         for (const sessionId of [origin.sessionId, "mcp-session:foreign"]) {
           yield* sql`INSERT INTO jones_remote_admissions
-            (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json, status, created_at, updated_at)
-            VALUES (${sessionId}, ${sessionId}, ${clientRequestId}, 'fixture', 'digest', ${envelope}, 'held', ${heldAt}, ${heldAt})`;
+              (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json, status, created_at, updated_at)
+              VALUES (${sessionId}, ${sessionId}, ${clientRequestId}, 'fixture', 'digest', ${envelope}, 'held', ${heldAt}, ${heldAt})`;
         }
       }
       let withdrawals = 0;
@@ -760,14 +771,57 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
       assert.equal(withdrawals, state === "held" ? 1 : 0);
       if (state === "held") {
         const [foreign] = yield* sql<{ status: string }>`SELECT status FROM jones_remote_admissions
-          WHERE client_id = 'mcp-session:foreign'`;
+            WHERE client_id = 'mcp-session:foreign'`;
         assert.equal(foreign?.status, "held");
       }
       const navigation =
         yield* sql`SELECT 1 FROM jones_thread_links WHERE kind = 'launch' AND to_thread_id = ${threadId}`;
       assert.lengthOf(navigation, 0);
-      if (state === "started") {
-        const { runs } = yield* threads.getThreadProjection(threadId);
+      if (starts) {
+        const { runs, providerThreads } = yield* threads.getThreadProjection(threadId);
+        const pendingControl = state === "control-pending" || state === "control-failed";
+        if (pendingControl) {
+          const run = runs[0]!;
+          const providerThread = providerThreads.find(({ id }) => id === run.providerThreadId)!;
+          const now = yield* DateTime.now;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:background"),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...providerThread,
+              pendingBackgroundTasks: [
+                { taskId: "owned-background", kind: "command", runId: run.id },
+              ],
+            },
+          });
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:completed-turn"),
+            type: "provider-turn.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: ProviderTurnId.make("turn:scoped-stop:background"),
+              providerThreadId: providerThread.id,
+              nodeId: run.rootNodeId!,
+              runAttemptId: run.activeAttemptId,
+              ordinal: 1,
+              nativeTurnRef: null,
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+            },
+          });
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:completed-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...run, status: "completed", completedAt: now },
+          });
+        }
         assert.deepEqual(resolved, { state: "started", projectId, threadId, runId: runs[0]!.id });
         assert.lengthOf(runs, 1);
         assert.deepEqual(
@@ -799,10 +853,46 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
             ),
           ),
         );
+        if (pendingControl) {
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const control = (yield* outbox.listByThreadId(threadId)).find(
+            (item) => item.request.type === "provider-turn.interrupt-owned",
+          )!;
+          assert.equal(control.status, "pending");
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          yield* sql`UPDATE orchestration_v2_effect_outbox SET status='running', lease_owner='fixture-control'
+              WHERE effect_id=${control.id}`;
+          if (state === "control-failed") {
+            assert.isTrue(
+              yield* outbox.fail({
+                effectId: control.id,
+                workerId: "fixture-control",
+                error: "Provider cannot stop the background task individually.",
+              }),
+            );
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            assert.deepEqual(
+              (yield* outbox.listByThreadId(threadId))
+                .filter((item) => item.request.type === "provider-turn.interrupt-owned")
+                .map(({ status }) => status),
+              ["failed"],
+            );
+            return;
+          }
+          const settle = () =>
+            outbox.succeed({ effectId: control.id, workerId: "fixture-control" });
+          assert.isTrue(yield* settle());
+          assert.isFalse(yield* settle());
+          yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id=${control.id}`;
+        }
         const stopped = yield* stop(stopInput);
         assert.deepEqual(stopped, { ...stopInput, state: "accepted" });
         assert.deepEqual(yield* stop(stopInput), stopped);
-        assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "interrupted");
+        assert.equal(
+          (yield* threads.getThreadProjection(threadId)).runs[0]?.status,
+          pendingControl ? "completed" : "interrupted",
+        );
       } else {
         assert.deepEqual(resolved, { state: "closed", projectId });
         assert.isTrue(Exit.isFailure(yield* Effect.exit(launches.launch(prompt))));

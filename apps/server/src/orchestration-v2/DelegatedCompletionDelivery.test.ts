@@ -20,6 +20,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -5775,6 +5776,40 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
       const settled = yield* result();
       assert.equal(settled.resultRun?.id, wake);
       assert.deepEqual(settled.questions, { requests: [], resumeToken: "[]" });
+
+      const replacementId = RunAttemptId.make("attempt:linked-result:manual-replacement");
+      const replacement = run(wake, "completed");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:linked-result:replacement-attempt"),
+            type: "run-attempt.created",
+            threadId,
+            runId: wake,
+            occurredAt: now,
+            payload: {
+              id: replacementId,
+              runId: wake,
+              attemptOrdinal: 2,
+              rootNodeId: wakeRoot,
+              providerInstanceId: replacement.payload.providerInstanceId,
+              providerThreadId: ProviderThreadId.make("provider-thread:linked-result:replacement"),
+              providerTurnId: null,
+              providerSettlement: null,
+              reason: "steering_restart",
+              status: "completed",
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+          {
+            ...replacement,
+            id: EventId.make("event:linked-result:replacement-run"),
+            payload: { ...replacement.payload, activeAttemptId: replacementId },
+          },
+        ],
+      });
+      assert.equal((yield* result()).resultRun?.id, original);
     }),
   );
 

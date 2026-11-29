@@ -44,30 +44,60 @@ export const ScopedTaskStop = Context.Reference<TaskStopScope | undefined>(
   { defaultValue: () => undefined },
 );
 
-/** Identify runs affected by a scoped receipt without treating it as whole-thread control. */
-export function readScopedStoppedRunIds(
-  sql: SqlClient.SqlClient,
-  threadId: ThreadId,
-  afterReceiptRowId: number,
-) {
-  return sql<{ readonly run_id: RunId }>`
-    SELECT DISTINCT CASE WHEN event.event_type = 'run.updated'
-      THEN json_extract(event.payload_json, '$.id')
-      ELSE json_extract(event.payload_json, '$.runId') END AS run_id
-    FROM orchestration_command_receipts AS receipt
-    JOIN orchestration_events AS event ON event.command_id = receipt.command_id
-      AND event.stream_id = receipt.aggregate_id AND event.aggregate_kind = 'thread'
-      AND event.application_event_version = 2 AND event.sequence <= receipt.result_sequence
-    WHERE receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = ${threadId}
-      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
-      AND receipt.rowid > ${afterReceiptRowId} AND receipt.status = 'accepted' AND receipt.error IS NULL
-      AND (
-        (event.event_type = 'turn-item.updated'
-          AND json_extract(event.payload_json, '$.type') = 'run_interrupt_request')
-        OR (event.event_type = 'run.updated'
-          AND json_extract(event.payload_json, '$.status') IN ('interrupted', 'cancelled'))
-      )`;
+export const isTaskStopEffect = (type: string) =>
+  type === "provider-turn.interrupt-owned" || type === "delegated-tasks.stop-owned";
+
+export interface TaskStopCommit {
+  readonly runIds: ReadonlyArray<RunId>;
+  readonly rootCommandId: CommandId;
+  readonly unconfirmed: boolean;
 }
+
+export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
+  const available = makeJonesTablePresence(sql)("jones_task_owned_stops");
+  const scope = (threadId: ThreadId) => sql`
+    FROM jones_task_owned_stops AS stop
+    JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
+      AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = stop.thread_id
+      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+      AND receipt.status = 'accepted' AND receipt.error IS NULL
+    JOIN json_each(stop.run_ids_json) AS run
+    WHERE stop.thread_id = ${threadId}`;
+  return {
+    record: (
+      input: TaskStopCommit & { commandId: CommandId; threadId: ThreadId; effectCount: number },
+    ) =>
+      sql`INSERT INTO jones_task_owned_stops
+        (command_id, thread_id, root_command_id, run_ids_json, unsettled_effects)
+        VALUES (${input.commandId}, ${input.threadId}, ${input.rootCommandId},
+          ${JSON.stringify(input.runIds)}, ${input.effectCount + Number(input.unconfirmed)})`,
+    hasRun: Effect.fnUntraced(function* (threadId: ThreadId, runId: RunId | null) {
+      if (runId === null || !(yield* available)) return false;
+      const rows = yield* sql`SELECT 1 ${scope(threadId)} AND run.value = ${runId} LIMIT 1`;
+      return rows.length > 0;
+    }),
+    readRunsAfter: Effect.fnUntraced(function* (threadId: ThreadId, afterReceiptRowId: number) {
+      if (!(yield* available)) return [];
+      return yield* sql<{ readonly run_id: RunId }>`SELECT DISTINCT run.value AS run_id
+        ${scope(threadId)} AND receipt.rowid > ${afterReceiptRowId}`;
+    }),
+    // This runs inside the outbox settlement transaction after its conditional lease update.
+    confirmEffect: (commandId: CommandId) =>
+      sql`UPDATE jones_task_owned_stops SET unsettled_effects = unsettled_effects - 1
+        WHERE command_id = ${commandId} AND unsettled_effects > 0`,
+    confirmed: Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
+      if (!(yield* available)) return false;
+      const rows = yield* sql`SELECT 1 FROM jones_task_owned_stops AS root
+        WHERE root.command_id = ${commandId} AND root.thread_id = ${threadId}
+          AND root.root_command_id = root.command_id
+          AND NOT EXISTS (
+            SELECT 1 FROM jones_task_owned_stops AS owned
+            WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
+          )`;
+      return rows.length === 1;
+    }),
+  };
+};
 
 /** An automatic failover owns its exact accepter and the user message that started the next run. */
 export const readStopFailoverContinuations = Effect.fn(

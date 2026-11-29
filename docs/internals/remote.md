@@ -161,12 +161,16 @@ The follower sends Stop only through the original link generation and only to a
 receiver that advertises task-scoped Stop. It names the original accepted run
 and the Stop generation. The receiver records control for that run, its proved
 automatic continuations, and tasks those runs own. A completion wake that
-steered into unrelated work does not confer ownership. The acknowledgement
-confirms a durable receiver command. Provider interruption uses the captured
-attempt, turn, or individually addressable background task, with outcomes
-recorded separately. Older peers and bindings that lack the necessary evidence
-leave the Stop owed. Public whole-thread Stop remains available to callers that
-explicitly request it.
+steered into unrelated work does not confer ownership. A manual steering
+restart replaces the task's execution, even when it reuses the run ID. Named
+result settlement excludes that replacement and its work. The receiver records
+the exact stopped runs alongside the command receipt so later result-wait
+admission and planned restart recovery honor the scope after event pruning.
+The receiver confirms Stop after its scoped control effects settle
+successfully. An unavailable exact provider operation, an uncertain outcome, or
+an older peer leaves Stop owed. Provider interruption uses the captured
+attempt, turn, or individually addressable background task. Public whole-thread
+Stop remains available to callers that explicitly request it.
 Upgrade the sending environment before relying on this scope. Its older
 follower sends the public whole-thread operation without task or run identity.
 Upgrading only the receiver preserves that operation's whole-thread behavior.

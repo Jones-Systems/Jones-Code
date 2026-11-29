@@ -353,6 +353,14 @@ export const layer: Layer.Layer<
             ? loaded.session
             : yield* sessions.get(input.providerSessionId);
           if (Option.isNone(session)) {
+            if (owned !== undefined) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: "No live provider session can confirm the task-owned Stop.",
+              });
+            }
             if (input.subagent !== undefined) {
               return yield* new ProviderTurnControlError({
                 threadId: input.threadId,

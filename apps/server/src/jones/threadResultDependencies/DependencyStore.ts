@@ -21,6 +21,7 @@ import { admitOriginWake } from "../remoteAdmissionOrigin/OriginStore.ts";
 import { makeWakeObligations, wakeEligible, type WakeHoldState } from "./WakeObligations.ts";
 import type { StartRefusals } from "../startRefusal/Store.ts";
 import { forThread } from "./DependencyDuties.ts";
+import { makeTaskStopStore } from "../remoteDelegation/StopScope.ts";
 
 export type IntentScope = Pick<
   McpThreadInvocationScope,
@@ -122,6 +123,7 @@ export function makeDependencyStore(
   establish?: StartRefusals["Service"]["establish"],
 ) {
   const wakes = makeWakeObligations(sql, tables);
+  const scopedStops = makeTaskStopStore(sql);
   const hydrate = Effect.fnUntraced(function* (row: DependencyRow) {
     const wakeHold = yield* wakes.holdState(row.dependency_id, row.generation);
     return { ...dependency(row), ...(wakeHold === undefined ? {} : { wakeHold }) };
@@ -257,7 +259,9 @@ export function makeDependencyStore(
     if (yield* fenced(input.originEnvironmentId, input.operationId)) return yield* conflict();
     if (input.localDependency) {
       if (
-        (yield* waiterGeneration(input.originThreadId)) !== input.localDependency.waiterGeneration
+        (yield* waiterGeneration(input.originThreadId)) !==
+          input.localDependency.waiterGeneration ||
+        (yield* scopedStops.hasRun(input.originThreadId, input.localDependency.waiterRunId))
       )
         return yield* conflict();
       const live =
@@ -309,7 +313,10 @@ export function makeDependencyStore(
         return yield* conflict();
       return previous;
     }
-    if ((yield* waiterGeneration(input.waiterThreadId)) !== input.waiterGeneration)
+    if (
+      (yield* waiterGeneration(input.waiterThreadId)) !== input.waiterGeneration ||
+      (yield* scopedStops.hasRun(input.waiterThreadId, input.waiterRunId))
+    )
       return yield* conflict();
     const live =
       yield* sql`SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${input.waiterThreadId} AND deleted_at IS NULL AND archived_at IS NULL`;

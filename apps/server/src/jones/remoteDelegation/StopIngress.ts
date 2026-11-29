@@ -23,7 +23,12 @@ import { evidenceDigest } from "../remoteAdmissionIntegration/LaunchRecovery.ts"
 import { enabledForTaskPeer } from "./LaunchCancellation.ts";
 import { delegatedPeerOrigin } from "./LaunchFences.ts";
 import { makeDelegatedLaunchEvidence } from "./LaunchEvidence.ts";
-import { ScopedTaskStop, TaskStopProofError, type TaskStopScope } from "./StopScope.ts";
+import {
+  makeTaskStopStore,
+  ScopedTaskStop,
+  TaskStopProofError,
+  type TaskStopScope,
+} from "./StopScope.ts";
 
 export const DELEGATED_TASK_STOP_VERSION = "jones.delegated-task-stop/v1";
 
@@ -64,7 +69,7 @@ export const StopDelegatedTaskTool = Tool.make("t3_delegated_task_stop", {
 const unavailable = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
-    message: "The receiver could not accept Stop for this task's original run.",
+    message: "Stop for this task's original run is still unconfirmed.",
   });
 
 export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(function* (
@@ -130,6 +135,12 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
       Effect.provideService(ScopedTaskStop, { kind: "linked", originalRunId, verify }),
       Effect.mapError(unavailable),
     );
+  // A replay can confirm the same execution once all receiver-owned controls settle.
+  // Terminal failures and process-loss cancellation leave the original debt open.
+  const confirmed = yield* makeTaskStopStore(sql)
+    .confirmed(threadId, commandId)
+    .pipe(Effect.mapError(unavailable));
+  if (!confirmed) return yield* unavailable();
   return { state: "accepted", threadId, originalRunId, taskId, generation } as const;
 });
 

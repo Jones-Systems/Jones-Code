@@ -1,6 +1,11 @@
-import { TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
+import { makeTaskStopStore, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import { expect, it } from "@effect/vitest";
-import { MessageId, RunId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  RunId,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts";
 import { WORK_MODE_INTERVAL_MS } from "@t3tools/shared/jones/workMode";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -180,6 +185,19 @@ it.effect(
         RETURNING sequence`;
       yield* sql`UPDATE orchestration_command_receipts SET result_sequence=${markers[0]!.sequence}
         WHERE command_id='scoped-stop-for-captured-run'`;
+      const stopCommandId = CommandId.make("scoped-stop-for-captured-run");
+      yield* makeTaskStopStore(sql).record({
+        commandId: stopCommandId,
+        threadId,
+        rootCommandId: stopCommandId,
+        runIds: [state.projection.runs[0]!.id],
+        unconfirmed: false,
+        effectCount: 0,
+      });
+      expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
+        false,
+      );
+      yield* sql`DELETE FROM orchestration_events WHERE sequence=${markers[0]!.sequence}`;
       expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
         false,
       );

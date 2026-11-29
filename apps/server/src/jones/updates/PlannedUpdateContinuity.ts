@@ -1,4 +1,4 @@
-import { readScopedStoppedRunIds, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
+import { makeTaskStopStore, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import {
   PlannedContinuityError,
   PlannedUpdateContinuity,
@@ -76,6 +76,7 @@ export const make = Effect.gen(function* () {
   >(undefined);
   const safe = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.mapError((cause) => new PlannedContinuityError({ cause })));
+  const scopedStops = makeTaskStopStore(sql);
   const liveOwner = (owner: NonNullable<ReturnType<typeof workModeContext>>) =>
     owner.providerSessionId === null
       ? Effect.succeed(false)
@@ -124,7 +125,7 @@ export const make = Effect.gen(function* () {
         AND command_type <> ${TASK_OWNED_STOP_RECEIPT}`;
     const ids = continuationRunIds(snapshot, projection);
     if (receipts.some((receipt) => changesPlannedControl(receipt, snapshot, ids))) return false;
-    const stopped = yield* readScopedStoppedRunIds(sql, snapshot.threadId, snapshot.receiptRowId);
+    const stopped = yield* scopedStops.readRunsAfter(snapshot.threadId, snapshot.receiptRowId);
     if (stopped.some(({ run_id }) => ids.has(run_id))) return false;
     const preferences = yield* settings.getSettings;
     return (

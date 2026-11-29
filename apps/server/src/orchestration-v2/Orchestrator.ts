@@ -5,6 +5,7 @@ import {
   ScopedTaskStop,
   TASK_OWNED_STOP_RECEIPT,
   type TaskStopScope,
+  type TaskStopCommit,
 } from "../jones/remoteDelegation/StopScope.ts";
 import { keepsManagedSourceForPortableHandoff } from "../jones/provider/codex/AuthorPortableHandoff.ts";
 import {
@@ -5307,13 +5308,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           task.completionDelivery?.state !== "delivered" &&
           task.completionDelivery?.state !== "disposed",
       );
-    const keepDelivery =
+    const delivery = cohort?.delivery;
+    const deliveryRun = completionDeliveryRun(input.projection, delivery);
+    const removesQueuedMembers =
+      input.stoppedTaskIds !== undefined &&
+      delivery != null &&
+      deliveryRun?.status === "queued" &&
+      deliveryRun.userMessageId === delivery.messageId &&
+      delivery.taskIds.some(disposesTask);
+    const retainedDelivery =
       keepsResults &&
-      cohort?.delivery != null &&
-      (input.stoppedTaskIds === undefined ||
-        cohort.delivery.taskIds.some((id) => !disposesTask(id)));
+      delivery != null &&
+      (input.stoppedTaskIds === undefined || delivery.taskIds.some((id) => !disposesTask(id)))
+        ? removesQueuedMembers
+          ? { ...delivery, taskIds: delivery.taskIds.filter((id) => !disposesTask(id)) }
+          : delivery
+        : null;
     const pendingSiblings =
-      input.stoppedTaskIds !== undefined && keepsResults && !keepDelivery
+      input.stoppedTaskIds !== undefined && keepsResults && retainedDelivery === null
         ? tasks.filter(
             (task) =>
               !disposesTask(task.id) &&
@@ -5345,7 +5357,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? "disposed"
           : input.disposition,
       nextGeneration: generation + (successor === null ? 0 : 1),
-      delivery: keepDelivery ? cohort!.delivery : successor,
+      delivery: retainedDelivery ?? successor,
     } as const;
     yield* emitEvent({
       type: "run.updated",
@@ -5402,7 +5414,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    const deliveryRun = completionDeliveryRun(input.projection, cohort?.delivery ?? null);
+    if (removesQueuedMembers && retainedDelivery !== null) {
+      const message = completionDeliveryMessage(input.projection, delivery);
+      if (message !== undefined) {
+        yield* emitEvent({
+          type: "message.updated",
+          threadId: parentRun.threadId,
+          runId: deliveryRun.id,
+          ...(deliveryRun.rootNodeId === null ? {} : { nodeId: deliveryRun.rootNodeId }),
+          providerInstanceId: deliveryRun.providerInstanceId,
+          occurredAt: input.now,
+          payload: {
+            ...message,
+            text: delegatedCompletionWakeDetail(retainedDelivery.taskIds, tasks),
+            delegatedCompletion: {
+              parentRunId: parentRun.id,
+              generation: delivery.generation,
+              taskIds: retainedDelivery.taskIds,
+            },
+            updatedAt: input.now,
+          },
+        });
+      }
+    }
     if (!keepsResults && input.cancelQueuedDelivery !== false && deliveryRun?.status === "queued") {
       yield* emitQueuedRunCancellation({
         command: input.command,
@@ -17597,6 +17631,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
     if (Option.isNone(sessionOption)) {
       if (options?.requireLiveSession === true) return;
+      if (ownsInterruptEffect)
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "No live provider session can confirm the task-owned Stop.",
+        });
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -18000,7 +18040,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         roots.map(({ run_id }) => run_id),
       );
     }
-    if (projection.thread.deletedAt !== null) return { runIds: [] };
+    if (projection.thread.deletedAt !== null)
+      return { scope: { runIds: [], rootCommandId: rootStop.commandId, unconfirmed: false } };
     const now = yield* DateTime.now;
     const interruptedStartIds: RunId[] = [];
     const ownedIds = new Set(owned.map(({ id }) => id));
@@ -18049,18 +18090,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const ownerByRun = new Map(owned.map((run) => [run.id, run]));
     const backgroundStops: PendingOrchestrationEffectV2[] = [];
+    let unconfirmed = false;
     for (const providerThread of projection.providerThreads) {
-      if (providerThread.providerSessionId === null) continue;
       for (const task of providerThread.pendingBackgroundTasks ?? []) {
         if (task.runId === undefined) continue;
         const run = ownerByRun.get(task.runId);
-        if (run === undefined || run.activeAttemptId === null) continue;
+        if (run === undefined) continue;
         const turn = projection.providerTurns.findLast(
           (candidate) =>
             candidate.providerThreadId === providerThread.id &&
             candidate.runAttemptId === run.activeAttemptId,
         );
-        if (turn === undefined) continue;
+        if (
+          turn === undefined ||
+          run.activeAttemptId === null ||
+          providerThread.providerSessionId === null
+        ) {
+          unconfirmed = true;
+          continue;
+        }
         backgroundStops.push({
           id: `effect:${command.commandId}:owned-background:${providerThread.id}:${encodeURIComponent(task.taskId)}`,
           commandId: command.commandId,
@@ -18112,7 +18160,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } satisfies PendingOrchestrationEffectV2,
       ]);
     return {
-      runIds: [...ownedIds],
+      scope: { runIds: [...ownedIds], rootCommandId: rootStop.commandId, unconfirmed },
       cancelUnsettledEffects:
         interruptedStartIds.length === 0
           ? undefined
@@ -19659,7 +19707,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
       readonly queuedActionBasis?: QueuedAction.Basis;
-      readonly scopedStopRunIds?: ReadonlyArray<RunId>;
+      readonly scopedStop?: TaskStopCommit;
     },
     OrchestratorV2Error
   > {
@@ -19680,7 +19728,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
-    let scopedStopRunIds: ReadonlyArray<RunId> | undefined;
+    let scopedStop: TaskStopCommit | undefined;
     let legacyDeletionTarget: string | undefined;
     switch (command.type) {
       case "thread.create": {
@@ -20327,7 +20375,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
         } else {
           const stopped = yield* dispatchOwnedTaskStop(command, owned, events, effects);
-          scopedStopRunIds = stopped.runIds;
+          scopedStop = stopped.scope;
           cancelUnsettledEffects = stopped.cancelUnsettledEffects;
         }
         break;
@@ -20531,7 +20579,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           }),
       ...(cancelUnsettledEffects === undefined ? {} : { cancelUnsettledEffects }),
-      ...(scopedStopRunIds === undefined ? {} : { scopedStopRunIds }),
+      ...(scopedStop === undefined ? {} : { scopedStop }),
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
@@ -21546,9 +21594,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           acceptedAt,
           ...(scopedStopSequence === undefined ? {} : { scopedStopSequence }),
-          ...(plan.scopedStopRunIds === undefined
-            ? {}
-            : { scopedStopRunIds: plan.scopedStopRunIds }),
+          ...(plan.scopedStop === undefined ? {} : { scopedStop: plan.scopedStop }),
           ...(command.type === "message.dispatch" &&
           command.usageLimitContinuationOfRunId !== undefined
             ? {
@@ -22864,11 +22910,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       const child = yield* projectionStore.getThreadRecords(
         threadId,
-        ["runs", "messages", "subagents", "providerThreads", "runtimeRequests", "nodes"],
+        [
+          "runs",
+          "attempts",
+          "messages",
+          "subagents",
+          "providerThreads",
+          "runtimeRequests",
+          "nodes",
+        ],
         { messageRoles: ["user"], delegatedTaskMessagesOnly: true },
       );
       if (child.thread.deletedAt !== null) return {};
-      const runs = linkedDelegatedRuns(child, originalRunId);
+      // Manual steering replaces the prompt on the same run ID. Its reply
+      // and any work it creates belong to the replacement execution.
+      const excludedRunIds = new Set(
+        child.attempts
+          .filter((attempt) => attempt.reason === "steering_restart")
+          .map((attempt) => attempt.runId),
+      );
+      const runs = linkedDelegatedRuns(child, originalRunId, { excludedRunIds });
       const owned = new Set(runs.map(({ id }) => id));
       const questions = options.observeBlockingQuestions
         ? blockingQuestions(child, owned)
