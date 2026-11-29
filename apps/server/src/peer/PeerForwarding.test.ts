@@ -1031,6 +1031,89 @@ it.effect(
   },
 );
 
+it.effect("keeps an older peer's linked task wait independent of unrelated work", () => {
+  const version = "t3.remote-task-named-settlement/v1";
+  let advertised: string | undefined;
+  const requests: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: laptop.environmentId,
+    requestNamespace: "source-session",
+    issuedAt: 1,
+    capabilities: new Set(["orchestration"]),
+    client: undefined,
+    thread: {
+      threadId: ThreadId.make("thread:source"),
+      providerSessionId: "source-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  const continuation = RunId.make("run:box-continued");
+  return Effect.gen(function* () {
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    for (advertised of [undefined, "t3.remote-task-named-settlement/v2", version]) {
+      const waited = yield* forwarding.waitForThread(
+        scope,
+        box.environmentId,
+        {
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          observeBlockingQuestions: true,
+        },
+        { namedSettlementOnly: true },
+      );
+      expect(waited).toMatchObject({ runId: continuation, status: "completed", timedOut: false });
+      expect(requests.at(-2)?.tool).toBe("orchestrator_capabilities");
+      expect(requests.at(-1)?.arguments).toMatchObject({
+        threadId: boxThread,
+        runId: boxRun,
+        observeBlockingQuestions: true,
+      });
+      expect(requests.at(-1)?.arguments.untilDelegatedWorkSettled).toBe(
+        advertised === version ? true : undefined,
+      );
+    }
+  }).pipe(
+    Effect.provide(
+      PeerForwarding.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(false) })),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                requests.push(input);
+                if (input.tool === "orchestrator_capabilities")
+                  return {
+                    ...legacyCapabilities,
+                    features: {
+                      ...legacyCapabilities.features,
+                      remoteTaskNamedSettlementVersion: advertised,
+                    },
+                  } as never;
+                return {
+                  threadId: boxThread,
+                  runId: continuation,
+                  status: "completed",
+                  // The legacy receiver waits for a newer run that is still blocked on approval.
+                  timedOut:
+                    advertised !== version && input.arguments.untilDelegatedWorkSettled === true,
+                } as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
 it.effect("refuses a launch there above the link's access, naming the link", () =>
   Effect.scoped(
     Effect.gen(function* () {

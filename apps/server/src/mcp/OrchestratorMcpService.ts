@@ -58,6 +58,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -3165,6 +3166,7 @@ const make = Effect.gen(function* () {
           threadContentEvidence: THREAD_CONTENT_EVIDENCE_CAPABILITY,
           structuredWorkflowOutput: true,
           remoteTaskObservationVersion: ObservationSupport.version,
+          remoteTaskNamedSettlementVersion: REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
           ...(yield* sendIngress.capabilities(scope)),
           ...(resultDependencies === undefined ||
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))

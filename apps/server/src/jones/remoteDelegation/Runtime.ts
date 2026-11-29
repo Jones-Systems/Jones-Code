@@ -750,17 +750,22 @@ export const make = Effect.gen(function* () {
       );
     const waited = yield* monitor(
       remote.environmentId,
-      forwarding.waitForThread(scope, remote.environmentId, {
-        threadId: remote.threadId,
-        runId: remote.runId,
-        timeoutMs: FOLLOW_WAIT_MS,
-        untilDelegatedWorkSettled: true,
-        childProgressForRunId: remote.runId,
-        observeBlockingQuestions: true,
-        ...(previousObservation === undefined
-          ? {}
-          : { questionResumeToken: previousObservation.blockingQuestions.resumeToken }),
-      }),
+      forwarding.waitForThread(
+        scope,
+        remote.environmentId,
+        {
+          threadId: remote.threadId,
+          runId: remote.runId,
+          timeoutMs: FOLLOW_WAIT_MS,
+          untilDelegatedWorkSettled: true,
+          childProgressForRunId: remote.runId,
+          observeBlockingQuestions: true,
+          ...(previousObservation === undefined
+            ? {}
+            : { questionResumeToken: previousObservation.blockingQuestions.resumeToken }),
+        },
+        { namedSettlementOnly: true },
+      ),
     ).pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
     if ("endedHere" in waited) return false;

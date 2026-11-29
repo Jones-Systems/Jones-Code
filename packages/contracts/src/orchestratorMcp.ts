@@ -856,6 +856,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     remoteFollowUpReceiptVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
+    remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
     remoteAdmissionObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionPeerStatusVersion: Schema.optional(Schema.String),
     remoteAdmissionRetryObservationVersion: Schema.optional(Schema.String),

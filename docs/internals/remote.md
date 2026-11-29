@@ -162,8 +162,10 @@ The receiving wait selects a linked result from the original run, its restart
 continuations, and wakes tied to those runs by delegated completion records.
 The selected run and its settlement checks share a projection snapshot. The
 reply names the original run so the sender can verify the selection.
-With an older receiver, the sender can use the explicitly selected run and its
-restart chain. Results from nested wakes without that attribution are unavailable.
+The sender requests named settlement when the receiver advertises
+`remoteTaskNamedSettlementVersion`. On an older receiver it waits for the
+selected run and its restart chain, so unrelated work cannot hold the result.
+Results from nested wakes without that attribution are unavailable.
 A saved result remains readable while fresh remote progress is unavailable.
 
 The link is routing, not isolation: an agent the link starts runs as the

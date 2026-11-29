@@ -6552,6 +6552,11 @@ describe("OrchestratorMcpService provider resolution", () => {
         "remoteTaskObservationVersion",
         "t3.remote-task-observation/v1",
       );
+      assert.propertyVal(
+        capabilities.features,
+        "remoteTaskNamedSettlementVersion",
+        "t3.remote-task-named-settlement/v1",
+      );
     }).pipe(
       Effect.provide(
         layerOrchestratorService.pipe(
