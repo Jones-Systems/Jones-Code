@@ -1379,6 +1379,12 @@ it.effect.each([
             const restored = yield* watch(
               (event) => event.type === "run.created" && event.payload.userMessageId === steerId,
             );
+            const restoredThird = discardedMixed
+              ? yield* watch(
+                  (event) =>
+                    event.type === "run.created" && event.payload.userMessageId === thirdId,
+                )
+              : undefined;
             yield* answer(offers[0]!);
             yield* Queue.offer(
               sdkMessages,
@@ -1406,6 +1412,7 @@ it.effect.each([
             yield* Fiber.join(ended);
             yield* worker.drain();
             yield* Fiber.join(restored);
+            if (restoredThird !== undefined) yield* Fiber.join(restoredThird);
             const projection = yield* orchestrator.getThreadProjection(threadId);
             if (discardedMixed) {
               const active = projection.runs.filter(
