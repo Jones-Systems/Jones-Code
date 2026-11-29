@@ -94,7 +94,12 @@ export const acceptDelegatedTaskStop = Effect.fn("RemoteDelegation.acceptStop")(
     function* (projection) {
       if (projection.thread.linkOrigin?.sessionId !== origin.sessionId) return false;
       if (followUp === undefined) {
-        const birth = yield* launch(CommandId.make(threadId), origin, projection.thread.projectId);
+        const birth = yield* launch(
+          CommandId.make(threadId),
+          origin,
+          projection.thread.projectId,
+          projection,
+        );
         return birth.state === "started" && birth.runId === originalRunId;
       }
       if (DateTime.formatIso(projection.thread.createdAt) !== followUp.threadCreatedAt)

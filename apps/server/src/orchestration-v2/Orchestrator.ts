@@ -1,4 +1,5 @@
 import {
+  capturedTurnEnded,
   readLocalTaskStopRuns,
   readStopFailoverContinuations,
   readTaskStopBirthOrder,
@@ -18099,6 +18100,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const interruptedStartIds: RunId[] = [];
     const ownedIds = new Set(owned.map(({ id }) => id));
+    const unknownBirths = new Set(
+      birthOrder?.filter((row) => row.birth_order === "unknown").map((row) => row.task_id),
+    );
+    let unconfirmed = projection.subagents.some(
+      (task) => task.runId !== null && ownedIds.has(task.runId) && unknownBirths.has(task.id),
+    );
     const recovery = projection.thread.limitRecovery;
     if (recovery?.autoResume && ownedIds.has(recovery.runId)) {
       yield* emit(
@@ -18140,16 +18147,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (cancelled !== undefined) interruptedStartIds.push(run.id);
       } else {
         yield* markStoppedRun({ command, events, thread: projection.thread, run, now });
+        // Local ingestion failure can finalize the app run before its provider turn ends.
+        const attempt = projection.attempts.find(
+          (candidate) => candidate.id === run.activeAttemptId && candidate.runId === run.id,
+        );
+        if (attempt === undefined) continue;
+        const turn =
+          projection.providerTurns.find(
+            (candidate) =>
+              candidate.id === attempt.providerTurnId && candidate.runAttemptId === attempt.id,
+          ) ?? latestProviderTurnForAttempt(projection.providerTurns, attempt.id);
+        if (capturedTurnEnded(turn, attempt)) continue;
+        if (turn === undefined) {
+          unconfirmed ||= attempt.providerTurnId !== null || attempt.startedAt !== null;
+          continue;
+        }
+        const providerThread = projection.providerThreads.find(
+          (candidate) =>
+            candidate.id === turn.providerThreadId && candidate.id === attempt.providerThreadId,
+        );
+        if (
+          (turn.status !== "pending" && turn.status !== "running") ||
+          providerThread?.providerSessionId == null
+        ) {
+          unconfirmed = true;
+          continue;
+        }
+        const request = {
+          type: "provider-turn.interrupt-owned",
+          providerSessionId: providerThread.providerSessionId,
+          providerThreadId: providerThread.id,
+          providerTurnId: turn.id,
+          attemptId: attempt.id,
+          runId: run.id,
+        } as const;
+        yield* Ref.update(effects, (existing) => [
+          ...existing,
+          {
+            id: `effect:${command.commandId}:provider-turn.interrupt:${turn.id}`,
+            commandId: command.commandId,
+            threadId: command.threadId,
+            request,
+          },
+        ]);
       }
     }
     const ownerByRun = new Map(owned.map((run) => [run.id, run]));
     const backgroundStops: PendingOrchestrationEffectV2[] = [];
-    const unknownBirths = new Set(
-      birthOrder?.filter((row) => row.birth_order === "unknown").map((row) => row.task_id),
-    );
-    let unconfirmed = projection.subagents.some(
-      (task) => task.runId !== null && ownedIds.has(task.runId) && unknownBirths.has(task.id),
-    );
     for (const providerThread of projection.providerThreads) {
       for (const task of providerThread.pendingBackgroundTasks ?? []) {
         if (task.runId === undefined) continue;

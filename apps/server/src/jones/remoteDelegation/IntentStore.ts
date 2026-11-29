@@ -285,8 +285,8 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     /**
-     * Prunes old finished intents in bounded batches. Keep recorded launches and follow-ups while their
-     * task exists: even a terminal task can receive a later Stop and still owns its key.
+     * Prunes old finished intents in bounded batches. A retained task owns its request key,
+     * including the closure evidence that can confirm an enclosing Stop without a child binding.
      */
     pruneFinished: Effect.fn("RemoteDelegationIntentStore.pruneFinished")(function* (
       cutoff: string,
@@ -305,10 +305,7 @@ export const make = Effect.gen(function* () {
           WHERE command_id IN (
             SELECT intent.command_id FROM jones_remote_delegation_intents AS intent
             WHERE intent.status != 'pending' AND intent.created_at < ${cutoff}
-              AND NOT (
-                intent.status = 'recorded'
-                AND CASE WHEN json_valid(intent.envelope_json) THEN ${taskExists} ELSE 0 END
-              )
+              AND NOT CASE WHEN json_valid(intent.envelope_json) THEN ${taskExists} ELSE 0 END
             LIMIT ${PRUNE_BATCH_SIZE}
           )
           RETURNING command_id`;

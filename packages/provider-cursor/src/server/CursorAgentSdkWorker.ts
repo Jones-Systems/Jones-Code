@@ -249,12 +249,13 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
               ? {
                   onBackgroundShell: (event: CursorAgentSdk.CursorBackgroundShellEvent) =>
                     Effect.sync(() => {
-                      const key = `${req.sessionId}:${event.id}`;
+                      const key = `${req.sessionId}:${req.id}:${event.id}`;
                       if (event.type === "started") {
                         backgroundShellStops.set(key, event.stop);
                         writeMessage({
                           type: "backgroundShell",
                           sessionId: req.sessionId,
+                          sendId: req.id,
                           event: {
                             type: "started",
                             id: event.id,
@@ -268,6 +269,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
                       writeMessage({
                         type: "backgroundShell",
                         sessionId: req.sessionId,
+                        sendId: req.id,
                         event,
                       });
                     }),
@@ -340,7 +342,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
       }
 
       case "stopBackgroundShell": {
-        const key = `${req.sessionId}:${req.shellId}`;
+        const key = `${req.sessionId}:${req.sendId}:${req.shellId}`;
         const stop = backgroundShellStops.get(key);
         backgroundShellStops.delete(key);
         yield* Effect.try({ try: () => stop?.(), catch: () => undefined }).pipe(Effect.ignore);

@@ -9,8 +9,6 @@ import {
   MessageId,
   ModelSelection,
   type NodeId,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2RunAttempt,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -33,6 +31,7 @@ import { ProviderControlDeadline } from "@t3tools/provider-core/server/jones/pro
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { capturedTurnEnded } from "../jones/remoteDelegation/StopScope.ts";
 import { awaitRestartTerminal } from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import { STOP_CHILD_BUDGET_MS, STOP_RECOVERY_BUDGET_MS } from "../jones/provider/stopBudgets.ts";
@@ -249,17 +248,6 @@ export const layer: Layer.Layer<
         session,
       };
     });
-
-    const capturedTurnEnded = (
-      providerTurn: OrchestrationV2ProviderTurn | undefined,
-      attempt: OrchestrationV2RunAttempt | undefined,
-    ) =>
-      providerTurn !== undefined &&
-      providerTurn.status !== "pending" &&
-      providerTurn.status !== "running" &&
-      attempt?.providerSettlement != null &&
-      attempt.providerSettlement.runAttemptId === attempt.id &&
-      attempt.providerSettlement.providerTurnId === providerTurn.id;
 
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,

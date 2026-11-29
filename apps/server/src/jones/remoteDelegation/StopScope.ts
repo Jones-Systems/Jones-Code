@@ -1,6 +1,8 @@
 import {
   CommandId,
   type NodeId,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type RunId,
@@ -48,6 +50,17 @@ export const ScopedTaskStop = Context.Reference<TaskStopScope | undefined>(
 
 export const isTaskStopEffect = (type: string) =>
   type === "provider-turn.interrupt-owned" || type === "delegated-tasks.stop-owned";
+
+export const capturedTurnEnded = (
+  turn: OrchestrationV2ProviderTurn | undefined,
+  attempt: OrchestrationV2RunAttempt | undefined,
+) =>
+  turn !== undefined &&
+  turn.status !== "pending" &&
+  turn.status !== "running" &&
+  attempt?.providerSettlement != null &&
+  attempt.providerSettlement.runAttemptId === attempt.id &&
+  attempt.providerSettlement.providerTurnId === turn.id;
 
 export interface TaskStopCommit {
   readonly runIds: ReadonlyArray<RunId>;
@@ -112,6 +125,7 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
                   OR (json_extract(task.payload_json, '$.remoteChild') IS NULL AND EXISTS (
                     SELECT 1 FROM jones_remote_delegation_intents AS intent
                     WHERE intent.task_id = task.subagent_id
+                      AND json_extract(intent.envelope_json, '$.request.parentThreadId') = task.thread_id
                       AND (intent.status IN ('stopped', 'denied')
                         OR (intent.status = 'pending' AND intent.launch_started = 0))
                   ))

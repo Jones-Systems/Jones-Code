@@ -55,13 +55,19 @@ export function recordedLaunchClaim(
   input: LaunchDeliveryRequest,
   receipt: Receipts.CommandReceiptV2,
   events: ReadonlyArray<RecordedStoredEvent>,
+  options?: { readonly allowPrunedEvents: true },
 ): RecordedAppThread | undefined {
   const commandType =
     input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create";
   if (
     receipt.status !== "accepted" ||
     !receiptMatches(receipt, input.commandId, commandType, input.threadId) ||
-    !eventsMatch(receipt, events)
+    !(options?.allowPrunedEvents === true && input.reuseExistingThread !== true
+      ? events.every(
+          (stored) =>
+            stored.commandId === receipt.commandId && stored.sequence <= receipt.resultSequence,
+        )
+      : eventsMatch(receipt, events))
   )
     return;
   const eventType =

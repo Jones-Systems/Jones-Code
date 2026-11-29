@@ -1322,7 +1322,13 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             return yield* publishBackgroundShells(providerThreadId, agent);
           }
           const started = backgroundShells.get(shell.id);
-          if (started?.agent !== agent) return;
+          if (
+            started?.agent !== agent ||
+            started.providerThreadId !== providerThreadId ||
+            started.runId !== turnInput.runId ||
+            started.attemptId !== turnInput.attemptId
+          )
+            return;
           backgroundShells.delete(shell.id);
           if (shell.completionUnconfirmed !== true) {
             confirmedShellExits.add(shellExitKey(started, shell.id));

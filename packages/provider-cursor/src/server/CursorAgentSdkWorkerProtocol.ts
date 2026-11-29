@@ -79,6 +79,7 @@ export type CursorWorkerRequest =
       readonly id: number;
       readonly type: "stopBackgroundShell";
       readonly sessionId: number;
+      readonly sendId: number;
       readonly shellId: string;
     }
   | {
@@ -188,6 +189,7 @@ export type CursorWorkerMessage =
   | {
       readonly type: "backgroundShell";
       readonly sessionId: number;
+      readonly sendId: number;
       readonly event: SerializedBackgroundShellEvent;
     };
 

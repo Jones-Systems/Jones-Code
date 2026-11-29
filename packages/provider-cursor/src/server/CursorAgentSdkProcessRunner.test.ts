@@ -36,6 +36,7 @@ const sendRunCompletion = (sendId, result) => {
 };
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let oldShellSendId;
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
@@ -91,13 +92,17 @@ rl.on("line", (line) => {
       rawWrite("", () => process.exit(0));
     }
     if (mode === "background-shell" && req.listenBackgroundShells) {
-      send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "started", id: "sh-1", pid: 4101, command: "sleep 60" } });
-      send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "started", id: "sh-2", pid: 4102, command: "tail -f" } });
+      if (req.message === "watch it") {
+        oldShellSendId = req.id;
+        send({ type: "backgroundShell", sessionId: req.sessionId, sendId: req.id, event: { type: "started", id: "sh-1", pid: 4101, command: "sleep 60" } });
+      } else {
+        send({ type: "backgroundShell", sessionId: req.sessionId, sendId: oldShellSendId, event: { type: "started", id: "sh-2", pid: 4102, command: "tail -f" } });
+      }
     }
     return;
   }
   if (req.type === "stopBackgroundShell") {
-    send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", completionUnconfirmed: true, stopped: true, exitCode: undefined, outputPath: undefined } });
+    send({ type: "backgroundShell", sessionId: req.sessionId, sendId: oldShellSendId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", completionUnconfirmed: true, stopped: true, exitCode: undefined, outputPath: undefined } });
     send({ type: "response", id: req.id, ok: true, result: null });
     if (mode === "background-shell") {
       rawWrite("", () => process.exit(19));
@@ -731,7 +736,7 @@ describe("CursorAgentSdkProcessRunner", () => {
   );
 
   it.live(
-    "forwards background shell events across IPC, routes stop(), and ends orphans on worker crash",
+    "keeps late shell events and worker-loss cleanup with the original Cursor send over IPC",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -748,33 +753,47 @@ describe("CursorAgentSdkProcessRunner", () => {
           });
 
           const events: Array<object> = [];
+          const owners: string[] = [];
           const startedFirst = yield* Deferred.make<() => void>();
           const bothEnded = yield* Deferred.make<void>();
+          const releaseFirstListener = yield* Deferred.make<void>();
           let endedCount = 0;
+          const recordShell = (owner: string, event: CursorAgentSdk.CursorBackgroundShellEvent) =>
+            Effect.gen(function* () {
+              owners.push(owner);
+              if (event.type === "started") {
+                const { stop, ...started } = event;
+                events.push(started);
+                if (event.id === "sh-1") {
+                  yield* Deferred.succeed(startedFirst, stop);
+                  yield* Deferred.await(releaseFirstListener);
+                }
+                return;
+              }
+              events.push(event);
+              endedCount += 1;
+              if (endedCount === 2) yield* Deferred.succeed(bothEnded, undefined);
+            });
 
           const session = yield* runner.open(openInput);
           const run = yield* session.send({
             message: "watch it",
-            onBackgroundShell: (event) =>
-              Effect.gen(function* () {
-                if (event.type === "started") {
-                  const { stop, ...started } = event;
-                  events.push(started);
-                  if (event.id === "sh-1") yield* Deferred.succeed(startedFirst, stop);
-                  return;
-                }
-                events.push(event);
-                endedCount += 1;
-                if (endedCount === 2) yield* Deferred.succeed(bothEnded, undefined);
-              }),
+            onBackgroundShell: (event) => recordShell("first", event),
           });
           yield* run.wait;
 
           // The SDK iterator's ended event lacks exit proof. Worker loss then retires sh-2 too.
           const stopFirst = yield* Deferred.await(startedFirst);
+          const next = yield* session.send({
+            message: "next send",
+            onBackgroundShell: (event) => recordShell("second", event),
+          });
+          yield* next.wait;
+          yield* Deferred.succeed(releaseFirstListener, undefined);
           stopFirst();
           yield* Deferred.await(bothEnded);
 
+          assert.deepEqual(owners, ["first", "first", "first", "first"]);
           assert.deepEqual(events, [
             { type: "started", id: "sh-1", pid: 4101, command: "sleep 60" },
             { type: "started", id: "sh-2", pid: 4102, command: "tail -f" },

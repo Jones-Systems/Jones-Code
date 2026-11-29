@@ -646,6 +646,9 @@ const linkedLaunchStates = [
   "held",
   "control-pending",
   "control-failed",
+  "failed-app-live-turn",
+  "pruned-combined",
+  "pruned-split",
 ] as const;
 
 it.effect.each(linkedLaunchStates)(
@@ -687,7 +690,8 @@ it.effect.each(linkedLaunchStates)(
       const threadId = ThreadId.make(launchId);
       const shell = {
         ...launchInput({ command: launchId, thread: threadId }),
-        createdBy: "agent" as const,
+        // Current agent launches use split dispatch. Exercise the retained combined format too.
+        createdBy: state === "pruned-combined" ? ("user" as const) : ("agent" as const),
         creationSource: "mcp" as const,
         linkOrigin: { sessionId: origin.sessionId, label: "Linked laptop" },
         delegatedFrom: {
@@ -704,8 +708,15 @@ it.effect.each(linkedLaunchStates)(
           attachments: [],
         },
       };
+      const pruned = state === "pruned-combined" || state === "pruned-split";
+      const liveAfterFailure = state === "failed-app-live-turn";
       const starts =
-        state === "started" || state === "control-pending" || state === "control-failed";
+        state === "started" ||
+        state === "control-pending" ||
+        state === "control-failed" ||
+        liveAfterFailure ||
+        pruned;
+      if (state === "pruned-split") yield* launches.launch(shell);
       if (state === "shell" || starts) yield* launches.launch(starts ? prompt : shell);
       const heldAt = "2026-11-29T00:00:00.000Z";
       if (state === "held") {
@@ -778,40 +789,65 @@ it.effect.each(linkedLaunchStates)(
         yield* sql`SELECT 1 FROM jones_thread_links WHERE kind = 'launch' AND to_thread_id = ${threadId}`;
       assert.lengthOf(navigation, 0);
       if (starts) {
-        const { runs, providerThreads } = yield* threads.getThreadProjection(threadId);
-        const pendingControl = state === "control-pending" || state === "control-failed";
+        const { runs, providerThreads, attempts } = yield* threads.getThreadProjection(threadId);
+        const pendingControl =
+          state === "control-pending" || state === "control-failed" || liveAfterFailure;
         if (pendingControl) {
           const run = runs[0]!;
           const providerThread = providerThreads.find(({ id }) => id === run.providerThreadId)!;
           const now = yield* DateTime.now;
           const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const attempt = attempts.find(({ id }) => id === run.activeAttemptId)!;
+          const turnId = ProviderTurnId.make("turn:scoped-stop:provider");
+          if (!liveAfterFailure)
+            yield* projections.apply({
+              id: EventId.make("event:scoped-stop:background"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: [
+                  { taskId: "owned-background", kind: "command", runId: run.id },
+                ],
+              },
+            });
           yield* projections.apply({
-            id: EventId.make("event:scoped-stop:background"),
-            type: "provider-thread.updated",
-            threadId,
-            occurredAt: now,
-            payload: {
-              ...providerThread,
-              pendingBackgroundTasks: [
-                { taskId: "owned-background", kind: "command", runId: run.id },
-              ],
-            },
-          });
-          yield* projections.apply({
-            id: EventId.make("event:scoped-stop:completed-turn"),
+            id: EventId.make("event:scoped-stop:provider-turn"),
             type: "provider-turn.updated",
             threadId,
             occurredAt: now,
             payload: {
-              id: ProviderTurnId.make("turn:scoped-stop:background"),
+              id: turnId,
               providerThreadId: providerThread.id,
               nodeId: run.rootNodeId!,
               runAttemptId: run.activeAttemptId,
               ordinal: 1,
               nativeTurnRef: null,
-              status: "completed",
+              status: liveAfterFailure ? "running" : "completed",
+              startedAt: now,
+              completedAt: liveAfterFailure ? null : now,
+            },
+          });
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:terminal-attempt"),
+            type: "run-attempt.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...attempt,
               startedAt: now,
               completedAt: now,
+              status: liveAfterFailure ? "failed" : "completed",
+              providerTurnId: turnId,
+              providerSettlement: liveAfterFailure
+                ? null
+                : {
+                    runAttemptId: attempt.id,
+                    providerTurnId: turnId,
+                    status: "completed",
+                    completedAt: now,
+                  },
             },
           });
           yield* projections.apply({
@@ -819,7 +855,11 @@ it.effect.each(linkedLaunchStates)(
             type: "run.updated",
             threadId,
             occurredAt: now,
-            payload: { ...run, status: "completed", completedAt: now },
+            payload: {
+              ...run,
+              status: liveAfterFailure ? "failed" : "completed",
+              completedAt: now,
+            },
           });
         }
         assert.deepEqual(resolved, { state: "started", projectId, threadId, runId: runs[0]!.id });
@@ -835,6 +875,13 @@ it.effect.each(linkedLaunchStates)(
           ),
           { state: "unknown", projectId },
         );
+        if (pruned) {
+          const carrier = state === "pruned-split" ? `${launchId}:initial-message` : launchId;
+          const deleted = yield* sql`DELETE FROM orchestration_events
+            WHERE command_id = ${carrier} AND event_type IN ('run.created', 'message.updated')
+            RETURNING event_type`;
+          assert.lengthOf(deleted, 2);
+        }
         const stopInput = {
           threadId,
           originalRunId: runs[0]!.id,
@@ -860,6 +907,16 @@ it.effect.each(linkedLaunchStates)(
             (item) => item.request.type === "provider-turn.interrupt-owned",
           )!;
           assert.equal(control.status, "pending");
+          if (liveAfterFailure) {
+            const request = control.request;
+            assert.equal(request.type, "provider-turn.interrupt-owned");
+            if (request.type === "provider-turn.interrupt-owned") {
+              assert.equal(request.runId, runs[0]!.id);
+              assert.equal(request.attemptId, runs[0]!.activeAttemptId);
+              assert.equal(request.providerTurnId, "turn:scoped-stop:provider");
+              assert.isUndefined(request.backgroundTaskId);
+            }
+          }
           assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
           yield* sql`UPDATE orchestration_v2_effect_outbox SET status='running', lease_owner='fixture-control'
               WHERE effect_id=${control.id}`;
@@ -891,7 +948,7 @@ it.effect.each(linkedLaunchStates)(
         assert.deepEqual(yield* stop(stopInput), stopped);
         assert.equal(
           (yield* threads.getThreadProjection(threadId)).runs[0]?.status,
-          pendingControl ? "completed" : "interrupted",
+          liveAfterFailure ? "failed" : pendingControl ? "completed" : "interrupted",
         );
       } else {
         assert.deepEqual(resolved, { state: "closed", projectId });

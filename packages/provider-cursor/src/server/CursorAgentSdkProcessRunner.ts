@@ -34,6 +34,15 @@ import {
 const WORKER_CLOSE_TIMEOUT = Duration.seconds(3);
 const WORKER_EXIT_TIMEOUT = Duration.seconds(2);
 const MAX_STDERR_CHARS = 8_192;
+const RECENT_SHELL_SENDS = 64;
+
+type BackgroundShellListener = (
+  event: CursorAgentSdk.CursorBackgroundShellEvent,
+) => Effect.Effect<void>;
+type BackgroundShellDelivery = {
+  readonly listener: BackgroundShellListener;
+  readonly event: CursorAgentSdk.CursorBackgroundShellEvent;
+};
 
 export interface CursorSdkWorkerLaunch {
   readonly command: string;
@@ -118,7 +127,8 @@ interface SpawnedCursorWorker {
   readonly failSessionRuns: (sessionId: number) => Effect.Effect<void>;
   readonly setBackgroundShellListener: (
     sessionId: number,
-    listener: (event: CursorAgentSdk.CursorBackgroundShellEvent) => Effect.Effect<void>,
+    sendId: number,
+    listener: BackgroundShellListener,
   ) => Effect.Effect<void>;
   readonly drainBackgroundShellStops: (sessionId: number) => Effect.Effect<void>;
   readonly closeBackgroundShellSession: (sessionId: number) => void;
@@ -252,8 +262,8 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
         const backgroundShellSessions = new Map<
           number,
           {
-            listener: (event: CursorAgentSdk.CursorBackgroundShellEvent) => Effect.Effect<void>;
-            readonly queue: Queue.Queue<CursorAgentSdk.CursorBackgroundShellEvent | null>;
+            readonly listeners: Map<number, BackgroundShellListener>;
+            readonly queue: Queue.Queue<BackgroundShellDelivery | null>;
             closed: boolean;
           }
         >();
@@ -264,6 +274,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             readonly id: string;
             readonly pid: number | undefined;
             readonly command: string;
+            readonly listener: BackgroundShellListener;
           }
         >();
         const pendingShellStops = new Map<string, Fiber.Fiber<void, never>>();
@@ -310,14 +321,17 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             const sessionState = backgroundShellSessions.get(shell.sessionId);
             if (sessionState !== undefined && !sessionState.closed) {
               Queue.offerUnsafe(sessionState.queue, {
-                type: "ended",
-                id: shell.id,
-                pid: shell.pid,
-                command: shell.command,
-                completionUnconfirmed: true,
-                stopped: true,
-                exitCode: undefined,
-                outputPath: undefined,
+                listener: shell.listener,
+                event: {
+                  type: "ended",
+                  id: shell.id,
+                  pid: shell.pid,
+                  command: shell.command,
+                  completionUnconfirmed: true,
+                  stopped: true,
+                  exitCode: undefined,
+                  outputPath: undefined,
+                },
               });
             }
           }
@@ -415,14 +429,17 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             case "backgroundShell": {
               const sessionState = backgroundShellSessions.get(parsed.sessionId);
               if (sessionState === undefined || sessionState.closed) return Effect.void;
-              const key = `${parsed.sessionId}:${parsed.event.id}`;
+              const key = `${parsed.sessionId}:${parsed.sendId}:${parsed.event.id}`;
               if (parsed.event.type === "started") {
+                const listener = sessionState.listeners.get(parsed.sendId);
+                if (listener === undefined || activeBackgroundShells.has(key)) return Effect.void;
                 const { id, pid, command } = parsed.event;
                 activeBackgroundShells.set(key, {
                   sessionId: parsed.sessionId,
                   id,
                   pid,
                   command,
+                  listener,
                 });
                 const stop = () => {
                   const stopFiber = Effect.runForkWith(runnerContext)(
@@ -431,6 +448,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                         id: reqId,
                         type: "stopBackgroundShell",
                         sessionId: parsed.sessionId,
+                        sendId: parsed.sendId,
                         shellId: id,
                       }),
                       "shell.stop",
@@ -448,26 +466,28 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                   pendingShellStops.set(key, stopFiber);
                 };
                 Queue.offerUnsafe(sessionState.queue, {
-                  type: "started",
-                  id,
-                  pid,
-                  command,
-                  stop,
+                  listener,
+                  event: { type: "started", id, pid, command, stop },
                 });
                 return Effect.void;
               }
+              const shell = activeBackgroundShells.get(key);
+              if (shell === undefined) return Effect.void;
               activeBackgroundShells.delete(key);
               Queue.offerUnsafe(sessionState.queue, {
-                type: "ended",
-                id: parsed.event.id,
-                ...(parsed.event.completionUnconfirmed === true
-                  ? { completionUnconfirmed: true }
-                  : {}),
-                pid: parsed.event.pid,
-                command: parsed.event.command,
-                stopped: parsed.event.stopped,
-                exitCode: parsed.event.exitCode,
-                outputPath: parsed.event.outputPath,
+                listener: shell.listener,
+                event: {
+                  type: "ended",
+                  id: parsed.event.id,
+                  ...(parsed.event.completionUnconfirmed === true
+                    ? { completionUnconfirmed: true }
+                    : {}),
+                  pid: parsed.event.pid,
+                  command: parsed.event.command,
+                  stopped: parsed.event.stopped,
+                  exitCode: parsed.event.exitCode,
+                  outputPath: parsed.event.outputPath,
+                },
               });
               return Effect.void;
             }
@@ -699,24 +719,29 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           // Untraced: called inside session.send which already carries a span.
           setBackgroundShellListener: Effect.fnUntraced(function* (
             sessionId: number,
-            listener: (event: CursorAgentSdk.CursorBackgroundShellEvent) => Effect.Effect<void>,
+            sendId: number,
+            listener: BackgroundShellListener,
           ) {
             const existing = backgroundShellSessions.get(sessionId);
             if (existing !== undefined && !existing.closed) {
-              existing.listener = listener;
+              // Start callbacks can arrive after runDone. Active shells keep their own listener.
+              existing.listeners.set(sendId, listener);
+              if (existing.listeners.size > RECENT_SHELL_SENDS) {
+                const oldest = existing.listeners.keys().next();
+                if (!oldest.done) existing.listeners.delete(oldest.value);
+              }
               return;
             }
-            const queue =
-              yield* Queue.unbounded<CursorAgentSdk.CursorBackgroundShellEvent | null>();
-            const state = { listener, queue, closed: false };
+            const queue = yield* Queue.unbounded<BackgroundShellDelivery | null>();
+            const state = { listeners: new Map([[sendId, listener]]), queue, closed: false };
             backgroundShellSessions.set(sessionId, state);
             // Detached from workerScope so synthesized ended events finish draining on worker crash.
             yield* Effect.forkDetach(
               Effect.gen(function* () {
                 while (true) {
-                  const event = yield* Queue.take(queue);
-                  if (event === null) return;
-                  yield* state.listener(event).pipe(Effect.ignore);
+                  const delivery = yield* Queue.take(queue);
+                  if (delivery === null) return;
+                  yield* delivery.listener(delivery.event).pipe(Effect.ignore);
                 }
               }),
             );
@@ -913,7 +938,11 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
 
               const sendId = worker.nextId();
               if (sendInput.onBackgroundShell !== undefined) {
-                yield* worker.setBackgroundShellListener(sessionId, sendInput.onBackgroundShell);
+                yield* worker.setBackgroundShellListener(
+                  sessionId,
+                  sendId,
+                  sendInput.onBackgroundShell,
+                );
               }
               const runState = yield* worker.registerRun(
                 sessionId,

@@ -281,9 +281,14 @@ const followUpEnvelope = (id: CommandId, title?: string): Store.FollowUpEnvelope
   },
 });
 
-it.effect.each(["launch", "follow-up"] as const)(
-  "retains a bound %s's Stop identity for the lifetime of its task",
-  (kind) =>
+it.effect.each([
+  { kind: "launch", status: "recorded" },
+  { kind: "follow-up", status: "recorded" },
+  { kind: "launch", status: "stopped" },
+  { kind: "follow-up", status: "denied" },
+] as const)(
+  "retains $kind Stop evidence in state $status for the lifetime of its task",
+  ({ kind, status }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-09-01T00:00:00.000Z"));
       const sql = yield* SqlClient.SqlClient;
@@ -293,11 +298,13 @@ it.effect.each(["launch", "follow-up"] as const)(
       const taskId = NodeId.make(`old-${kind}-task`);
       if (kind === "launch") {
         yield* store.prepare(key, {}, envelope);
-        yield* store.recorded(key, taskId);
+        yield* store.reserved(key, taskId);
+        if (status === "recorded") yield* store.recorded(key, taskId);
+        else yield* store.finish(key, status);
       } else {
         yield* followUps.prepare(key, {}, followUpEnvelope(key));
         yield* followUps.reserved(key, taskId);
-        yield* followUps.finish(key, "recorded");
+        yield* followUps.finish(key, status);
       }
       yield* sql`CREATE TABLE orchestration_v2_projection_subagents (
         subagent_id TEXT PRIMARY KEY,

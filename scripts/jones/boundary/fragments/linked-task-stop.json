@@ -30,6 +30,10 @@
       "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
       "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
     },
