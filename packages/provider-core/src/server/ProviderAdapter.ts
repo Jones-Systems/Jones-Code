@@ -859,6 +859,8 @@ export interface ProviderAdapterV2SteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterV2TurnInput["appContext"];
+  /** Records authoritative refusal of the one native offer carrying a queued batch. */
+  readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
   readonly revalidateSteerAdmission?: Effect.Effect<void, ProviderAdapterV2Error>;
 }

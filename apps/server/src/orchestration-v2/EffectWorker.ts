@@ -78,6 +78,8 @@ import {
   restoreSteerBatchRetry,
   planSteerBatchFollowUps,
   steerBatchRestoreReceiptId,
+  steerFollowUpReceiptId,
+  recordDiscardedSteerBatch,
 } from "../jones/orchestration/SteerRecovery.ts";
 import { settleRunOfIdleTurn } from "../jones/orchestration/IdleTurnSettlement.ts";
 import {
@@ -654,7 +656,26 @@ export const layerExecutor: Layer.Layer<
                     ? {}
                     : { modelSelection: request.modelSelection }),
                   ...(request.type === "provider-turn.steer-batch"
-                    ? { messageIds: request.messageIds }
+                    ? {
+                        messageIds: request.messageIds,
+                        ...(Option.isSome(database)
+                          ? {
+                              onBatchDiscarded: (nativeOfferId: string) =>
+                                recordDiscardedSteerBatch(
+                                  database.value,
+                                  effect,
+                                  nativeOfferId,
+                                ).pipe(
+                                  Effect.catchCause((cause) =>
+                                    Effect.logWarning("Could not record a discarded steer batch", {
+                                      effectId: effect.id,
+                                      cause,
+                                    }),
+                                  ),
+                                ),
+                            }
+                          : {}),
+                      }
                     : {}),
                 })
                 .pipe(
@@ -713,7 +734,7 @@ export const layerExecutor: Layer.Layer<
                       yield* threads
                         .dispatch({
                           type: "message.dispatch",
-                          commandId: CommandId.make(`command:steer-follow-up:${effect.id}`),
+                          commandId: steerFollowUpReceiptId(effect),
                           threadId: effect.threadId,
                           messageId: message.id,
                           ...(orderedFollowUp ? { steerFollowUpOfRunId: run.id } : {}),
@@ -725,7 +746,9 @@ export const layerExecutor: Layer.Layer<
                           attachments: message.attachments,
                           // A delegated-task question is a new turn on the thread's selection;
                           // other notifications stay on the run they were meant to reach.
-                          ...(orderedFollowUp && request.modelSelection !== undefined
+                          ...(orderedFollowUp &&
+                          request.modelSelection !== undefined &&
+                          message.followsThreadSelection !== true
                             ? { modelSelection: request.modelSelection }
                             : message.delegatedCompletion === undefined &&
                                 (message.notification === undefined ||

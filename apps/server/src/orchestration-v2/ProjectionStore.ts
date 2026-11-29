@@ -5,7 +5,10 @@ import {
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
-import { processLossCancellation } from "../jones/orchestration/SteerRecovery.ts";
+import {
+  discardedSteerRecoveryThreads,
+  processLossCancellation,
+} from "../jones/orchestration/SteerRecovery.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
@@ -5425,6 +5428,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
                   AND status = 'cancelled' AND attempt_count = 0
                   AND last_error = ${processLossCancellation}
+                UNION
+                ${discardedSteerRecoveryThreads(sql)}
               `;
             case "delegated-completions":
               return sql`

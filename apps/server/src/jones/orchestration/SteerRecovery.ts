@@ -12,6 +12,8 @@ import {
 import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 export const processLossCancellation =
@@ -27,6 +29,48 @@ export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
     AND attempt_count > 0 AND completed_at IS NULL
     AND instr(COALESCE(last_error, ''), ${restoreSteerBatchRetry}) = 1`;
 }
+
+export function recordDiscardedSteerBatch(
+  sql: SqlClient.SqlClient,
+  effect: OrchestrationEffectV2,
+  nativeOfferId: string,
+) {
+  return sql`INSERT INTO jones_discarded_steer_batches (effect_id, claim_attempt, native_offer_id)
+    SELECT effect_id, attempt_count, ${nativeOfferId}
+    FROM orchestration_v2_effect_outbox
+    WHERE effect_id = ${effect.id} AND thread_id = ${effect.threadId}
+      AND command_id = ${effect.commandId} AND effect_type = 'provider-turn.steer-batch'
+      AND attempt_count = ${effect.attemptCount} AND attempt_count > 0
+      AND (status = 'succeeded' OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
+    ON CONFLICT(effect_id) DO NOTHING`.pipe(Effect.asVoid);
+}
+
+export function discardedSteerBatches(
+  sql: SqlClient.SqlClient,
+  threadId: SteeringEffect["threadId"],
+) {
+  return sql<{ readonly effect_id: string }>`
+    SELECT effect.effect_id
+    FROM orchestration_v2_effect_outbox AS effect
+    JOIN jones_discarded_steer_batches AS discard ON discard.effect_id = effect.effect_id
+      AND discard.claim_attempt = effect.attempt_count
+    WHERE effect.thread_id = ${threadId} AND effect.effect_type = 'provider-turn.steer-batch'`.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => new Set(rows.map((row) => row.effect_id))),
+  );
+}
+
+export const discardedSteerRecoveryThreads = (sql: SqlClient.SqlClient) =>
+  sql`SELECT effect.thread_id FROM jones_discarded_steer_batches AS discard
+    JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
+      AND effect.attempt_count = discard.claim_attempt`;
+
+export const pruneDiscardedSteerBatches = (sql: SqlClient.SqlClient) =>
+  sql`DELETE FROM jones_discarded_steer_batches AS discard
+    WHERE NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+      WHERE effect.effect_id = discard.effect_id
+    )`;
 
 export const HoldRecoveredSteer = Context.Reference<boolean>(
   "t3/jones/orchestration/SteerRecovery/HoldRecoveredSteer",
@@ -50,18 +94,22 @@ export const SteerFollowUpQueuePlacement = Context.Reference<QueuePlacement | un
 );
 
 export function steerFollowUpPosition(
-  runs: ReadonlyArray<OrchestrationV2Run>,
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   placement: QueuePlacement | undefined,
 ) {
   if (placement?.steerFollowUpQueuePredecessors === undefined)
     return placement?.steerFollowUpQueuePosition;
   const predecessors = new Set(placement.steerFollowUpQueuePredecessors);
+  // Delegated completions keep a separate position order and interleave by request time.
+  for (const message of projection.messages) {
+    if (message.delegatedCompletion !== undefined) predecessors.delete(message.id);
+  }
   // Numeric positions belong to the live queue and can be reused after cancellation.
   return (
     1 +
     Math.max(
       0,
-      ...runs.flatMap((run) =>
+      ...projection.runs.flatMap((run) =>
         run.status === "queued" && predecessors.has(run.userMessageId)
           ? [run.queuePosition ?? run.ordinal]
           : [],
@@ -71,6 +119,11 @@ export function steerFollowUpPosition(
 }
 
 type SteerFollowUp = Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }>;
+
+export const DeferSteerBatchQueueAdvance = Context.Reference<boolean>(
+  "t3/jones/orchestration/SteerRecovery/DeferSteerBatchQueueAdvance",
+  { defaultValue: () => false },
+);
 
 export const SteerBatchFollowUps = Context.Reference<ReadonlyArray<SteerFollowUp> | undefined>(
   "t3/jones/orchestration/SteerRecovery/SteerBatchFollowUps",
@@ -92,7 +145,13 @@ export type SteerRecoveryCandidate = {
   readonly afterRunOrdinal: number;
   readonly placement: QueuePlacement | undefined;
   readonly queuePosition: number | undefined;
-  readonly proof: { readonly effect: SteeringEffect; readonly resultSequence: number } | undefined;
+  readonly proof:
+    | {
+        readonly effect: SteeringEffect;
+        readonly resultSequence: number;
+        readonly hold: boolean;
+      }
+    | undefined;
 };
 
 export function recoveredSteerPromotions(deliveries: ReadonlyArray<SteerRecoveryCandidate>) {
@@ -151,16 +210,20 @@ export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
   );
 }
 
-export function provesUnsentSteer(
+export function provesRecoverableSteer(
   effect: SteeringEffect,
   receipt: CommandReceiptV2 | undefined,
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
   run: OrchestrationV2Run,
   turn: OrchestrationV2ProviderTurn | undefined,
+  discardedBatch: boolean,
 ) {
   const { request } = effect;
   return (
-    unclaimedRetiredSteer(effect) &&
+    (unclaimedRetiredSteer(effect) ||
+      (discardedBatch &&
+        request.type === "provider-turn.steer-batch" &&
+        effect.attemptCount > 0)) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&
@@ -187,56 +250,87 @@ export function recordedSteerMembership(
   run: OrchestrationV2Run,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
 ) {
-  if (events.at(-1)?.sequence !== receipt.resultSequence) return false;
-  const { request } = effect;
-  const membership = events.flatMap(({ event }) =>
-    event.type === "turn-item.updated" &&
-    event.threadId === run.threadId &&
-    event.payload.type === "user_message" &&
-    event.payload.runId === run.id &&
-    event.payload.providerThreadId === request.providerThreadId &&
-    event.payload.providerTurnId === request.providerTurnId
-      ? [event.payload.messageId]
-      : [],
-  );
-  const expected =
-    request.type === "provider-turn.steer" ? [request.messageId] : request.messageIds;
-  return membership.length === expected.length && membership.every((id, i) => id === expected[i]);
+  return recordedSteerSource(effect, receipt, events) === run.id;
 }
 
 export const steerBatchRestoreReceiptId = (effect: Pick<OrchestrationEffectV2, "id">) =>
   CommandId.make(`command:steer-batch-restore:${effect.id}`);
 
-export function provesPriorBatchRestoration(
+export const steerFollowUpReceiptId = (effect: Pick<OrchestrationEffectV2, "id">) =>
+  CommandId.make(`command:steer-follow-up:${effect.id}`);
+
+export const unreadSteerReceiptId = (runId: OrchestrationV2Run["id"], messageId: MessageId) =>
+  CommandId.make(`command:unread-steer:${runId}:${messageId}`);
+
+export function recordedSteerSource(
   effect: SteeringEffect,
-  promotion: CommandReceiptV2 | undefined,
+  receipt: CommandReceiptV2 | undefined,
+  events: ReadonlyArray<OrchestrationV2StoredEvent>,
+) {
+  const { request } = effect;
+  if (
+    receipt?.commandId !== effect.commandId ||
+    receipt.threadId !== effect.threadId ||
+    receipt.status !== "accepted" ||
+    receipt.error !== null ||
+    receipt.resultSequence <= 0 ||
+    events.at(-1)?.sequence !== receipt.resultSequence ||
+    (request.type === "provider-turn.steer-batch"
+      ? receipt.commandType !== "queued-message.promote-batch-to-steer"
+      : receipt.commandType !== "queued-message.promote-to-steer" &&
+        receipt.commandType !== "message.dispatch")
+  )
+    return undefined;
+  const items = events.flatMap(({ event }) =>
+    event.type === "turn-item.updated" &&
+    event.threadId === effect.threadId &&
+    event.payload.type === "user_message" &&
+    event.payload.providerThreadId === request.providerThreadId &&
+    event.payload.providerTurnId === request.providerTurnId
+      ? [event.payload]
+      : [],
+  );
+  const source = items[0]?.runId ?? undefined;
+  const ids = request.type === "provider-turn.steer" ? [request.messageId] : request.messageIds;
+  return items.length === ids.length &&
+    items.every((item, index) => item.runId === source && item.messageId === ids[index])
+    ? source
+    : undefined;
+}
+
+export function provesPriorSteerRestoration(
+  effect: SteeringEffect,
+  promotionSequence: number,
+  expectedReceipt: CommandId,
   restoration: CommandReceiptV2 | undefined,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
   nextPromotionSequence: number,
 ) {
   const { request, threadId } = effect;
+  const ids = request.type === "provider-turn.steer" ? [request.messageId] : request.messageIds;
+  // The worker can lose its lease after the restoration transaction commits.
+  const restoreOnly =
+    request.type === "provider-turn.steer-batch" &&
+    effect.completedAt === null &&
+    (effect.status === "pending" || effect.status === "running") &&
+    effect.lastError?.startsWith(restoreSteerBatchRetry) === true;
+  const settled =
+    effect.leaseOwner === null &&
+    effect.completedAt !== null &&
+    (effect.status === "succeeded" || retiredSteer(effect));
   if (
-    request.type !== "provider-turn.steer-batch" ||
-    request.messageId !== request.messageIds[0] ||
-    new Set(request.messageIds).size !== request.messageIds.length ||
+    request.messageId !== ids[0] ||
+    new Set(ids).size !== ids.length ||
     effect.attemptCount === 0 ||
-    effect.leaseOwner !== null ||
-    effect.completedAt === null ||
-    (effect.status !== "succeeded" && !retiredSteer(effect)) ||
+    (!restoreOnly && !settled) ||
     effect.nativeCreationExecutionReference !== undefined ||
     effect.id !== `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` ||
-    promotion?.threadId !== threadId ||
-    promotion.commandId !== effect.commandId ||
-    promotion.status !== "accepted" ||
-    promotion.error !== null ||
-    promotion.commandType !== "queued-message.promote-batch-to-steer" ||
-    promotion.resultSequence <= 0 ||
     restoration?.threadId !== threadId ||
-    restoration.commandId !== steerBatchRestoreReceiptId(effect) ||
+    restoration.commandId !== expectedReceipt ||
     restoration.status !== "accepted" ||
     restoration.error !== null ||
     restoration.commandType !== "message.dispatch" ||
-    restoration.resultSequence <= promotion.resultSequence ||
+    restoration.resultSequence <= promotionSequence ||
     restoration.resultSequence >= nextPromotionSequence ||
     events.at(-1)?.sequence !== restoration.resultSequence
   )
@@ -254,11 +348,10 @@ export function provesPriorBatchRestoration(
     ),
   );
   return (
-    queued.length === request.messageIds.length &&
+    queued.length === ids.length &&
     queued.every(
       (run, index) =>
-        run.userMessageId === request.messageIds[index] &&
-        messages.get(run.userMessageId) === run.id,
+        run.userMessageId === ids[index] && messages.get(run.userMessageId) === run.id,
     )
   );
 }

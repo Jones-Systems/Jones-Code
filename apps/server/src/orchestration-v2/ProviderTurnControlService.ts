@@ -76,6 +76,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly messageId: MessageId;
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
+    readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
   }) => Effect.Effect<void, ProviderTurnControlError>;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
@@ -584,6 +585,9 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
+              ...(batchPayload === undefined || input.onBatchDiscarded === undefined
+                ? {}
+                : { onBatchDiscarded: input.onBatchDiscarded }),
               message: {
                 messageId: message.id,
                 text:

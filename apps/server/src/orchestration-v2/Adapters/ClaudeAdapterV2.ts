@@ -5803,6 +5803,7 @@ interface ActiveClaudeTurnContext {
     {
       readonly messageId: MessageId;
       readonly text: string;
+      readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
       readonly liveQuery: ClaudeLiveQueryContext;
       readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
       readonly appContextOffered: ReadonlyMap<string, string> | undefined;
@@ -10494,6 +10495,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : undefined;
           if (dropped === undefined || lifecycle === null) return;
           context.pendingSteers.delete(lifecycle.uuid);
+          yield* dropped.onBatchDiscarded?.(lifecycle.uuid) ?? Effect.void;
           // The follow-up turn sends the same files and notes again.
           if (
             dropped.appContextOffered !== undefined &&
@@ -16132,6 +16134,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             currentTurn.pendingSteers.set(steerUuid, {
               messageId,
               text: turnInput.message.text,
+              ...(turnInput.onBatchDiscarded === undefined
+                ? {}
+                : { onBatchDiscarded: turnInput.onBatchDiscarded }),
               liveQuery: existing,
               pdfReservation,
               appContextOffered,

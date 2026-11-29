@@ -7,6 +7,7 @@ import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectC
 import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperation.ts";
 import {
   pendingSteerBatchRestoration,
+  pruneDiscardedSteerBatches,
   processLossCancellation,
   restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
@@ -1115,7 +1116,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         while (true) {
           const deleted = (yield* deleteBatch).length;
           pruned += deleted;
-          if (deleted < PRUNE_BATCH_SIZE) return pruned;
+          if (deleted < PRUNE_BATCH_SIZE) {
+            yield* pruneDiscardedSteerBatches(sql);
+            return pruned;
+          }
           yield* Effect.yieldNow;
         }
       }).pipe(

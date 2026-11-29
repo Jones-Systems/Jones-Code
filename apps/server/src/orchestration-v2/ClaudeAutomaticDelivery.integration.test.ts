@@ -1130,6 +1130,9 @@ it.effect.each([
   "the server restarts and batch restoration cannot write the second member",
   "the server restarts before a batch claim",
   "the server restarts before a reordered single promotion is claimed",
+  "the server restarts after an inherited single promotion and a new saved model",
+  "Claude discards a batch offer",
+  "Claude exits with an unconfirmed batch offer",
   "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
   "Claude cancels it and the user stops",
@@ -1141,9 +1144,15 @@ it.effect.each([
     const rePromote = outcome === "the server restarts twice before either promotion is claimed";
     const lostPredecessor =
       outcome === "the server restarts after a promoted single loses its queue predecessor";
-    const reorderedSingle =
+    const inheritedSingle =
+      outcome === "the server restarts after an inherited single promotion and a new saved model";
+    const newer = { ...modelSelection, model: "claude-opus-4-1" };
+    const discardedBatch = outcome === "Claude discards a batch offer";
+    const unknownBatch = outcome === "Claude exits with an unconfirmed batch offer";
+    const reorderSingle =
       outcome === "the server restarts before a reordered single promotion is claimed" ||
       lostPredecessor;
+    const reorderedSingle = reorderSingle || inheritedSingle;
     const loneSteer = outcome === "the server restarts before a lone steer claim" || rePromote;
     const unclaimedSingle =
       outcome === "the server restarts before a steer claim" || loneSteer || reorderedSingle;
@@ -1307,19 +1316,21 @@ it.effect.each([
       yield* worker.drain();
       yield* Fiber.join(running);
       const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      if (!unclaimedBatch && !loneSteer && !reorderedSingle)
+      const batch = unclaimedBatch || discardedBatch || unknownBatch;
+      if (!batch && !loneSteer && !reorderedSingle)
         yield* send("before", { type: "queue_after_active" });
-      if (unclaimedBatch) {
+      if (batch) {
         yield* send("steer", { type: "queue_after_active" });
         yield* send("steer-tail", { type: "queue_after_active" });
         const beforeReorder = queued(yield* orchestrator.getThreadProjection(threadId));
-        yield* orchestrator.dispatch({
-          type: "queued-run.reorder",
-          commandId: CommandId.make("reorder-batch"),
-          threadId,
-          runId: beforeReorder[1]!.id,
-          beforeRunId: beforeReorder[0]!.id,
-        });
+        if (unclaimedBatch)
+          yield* orchestrator.dispatch({
+            type: "queued-run.reorder",
+            commandId: CommandId.make("reorder-batch"),
+            threadId,
+            runId: beforeReorder[1]!.id,
+            beforeRunId: beforeReorder[0]!.id,
+          });
         const batchProjection = yield* orchestrator.getThreadProjection(threadId);
         const queuedMembers = queued(batchProjection).filter(
           (run) => run.userMessageId === steerId || run.userMessageId === "steer-tail",
@@ -1339,6 +1350,65 @@ it.effect.each([
             ),
           })),
         });
+        if (discardedBatch || unknownBatch) {
+          const unread = yield* pending();
+          yield* worker.drain();
+          yield* Fiber.join(unread);
+          assert.lengthOf(offers, 2);
+          assert.include(offeredText(offers[1]), "Message steer");
+          assert.include(offeredText(offers[1]), "Message steer-tail");
+          if (discardedBatch) {
+            const ended = yield* settled(parent.id, "completed");
+            const restored = yield* watch(
+              (event) => event.type === "run.created" && event.payload.userMessageId === steerId,
+            );
+            yield* answer(offers[0]!);
+            yield* Queue.offer(
+              sdkMessages,
+              frame({
+                type: "command_lifecycle",
+                command_uuid: offers[1]!.uuid,
+                state: "discarded",
+                uuid: "discarded-batch",
+                session_id: sessionId,
+              }),
+            );
+            yield* Fiber.join(ended);
+            yield* worker.drain();
+            yield* Fiber.join(restored);
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            assert.isTrue(
+              projection.runs.some(
+                (run) =>
+                  run.userMessageId === steerId &&
+                  run.id !== parent.id &&
+                  (run.status === "queued" ||
+                    run.status === "starting" ||
+                    run.status === "running"),
+              ),
+            );
+            assert.lengthOf(
+              projection.runs.filter(
+                (run) => run.userMessageId === "steer-tail" && run.status === "queued",
+              ),
+              1,
+            );
+          } else {
+            const disposition = yield* watch(
+              (event) =>
+                (event.type === "turn-item.updated" &&
+                  event.payload.type === "system_notice" &&
+                  event.payload.title === "Steer delivery not confirmed") ||
+                (event.type === "run.created" && event.payload.userMessageId === steerId),
+            );
+            yield* Queue.end(sdkMessages);
+            yield* Fiber.join(disposition);
+            yield* worker.drain();
+            assert.isEmpty(yield* queuedOrder);
+            assert.lengthOf(offers, 2);
+          }
+          return;
+        }
         if (mixedPromotions) {
           yield* send("third", { type: "queue_after_active" });
           const [third] = queued(yield* orchestrator.getThreadProjection(threadId));
@@ -1354,13 +1424,14 @@ it.effect.each([
         yield* send("steer", { type: "queue_after_active" });
         yield* send("after", { type: "queue_after_active" });
         const [original, neighbor] = queued(yield* orchestrator.getThreadProjection(threadId));
-        yield* orchestrator.dispatch({
-          type: "queued-run.reorder",
-          commandId: CommandId.make("reorder-single"),
-          threadId,
-          runId: neighbor!.id,
-          beforeRunId: original!.id,
-        });
+        if (reorderSingle)
+          yield* orchestrator.dispatch({
+            type: "queued-run.reorder",
+            commandId: CommandId.make("reorder-single"),
+            threadId,
+            runId: neighbor!.id,
+            beforeRunId: original!.id,
+          });
         yield* orchestrator.dispatch({
           type: "queued-message.promote-to-steer",
           commandId: CommandId.make("promote-reordered-single"),
@@ -1368,6 +1439,19 @@ it.effect.each([
           queuedRunId: original!.id,
           targetRunId: parent.id,
         });
+        if (inheritedSingle) {
+          yield* TestClock.adjust("1 millis");
+          yield* orchestrator.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("save-model-after-promotion"),
+            threadId,
+            modelSelection: newer,
+          });
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.modelSelection,
+            newer,
+          );
+        }
         if (lostPredecessor) {
           yield* orchestrator.dispatch({
             type: "queued-run.cancel",
@@ -1585,8 +1669,9 @@ it.effect.each([
           queueOrder(recovered),
           reorderedSingle
             ? [
-                ...(lostPredecessor ? [] : [[MessageId.make("after"), true]]),
+                ...(reorderSingle && !lostPredecessor ? [[MessageId.make("after"), true]] : []),
                 [steerId, true],
+                ...(inheritedSingle ? [[MessageId.make("after"), true]] : []),
                 ...(lostPredecessor
                   ? [
                       [MessageId.make("steer-tail"), true],
@@ -1618,6 +1703,35 @@ it.effect.each([
           queueOrder(yield* orchestrator.getThreadProjection(threadId)),
           queueOrder(recovered),
         );
+        if (inheritedSingle) {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          assert.equal(
+            recovered.messages.find(({ id }) => id === steerId)?.followsThreadSelection,
+            true,
+          );
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume-promoted-single"),
+            threadId,
+          });
+          const resumed = yield* orchestrator.getThreadProjection(threadId);
+          const next = resumed.runs.find(
+            (run) => run.userMessageId === steerId && run.status === "starting",
+          );
+          assert.deepEqual(next?.modelSelection, newer);
+          assert.deepEqual(resumed.thread.modelSelection, newer);
+          yield* worker.drain();
+          assert.lengthOf(offers, offersBeforeRecovery + 1);
+          assert.include(JSON.stringify(offers.at(-1)?.message.content), "Message steer");
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-restored-model-fixture"),
+            threadId,
+            runId: next!.id,
+            holdQueue: true,
+          });
+          yield* worker.drain();
+        }
         if (rePromote) {
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
           const sql = yield* SqlClient.SqlClient;

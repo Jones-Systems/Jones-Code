@@ -97,6 +97,7 @@ import JonesMigration0166 from "./Migrations/166_JonesTaskFolderTeardown.ts";
 import JonesMigration0167 from "./Migrations/167_JonesWorkflowAgentJournal.ts";
 import JonesMigration0168 from "./Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import JonesMigration0169 from "./Migrations/169_JonesPreparedStartCheckouts.ts";
+import JonesMigration0170 from "./Migrations/170_JonesDiscardedSteerBatches.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -169,6 +170,7 @@ export const jonesMigrationEntries = [
   [167, "WorkflowAgentJournal", JonesMigration0167],
   [168, "PersonalWorkstreamFleet", JonesMigration0168],
   [169, "PreparedStartCheckouts", JonesMigration0169],
+  [170, "DiscardedSteerBatches", JonesMigration0170],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {
