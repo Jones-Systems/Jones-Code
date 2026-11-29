@@ -662,7 +662,9 @@ const make = Effect.gen(function* () {
                     Effect.flatMap((closed) =>
                       closed
                         ? Effect.fail(
-                            new RemoteAdmission.RemoteAdmissionStateConflict({ status: "fenced" }),
+                            new RemoteAdmission.RemoteAdmissionStateConflict({
+                              status: "launch-closed",
+                            }),
                           )
                         : Effect.void,
                     ),
@@ -784,7 +786,7 @@ const make = Effect.gen(function* () {
       },
       Effect.catchTags({
         RemoteAdmissionStateConflict: (error) =>
-          error.status === "fenced"
+          error.status === "launch-closed"
             ? Effect.fail(
                 new OrchestratorMcpFailure({
                   code: "request_conflict",
