@@ -166,10 +166,15 @@ restart replaces the task's execution, even when it reuses the run ID. Named
 result settlement excludes that replacement and its work. The receiver records
 the exact stopped runs alongside the command receipt so later result-wait
 admission and planned restart recovery honor the scope after event pruning.
+The root Stop compares task birth receipts when earlier updates have been
+pruned. Missing birth evidence leaves the affected Stop unconfirmed. A queued
+wake with results on both sides of the cutoff waits in place for fan-out to
+remove the stopped results before provider admission.
 The receiver confirms Stop after its scoped control effects settle
 successfully. An unavailable exact provider operation, an uncertain outcome, or
 an older peer leaves Stop owed. Provider interruption uses the captured
-attempt, turn, or individually addressable background task. Public whole-thread
+attempt, turn, or individually addressable background task. Cursor confirms
+an individual shell Stop from that shell's terminal callback. Public whole-thread
 Stop remains available to callers that explicitly request it.
 Upgrade the sending environment before relying on this scope. Its older
 follower sends the public whole-thread operation without task or run identity.

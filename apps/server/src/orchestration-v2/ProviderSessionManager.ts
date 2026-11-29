@@ -4532,6 +4532,20 @@ export const layerWithOptions = (
               (effect) => withRuntimeInvocation(input.threadId, effect),
             );
           }),
+          ...(runtime.stopTaskAndConfirm === undefined
+            ? {}
+            : {
+                stopTaskAndConfirm: (
+                  input: Parameters<NonNullable<typeof runtime.stopTaskAndConfirm>>[0],
+                ) =>
+                  observeActivity(
+                    providerSessionId,
+                    touchActivity(providerSessionId, { onlyIfRuntime: runtime }),
+                  ).pipe(
+                    Effect.andThen(assertControlTarget(input.providerThread, undefined, true)),
+                    Effect.andThen(runtime.stopTaskAndConfirm!(input)),
+                  ),
+              }),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
             observeActivity(

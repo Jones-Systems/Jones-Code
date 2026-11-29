@@ -1,10 +1,12 @@
-import type {
+import {
   CommandId,
-  NodeId,
-  OrchestrationV2ThreadProjection,
-  RunId,
-  ThreadId,
+  type NodeId,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadProjection,
+  type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -151,20 +153,60 @@ export function readLocalTaskStopRuns(
     WHERE run.thread_id = ${threadId} AND ${localTaskForRun(sql, sql`run`)} = ${taskId}`;
 }
 
-/** Nested fan-out inherits the first receiver receipt's bound on task birth. */
-export function readTasksPresentAtStop(
+function taskBirthCommandId(taskId: NodeId) {
+  const prefix = "node:delegated-task:";
+  if (!taskId.startsWith(prefix)) return null;
+  try {
+    const commandId = CommandId.make(decodeURIComponent(taskId.slice(prefix.length)));
+    return derive.delegatedTaskNode({ commandId }) === taskId ? commandId : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A retained update proves presence. Exact birth receipts also prove presence after pruning. */
+export function readTaskStopBirthOrder(
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   root: TaskStopReceipt,
+  tasks: ReadonlyArray<Pick<OrchestrationV2Subagent, "id" | "childThreadId">>,
 ) {
-  return sql<{ readonly task_id: NodeId }>`
-    SELECT DISTINCT json_extract(birth.payload_json, '$.id') AS task_id
-    FROM orchestration_command_receipts AS stop
-    JOIN orchestration_events AS birth ON birth.stream_id = ${threadId}
-      AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
-      AND birth.event_type = 'subagent.updated' AND birth.sequence <= stop.result_sequence
-    WHERE stop.command_id = ${root.commandId} AND stop.aggregate_kind = 'thread'
-      AND stop.aggregate_id = ${root.threadId} AND stop.command_type = ${TASK_OWNED_STOP_RECEIPT}
-      AND stop.status = 'accepted' AND stop.error IS NULL
-      AND json_extract(birth.payload_json, '$.origin') = 'app_owned'`;
+  const taskBindings = tasks.map((task) => ({
+    taskId: task.id,
+    commandId: taskBirthCommandId(task.id),
+    childThreadId: task.childThreadId,
+  }));
+  return sql<{ readonly task_id: NodeId; readonly birth_order: "before" | "after" | "unknown" }>`
+    WITH cutoff AS (
+      SELECT result_sequence FROM orchestration_command_receipts
+      WHERE command_id = ${root.commandId} AND aggregate_kind = 'thread'
+        AND aggregate_id = ${root.threadId} AND command_type = ${TASK_OWNED_STOP_RECEIPT}
+        AND status = 'accepted' AND error IS NULL
+    ), seen_before AS (
+      SELECT DISTINCT json_extract(birth.payload_json, '$.id') AS task_id
+      FROM cutoff
+      JOIN orchestration_events AS birth ON birth.stream_id = ${threadId}
+        AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
+        AND birth.event_type = 'subagent.updated' AND birth.sequence <= cutoff.result_sequence
+        AND json_extract(birth.payload_json, '$.origin') = 'app_owned'
+    )
+    SELECT json_extract(task.value, '$.taskId') AS task_id,
+      CASE
+        WHEN seen_before.task_id IS NOT NULL THEN 'before'
+        WHEN admitted.result_sequence <= cutoff.result_sequence THEN 'before'
+        WHEN admitted.result_sequence > cutoff.result_sequence THEN 'after'
+        ELSE 'unknown'
+      END AS birth_order
+    FROM json_each(${JSON.stringify(taskBindings)}) AS task
+    LEFT JOIN cutoff ON 1 = 1
+    LEFT JOIN seen_before ON seen_before.task_id = json_extract(task.value, '$.taskId')
+    LEFT JOIN orchestration_command_receipts AS admitted
+      ON admitted.command_id = json_extract(task.value, '$.commandId')
+      AND admitted.aggregate_kind = 'thread' AND admitted.status = 'accepted' AND admitted.error IS NULL
+      AND (
+        (admitted.aggregate_id = ${threadId}
+          AND admitted.command_type IN ('delegated_task.request', 'delegated_task.remote.request'))
+        OR (admitted.aggregate_id = json_extract(task.value, '$.childThreadId')
+          AND admitted.command_type = 'message.dispatch')
+      )`;
 }

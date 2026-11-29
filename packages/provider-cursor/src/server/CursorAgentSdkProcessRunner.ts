@@ -314,6 +314,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                 id: shell.id,
                 pid: shell.pid,
                 command: shell.command,
+                completionUnconfirmed: true,
                 stopped: true,
                 exitCode: undefined,
                 outputPath: undefined,

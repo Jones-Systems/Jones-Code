@@ -9,6 +9,8 @@ import {
   MessageId,
   ModelSelection,
   type NodeId,
+  type OrchestrationV2ProviderTurn,
+  type OrchestrationV2RunAttempt,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -248,29 +250,43 @@ export const layer: Layer.Layer<
       };
     });
 
+    const capturedTurnEnded = (
+      providerTurn: OrchestrationV2ProviderTurn | undefined,
+      attempt: OrchestrationV2RunAttempt | undefined,
+    ) =>
+      providerTurn !== undefined &&
+      providerTurn.status !== "pending" &&
+      providerTurn.status !== "running" &&
+      attempt !== undefined &&
+      attempt.status !== "pending" &&
+      attempt.status !== "running";
+
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,
       target: ProjectionStore.ProjectionProviderControlTarget,
+      requireCapturedRecords = false,
     ) {
       const isSettled = projections
         .getProviderControlContext(threadId, target)
         .pipe(
-          Effect.map(
-            ({ providerTurn, attempt }) =>
-              providerTurn?.status !== "running" && attempt?.status !== "running",
+          Effect.map(({ providerTurn, attempt }) =>
+            requireCapturedRecords
+              ? capturedTurnEnded(providerTurn, attempt)
+              : providerTurn?.status !== "running" && attempt?.status !== "running",
           ),
         );
       const afterSequence = yield* eventSink.latestSequence({ threadId });
-      if (yield* isSettled) return;
-      yield* eventSink.stream({ threadId, afterSequence }).pipe(
+      if (yield* isSettled) return true;
+      const settled = yield* eventSink.stream({ threadId, afterSequence }).pipe(
         Stream.filter(
           ({ event }) =>
             event.type === "provider-turn.updated" || event.type === "run-attempt.updated",
         ),
         Stream.mapEffect(() => isSettled),
-        Stream.takeUntil((settled) => settled),
-        Stream.runDrain,
+        Stream.filter((settled) => settled),
+        Stream.runHead,
       );
+      return Option.isSome(settled);
     });
 
     return ProviderTurnControlServiceV2.of({
@@ -331,6 +347,7 @@ export const layer: Layer.Layer<
               return yield* stale();
             const background = loaded.providerThread.pendingBackgroundTasks ?? [];
             if (owned.backgroundTaskId === undefined) {
+              if (capturedTurnEnded(loaded.providerTurn, loaded.context.attempt)) return;
               const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"], {
                 runStatuses: ["preparing", "starting", "running", "waiting"],
               });
@@ -345,8 +362,11 @@ export const layer: Layer.Layer<
                 return yield* stale();
             } else {
               const matches = background.filter((task) => task.taskId === owned.backgroundTaskId);
-              if (matches.length === 0) return;
-              if (matches.length !== 1 || matches[0]?.runId !== owned.runId) return yield* stale();
+              if (
+                matches.length > 1 ||
+                (matches[0] !== undefined && matches[0].runId !== owned.runId)
+              )
+                return yield* stale();
             }
           }
           const session = Option.isSome(loaded.session)
@@ -372,17 +392,39 @@ export const layer: Layer.Layer<
             return;
           }
           if (owned?.backgroundTaskId !== undefined) {
-            if (session.value.stopTask === undefined)
+            const task = {
+              providerThread: loaded.providerThread,
+              runId: owned.runId,
+              taskId: owned.backgroundTaskId,
+            };
+            const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
+            if (session.value.stopTaskAndConfirm === undefined) {
+              if (
+                loaded.providerThread.pendingBackgroundTasks?.some(
+                  ({ taskId }) => taskId === task.taskId,
+                )
+              )
+                yield* (session.value.stopTask?.(task) ?? Effect.void).pipe(
+                  Effect.timeoutOption(remaining),
+                );
               return yield* new ProviderTurnControlError({
                 threadId: input.threadId,
                 operation: "interrupt",
                 providerTurnId: input.providerTurnId,
-                cause: "The provider cannot stop this background task individually.",
+                cause: "The provider cannot confirm this background task's individual Stop.",
               });
-            yield* session.value.stopTask({
-              providerThread: loaded.providerThread,
-              taskId: owned.backgroundTaskId,
-            });
+            }
+            const confirmed = yield* session.value
+              .stopTaskAndConfirm(task)
+              .pipe(Effect.timeoutOption(remaining));
+            if (Option.isNone(confirmed))
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                unresponsive: true,
+                cause: "The provider did not confirm that the captured background task ended.",
+              });
             return;
           }
           if (input.subagent !== undefined) {
@@ -432,15 +474,29 @@ export const layer: Layer.Layer<
                   ),
               }),
             );
-          if (loaded.providerTurn.status === "running") {
-            // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
-            // The wait spends only what remains of the Stop budget, at most two seconds.
+          if (loaded.providerTurn.status === "running" || owned !== undefined) {
+            // Scoped Stop requires terminal evidence for the captured turn.
+            // Public Stop leaves at most two seconds for native terminal ingestion.
             const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
-            yield* awaitSettled(input.threadId, {
-              providerThreadId: input.providerThreadId,
-              providerTurnId: input.providerTurnId,
-              ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
-            }).pipe(Effect.timeoutOption(Math.min(remaining, 2_000)));
+            const terminal = yield* awaitSettled(
+              input.threadId,
+              {
+                providerThreadId: input.providerThreadId,
+                providerTurnId: input.providerTurnId,
+                ...(runAttemptId === null ? {} : { attemptId: runAttemptId }),
+              },
+              owned !== undefined,
+            ).pipe(
+              Effect.timeoutOption(owned === undefined ? Math.min(remaining, 2_000) : remaining),
+            );
+            if (owned !== undefined && !Option.getOrElse(terminal, () => false))
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                unresponsive: true,
+                cause: "The provider did not confirm that the captured turn ended.",
+              });
           }
         },
         (effect, input) =>

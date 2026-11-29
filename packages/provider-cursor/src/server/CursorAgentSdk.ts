@@ -123,6 +123,8 @@ export type CursorBackgroundShellEvent =
   | (CursorBackgroundShellRef & { readonly type: "started"; readonly stop: () => void })
   | (CursorBackgroundShellRef & {
       readonly type: "ended";
+      /** A lost worker can retire the roster without observing shell completion. */
+      readonly completionUnconfirmed?: true;
       /** Killed by the agent or by `stop`, rather than exiting by itself. */
       readonly stopped: boolean;
       readonly exitCode: number | undefined;

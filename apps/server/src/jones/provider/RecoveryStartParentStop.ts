@@ -1,4 +1,8 @@
-import { localTaskForRun, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
+import {
+  localTaskForRun,
+  TASK_OWNED_STOP_RECEIPT,
+  type TaskStopReceipt,
+} from "../remoteDelegation/StopScope.ts";
 import type { CommandId, NodeId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -191,6 +195,28 @@ function includesOwnedChild(
     JOIN json_each(${effect}.payload_json, '$.taskIds') AS scoped ON scoped.value = owner.subagent_id
     WHERE ${excludesManualAttempt(sql, sql`run`)}
   )`;
+}
+
+/** A mixed completion waits for ancestor fan-out to remove the stopped members. */
+export function readScopedStopRootsForRun(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  runId: RunId,
+) {
+  return sql<TaskStopReceipt>`
+    WITH RECURSIVE ${delegatedAncestorTarget(sql, sql`${threadId}`)}, ${delegatedAncestors(sql)}
+    SELECT DISTINCT json_extract(stop.payload_json, '$.rootStop.threadId') AS threadId,
+      json_extract(stop.payload_json, '$.rootStop.commandId') AS commandId
+    FROM orchestration_v2_effect_outbox AS stop
+    JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
+      AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = stop.thread_id
+      AND receipt.status = 'accepted' AND receipt.error IS NULL
+      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+    WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
+      AND stop.effect_type = 'delegated-tasks.stop-owned'
+      AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop-owned'
+      AND ${includesOwnedChild(sql, sql`stop`, sql`${threadId}`, sql`${runId}`)}
+  `;
 }
 
 /** Native start admission uses the same owned scope while its descendant worker is pending. */

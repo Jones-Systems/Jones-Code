@@ -1,7 +1,7 @@
 import {
   readLocalTaskStopRuns,
   readStopFailoverContinuations,
-  readTasksPresentAtStop,
+  readTaskStopBirthOrder,
   ScopedTaskStop,
   TASK_OWNED_STOP_RECEIPT,
   type TaskStopScope,
@@ -378,6 +378,7 @@ import {
   AcceptedDelegatedStop,
   delegatedStopIncludesSelfSettlement,
   readRunsOutsideDelegatedStop,
+  readScopedStopRootsForRun,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import {
   DispatchModeLimit,
@@ -3266,6 +3267,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>;
     };
   };
+  const waitsForScopedWakeTrim = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    wake: NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
+    tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  ) {
+    if (wake.taskIds.length < 2) return false;
+    const childThreads = new Map(tasks.map((task) => [task.id, task.childThreadId]));
+    const members = wake.taskIds.map((id) => ({ id, childThreadId: childThreads.get(id) ?? null }));
+    for (const root of yield* readScopedStopRootsForRun(sql, threadId, wake.parentRunId)) {
+      const order = yield* readTaskStopBirthOrder(sql, threadId, root, members);
+      if (
+        order.some((row) => row.birth_order !== "after") &&
+        order.some((row) => row.birth_order !== "before")
+      )
+        return true;
+    }
+    return false;
+  });
+
   const attemptNextQueuedRun = Effect.fn("Orchestrator.attemptNextQueuedRun")(
     function* (
       threadId: ThreadId,
@@ -3355,6 +3375,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queuedMessage = projection.messages.find(
         (candidate) => candidate.id === storedQueuedRun.userMessageId,
       );
+      const queuedWake = queuedMessage?.delegatedCompletion;
+      const needsScopedWakeTrim =
+        queuedWake === undefined
+          ? Effect.succeed(false)
+          : waitsForScopedWakeTrim(threadId, queuedWake, projection.subagents);
+      if (
+        yield* needsScopedWakeTrim.pipe(
+          Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        )
+      )
+        return;
       const failoverSelection = yield* codexFailover
         .queuedSelection(threadId, storedQueuedRun)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
@@ -4094,6 +4125,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId,
             withIds.length,
             false,
+          ).pipe(
+            Effect.andThen(
+              needsScopedWakeTrim.pipe(
+                Effect.flatMap((blocked) =>
+                  blocked
+                    ? Effect.fail("A scoped Stop must trim the queued completion before it starts.")
+                    : Effect.void,
+                ),
+                Effect.mapError(
+                  (cause) =>
+                    new EventSinkWriteError({
+                      commandId,
+                      eventCount: withIds.length,
+                      cause,
+                      queueAdvanceDeferred: true,
+                    }),
+                ),
+              ),
+            ),
           ),
           events: withIds,
           effects,
@@ -17996,14 +18046,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       scope.kind === "local"
         ? scope.rootStop
         : { threadId: command.threadId, commandId: command.commandId };
-    const presentAtStop =
+    const birthOrder =
       scope.kind !== "local"
         ? undefined
-        : new Set(
-            (yield* readTasksPresentAtStop(sql, command.threadId, rootStop).pipe(
-              mapDispatchError(command),
-            )).map(({ task_id }) => task_id),
-          );
+        : yield* readTaskStopBirthOrder(
+            sql,
+            command.threadId,
+            rootStop,
+            projection.subagents.filter((task) => task.origin === "app_owned"),
+          ).pipe(mapDispatchError(command));
+    const presentAtStop =
+      birthOrder &&
+      new Set(birthOrder.filter((row) => row.birth_order === "before").map((row) => row.task_id));
     if (presentAtStop !== undefined) {
       const wakeIds = new Set(
         projection.messages.flatMap((message) =>
@@ -18090,7 +18144,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const ownerByRun = new Map(owned.map((run) => [run.id, run]));
     const backgroundStops: PendingOrchestrationEffectV2[] = [];
-    let unconfirmed = false;
+    const unknownBirths = new Set(
+      birthOrder?.filter((row) => row.birth_order === "unknown").map((row) => row.task_id),
+    );
+    let unconfirmed = projection.subagents.some(
+      (task) => task.runId !== null && ownedIds.has(task.runId) && unknownBirths.has(task.id),
+    );
     for (const providerThread of projection.providerThreads) {
       for (const task of providerThread.pendingBackgroundTasks ?? []) {
         if (task.runId === undefined) continue;
@@ -20615,6 +20674,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  const advanceTrimmedDelegatedWake = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand,
+    storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+    receiptType: string,
+  ) {
+    if (
+      command.type !== "thread.stop" ||
+      receiptType !== TASK_OWNED_STOP_RECEIPT ||
+      !storedEvents.some(
+        ({ event }) =>
+          event.type === "message.updated" && event.payload.delegatedCompletion !== undefined,
+      )
+    )
+      return;
+    yield* mapDispatchError(command)(
+      startNextQueuedRun(command.threadId, { latestRunEnded: true }),
+    );
+  });
+
   const reofferResolvedMailboxSteer = Effect.fnUntraced(function* (
     command: OrchestrationV2ServerCommand,
     storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -20779,6 +20857,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }
+    yield* advanceTrimmedDelegatedWake(command, storedEvents, receipt.commandType);
     yield* advanceRestoredDelegatedWake(command, storedEvents);
     yield* reofferResolvedMailboxSteer(command, storedEvents);
     const batchFollowUps = yield* SteerBatchFollowUps;
@@ -21704,6 +21783,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandThreadId: commandThreadId(command),
       });
     }
+    yield* advanceTrimmedDelegatedWake(
+      command,
+      committed.storedEvents,
+      committed.receipt.commandType,
+    );
     yield* advanceRestoredDelegatedWake(command, committed.storedEvents);
     yield* reofferResolvedMailboxSteer(command, committed.storedEvents);
     const batchFollowUps = yield* SteerBatchFollowUps;

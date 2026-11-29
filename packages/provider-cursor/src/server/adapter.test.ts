@@ -3215,6 +3215,39 @@ describe("CursorAdapterV2", () => {
         });
         assert.deepStrictEqual(yield* nextUpdate, [{ tasks: ["7 awaited"], sessionScoped: true }]);
 
+        const scopedRequests: string[] = [];
+        const runId = RunId.make("cursor-background-run");
+        for (const id of ["10", "11"]) {
+          yield* report({
+            ...shell(id),
+            type: "started",
+            stop: () => scopedRequests.push(id),
+          });
+          yield* nextUpdate;
+          const input = { providerThread, runId, taskId: id };
+          const stopping = yield* runtime.stopTaskAndConfirm!(input).pipe(
+            Effect.exit,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          assert.equal(scopedRequests.at(-1), id);
+          assert.isUndefined(stopping.pollUnsafe());
+          yield* report({
+            ...shell(id),
+            type: "ended",
+            stopped: true,
+            exitCode: undefined,
+            outputPath: undefined,
+            ...(id === "11" ? { completionUnconfirmed: true } : {}),
+          });
+          yield* nextUpdate;
+          assert.equal(Exit.isSuccess(yield* Fiber.join(stopping)), id === "10");
+          assert.equal(
+            Exit.isSuccess(yield* Effect.exit(runtime.stopTaskAndConfirm!(input))),
+            id === "10",
+          );
+        }
+        assert.deepEqual(scopedRequests, ["10", "11"]);
+
         // Rolling back stops what the discarded runs left running, so it cannot wake the thread.
         const rollback = yield* runtime.rollbackThread({
           providerThread,

@@ -793,6 +793,7 @@ describe("CursorAgentSdkProcessRunner", () => {
               id: "sh-2",
               pid: 4102,
               command: "tail -f",
+              completionUnconfirmed: true,
               stopped: true,
               exitCode: undefined,
               outputPath: undefined,

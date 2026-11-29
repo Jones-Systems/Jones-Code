@@ -1165,9 +1165,18 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             readonly pid: number | undefined;
             readonly command: string;
             readonly stop: () => void;
+            readonly completed: Deferred.Deferred<boolean>;
             retiring: boolean;
             awaited: boolean;
           }
+        >();
+        // A retry can arrive after the exact terminal callback removed the shell from the roster.
+        const confirmedShellExits = new Map<
+          string,
+          Pick<
+            NonNullable<ReturnType<typeof backgroundShells.get>>,
+            "agent" | "providerThreadId" | "runId"
+          >
         >();
         // Runs a Stop ended; a shell they started that is reported only afterwards is stopped too.
         const stoppedRuns = new Set<ProviderAdapter.ProviderAdapterV2TurnInput["runId"]>();
@@ -1292,6 +1301,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               stoppedRuns.has(turnInput.runId)
             )
               return shell.stop();
+            confirmedShellExits.delete(shell.id);
             backgroundShells.set(shell.id, {
               agent,
               providerThreadId,
@@ -1299,6 +1309,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               pid: shell.pid,
               command: shell.command,
               stop: shell.stop,
+              completed: yield* Deferred.make<boolean>(),
               retiring: false,
               awaited: false,
             });
@@ -1307,8 +1318,22 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           const started = backgroundShells.get(shell.id);
           if (started?.agent !== agent) return;
           backgroundShells.delete(shell.id);
+          if (shell.completionUnconfirmed !== true) {
+            const { providerThreadId, runId } = started;
+            confirmedShellExits.set(shell.id, { agent, providerThreadId, runId });
+            if (confirmedShellExits.size > 64) {
+              const oldest = confirmedShellExits.keys().next();
+              if (!oldest.done) confirmedShellExits.delete(oldest.value);
+            }
+          }
+          yield* Deferred.succeed(started.completed, shell.completionUnconfirmed !== true);
           yield* publishBackgroundShells(providerThreadId, agent);
-          if (shell.stopped || agent.retirement !== undefined || stoppedRuns.has(started.runId))
+          if (
+            shell.stopped ||
+            started.retiring ||
+            agent.retirement !== undefined ||
+            stoppedRuns.has(started.runId)
+          )
             return;
           // The run that started it is still working, so the agent can read the result itself.
           const turn = yield* Ref.get(activeTurn);
@@ -3978,6 +4003,37 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               const shell = backgroundShells.get(taskId);
               if (shell?.providerThreadId === providerThread.id) shell.stop();
             }),
+          stopTaskAndConfirm: Effect.fn("CursorAdapterV2.stopTaskAndConfirm")(function* ({
+            providerThread,
+            runId,
+            taskId,
+          }) {
+            const unconfirmed = () =>
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CursorAgentSdk.CURSOR_PROVIDER,
+                detail: "Cursor could not confirm that the captured background shell ended.",
+              });
+            const agent = yield* Ref.get(liveAgent);
+            const shell = backgroundShells.get(taskId);
+            const completed = confirmedShellExits.get(taskId);
+            if (
+              shell === undefined &&
+              completed?.providerThreadId === providerThread.id &&
+              completed.runId === runId &&
+              completed.agent === agent
+            )
+              return;
+            if (
+              shell === undefined ||
+              shell.providerThreadId !== providerThread.id ||
+              shell.runId !== runId ||
+              shell.agent !== agent
+            )
+              return yield* unconfirmed();
+            shell.retiring = true;
+            yield* Effect.try({ try: shell.stop, catch: unconfirmed });
+            if (!(yield* Deferred.await(shell.completed))) return yield* unconfirmed();
+          }),
           interruptTurn: Effect.fn("CursorAdapterV2.interruptTurn")(
             function* (turnInput: ProviderAdapter.ProviderAdapterV2InterruptInput) {
               const capturedAgent = yield* Ref.get(liveAgent);
