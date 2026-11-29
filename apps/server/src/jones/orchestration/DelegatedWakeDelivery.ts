@@ -7,10 +7,11 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadProjection,
   type RunId,
   type TurnItemId,
 } from "@t3tools/contracts";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -25,6 +26,30 @@ export const wakeSteerSettlementId = (effectId: string) =>
 
 export const wakeSteerRedeliveryId = (effectId: string) =>
   CommandId.make(`command:mailbox-redeliver:${effectId}`);
+
+export function restoredWakeQueuePosition(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  requestedAt: DateTime.Utc,
+): number | undefined {
+  const completionIds = new Set(
+    projection.messages
+      .filter((message) => message.delegatedCompletion !== undefined)
+      .map((message) => message.id),
+  );
+  const restoredAt = DateTime.toEpochMillis(requestedAt);
+  let position: number | undefined;
+  for (const run of projection.runs) {
+    if (
+      run.status === "queued" &&
+      completionIds.has(run.userMessageId) &&
+      DateTime.toEpochMillis(run.requestedAt) > restoredAt
+    ) {
+      const queuedPosition = run.queuePosition ?? run.ordinal;
+      position = Math.min(position ?? queuedPosition, queuedPosition);
+    }
+  }
+  return position;
+}
 
 // An earlier eventless receipt leaves a stopped wake eligible for retirement.
 export const wakeSteerUnconfirmedId = (parentRunId: RunId, generation: number, stopped: boolean) =>

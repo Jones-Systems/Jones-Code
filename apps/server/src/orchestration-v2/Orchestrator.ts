@@ -181,6 +181,7 @@ import {
   makeWakeSteerOutcomes,
   provesDelegatedWakeStart,
   provesWakeSteerAdmission,
+  restoredWakeQueuePosition,
   unconfirmedWakeNotice,
   wakeSteerRedeliveryId,
   wakeSteerUnconfirmedId,
@@ -10108,6 +10109,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         steerFollowUpSource === undefined || steerFollowUpMessage === undefined
           ? now
           : originalSteerRequestTime(projection.runs, steerFollowUpMessage, steerFollowUpSource);
+      if (restoresDelegatedWake && steerFollowUpMessage !== undefined) {
+        steerFollowUpQueuePosition ??= restoredWakeQueuePosition(projection, requestedAt);
+      }
       const run: OrchestrationV2Run = {
         id: runId,
         threadId: command.threadId,

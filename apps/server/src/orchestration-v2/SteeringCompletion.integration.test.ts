@@ -15,6 +15,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  RunId,
   RuntimeRequestId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ScheduledTaskId,
@@ -2130,6 +2131,7 @@ it.effect.each(["refused", "unconfirmed"] as const)(
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sink = yield* EventSink.EventSinkV2;
         const sql = yield* SqlClient.SqlClient;
         const threadId = yield* startFirstTurn;
         const first = started[0]!;
@@ -2151,6 +2153,40 @@ it.effect.each(["refused", "unconfirmed"] as const)(
           dispatchMode: { type: "queue_after_active" },
           createdBy: "user",
           creationSource: "web",
+        });
+        yield* TestClock.adjust("1 millis");
+        const newerWakeId = MessageId.make("message:newer-queued-completion");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("queue-newer-completion"),
+          threadId,
+          messageId: newerWakeId,
+          text: "Newer delegated task completed",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        const queued = yield* orchestrator.getThreadProjection(threadId);
+        const newerWake = queued.messages.find((message) => message.id === newerWakeId)!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:newer-queued-completion"),
+              type: "message.updated",
+              threadId,
+              runId: newerWake.runId!,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...newerWake,
+                delegatedCompletion: {
+                  parentRunId: RunId.make("run:other-wake-parent"),
+                  generation: 1,
+                  taskIds: [NodeId.make("task:newer-queued-completion")],
+                },
+              },
+            },
+          ],
         });
         if (outcome === "refused")
           yield* makeWakeSteerOutcomes(sql).record(claim, outcome, "exact-inbox-item");
@@ -2181,6 +2217,7 @@ it.effect.each(["refused", "unconfirmed"] as const)(
         const after = yield* orchestrator.getThreadProjection(threadId);
         const restored = after.runs.filter((run) => run.userMessageId === messageId);
         const later = after.runs.find((run) => run.userMessageId === laterMessageId);
+        assert.equal(after.runs.find((run) => run.userMessageId === newerWakeId)?.status, "queued");
         if (outcome === "unconfirmed") {
           assert.deepEqual(restored, []);
           assert.equal(later?.status, "starting");
