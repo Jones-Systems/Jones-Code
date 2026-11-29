@@ -34,6 +34,7 @@ import { msg } from "gt-react-native";
 export async function editPendingThreadMessage(message: QueuedThreadMessage): Promise<boolean> {
   if (
     message.creation ||
+    message.fromOrchestrator ||
     !canRestoreQueuedThreadMessage(message) ||
     appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] ||
     appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId]

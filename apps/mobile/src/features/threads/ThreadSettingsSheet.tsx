@@ -127,10 +127,7 @@ import {
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 import { isQuickModelOption, QuickModelOption } from "../../jones/modelOptions/QuickModelOptions";
-import {
-  ORCHESTRATOR_TEXT_DRAFT_KEY,
-  orchestratorOptionsKey,
-} from "../../jones/mobileOrchestrator/draft";
+import { orchestratorDraftKey, orchestratorOptionsKey } from "../../jones/mobileOrchestrator/draft";
 
 const PRIMARY_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "claudeAgent",
@@ -1546,7 +1543,7 @@ export function ExistingThreadSettingsRouteScreen({
     : activeComposerDraftKey(threadKey, route.params.draftKey, queuedRunEdit);
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
-  const promptKey = route.params.orchestrator ? ORCHESTRATOR_TEXT_DRAFT_KEY : draftKey;
+  const promptKey = route.params.orchestrator ? orchestratorDraftKey(route.params) : draftKey;
   const prompt = useComposerDraft(promptKey).text;
 
   if (!selectedThread) {
