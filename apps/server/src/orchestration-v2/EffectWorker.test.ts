@@ -3,6 +3,7 @@ import {
   CheckpointId,
   CheckpointScopeId,
   CommandId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderInstanceId,
@@ -38,6 +39,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { OrchestratorDispatchError, OrchestratorProjectionError } from "./Orchestrator.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
@@ -95,6 +97,7 @@ function layerExecutorFor(input: {
   readonly threads?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
   readonly continueAfterRestart?: boolean;
   readonly interrupt?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["interrupt"];
+  readonly steer?: ProviderTurnControlService.ProviderTurnControlServiceV2Shape["steer"];
   readonly rollback?: CheckpointRollbackService.CheckpointRollbackServiceV2Shape["execute"];
   readonly respond?: RuntimeRequestService.RuntimeRequestServiceV2["Service"]["respond"];
 }) {
@@ -104,7 +107,7 @@ function layerExecutorFor(input: {
       ProviderTurnControlService.ProviderTurnControlServiceV2,
       ProviderTurnControlService.ProviderTurnControlServiceV2.of({
         interrupt: input.interrupt ?? (() => Effect.void),
-        steer: () => Effect.void,
+        steer: input.steer ?? (() => Effect.void),
         applyModelSelection: () => Effect.void,
         applyThreadTitle: () => Effect.void,
         interruptAndAwaitTerminal: (request) =>
@@ -684,6 +687,116 @@ it.effect("terminalizes a process-bound claim when success settlement fails", ()
     assert.isDefined(terminalError);
     assert.include(terminalError, "after execution started");
     assert.include(terminalError, "simulated success settlement failure");
+  }),
+);
+
+it.effect.each([
+  {
+    name: "a successful ordinary steer needs no later projection read",
+    delegated: false,
+    failures: 0,
+  },
+  { name: "a steer receipt can retry without resending the prompt", delegated: true, failures: 1 },
+  {
+    name: "a steer receipt that cannot persist fails without resending the prompt",
+    delegated: true,
+    failures: 3,
+  },
+])("$name", ({ delegated, failures }) =>
+  Effect.gen(function* () {
+    const timestamp = DateTime.formatIso(yield* DateTime.now);
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+    const receipts = yield* Ref.make<ReadonlyArray<CommandId>>([]);
+    const sends = yield* Ref.make(0);
+    const messageId = MessageId.make("message:steer-receipt");
+    const effectId = "effect:steer-receipt";
+    const workerId = "worker:steer-receipt";
+    const effect: EffectOutbox.OrchestrationEffectV2 = {
+      id: effectId,
+      commandId: CommandId.make("command:steer"),
+      threadId,
+      request: {
+        type: "provider-turn.steer",
+        providerSessionId: oldSessionId,
+        providerThreadId,
+        providerTurnId,
+        messageId,
+      },
+      status: "running",
+      attemptCount: 1,
+      availableAt: timestamp,
+      leaseOwner: workerId,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      completedAt: null,
+      lastError: null,
+    };
+    const readError = new OrchestratorProjectionError({
+      threadId,
+      cause: "projection unavailable after native send",
+    });
+    const executor = layerExecutorFor({
+      events,
+      steer: () => Ref.update(sends, (count) => count + 1),
+      threads: {
+        getThreadRecords: () =>
+          Effect.gen(function* () {
+            if (!delegated && (yield* Ref.get(sends)) > 0) return yield* readError;
+            return {
+              messages: [
+                {
+                  id: messageId,
+                  runId,
+                  ...(delegated
+                    ? { delegatedCompletion: { parentRunId: runId, generation: 1, taskIds: [] } }
+                    : {}),
+                },
+              ],
+              runs: [{ id: runId }],
+            } as unknown as OrchestrationV2ThreadProjection;
+          }),
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            assert.equal(command.type, "notification.delivery.accept");
+            const tries = yield* Ref.updateAndGet(receipts, (ids) => [...ids, command.commandId]);
+            if (tries.length <= failures) {
+              return yield* new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: "receipt unavailable after native send",
+              });
+            }
+            return { sequence: 1, storedEvents: [] };
+          }),
+      },
+    });
+    const record = (event: string) =>
+      Ref.update(events, (current) => [...current, event]).pipe(Effect.as(true));
+    const outbox = Layer.mock(EffectOutbox.EffectOutboxV2)({
+      claimNext: () => Effect.succeedSome(effect),
+      get: () => Effect.succeedSome(effect),
+      awaitCancellation: () => Effect.never,
+      clearCancellation: () => Effect.void,
+      succeed: () => record("succeeded"),
+      retry: () => record("retried"),
+      fail: () => record("failed"),
+    });
+    const layer = EffectWorker.layerWithOptions({ workerId }).pipe(
+      Layer.provide(Layer.merge(outbox, executor)),
+    );
+    assert.isTrue(
+      yield* EffectWorker.OrchestrationEffectWorkerV2.use((worker) => worker.runOnce()).pipe(
+        Effect.provide(layer),
+      ),
+    );
+    assert.equal(yield* Ref.get(sends), 1);
+    assert.deepEqual(yield* Ref.get(events), [failures === 3 ? "failed" : "succeeded"]);
+    assert.deepEqual(
+      yield* Ref.get(receipts),
+      Array.from({ length: delegated ? Math.min(3, failures + 1) : 0 }, () =>
+        CommandId.make(`command:mailbox-accepted:${effectId}`),
+      ),
+    );
   }),
 );
 

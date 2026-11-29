@@ -2208,16 +2208,16 @@ export const layer: Layer.Layer<
               : undefined;
           const shouldStartProviderTurn = input.shouldStartProviderTurn;
           if (deliveredEvent && startedRootTurn !== undefined && shouldStartProviderTurn) {
-            rootTurnOwnershipChecked = true;
             // Stop plans under this lock from stored turns. Storing the first turn and rechecking
             // the attempt under it means Stop either saw the turn or already settled the run.
             const [stored, owned] = yield* threadCommands.withLock(
               input.run.threadId,
               Effect.all([
                 ingestDelivered(event, deliveredEvent),
-                shouldStartProviderTurn().pipe(Effect.orElseSucceed(() => true)),
+                shouldStartProviderTurn().pipe(Effect.retry({ times: 2 })),
               ]),
             );
+            rootTurnOwnershipChecked = true;
             storedEventCount = stored;
             if (!owned) {
               yield* Ref.get(latestProviderThread).pipe(

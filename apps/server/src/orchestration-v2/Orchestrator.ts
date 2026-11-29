@@ -8456,6 +8456,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.providerInstanceId !== source.providerInstanceId ||
+        command.freshContext === true ||
+        dispatchProviderThread(projection, command, false)?.id !== source.providerThreadId ||
         projection.runs.some(
           (run) =>
             run.id !== source.id &&
