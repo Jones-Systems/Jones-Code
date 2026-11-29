@@ -1,4 +1,5 @@
-import type { CommandId, OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
+import type { CommandId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
@@ -6,6 +7,77 @@ import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPrun
 import { immediateDelegatedStartBirth, preparedStartBirth } from "./PreparedStartBirth.ts";
 
 const recoveryStartCommandPrefix = "command:restart-resend:";
+
+interface AcceptedDelegatedStopScope {
+  readonly threadId: ThreadId;
+  readonly commandId: CommandId;
+}
+
+export const AcceptedDelegatedStop = Context.Reference<AcceptedDelegatedStopScope | undefined>(
+  "jones/provider/AcceptedDelegatedStop",
+  { defaultValue: () => undefined },
+);
+
+// A delayed Stop owns work admitted by its receipt, even if the child thread
+// already existed. Receipt order resolves eventless Stops and equal timestamps.
+// If pruning removed the birth after a possible Stop boundary, preserve the run.
+export function readRunsOutsideDelegatedStop(
+  sql: SqlClient.SqlClient,
+  scope: AcceptedDelegatedStopScope,
+  threadId: ThreadId,
+  runIds: ReadonlyArray<RunId>,
+) {
+  return sql<{ readonly run_id: RunId }>`
+    WITH stopped AS (
+      SELECT rowid, result_sequence FROM orchestration_command_receipts
+      WHERE command_id = ${scope.commandId} AND aggregate_kind = 'thread'
+        AND aggregate_id = ${scope.threadId} AND command_type IN ('thread.stop', 'run.interrupt')
+        AND status = 'accepted' AND error IS NULL
+    ), admission AS (
+      SELECT birth.event_type, json_extract(birth.payload_json, '$.id') AS entity_id,
+        birth.sequence, accepted.rowid AS receipt_order
+      FROM orchestration_events AS birth
+      LEFT JOIN orchestration_command_receipts AS accepted ON accepted.command_id = birth.command_id
+        AND accepted.status = 'accepted' AND accepted.error IS NULL
+      WHERE birth.aggregate_kind = 'thread' AND birth.stream_id = ${threadId}
+        AND birth.application_event_version = 2 AND birth.event_type IN ('run.created', 'run-attempt.created')
+    )
+    SELECT run.run_id FROM orchestration_v2_projection_runs AS run
+    LEFT JOIN stopped ON 1 = 1
+    LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
+      ON attempt.run_id = run.run_id AND attempt.thread_id = run.thread_id
+        AND attempt.attempt_id = json_extract(run.payload_json, '$.activeAttemptId')
+    WHERE run.thread_id = ${threadId} AND run.run_id IN ${sql.in(runIds)}
+      AND (
+        stopped.rowid IS NULL
+        OR EXISTS (
+          SELECT 1 FROM admission
+          WHERE (
+            (admission.event_type = 'run.created' AND admission.entity_id = run.run_id)
+            OR (admission.event_type = 'run-attempt.created'
+              AND admission.entity_id = attempt.attempt_id)
+          ) AND admission.sequence > stopped.result_sequence
+            AND (admission.receipt_order IS NULL OR admission.receipt_order > stopped.rowid)
+        )
+        OR (
+          stopped.result_sequence < COALESCE((
+            SELECT last_sequence FROM orchestration_v2_projection_metadata
+            WHERE projection_name = ${EVENT_LOG_PRUNED_THROUGH_PROJECTION}
+          ), 0)
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM admission
+              WHERE admission.event_type = 'run.created' AND admission.entity_id = run.run_id
+            )
+            OR (attempt.attempt_ordinal > 1 AND NOT EXISTS (
+              SELECT 1 FROM admission
+              WHERE admission.event_type = 'run-attempt.created' AND admission.entity_id = attempt.attempt_id
+            ))
+          )
+        )
+      )
+  `;
+}
 
 export function isRecoveryStartReplacement(effect: OrchestrationEffectV2): boolean {
   return (

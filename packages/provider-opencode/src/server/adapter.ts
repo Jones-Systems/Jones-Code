@@ -2376,6 +2376,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               }
               // OpenCode can save a submitted prompt after acknowledging Stop.
               const promptDropped = status !== "completed" && turn.unsentRootPromptId !== null;
+              const evidenceKind =
+                terminal?.evidenceKind ?? (promptDropped ? "local_failure" : undefined);
               yield* emitProviderTurn(state, turn, status, completedAt, promptDropped);
               const threadDisposition = terminal?.threadDisposition ?? "reusable";
               yield* updateProviderThread(state, {
@@ -2431,9 +2433,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
                       status,
-                      ...(terminal?.evidenceKind === undefined
-                        ? {}
-                        : { evidenceKind: terminal.evidenceKind }),
+                      ...(evidenceKind === undefined ? {} : { evidenceKind }),
+                      ...(promptDropped ? { promptDropped: true as const } : {}),
                       failure:
                         terminal?.failure ??
                         makeProviderFailure({

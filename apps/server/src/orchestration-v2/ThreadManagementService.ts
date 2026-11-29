@@ -25,7 +25,10 @@ import type { RemoteBlockingQuestions } from "@t3tools/contracts";
 import * as Queue from "effect/Queue";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import * as SqlClient from "effect/sql/SqlClient";
-import { readChildrenBornAfterStop } from "../jones/provider/RecoveryStartParentStop.ts";
+import {
+  AcceptedDelegatedStop,
+  readChildrenBornAfterStop,
+} from "../jones/provider/RecoveryStartParentStop.ts";
 import { dispatchDeliveryEvidence } from "../jones/orchestration/deliveryEvidence.ts";
 import type { DispatchDeliveryEvidence } from "@t3tools/contracts/jones/deliveryEvidence";
 import type {
@@ -2192,13 +2195,21 @@ const make = Effect.gen(function* () {
           );
         }
         if (shouldStop) {
-          yield* dispatch({
+          const stop = dispatch({
             type: "thread.stop",
             commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
             threadId,
             stopDelegatedTasks: false,
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           });
+          yield* stopThreadId === undefined
+            ? stop
+            : stop.pipe(
+                Effect.provideService(AcceptedDelegatedStop, {
+                  threadId: stopThreadId,
+                  commandId: input.commandId,
+                }),
+              );
         }
         if (hasAppOwnedChildren) {
           yield* stopDelegatedTasks(

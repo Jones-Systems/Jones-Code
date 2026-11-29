@@ -363,14 +363,22 @@ describe("OpenCodeAdapterV2", () => {
           ),
         },
       );
+      const terminal = yield* harness.events.pipe(
+        Stream.filter((event) => event.type === "turn.terminal"),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
       const result = yield* harness.startTurn().pipe(Effect.exit);
       assert.isTrue(checkoutChanged);
       assert.isTrue(Exit.isFailure(result));
       assert.isEmpty(calls);
-      assert.include(yield* harness.awaitLatestTurn((turn) => turn.status === "failed"), {
+      const ended = Option.getOrThrow(yield* Fiber.join(terminal));
+      assert.include(ended, {
         status: "failed",
         promptDropped: true,
+        evidenceKind: "local_failure",
       });
+      assert.include(ended.providerTurn, { status: "failed", promptDropped: true });
     }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
   );
 

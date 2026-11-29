@@ -122,6 +122,7 @@ const replay = Replay.layerWithRegistryAndServices(
     eventStoreLayer,
     runEffectWorker: false,
     continueThreadsAfterServerUpdate: true,
+    useProductionThreadManagement: true,
   },
 );
 const runtime = Layer.mergeAll(
@@ -948,6 +949,21 @@ it.effect.each([
       assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, fanOutStatus);
       assert.isFalse(yield* projections.hasRunInterruptRequest(childId, f.run.id));
     }
+    if (stop === "before send" && "useAncestor" in scenario) {
+      const claim = Option.getOrThrow(yield* outbox.get(f.stopEffectId));
+      yield* outbox.retry({
+        effectId: claim.id,
+        workerId: f.stopWorkerId,
+        claim,
+        delayMs: 0,
+        error: "Release the delayed fan-out.",
+      });
+      const worker = yield* Worker.OrchestrationEffectWorkerV2;
+      assert.isTrue(yield* worker.runUrgentOnce());
+      assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
+      assert.equal((yield* projections.getRun(childId, f.run.id))?.status, "starting");
+      assert.isFalse(yield* projections.hasRunInterruptRequest(childId, f.run.id));
+    }
     if (sends === 0 && stop !== "after prior lease") {
       const child = yield* projections.getThreadProjection(childId);
       assert.deepInclude(
@@ -1049,4 +1065,86 @@ it.effect.each([
       );
     }
   }).pipe(Effect.provide(runtime)),
+);
+
+it.effect.each(["older run", "later queued input", "pruned later run", "later attempt"] as const)(
+  "limits the real delayed Stop fan-out with %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const f = yield* fixture("delegated", false, false, true);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const laterMessageId = MessageId.make("message:after-older-stop");
+      const olderMessageId = MessageId.make("message:before-older-stop");
+      const send = (messageId: MessageId) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`command:${messageId}`),
+          threadId: childId,
+          messageId,
+          text: "Keep this input in its queue until eligible",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+      if (scenario === "pruned later run") yield* f.recordStop;
+      yield* f.send;
+      if (scenario === "later queued input") yield* send(olderMessageId);
+      if (scenario !== "pruned later run") yield* f.recordStop;
+      if (scenario === "later queued input") yield* send(laterMessageId);
+      if (scenario === "pruned later run") {
+        const sink = yield* EventSink.EventSinkV2;
+        yield* pruneEventLogLikeUpstream(yield* sink.latestSequence({ threadId: childId }));
+      }
+      if (scenario === "later attempt") {
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const nextAttempt = {
+          ...f.attempt,
+          id: RunAttemptId.make("attempt:after-older-stop"),
+          attemptOrdinal: 2,
+          reason: "steering_restart",
+        } as const;
+        const runEvent = { threadId: childId, runId: f.run.id, occurredAt: now };
+        yield* sink.commitCommand({
+          commandId: CommandId.make("command:restart-after-older-stop"),
+          threadId: childId,
+          commandType: "message.dispatch",
+          acceptedAt: now,
+          events: [
+            {
+              ...runEvent,
+              id: eventId("attempt-after-stop"),
+              type: "run-attempt.created",
+              payload: nextAttempt,
+            },
+            {
+              ...runEvent,
+              id: eventId("run-after-stop"),
+              type: "run.updated",
+              payload: { ...f.run, activeAttemptId: nextAttempt.id },
+            },
+          ],
+          effects: [],
+        });
+      }
+      const worker = yield* Worker.OrchestrationEffectWorkerV2;
+      const outbox = yield* Outbox.EffectOutboxV2;
+      assert.isTrue(yield* worker.runUrgentOnce());
+      assert.equal(Option.getOrThrow(yield* outbox.get(f.stopEffectId)).status, "succeeded");
+      const projections = yield* Projections.ProjectionStoreV2;
+      const { runs } = yield* projections.getThreadRecords(childId, ["runs"]);
+      assert.equal(
+        runs.find((run) => run.id === f.run.id)?.status,
+        scenario === "pruned later run" || scenario === "later attempt"
+          ? "starting"
+          : "interrupted",
+      );
+      if (scenario === "later queued input") {
+        assert.isTrue(runs.find((run) => run.userMessageId === olderMessageId)?.queueHeld);
+        const laterRun = runs.find((run) => run.userMessageId === laterMessageId);
+        assert.equal(laterRun?.status, "queued");
+        assert.isFalse(laterRun?.queueHeld ?? false);
+      }
+    }).pipe(Effect.provide(runtime)),
 );

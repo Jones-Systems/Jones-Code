@@ -324,6 +324,10 @@ import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
+  AcceptedDelegatedStop,
+  readRunsOutsideDelegatedStop,
+} from "../jones/provider/RecoveryStartParentStop.ts";
+import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
   narrowToCeiling,
@@ -16002,13 +16006,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "subagents">;
     readonly cohortRunIds: ReadonlyArray<RunId>;
     readonly now: DateTime.Utc;
+    readonly preserveQueuedRunIds?: ReadonlySet<RunId> | undefined;
   }) {
     const emitEvent = emit(input.events, input.command);
     const { runs, subagents } = input.projection;
     let { thread } = input.projection;
     let recovery = thread.limitRecovery;
     const latest = latestExecutedRun(runs);
-    if (latest?.status === "failed") {
+    if (input.preserveQueuedRunIds === undefined && latest?.status === "failed") {
       const { turnItems } = yield* projectionStore
         .getThreadRecords(thread.id, ["turnItems"], {
           turnItemTypes: ["error"],
@@ -16030,7 +16035,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
       }
     }
-    if (recovery && (recovery !== thread.limitRecovery || recovery.autoResume)) {
+    if (
+      input.preserveQueuedRunIds === undefined &&
+      recovery &&
+      (recovery !== thread.limitRecovery || recovery.autoResume)
+    ) {
       thread = {
         ...thread,
         limitRecovery: {
@@ -16047,7 +16056,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: thread,
       });
     }
-    const queuedRuns = runs.filter((run) => run.status === "queued");
+    const queuedRuns = runs.filter(
+      (run) => run.status === "queued" && !input.preserveQueuedRunIds?.has(run.id),
+    );
     const queuedMessages =
       queuedRuns.length === 0
         ? []
@@ -16069,7 +16080,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
       );
-    for (const run of runs) {
+    for (const run of input.preserveQueuedRunIds === undefined ? runs : queuedRuns) {
       // A resumed queue can have a lower ordinal than a pending continuation source.
       // Stop must reach those sources even when interrupting the resumed run succeeds.
       if (
@@ -16102,6 +16113,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: { ...run, queueHeld: true },
       });
     }
+    if (input.preserveQueuedRunIds !== undefined) return;
     const pullRequests = thread.pullRequests ?? [];
     if (pullRequests.some((link) => link.watch !== undefined)) {
       yield* emitEvent({
@@ -16465,7 +16477,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
-    options?: { readonly requireLiveSession: true },
+    options?: {
+      readonly requireLiveSession?: true;
+      readonly preserveQueuedRunIds?: ReadonlySet<RunId> | undefined;
+    },
   ) {
     const projection = yield* loadProjectionForCommand(
       command,
@@ -16557,13 +16572,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const completionCohortRunId = completionMessage?.delegatedCompletion?.parentRunId ?? run.id;
     const stopRemainingWork = () =>
-      command.holdQueue === true
+      command.holdQueue === true || options?.preserveQueuedRunIds !== undefined
         ? holdStoppedThread({
             command,
             events,
             projection,
             cohortRunIds: [completionCohortRunId],
             now,
+            preserveQueuedRunIds: options?.preserveQueuedRunIds,
           })
         : Effect.gen(function* () {
             for (const parentRunId of new Set([completionCohortRunId, run.id])) {
@@ -17188,6 +17204,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     if (projection.thread.deletedAt !== null) return undefined;
+    const stopScope = yield* AcceptedDelegatedStop;
     // Queued after the interrupt, since a thread's effects run in order.
     const stopDelegatedTasks =
       command.stopDelegatedTasks === false ||
@@ -17221,6 +17238,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         ? latestRun
         : undefined);
+    const relevantRuns = projection.runs.filter(
+      (run) => run === latestRun || run === target || run.status === "queued",
+    );
+    const outsideScope =
+      stopScope === undefined || relevantRuns.length === 0
+        ? []
+        : yield* readRunsOutsideDelegatedStop(
+            sql,
+            stopScope,
+            command.threadId,
+            relevantRuns.map((run) => run.id),
+          ).pipe(mapDispatchError(command));
+    // A newer queue submission leaves the older active turn interruptible.
+    // When newer work has reached execution, leave the whole thread alone.
+    if (outsideScope.some(({ run_id }) => run_id === target?.id || run_id === latestRun?.id))
+      return undefined;
+    const preserveQueuedRunIds =
+      outsideScope.length === 0 ? undefined : new Set(outsideScope.map(({ run_id }) => run_id));
     if (target !== undefined) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
@@ -17231,11 +17266,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             threadId: command.threadId,
             runId: target.id,
-            holdQueue: true,
+            holdQueue: preserveQueuedRunIds === undefined,
             ...(command.reason === undefined ? {} : { reason: command.reason }),
           },
           interruptEvents,
           interruptEffects,
+          { preserveQueuedRunIds },
         ),
       );
       // A failed interrupt may have written part of its events, so they are kept apart.
@@ -17244,7 +17280,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const enqueued = yield* Ref.get(interruptEffects);
         yield* Ref.update(events, (existing) => [...existing, ...written]);
         yield* Ref.update(effects, (existing) => [...existing, ...enqueued]);
-        yield* cancelIdleOrphansBestEffort(command, events, projection);
+        if (preserveQueuedRunIds === undefined)
+          yield* cancelIdleOrphansBestEffort(command, events, projection);
         yield* stopDelegatedTasks;
         return interrupted.value;
       }
@@ -17255,6 +17292,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const now = yield* DateTime.now;
+    if (preserveQueuedRunIds !== undefined) {
+      yield* holdStoppedThread({
+        command,
+        events,
+        projection,
+        cohortRunIds: [],
+        now,
+        preserveQueuedRunIds,
+      });
+      return undefined;
+    }
     // Record that Stop reached the turn it could not interrupt and the thread's last executed
     // run, so a late tool call from their agent starts nothing.
     const executed = latestExecutedRun(projection.runs);
