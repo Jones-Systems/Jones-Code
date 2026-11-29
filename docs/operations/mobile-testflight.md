@@ -71,6 +71,18 @@ eas build --platform ios --profile jones-testflight --non-interactive --freeze-c
 eas build:view <build-id>
 ```
 
+### Start a build from GitHub
+
+The **Jones Code iOS TestFlight build** workflow runs manually on `main`.
+In the repository’s `jones-testflight` GitHub Actions environment, add the
+four identifier variables above and an `EXPO_TOKEN` secret with access to the
+Jones project. Set the identifiers in the Expo production environment and
+configure signing before running the workflow. The GitHub runner validates the
+app config and starts the signed build on Expo’s macOS workers. Get the build ID
+and archive from the build step. Review and upload the archive separately.
+[GitHub Actions workflow](../../.github/workflows/jones-mobile-testflight.yml)
+[Expo credentials for CI](https://docs.expo.dev/build/building-on-ci/)
+
 Before a separately approved upload, verify the signed archive’s team, main
 and extension bundle IDs, App Group, push environment, entitlements, and build
 number. Upload that `.ipa` with Apple Transporter using the confirmed App Store
@@ -89,12 +101,19 @@ Allow local network access if prompted. Verify connection to the intended
 environment, thread loading, and reconnect after relaunch. TestFlight has a
 separate app sandbox, so pair again in this app. [Remote access](../user/remote-access.md)
 
-Open **Orchestrator** and choose a conversation with Jones Code thread and
-Workstream tools as the routing thread. Dictate or paste into the composer,
-send one request, and open the routing thread to check its response. Use
-**Input** for approvals and questions and **Done** for threads that finished
-in the last hour. Swipe right for the next thread and left for the previous
-one. The compose button returns to the Orchestrator draft.
+Open **Orchestrator** and choose your Jarvis chat or create a dedicated
+dispatcher chat using a Jones Code server and a provider that loads its
+routing tools. Use Build mode. The dispatcher sends to threads in its home
+environment and to environments it can reach through its own links. Dictate
+or paste a request, then tap **Send**. Use the dispatcher’s receipt or chat
+to follow delivery. An observed route opens its destination. A linked
+environment can hold the request for owner review there.
+
+Use **Input** for thread approvals and questions and **Done** for unsettled
+threads that finished in the last hour. Swipe right for the next thread and
+left for the previous one. **Composer** returns to the same draft. When the
+paired server lacks a recent completion timestamp or tool result, those
+states stay unavailable in the mobile view.
 
 Relay is optional for direct pairing. Keep the Clerk and Relay variables unset
 in the local and EAS environments for a direct-only build. A Relay build needs
