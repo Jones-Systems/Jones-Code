@@ -1488,7 +1488,8 @@ export const layer: Layer.Layer<
         // Owned child threads whose last snapshot reported pending work, such as a queued native
         // continuation. Unlike the root's, these must hold the stream past owner loss.
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
-        let rootTurnOwnershipChecked = false;
+        let rootTurnOwnershipTracked = false;
+        let rootTurnOwnershipRetry: Fiber.Fiber<void, unknown> | undefined;
         const assistantStreaming = makeAssistantStreamingFilter(responseStreamingMode);
         // Set when ingestion ends or finalization settles the run's open items, which a later
         // streaming snapshot must not reopen.
@@ -2203,41 +2204,81 @@ export const layer: Layer.Layer<
             event.providerTurn.runAttemptId === input.attempt.id &&
             event.providerTurn.providerThreadId === input.providerThread.id &&
             !isTerminalProviderTurnStatus(event.providerTurn.status) &&
-            !rootTurnOwnershipChecked
+            !rootTurnOwnershipTracked
               ? event.providerTurn
               : undefined;
           const shouldStartProviderTurn = input.shouldStartProviderTurn;
           if (deliveredEvent && startedRootTurn !== undefined && shouldStartProviderTurn) {
-            rootTurnOwnershipChecked = true;
             // Stop plans under this lock from stored turns. Storing the first turn and rechecking
             // the attempt under it means Stop either saw the turn or already settled the run.
+            const checkOwnership = Effect.suspend(shouldStartProviderTurn).pipe(
+              Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), Effect.fail),
+            );
             const [stored, owned] = yield* threadCommands.withLock(
               input.run.threadId,
               Effect.all([
                 ingestDelivered(event, deliveredEvent),
-                shouldStartProviderTurn().pipe(Effect.orElseSucceed(() => true)),
+                checkOwnership.pipe(
+                  Effect.retry({ times: 2 }),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Provider acknowledgement ownership read unavailable", {
+                      runId: input.run.id,
+                      providerTurnId: startedRootTurn.id,
+                      cause,
+                    }).pipe(Effect.as(undefined)),
+                  ),
+                ),
               ]),
             );
+            rootTurnOwnershipTracked = true;
             storedEventCount = stored;
-            if (!owned) {
-              yield* Ref.get(latestProviderThread).pipe(
-                Effect.flatMap((providerThread) =>
-                  input.session.interruptTurn({
-                    providerThread,
-                    providerTurnId: startedRootTurn.id,
-                    retainStopAfterCallerTimeout: true,
-                  }),
-                ),
-                Effect.catchCauseIf(
-                  (cause) => !Cause.hasInterruptsOnly(cause),
-                  (cause) =>
-                    Effect.logWarning(
-                      "orchestration V2 failed to interrupt a provider turn that started after Stop",
-                      { runId: input.run.id, cause },
-                    ),
-                ),
-                Effect.forkIn(scope),
+            const interruptStoppedTurn = Effect.gen(function* () {
+              const providerThread = yield* Ref.get(latestProviderThread);
+              const routing = yield* Ref.get(eventRouting);
+              if (routing.rootTurnEnded) return;
+              yield* input.session.interruptTurn({
+                providerThread,
+                providerTurnId: routing.rootProviderTurnId ?? startedRootTurn.id,
+                retainStopAfterCallerTimeout: true,
+              });
+            }).pipe(
+              Effect.catchCauseIf(
+                (cause) => !Cause.hasInterruptsOnly(cause),
+                (cause) =>
+                  Effect.logWarning(
+                    "orchestration V2 failed to interrupt a provider turn that started after Stop",
+                    { runId: input.run.id, cause },
+                  ),
+              ),
+            );
+            if (owned === false) {
+              yield* interruptStoppedTurn.pipe(Effect.forkIn(scope));
+            } else if (owned === undefined) {
+              // Keep consuming native events while ownership is unavailable. Retry the read
+              // under the Stop lock without holding it across the delay.
+              // This routing state belongs to the run attempt. A native successor can
+              // replace the first turn without ending that attempt.
+              const attemptIsLive = Ref.get(eventRouting).pipe(
+                Effect.map((routing) => !routing.rootTurnEnded),
               );
+              rootTurnOwnershipRetry = yield* threadCommands
+                .withLock(
+                  input.run.threadId,
+                  Effect.flatMap(attemptIsLive, (live) =>
+                    live ? checkOwnership : Effect.succeed(true),
+                  ),
+                )
+                .pipe(
+                  Effect.retry({
+                    schedule: Schedule.exponential("1 second").pipe(
+                      Schedule.modifyDelay(({ duration }) =>
+                        Effect.succeed(Duration.min(duration, Duration.seconds(30))),
+                      ),
+                    ),
+                  }),
+                  Effect.flatMap((stillOwned) => (stillOwned ? Effect.void : interruptStoppedTurn)),
+                  Effect.forkIn(scope),
+                );
             }
           } else if (deliveredEvent) {
             storedEventCount = yield* ingestDelivered(event, deliveredEvent);
@@ -2349,6 +2390,13 @@ export const layer: Layer.Layer<
             { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
           )
           .pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                rootTurnOwnershipRetry === undefined
+                  ? Effect.void
+                  : Fiber.interrupt(rootTurnOwnershipRetry),
+              ),
+            ),
             Effect.ensuring(closeIdleFlush),
             Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
             Effect.flatMap(() =>

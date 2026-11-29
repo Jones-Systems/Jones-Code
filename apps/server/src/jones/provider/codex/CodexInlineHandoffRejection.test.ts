@@ -48,6 +48,7 @@ import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import { ProjectionStoreReadError } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../../persistence/EventLogPruneBoundary.ts";
@@ -285,6 +286,12 @@ describe("Codex inline handoff rejection recovery", () => {
     { code: null, late: false, recovery: "started ACK during application Stop commit" },
     { code: null, late: false, recovery: "started ACK then terminal during Stop logging" },
     { code: null, late: false, recovery: "application Stop after queued ACK" },
+    { code: null, late: false, recovery: "run Stop after queued ACK with observer read failure" },
+    {
+      code: null,
+      late: false,
+      recovery: "thread Stop after queued ACK with observer read failure",
+    },
     { code: null, late: true, recovery: "late ACK with a different terminal" },
     { code: null, late: true, recovery: "late acceptance after newer identical marker" },
     { code: null, late: true, recovery: "late acceptance after binding replacement" },
@@ -334,7 +341,9 @@ describe("Codex inline handoff rejection recovery", () => {
       const slowStopLog = slowQueuedStopLog || startedCommitRace;
       const queuedStop =
         recovery === "application Stop before queued ACK" || slowQueuedStopLog || queuedCommitRace;
-      const boundQueuedStop = recovery === "application Stop after queued ACK";
+      const failQueuedStopObservation = recovery.endsWith("with observer read failure");
+      const boundQueuedStop =
+        recovery === "application Stop after queued ACK" || failQueuedStopObservation;
       const queued =
         queuedStop ||
         boundQueuedStop ||
@@ -729,6 +738,8 @@ describe("Codex inline handoff rejection recovery", () => {
       let parkStopCommit = false;
       let commitsUntilPark = 0;
       let commitIntercepted = false;
+      let failStopRead = false;
+      let failedStopReads = 0;
       const databaseLayer = Layer.effect(
         SqlClient.SqlClient,
         Effect.gen(function* () {
@@ -1065,13 +1076,18 @@ describe("Codex inline handoff rejection recovery", () => {
           assert.equal(beforeStop.runs[0]?.status, "running");
           assert.equal(turn?.nativeTurnRef?.nativeId, originalNativeTurnId);
           const commandId = CommandId.make("stop-after-native-ack");
-          yield* orchestrator.dispatch({
-            type: "run.interrupt",
-            commandId,
-            threadId,
-            runId: run.id,
-            holdQueue: true,
-          });
+          failStopRead = failQueuedStopObservation;
+          yield* orchestrator.dispatch(
+            recovery === "thread Stop after queued ACK with observer read failure"
+              ? { type: "thread.stop", commandId, threadId }
+              : {
+                  type: "run.interrupt",
+                  commandId,
+                  threadId,
+                  runId: run.id,
+                  holdQueue: true,
+                },
+          );
           const stopped = yield* getProjection();
           assert.equal(
             stopped.turnItems.find((item) => item.type === "run_interrupt_request")?.providerTurnId,
@@ -1092,6 +1108,8 @@ describe("Codex inline handoff rejection recovery", () => {
             (row) => row.commandId === commandId && row.request.type === "provider-turn.interrupt",
           );
           assert.include(["failed", "succeeded"], effect?.status);
+          if (failQueuedStopObservation)
+            assert.isAbove(failedStopReads, 0, "the queued Stop observer must miss a read");
           assert.equal(interruptsSent, 0);
 
           const interrupted = yield* orchestrator.streamDomainEvents.pipe(
@@ -1547,7 +1565,28 @@ describe("Codex inline handoff rejection recovery", () => {
                   Deferred.doneUnsafe(activityObserved, Effect.void);
               },
             }),
-            { runEffectWorker: false, databaseLayer },
+            {
+              runEffectWorker: false,
+              databaseLayer,
+              wrapProjectionStore: (store) => ({
+                ...store,
+                getThreadRecords: (id, fields, filter) =>
+                  Effect.suspend(() => {
+                    if (
+                      failStopRead &&
+                      id === threadId &&
+                      fields.length === 1 &&
+                      fields[0] === "turnItems" &&
+                      filter?.turnItemTypes?.length === 1 &&
+                      filter.turnItemTypes[0] === "run_interrupt_request"
+                    ) {
+                      failedStopReads++;
+                      return Effect.fail(new ProjectionStoreReadError({ threadId: id }));
+                    }
+                    return store.getThreadRecords(id, fields, filter);
+                  }),
+              }),
+            },
           ),
         ),
         Effect.scoped,

@@ -101,6 +101,13 @@ function isNonRetryableProviderTurnControlFailure(effectType: string, errorText:
 
 const isOrchestrationEffectExecutionError = Schema.is(OrchestrationEffectExecutionError);
 
+class SteerDeliveryReceiptError extends Schema.TaggedError<
+  SteerDeliveryReceiptError,
+  { readonly brand: unique symbol }
+>()("SteerDeliveryReceiptError", { cause: Schema.Defect() }) {}
+
+const isSteerDeliveryReceiptError = Schema.is(SteerDeliveryReceiptError);
+
 // Keep an owner for starting runs when persistence or restart cleanup fails.
 const ownsStartingRun = (effectType: EffectOutbox.OrchestrationEffectV2["request"]["type"]) =>
   effectType === "provider-turn.start" || effectType === "provider-turn.restart";
@@ -456,12 +463,20 @@ export const layerExecutor: Layer.Layer<
                           }),
                         ),
                       }).pipe(Effect.ignore);
+                const committedStop =
+                  request.subagent === undefined &&
+                  Option.isSome(receipt) &&
+                  receipt.value.status === "accepted" &&
+                  receipt.value.threadId === effect.threadId &&
+                  (receipt.value.commandType === "run.interrupt" ||
+                    receipt.value.commandType === "thread.stop");
                 return providerTurnControl
                   .interrupt({
                     threadId: effect.threadId,
                     providerSessionId: request.providerSessionId,
                     providerThreadId: request.providerThreadId,
                     providerTurnId: request.providerTurnId,
+                    ...(committedStop ? { committedStop: true } : {}),
                     ...(request.subagent === undefined
                       ? {}
                       : {
@@ -552,10 +567,12 @@ export const layerExecutor: Layer.Layer<
                       messageIds: [request.messageId],
                     })
                   : undefined;
-              const notificationMessage = records?.messages.find(
-                (message) => message.id === request.messageId && message.notification !== undefined,
+              const steerMessage = records?.messages.find(
+                (message) => message.id === request.messageId,
               );
-              return yield* providerTurnControl
+              const notificationMessage =
+                steerMessage?.notification === undefined ? undefined : steerMessage;
+              const sent = yield* providerTurnControl
                 .steer({
                   threadId: effect.threadId,
                   providerSessionId: request.providerSessionId,
@@ -570,29 +587,7 @@ export const layerExecutor: Layer.Layer<
                     : {}),
                 })
                 .pipe(
-                  Effect.tap(() =>
-                    Effect.gen(function* () {
-                      if (
-                        request.type !== "provider-turn.steer" ||
-                        notificationMessage !== undefined
-                      )
-                        return;
-                      const messageId = request.messageId;
-                      const projection = yield* threads.getThreadRecords(
-                        effect.threadId,
-                        ["messages", "runs"],
-                        { messageIds: [request.messageId] },
-                      );
-                      const message = projection.messages.find((row) => row.id === messageId);
-                      if (message?.delegatedCompletion === undefined) return;
-                      yield* threads.dispatch({
-                        type: "notification.delivery.accept",
-                        commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
-                        threadId: effect.threadId,
-                        messageId: message.id,
-                      });
-                    }),
-                  ),
+                  Effect.as(true),
                   Effect.catch((error) =>
                     Effect.gen(function* () {
                       if (findSteerFailure(error) !== undefined) return yield* error;
@@ -758,9 +753,30 @@ export const layerExecutor: Layer.Layer<
                               ),
                           }),
                         );
-                    }),
+                    }).pipe(Effect.as(false)),
                   ),
                 );
+              if (
+                !sent ||
+                notificationMessage !== undefined ||
+                steerMessage?.delegatedCompletion === undefined
+              )
+                return;
+              yield* Effect.suspend(() =>
+                threads.dispatch({
+                  type: "notification.delivery.accept",
+                  commandId: CommandId.make(`command:mailbox-accepted:${effect.id}`),
+                  threadId: effect.threadId,
+                  messageId: steerMessage.id,
+                }),
+              ).pipe(
+                // A failed transaction can surface a defect. Once sent, only the receipt may retry.
+                Effect.catchCauseIf(
+                  (cause) => !Cause.hasInterruptsOnly(cause),
+                  (cause) => new SteerDeliveryReceiptError({ cause }),
+                ),
+                Effect.retry({ times: 2 }),
+              );
             }).pipe(
               Effect.mapError(
                 (cause) =>
@@ -1460,7 +1476,14 @@ export const layerWithOptions = (
                 (yield* claim.hasLost) || findEffectClaimLost(exit.cause) !== undefined;
               const controlOutcomeUnknown =
                 findProviderControlOutcomeUnknown(exit.cause) !== undefined;
+              const executionFailure = Cause.findErrorOption(exit.cause);
               const terminalFailure =
+                Option.exists(
+                  executionFailure,
+                  (failure) =>
+                    isOrchestrationEffectExecutionError(failure) &&
+                    isSteerDeliveryReceiptError(failure.cause),
+                ) ||
                 singleAttempt ||
                 custodyLost ||
                 controlOutcomeUnknown ||
@@ -1480,7 +1503,6 @@ export const layerWithOptions = (
               });
               // A failed response after a notification send does not prove non-delivery.
               // Keep the durable message and failed outbox row for reconciliation, without replay.
-              const executionFailure = Cause.findErrorOption(exit.cause);
               const notificationDeliveryUnknown =
                 Option.isSome(executionFailure) &&
                 isGoalNotificationDeliveryUnknown(executionFailure.value);

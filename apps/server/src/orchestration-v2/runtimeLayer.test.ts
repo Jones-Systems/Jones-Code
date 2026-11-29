@@ -7966,18 +7966,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect(
-    "admits restart continuations once and rejects a stale continuation behind newer work",
-    () =>
+  it.effect.each([false, true])(
+    "admits a restart continuation once on its source conversation (different conversation: %s)",
+    (differentConversation) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
-        const threadId = ThreadId.make("runtime-layer-restart-continuation");
+        const caseId = differentConversation ? "changed" : "same";
+        const threadId = ThreadId.make(`runtime-layer-restart-continuation-${caseId}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
           createdBy: "user",
           creationSource: "web",
-          commandId: CommandId.make("restart-create"),
+          commandId: CommandId.make(`restart-create-${caseId}`),
           threadId,
           projectId: ProjectId.make("restart-project"),
           title: "Restart",
@@ -7991,24 +7992,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           type: "message.dispatch",
           createdBy: "user",
           creationSource: "web",
-          commandId: CommandId.make("restart-user-message"),
+          commandId: CommandId.make(`restart-user-message-${caseId}`),
           threadId,
-          messageId: MessageId.make("restart-user-message"),
+          messageId: MessageId.make(`restart-user-message-${caseId}`),
           text: "Original work",
           attachments: [],
           modelSelection,
           dispatchMode: { type: "start_immediately" },
         });
-        const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const original = initial.runs[0]!;
+        const originalProviderThread = initial.providerThreads.find(
+          (providerThread) => providerThread.id === original.providerThreadId,
+        )!;
+        const otherProviderThreadId = ProviderThreadId.make(`restart-other-conversation-${caseId}`);
         const now = yield* DateTime.now;
         yield* eventSink.commitCommand({
-          commandId: CommandId.make("restart-cancel"),
+          commandId: CommandId.make(`restart-cancel-${caseId}`),
           threadId,
           commandType: "provider-runtime.reconcile",
           acceptedAt: now,
           events: [
             {
-              id: EventId.make("restart-cancel-event"),
+              id: EventId.make(`restart-cancel-event-${caseId}`),
               type: "run.updated",
               threadId,
               runId: original.id,
@@ -8016,14 +8022,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               payload: { ...original, status: "cancelled", completedAt: now },
             },
             {
-              id: EventId.make("restart-cut-wake-event"),
+              id: EventId.make(`restart-cut-wake-event-${caseId}`),
               type: "run.created",
               threadId,
-              runId: RunId.make("restart-cut-wake"),
+              runId: RunId.make(`restart-cut-wake-${caseId}`),
               occurredAt: now,
               payload: {
                 ...original,
-                id: RunId.make("restart-cut-wake"),
+                id: RunId.make(`restart-cut-wake-${caseId}`),
                 ordinal: 2,
                 status: "cancelled",
                 startedAt: null,
@@ -8033,13 +8039,41 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ],
           effects: [],
         });
+        if (differentConversation) {
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`restart-other-conversation-event-${caseId}`),
+                type: "provider-thread.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...originalProviderThread,
+                  id: otherProviderThreadId,
+                  providerSessionId: null,
+                  nativeThreadRef: {
+                    driver,
+                    nativeId: "restart-other-conversation",
+                    strength: "strong",
+                  },
+                  firstRunOrdinal: 2,
+                  lastRunOrdinal: 2,
+                },
+              },
+            ],
+          });
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.activeProviderThreadId,
+            otherProviderThreadId,
+          );
+        }
         const command = {
           type: "message.dispatch" as const,
           createdBy: "agent" as const,
           creationSource: "server" as const,
-          commandId: CommandId.make("restart-automatic-message"),
+          commandId: CommandId.make(`restart-automatic-message-${caseId}`),
           threadId,
-          messageId: MessageId.make("restart-automatic-message"),
+          messageId: MessageId.make(`restart-automatic-message-${caseId}`),
           text: "Continue where you left off.",
           notification: {
             source: { kind: "system" as const },
@@ -8052,10 +8086,22 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           dispatchMode: { type: "start_immediately" as const },
           restartContinuationOfRunId: original.id,
         };
-        yield* orchestrator.dispatch(command);
-        yield* orchestrator.dispatch(command);
+        const accepted = yield* orchestrator.dispatch(command);
+        const replay = yield* orchestrator.dispatch(command);
+        assert.isTrue(replay.replayed);
+        assert.equal(replay.sequence, accepted.sequence);
         const admitted = yield* orchestrator.getThreadProjection(threadId);
+        if (differentConversation) {
+          assert.isEmpty(accepted.storedEvents);
+          assert.equal(admitted.thread.activeProviderThreadId, otherProviderThreadId);
+          assert.lengthOf(admitted.runs, 2);
+          assert.isFalse(admitted.messages.some((message) => message.id === command.messageId));
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          assert.isEmpty(yield* outbox.listByCommandId(command.commandId));
+          return;
+        }
         assert.lengthOf(admitted.runs, 3);
+        assert.equal(admitted.runs[2]?.providerThreadId, original.providerThreadId);
         assert.equal(admitted.runs[2]?.restartContinuationOfRunId, original.id);
         const continuationItems = admitted.turnItems.filter(
           (item) => item.runId === admitted.runs[2]?.id,
@@ -8069,12 +8115,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
         yield* orchestrator.dispatch({
           ...command,
-          commandId: CommandId.make("restart-stale-race"),
-          messageId: MessageId.make("restart-stale-race"),
+          commandId: CommandId.make(`restart-stale-race-${caseId}`),
+          messageId: MessageId.make(`restart-stale-race-${caseId}`),
         });
         const raced = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(raced.runs, 3);
-        assert.isFalse(raced.messages.some((message) => message.id === "restart-stale-race"));
+        assert.isFalse(
+          raced.messages.some(
+            (message) => message.id === MessageId.make(`restart-stale-race-${caseId}`),
+          ),
+        );
       }),
   );
 

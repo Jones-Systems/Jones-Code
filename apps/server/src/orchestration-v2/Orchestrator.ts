@@ -8456,6 +8456,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.providerInstanceId !== source.providerInstanceId ||
+        command.freshContext === true ||
+        dispatchProviderThread(projection, command, false)?.id !== source.providerThreadId ||
         projection.runs.some(
           (run) =>
             run.id !== source.id &&
@@ -8465,17 +8467,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         (yield* stopReachedRun(command, command.threadId, source.id))
       ) {
-        // Preserve the current row so stale automatic deliveries receive an
-        // accepted receipt without changing work or repeatedly retrying.
-        yield* emit(
-          events,
-          command,
-        )({
-          type: "thread.metadata-updated",
-          threadId: command.threadId,
-          occurredAt: yield* DateTime.now,
-          payload: projection.thread,
-        });
+        // Commit the receipt without writing a stale thread snapshot.
         return;
       }
     }
@@ -8535,18 +8527,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
           Effect.option,
         );
-      if (Option.isNone(plan)) {
-        yield* emit(
-          events,
-          command,
-        )({
-          type: "thread.metadata-updated",
-          threadId: command.threadId,
-          occurredAt: yield* DateTime.now,
-          payload: projection.thread,
-        });
-        return;
-      }
+      if (Option.isNone(plan)) return;
       ownerContinuationHandoff = plan.value.transition.type === "create_with_handoff";
       command = { ...command, modelSelection: pendingOwner };
     }
@@ -20089,6 +20070,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
     }
 
+    const isRestartContinuationDispatch =
+      command.type === "message.dispatch" && command.restartContinuationOfRunId !== undefined;
     let plan = yield* (
       command.type === "message.dispatch"
         ? validateDispatchGuard(command).pipe(
@@ -20103,7 +20086,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ((command.type === "legacy-bootstrap.guard-rejection-delete" ||
               !cancelsSelfSettlement(command)) &&
               command.type !== "thread.stop") ||
-            (command.type === "thread.settlement.restore" && planned.events.length === 0)
+            (planned.events.length === 0 &&
+              (command.type === "thread.settlement.restore" || isRestartContinuationDispatch))
           )
             return planned;
           const threadId = commandThreadId(command);
@@ -20146,6 +20130,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (planned) =>
           planned.events.length > 0 ||
           isUnobservedAcknowledgement(command) ||
+          isRestartContinuationDispatch ||
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
@@ -20244,7 +20229,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : command.type === "legacy-bootstrap.guard-rejection-delete"
           ? undefined
           : command;
-    if (titleCommand !== undefined && titlePolicyApplies(titleCommand)) {
+    if (
+      titleCommand !== undefined &&
+      titlePolicyApplies(titleCommand) &&
+      !(isRestartContinuationDispatch && plan.events.length === 0)
+    ) {
       const threadId = commandThreadId(command);
       const pending = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([...plan.events]);
       const projection = yield* getProjectionWithPendingEvents(threadId, pending);

@@ -3895,45 +3895,107 @@ it.effect("does not interrupt a provider when ingestion fails before the root tu
   }),
 );
 
-it.effect("interrupts a provider turn that starts after Stop settled its attempt", () =>
+it.effect.each([
+  { name: "stops a late acknowledgement when ownership is known", stops: true, failures: 0 },
+  {
+    name: "stops a late acknowledgement after one failed ownership read",
+    stops: true,
+    failures: 1,
+  },
+  { name: "stops a late acknowledgement after all immediate reads fail", stops: true, failures: 5 },
+  {
+    name: "stops the original attempt after a native successor during retry",
+    stops: true,
+    failures: 5,
+    successor: "same-attempt",
+  },
+  {
+    name: "ignores a different attempt during late Stop recovery",
+    stops: true,
+    failures: 5,
+    successor: "other-attempt",
+  },
+  {
+    name: "lets a live turn complete while ownership reads remain unavailable",
+    stops: false,
+    failures: 100,
+  },
+])("$name", ({ stops, failures, successor }) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const key = "turn-after-stop";
     const ids = backgroundScenarioIds(key);
-    const stopped = yield* Ref.make(false);
+    const nextId = ProviderTurnId.make("native-goal-successor");
+    const runningTurn = {
+      id: ids.rootProviderTurnId,
+      providerThreadId: ids.providerThreadId,
+      nodeId: ids.rootNodeId,
+      runAttemptId: ids.attemptId,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "running" as const,
+      startedAt: now,
+      completedAt: null,
+    };
+    const reads = yield* Ref.make(0);
     const accepted = yield* Deferred.make<void>();
+    const turnConsumed = yield* Deferred.make<void>();
     const interrupted = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2InterruptInput>();
-    yield* captureRootRunTermination({
+    const { observed } = yield* captureRootRunTermination({
       key,
       initialProviderTurnId: null,
-      shouldFinalizeRun: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
-      shouldStartProviderTurn: () => Ref.get(stopped).pipe(Effect.map((value) => !value)),
-      // Stop commits while the provider accepts the prompt.
-      startTurn: () =>
-        Ref.set(stopped, true).pipe(Effect.andThen(Deferred.succeed(accepted, undefined))),
+      shouldFinalizeRun: () => Effect.succeed(!stops),
+      shouldStartProviderTurn: () =>
+        Effect.gen(function* () {
+          if (!(yield* Deferred.isDone(accepted))) return true;
+          if ((yield* Ref.updateAndGet(reads, (count) => count + 1)) <= failures) {
+            return yield* new ProjectionStore.ProjectionStoreReadError({
+              threadId: ThreadId.make(`thread:${key}`),
+              cause: "temporary acknowledgement ownership read failure",
+            });
+          }
+          return !stops;
+        }),
+      // The provider acknowledgement follows the race with Stop.
+      startTurn: () => Deferred.succeed(accepted, undefined),
       events: () =>
         Stream.unwrap(
           Deferred.await(accepted).pipe(
             Effect.as(
-              Stream.make({
-                type: "provider_turn.updated" as const,
-                driver,
-                providerTurn: {
-                  id: ids.rootProviderTurnId,
-                  providerThreadId: ids.providerThreadId,
-                  nodeId: ids.rootNodeId,
-                  runAttemptId: ids.attemptId,
-                  nativeTurnRef: null,
-                  ordinal: 1,
-                  status: "running" as const,
-                  startedAt: now,
-                  completedAt: null,
-                },
-              }).pipe(
+              Stream.make(
+                { type: "provider_turn.updated" as const, driver, providerTurn: runningTurn },
+                ...(successor
+                  ? [
+                      {
+                        type: "provider_turn.updated" as const,
+                        driver,
+                        providerTurn: {
+                          ...runningTurn,
+                          id: nextId,
+                          ordinal: 2,
+                          runAttemptId:
+                            successor === "same-attempt"
+                              ? ids.attemptId
+                              : RunAttemptId.make("foreign-attempt"),
+                        },
+                      },
+                    ]
+                  : []),
+              ).pipe(
                 Stream.concat(
                   Stream.fromEffect(
-                    Deferred.await(interrupted).pipe(
-                      Effect.as(rootTerminalEvent(ids, "interrupted")),
+                    Deferred.succeed(turnConsumed, undefined).pipe(
+                      Effect.andThen(
+                        Deferred.await(interrupted).pipe(Effect.timeoutOption("6 seconds")),
+                      ),
+                      Effect.as(
+                        rootTerminalEvent(
+                          successor === "same-attempt"
+                            ? { ...ids, rootProviderTurnId: nextId }
+                            : ids,
+                          stops ? "interrupted" : "completed",
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -3941,12 +4003,27 @@ it.effect("interrupts a provider turn that starts after Stop settled its attempt
             ),
           ),
         ),
+      afterStart: (closed) =>
+        Effect.race(Deferred.await(turnConsumed), Deferred.await(closed)).pipe(
+          Effect.andThen(TestClock.adjust("6 seconds")),
+        ),
       interruptTurn: (input) => Deferred.succeed(interrupted, input).pipe(Effect.asVoid),
     });
+    assert.equal(yield* Deferred.isDone(interrupted), stops);
+    if (!stops) {
+      assert.include(observed, "run:completed");
+      assert.isAtLeast(yield* Ref.get(reads), 4);
+      return;
+    }
     const call = yield* Deferred.await(interrupted);
-    assert.equal(call.providerTurnId, ids.rootProviderTurnId);
+    assert.equal(
+      call.providerTurnId,
+      successor === "same-attempt" ? nextId : ids.rootProviderTurnId,
+    );
     assert.equal(call.providerThread.id, ids.providerThreadId);
     assert.isTrue(call.retainStopAfterCallerTimeout);
+    assert.isUndefined(call.requestRuntimeRestart);
+    assert.equal(yield* Ref.get(reads), failures + 1);
   }),
 );
 

@@ -53,6 +53,8 @@ const isProviderTurnControlError = Schema.is(ProviderTurnControlError);
 
 export interface ProviderTurnControlServiceV2Shape {
   readonly interrupt: (input: {
+    /** The outbox verified the accepted Stop receipt for this exact effect. */
+    readonly committedStop?: true;
     readonly subagent?: {
       readonly id: NodeId;
       readonly nativeTaskId: string;
@@ -327,12 +329,18 @@ export const layer: Layer.Layer<
                 : { requestedAt: input.subagent.requestedAt }),
             });
           }
+          const { runAttemptId } = loaded.providerTurn;
           // Settled turns still reach adapters, which alone know whether background work remains.
           yield* session.value
             .interruptTurn({
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
               requestRuntimeRestart: true,
+              ...(input.committedStop === true &&
+              loaded.providerTurn.status === "running" &&
+              runAttemptId !== null
+                ? { committedQueuedStopAttemptId: runAttemptId }
+                : {}),
             })
             .pipe(
               Effect.provideService(ProviderControlDeadline, interruptDeadline),
@@ -353,7 +361,6 @@ export const layer: Layer.Layer<
             // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
             // The wait spends only what remains of the Stop budget, at most two seconds.
             const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
-            const { runAttemptId } = loaded.providerTurn;
             yield* awaitSettled(input.threadId, {
               providerThreadId: input.providerThreadId,
               providerTurnId: input.providerTurnId,
