@@ -390,6 +390,17 @@ export function makeDependencyStore(
       }
     return rows.length > 0;
   });
+  const releaseRunWaits = Effect.fn("DependencyStore.releaseRunWaits")(function* (
+    threadId: ThreadId,
+    runIds: ReadonlyArray<RunId>,
+  ) {
+    if (runIds.length === 0 || !(yield* available)) return;
+    const rows = yield* sql<{ dependency_id: string }>`
+      SELECT dependency_id FROM jones_thread_result_dependencies
+      WHERE waiter_thread_id = ${threadId} AND waiter_run_id IN ${sql.in(runIds)}
+        AND state IN ('sending', 'awaiting', 'resolved')`;
+    for (const row of rows) yield* release(threadId, row.dependency_id);
+  });
   const answer = Effect.fn("DependencyStore.answer")(function* (
     threadId: ThreadId,
     requestId: string,
@@ -542,6 +553,7 @@ export function makeDependencyStore(
     observe,
     resolve,
     release,
+    releaseRunWaits,
     answer,
     disposeRequests,
     disposeRunRequests,

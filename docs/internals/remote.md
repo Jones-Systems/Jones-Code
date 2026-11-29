@@ -167,6 +167,9 @@ attempt, turn, or individually addressable background task, with outcomes
 recorded separately. Older peers and bindings that lack the necessary evidence
 leave the Stop owed. Public whole-thread Stop remains available to callers that
 explicitly request it.
+Upgrade the sending environment before relying on this scope. Its older
+follower sends the public whole-thread operation without task or run identity.
+Upgrading only the receiver preserves that operation's whole-thread behavior.
 
 A held follow-up that arrives after cancellation is withdrawn by its exact
 admission ID and binding digest. Receipt lookup can prove a refusal from a

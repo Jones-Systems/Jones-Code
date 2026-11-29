@@ -165,6 +165,7 @@ function includesOwnedChild(
   effect: Statement.Fragment,
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
+  reservation?: Statement.Fragment,
 ) {
   return sql`EXISTS (
     WITH RECURSIVE stop_root AS (
@@ -173,6 +174,12 @@ function includesOwnedChild(
         AND receipt.aggregate_kind = 'thread' AND receipt.status = 'accepted' AND receipt.error IS NULL
         AND receipt.aggregate_id = json_extract(${effect}.payload_json, '$.rootStop.threadId')
         AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+        ${
+          reservation === undefined
+            ? sql``
+            : sql`AND receipt.rowid > ${reservation}.rowid
+            AND receipt.result_sequence >= ${reservation}.result_sequence`
+        }
     ), ${scopedRunAncestry(sql, threadId, runId)}
     SELECT 1 FROM owned_ancestry AS ancestry, stop_root
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
@@ -233,7 +240,7 @@ export function readStopAfterRemoteReservation(
             AND fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop-owned'
             AND ((fanout.thread_id = ${threadId} AND EXISTS (
               SELECT 1 FROM json_each(fanout.payload_json, '$.taskIds') WHERE value = ${taskId}
-            )) OR ${includesOwnedChild(sql, sql`fanout`, sql`${threadId}`, sql`${runId}`)}))
+            )) OR ${includesOwnedChild(sql, sql`fanout`, sql`${threadId}`, sql`${runId}`, sql`reserved`)}))
         ) AND stopped.aggregate_kind = 'thread'
         AND (stopped.aggregate_id = reserved.aggregate_id
           OR stopped.aggregate_id IN (SELECT thread_id FROM ancestors))

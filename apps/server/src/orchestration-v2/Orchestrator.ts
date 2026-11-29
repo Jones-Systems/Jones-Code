@@ -5312,14 +5312,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cohort?.delivery != null &&
       (input.stoppedTaskIds === undefined ||
         cohort.delivery.taskIds.some((id) => !disposesTask(id)));
+    const pendingSiblings =
+      input.stoppedTaskIds !== undefined && keepsResults && !keepDelivery
+        ? tasks.filter(
+            (task) =>
+              !disposesTask(task.id) &&
+              task.completionDelivery?.state === "pending" &&
+              isTerminalDelegatedTaskStatus(task.status),
+          )
+        : [];
+    const generation = cohort?.nextGeneration ?? 1;
+    const successor =
+      pendingSiblings.length === 0
+        ? null
+        : {
+            generation,
+            messageId: yield* idAllocator.allocate
+              .message({
+                threadId: parentRun.threadId,
+                ordinal:
+                  (yield* projectionStore
+                    .getMessageCount(parentRun.threadId)
+                    .pipe(mapDispatchError(input.command))) + 1,
+              })
+              .pipe(mapDispatchError(input.command)),
+            taskIds: pendingSiblings.map((task) => task.id),
+          };
     const nextCohort = {
       disposition: keepsResults
         ? "open"
         : cohort?.disposition === "disposed"
           ? "disposed"
           : input.disposition,
-      nextGeneration: cohort?.nextGeneration ?? 1,
-      delivery: keepDelivery ? cohort!.delivery : null,
+      nextGeneration: generation + (successor === null ? 0 : 1),
+      delivery: keepDelivery ? cohort!.delivery : successor,
     } as const;
     yield* emitEvent({
       type: "run.updated",
@@ -5333,6 +5359,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         delegatedCompletion: nextCohort,
       },
     });
+    for (const task of pendingSiblings) {
+      yield* emitEvent({
+        type: "subagent.updated",
+        threadId: parentRun.threadId,
+        runId: parentRun.id,
+        nodeId: task.id,
+        driver: task.driver,
+        providerInstanceId: task.providerInstanceId,
+        occurredAt: input.now,
+        payload: {
+          ...task,
+          completionDelivery: { state: "claimed", observedByRunId: null },
+          updatedAt: input.now,
+        },
+      });
+    }
     for (const task of tasks) {
       if (
         !disposesTask(task.id) ||
@@ -17958,7 +18000,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         roots.map(({ run_id }) => run_id),
       );
     }
-    if (projection.thread.deletedAt !== null) return;
+    if (projection.thread.deletedAt !== null) return { runIds: [] };
     const now = yield* DateTime.now;
     const interruptedStartIds: RunId[] = [];
     const ownedIds = new Set(owned.map(({ id }) => id));
@@ -18069,12 +18111,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           request: { type: "delegated-tasks.stop-owned", taskIds, rootStop },
         } satisfies PendingOrchestrationEffectV2,
       ]);
-    if (interruptedStartIds.length > 0)
-      return {
-        effectTypes: ["provider-turn.start", "provider-turn.restart"] as const,
-        runIds: interruptedStartIds,
-        reason: "Task-owned runs were interrupted before provider start.",
-      };
+    return {
+      runIds: [...ownedIds],
+      cancelUnsettledEffects:
+        interruptedStartIds.length === 0
+          ? undefined
+          : {
+              effectTypes: ["provider-turn.start", "provider-turn.restart"] as const,
+              runIds: interruptedStartIds,
+              reason: "Task-owned runs were interrupted before provider start.",
+            },
+    };
   });
 
   const dispatchThreadStop = Effect.fn("Orchestrator.dispatchThreadStop")(function* (
@@ -19612,6 +19659,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
       readonly queuedActionBasis?: QueuedAction.Basis;
+      readonly scopedStopRunIds?: ReadonlyArray<RunId>;
     },
     OrchestratorV2Error
   > {
@@ -19632,6 +19680,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       | undefined;
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
+    let scopedStopRunIds: ReadonlyArray<RunId> | undefined;
     let legacyDeletionTarget: string | undefined;
     switch (command.type) {
       case "thread.create": {
@@ -20274,9 +20323,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.stop": {
         const owned = yield* ScopedTaskStop;
-        cancelUnsettledEffects = yield* owned === undefined
-          ? dispatchThreadStop(command, events, effects)
-          : dispatchOwnedTaskStop(command, owned, events, effects);
+        if (owned === undefined) {
+          cancelUnsettledEffects = yield* dispatchThreadStop(command, events, effects);
+        } else {
+          const stopped = yield* dispatchOwnedTaskStop(command, owned, events, effects);
+          scopedStopRunIds = stopped.runIds;
+          cancelUnsettledEffects = stopped.cancelUnsettledEffects;
+        }
         break;
       }
       case "queued-message.promote-batch-to-steer":
@@ -20478,6 +20531,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ),
           }),
       ...(cancelUnsettledEffects === undefined ? {} : { cancelUnsettledEffects }),
+      ...(scopedStopRunIds === undefined ? {} : { scopedStopRunIds }),
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
         : { updateDelegatedCompletionOnlyRunId }),
@@ -21492,6 +21546,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           acceptedAt,
           ...(scopedStopSequence === undefined ? {} : { scopedStopSequence }),
+          ...(plan.scopedStopRunIds === undefined
+            ? {}
+            : { scopedStopRunIds: plan.scopedStopRunIds }),
           ...(command.type === "message.dispatch" &&
           command.usageLimitContinuationOfRunId !== undefined
             ? {
@@ -21637,7 +21694,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           committed.storedEvents.length !== 0)) ||
       // A steer restart that settled a wake can reserve the next one for its siblings.
       ((command.type === "message.dispatch" ||
-        command.type === "queued-message.promote-to-steer") &&
+        command.type === "queued-message.promote-to-steer" ||
+        (command.type === "thread.stop" && scopedStop !== undefined)) &&
         committed.storedEvents.some(
           ({ event }) =>
             event.type === "subagent.updated" &&

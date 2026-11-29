@@ -161,12 +161,27 @@ it.effect(
       yield* TestClock.adjust(WORK_MODE_INTERVAL_MS - 1);
       expect(yield* admission()).toBe("skipped");
       expect(dispatched).toBe(0);
+      yield* receipt("scoped-stop-for-older-run", TASK_OWNED_STOP_RECEIPT, threadId);
       yield* TestClock.adjust(1);
       expect(yield* admission()).toBe("dispatched");
       expect(dispatched).toBe(1);
       expect(yield* admission()).toBe("skipped");
       expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
         true,
+      );
+      yield* receipt("scoped-stop-for-captured-run", TASK_OWNED_STOP_RECEIPT, threadId);
+      const markers = yield* sql<{ sequence: number }>`
+        INSERT INTO orchestration_events
+          (event_id,command_id,stream_id,stream_version,aggregate_kind,event_type,occurred_at,actor_kind,payload_json,
+           metadata_json,application_event_version)
+        VALUES ('scoped-stop-marker','scoped-stop-for-captured-run',${threadId},1,'thread',
+          'turn-item.updated','1970-01-01T00:00:00.000Z','system',
+          json_object('type','run_interrupt_request','runId',${state.projection.runs[0]!.id}),'{}',2)
+        RETURNING sequence`;
+      yield* sql`UPDATE orchestration_command_receipts SET result_sequence=${markers[0]!.sequence}
+        WHERE command_id='scoped-stop-for-captured-run'`;
+      expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
+        false,
       );
       yield* receipt("later-noop-stop", "thread.runtime.stop", threadId);
       expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(

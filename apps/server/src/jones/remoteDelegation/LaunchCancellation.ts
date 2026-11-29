@@ -133,28 +133,30 @@ export const cancelDelegatedLaunch = Effect.fn("RemoteDelegation.cancelLaunch")(
     scope.requestNamespace,
     input.clientRequestId,
   );
-  return yield* reconcileDelegatedLaunchCancellation(
-    [CommandId.make(hashed), CommandId.make(legacy)],
-    origin,
-    input.projectId,
-  ).pipe(
-    Effect.tap((result) =>
-      result.state !== "closed"
-        ? Effect.void
-        : withdrawClosedAdmission(origin, input.clientRequestId, input.projectId).pipe(
-            Effect.catch(() =>
-              Effect.logWarning("The closed linked launch could not withdraw its admission."),
-            ),
-          ),
-    ),
-    Effect.mapError(
-      () =>
-        new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "The original linked task launch could not be reconciled.",
-        }),
-    ),
-  );
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql
+    .withTransaction(
+      reconcileDelegatedLaunchCancellation(
+        [CommandId.make(hashed), CommandId.make(legacy)],
+        origin,
+        input.projectId,
+      ).pipe(
+        Effect.tap((result) =>
+          result.state === "closed"
+            ? withdrawClosedAdmission(origin, input.clientRequestId, input.projectId)
+            : Effect.void,
+        ),
+      ),
+    )
+    .pipe(
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "The original linked task launch could not be reconciled.",
+          }),
+      ),
+    );
 });
 
 export const toolkit = Toolkit.make(CancelDelegatedLaunchTool);

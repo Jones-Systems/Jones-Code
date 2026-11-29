@@ -4,7 +4,10 @@ import {
   cancelDelegatedLaunch,
   reconcileDelegatedLaunchCancellation,
 } from "../jones/remoteDelegation/LaunchCancellation.ts";
-import { RemoteAdmissionIntake } from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
+import {
+  RemoteAdmissionIntake,
+  RemoteAdmissionIntakeError,
+} from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
 import { recoveryNamespaceIdentities } from "../jones/remoteAdmissionIntegration/LaunchRecovery.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -707,6 +710,7 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
         }
       }
       let withdrawals = 0;
+      let failWithdrawal = state === "held";
       const resolve = cancelDelegatedLaunch({ clientRequestId, projectId }).pipe(
         Effect.provideService(McpInvocationContext, scope),
         Effect.provide(
@@ -716,6 +720,15 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
             withdraw: ({ id, bindingDigest }, session) =>
               sql`UPDATE jones_remote_admissions SET status = 'cancelled' WHERE id = ${id}`.pipe(
                 Effect.orDie,
+                Effect.flatMap(() => {
+                  if (!failWithdrawal) return Effect.void;
+                  failWithdrawal = false;
+                  return Effect.fail(
+                    new RemoteAdmissionIntakeError({
+                      cause: "Synthetic withdrawal rollback",
+                    }),
+                  );
+                }),
                 Effect.map(() => {
                   assert.equal(id, origin.sessionId);
                   assert.equal(session, origin.sessionId);
@@ -734,6 +747,14 @@ it.effect.each(["started", "absent", "shell", "held"] as const)(
           }),
         ),
       );
+      if (state === "held") {
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve)));
+        assert.isEmpty(yield* sql`SELECT 1 FROM jones_delegated_launch_fences`);
+        assert.deepEqual(
+          yield* sql`SELECT status FROM jones_remote_admissions WHERE client_id=${origin.sessionId}`,
+          [{ status: "held" }],
+        );
+      }
       const resolved = yield* resolve;
       assert.deepEqual(yield* resolve, resolved);
       assert.equal(withdrawals, state === "held" ? 1 : 0);

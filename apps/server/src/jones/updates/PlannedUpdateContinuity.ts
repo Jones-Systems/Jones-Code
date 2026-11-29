@@ -1,4 +1,4 @@
-import { TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
+import { readScopedStoppedRunIds, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import {
   PlannedContinuityError,
   PlannedUpdateContinuity,
@@ -105,7 +105,6 @@ export const make = Effect.gen(function* () {
   const controlsUnchanged = Effect.fn("PlannedUpdateContinuity.controlsUnchanged")(function* (
     snapshot: PlannedThreadSnapshot,
     projection: OrchestrationV2ThreadProjection,
-    forQueue = false,
   ) {
     if (snapshot.receiptRowId !== 0) {
       const anchor = yield* sql<{
@@ -122,9 +121,11 @@ export const make = Effect.gen(function* () {
       SELECT command_id,command_type,accepted_at FROM orchestration_command_receipts
       WHERE aggregate_kind='thread' AND aggregate_id=${snapshot.threadId}
         AND rowid>${snapshot.receiptRowId} AND status='accepted'
-        AND (${forQueue ? 1 : 0} = 0 OR command_type <> ${TASK_OWNED_STOP_RECEIPT})`;
+        AND command_type <> ${TASK_OWNED_STOP_RECEIPT}`;
     const ids = continuationRunIds(snapshot, projection);
     if (receipts.some((receipt) => changesPlannedControl(receipt, snapshot, ids))) return false;
+    const stopped = yield* readScopedStoppedRunIds(sql, snapshot.threadId, snapshot.receiptRowId);
+    if (stopped.some(({ run_id }) => ids.has(run_id))) return false;
     const preferences = yield* settings.getSettings;
     return (
       snapshot.explicitContinuation ||
@@ -295,7 +296,7 @@ export const make = Effect.gen(function* () {
             row === undefined ||
             row.queue_done !== 0 ||
             !canReleasePlannedQueue(row.snapshot, projection) ||
-            !(yield* controlsUnchanged(row.snapshot, projection, true))
+            !(yield* controlsUnchanged(row.snapshot, projection))
           )
             return undefined;
           return CommandId.make(

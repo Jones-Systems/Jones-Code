@@ -480,6 +480,7 @@ export interface EventSinkV2Shape {
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
     readonly scopedStopSequence?: number;
+    readonly scopedStopRunIds?: ReadonlyArray<RunId>;
     readonly usageLimitContinuation?: {
       readonly runId: RunId;
       readonly requestId: CommandId | undefined;
@@ -2174,6 +2175,8 @@ const layerBase: Layer.Layer<
           }
           const receiptCommandType =
             input.scopedStopSequence === undefined ? input.commandType : TASK_OWNED_STOP_RECEIPT;
+          if (input.scopedStopRunIds !== undefined)
+            yield* dependencies.releaseRunWaits(input.threadId, input.scopedStopRunIds);
           yield* acceptDependencyEvents(
             dependencies,
             storedEvents.map((stored) => stored.event),

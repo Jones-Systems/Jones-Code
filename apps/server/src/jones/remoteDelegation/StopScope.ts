@@ -44,6 +44,31 @@ export const ScopedTaskStop = Context.Reference<TaskStopScope | undefined>(
   { defaultValue: () => undefined },
 );
 
+/** Identify runs affected by a scoped receipt without treating it as whole-thread control. */
+export function readScopedStoppedRunIds(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  afterReceiptRowId: number,
+) {
+  return sql<{ readonly run_id: RunId }>`
+    SELECT DISTINCT CASE WHEN event.event_type = 'run.updated'
+      THEN json_extract(event.payload_json, '$.id')
+      ELSE json_extract(event.payload_json, '$.runId') END AS run_id
+    FROM orchestration_command_receipts AS receipt
+    JOIN orchestration_events AS event ON event.command_id = receipt.command_id
+      AND event.stream_id = receipt.aggregate_id AND event.aggregate_kind = 'thread'
+      AND event.application_event_version = 2 AND event.sequence <= receipt.result_sequence
+    WHERE receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = ${threadId}
+      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+      AND receipt.rowid > ${afterReceiptRowId} AND receipt.status = 'accepted' AND receipt.error IS NULL
+      AND (
+        (event.event_type = 'turn-item.updated'
+          AND json_extract(event.payload_json, '$.type') = 'run_interrupt_request')
+        OR (event.event_type = 'run.updated'
+          AND json_extract(event.payload_json, '$.status') IN ('interrupted', 'cancelled'))
+      )`;
+}
+
 /** An automatic failover owns its exact accepter and the user message that started the next run. */
 export const readStopFailoverContinuations = Effect.fn(
   "RemoteDelegation.readStopFailoverContinuations",
