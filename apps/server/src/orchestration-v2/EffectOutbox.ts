@@ -21,11 +21,19 @@ import {
   recoveryStartParentAllowed,
   recoveryStartSettlementDelayMs,
   restartContinuationAllowed,
+  scopedTaskStartAllowed,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import type { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import { makeRuntimeStartDispatch } from "../jones/runtime/RuntimeStartDispatch.ts";
 import { makeWakeSteerOutcomes } from "../jones/orchestration/DelegatedWakeDelivery.ts";
-import { CommandId, type MessageId, ThreadId, type OrchestrationV2Run } from "@t3tools/contracts";
+import {
+  CommandId,
+  type MessageId,
+  ThreadId,
+  type RunId,
+  type RunAttemptId,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -71,6 +79,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",
+  "delegated-tasks.stop-owned",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -78,6 +87,7 @@ export const PROCESS_BOUND_EFFECT_TYPES = [
   "provider-session.apply-thread-title",
   "provider-turn.start",
   "provider-turn.interrupt",
+  "provider-turn.interrupt-owned",
   "provider-turn.steer",
   "provider-turn.steer-batch",
   "provider-turn.restart",
@@ -147,6 +157,7 @@ export interface EffectOutboxV2Shape {
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
     readonly keepEffectIds?: ReadonlyArray<string>;
+    readonly runIds?: ReadonlyArray<RunId>;
     readonly preserveSteerBatchRestorations?: true;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -171,6 +182,10 @@ export interface EffectOutboxV2Shape {
   readonly allowsClaimedRecoveryStart: (
     claim: OrchestrationEffectV2,
     run: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly allowsClaimedTaskStart: (
+    claim: OrchestrationEffectV2,
+    attemptId: RunAttemptId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly allowsClaimedContinuationStart: (
     claim: OrchestrationEffectV2,
@@ -605,9 +620,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effectTypes,
           reason,
           keepEffectIds,
+          runIds,
           preserveSteerBatchRestorations,
         }) {
-          if (effectTypes.length === 0) return [];
+          if (effectTypes.length === 0 || runIds?.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,
@@ -622,6 +638,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              AND ${runIds === undefined ? sql`1` : sql`json_extract(payload_json, '$.runId') IN ${sql.in(runIds)}`}
               AND ${keepEffectIds?.length ? sql`effect_id NOT IN ${sql.in(keepEffectIds)}` : sql`1`}
               AND ${preserveSteerBatchRestorations ? sql`NOT (${pendingSteerBatchRestoration(sql)})` : sql`1`}
               AND ${allowed}
@@ -890,6 +907,27 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) =>
               new EffectOutboxError({
                 operation: "recovery-start-admission",
+                effectId: claim.id,
+                cause,
+              }),
+          ),
+        ),
+      allowsClaimedTaskStart: (claim, attemptId) =>
+        sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE ${capturedClaim(claim)} AND status = 'running'
+            AND ${scopedTaskStartAllowed(
+              sql,
+              sql`effect.thread_id`,
+              sql`json_extract(effect.payload_json, '$.runId')`,
+              sql`${attemptId}`,
+            )}
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({
+                operation: "task-start-admission",
                 effectId: claim.id,
                 cause,
               }),

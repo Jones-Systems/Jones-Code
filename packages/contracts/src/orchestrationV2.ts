@@ -4202,13 +4202,10 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
-    /**
-     * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
-     * sets `remoteChild.stoppedThere` on a task this report completes. On a task already
-     * cancelled or stopped here only `stopped` does, since a run that ended by itself leaves
-     * the stop owed for whatever follows it.
+    /** `ran-out` confirms natural completion. `stopped` acknowledges a numbered Stop.
+     * `unconfirmed` records an outstanding Stop with the first result.
      */
-    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
+    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped", "unconfirmed"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
   }),

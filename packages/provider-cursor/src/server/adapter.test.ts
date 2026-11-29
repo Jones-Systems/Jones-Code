@@ -404,6 +404,24 @@ describe("CursorAdapterV2", () => {
         }),
         requestRuntimeRestart: true,
       };
+      if (mode === "native handle unavailable") {
+        const pastTurn = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: CursorAgentSdk.CURSOR_PROVIDER,
+          nativeTurnId: "earlier-task",
+        });
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              runtime.interruptTurn({
+                providerThread,
+                providerTurnId: pastTurn,
+                requireExactActiveTurn: true,
+              }),
+            ),
+          ),
+        );
+        assert.equal(closes, 0);
+      }
       const stopping = yield* runtime.interruptTurn(stopInput).pipe(Effect.exit, Effect.forkChild);
       yield* TestClock.adjust("2 seconds");
       assert.equal(closes, 1);

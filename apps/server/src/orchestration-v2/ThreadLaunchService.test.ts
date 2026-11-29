@@ -1,3 +1,12 @@
+import { acceptDelegatedTaskStop } from "../jones/remoteDelegation/StopIngress.ts";
+import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import {
+  cancelDelegatedLaunch,
+  reconcileDelegatedLaunchCancellation,
+} from "../jones/remoteDelegation/LaunchCancellation.ts";
+import { RemoteAdmissionIntake } from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
+import { recoveryNamespaceIdentities } from "../jones/remoteAdmissionIntegration/LaunchRecovery.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -21,6 +30,7 @@ import {
   EnvironmentId,
   GitCommandError,
   MessageId,
+  NodeId,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
   RunId,
   ProjectId,
@@ -397,6 +407,7 @@ function makeHarness(options: HarnessOptions = {}) {
       layerExternalServices,
       // The same memoized receipt store and event sink the launch service records through.
       layerReceipts,
+      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
       Layer.effect(EventSink.EventSinkV2, EventSink.EventSinkV2).pipe(
         Layer.provide(layerOrchestrator),
       ),
@@ -623,6 +634,172 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
     );
   }).pipe(Effect.provide(harness.layer));
 });
+
+it.effect.each(["started", "absent", "shell", "held"] as const)(
+  "reconciles a delegated launch with %s receiver evidence",
+  (state) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sql = yield* SqlClient.SqlClient;
+      const origin = {
+        sessionId: "mcp-session:linked",
+        environmentId: EnvironmentId.make("environment:linked"),
+        threadId: ThreadId.make("thread:remote-parent"),
+      };
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("environment:receiver"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: `client:${origin.sessionId}`,
+        thread: undefined,
+        client: {
+          sessionId: origin.sessionId,
+          label: "Linked laptop",
+          access: "full-access",
+          linked: true,
+          remoteOrigin: {
+            schemaVersion: "t3.linked-message-origin/v1",
+            linkSessionId: origin.sessionId,
+            environmentId: origin.environmentId,
+            thread: { threadId: origin.threadId, title: "Parent" },
+          },
+        },
+      };
+
+      const clientRequestId = "delegated-receiver";
+      const { hashed } = recoveryNamespaceIdentities(scope.requestNamespace, clientRequestId);
+      const launchId = CommandId.make(hashed);
+      const threadId = ThreadId.make(launchId);
+      const shell = {
+        ...launchInput({ command: launchId, thread: threadId }),
+        createdBy: "agent" as const,
+        creationSource: "mcp" as const,
+        linkOrigin: { sessionId: origin.sessionId, label: "Linked laptop" },
+        delegatedFrom: {
+          environmentId: origin.environmentId,
+          threadId: origin.threadId,
+          title: "Parent",
+        },
+      };
+      const prompt = {
+        ...shell,
+        initialMessage: {
+          messageId: MessageId.make(launchId),
+          text: "First message",
+          attachments: [],
+        },
+      };
+      if (state === "shell" || state === "started")
+        yield* launches.launch(state === "started" ? prompt : shell);
+      const heldAt = "2026-11-29T00:00:00.000Z";
+      if (state === "held") {
+        const envelope = JSON.stringify({
+          operation: "t3_thread_launch",
+          target: { projectId },
+          payload: { params: { clientRequestId, delegatedFrom: shell.delegatedFrom } },
+        });
+        for (const sessionId of [origin.sessionId, "mcp-session:foreign"]) {
+          yield* sql`INSERT INTO jones_remote_admissions
+            (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json, status, created_at, updated_at)
+            VALUES (${sessionId}, ${sessionId}, ${clientRequestId}, 'fixture', 'digest', ${envelope}, 'held', ${heldAt}, ${heldAt})`;
+        }
+      }
+      let withdrawals = 0;
+      const resolve = cancelDelegatedLaunch({ clientRequestId, projectId }).pipe(
+        Effect.provideService(McpInvocationContext, scope),
+        Effect.provide(
+          Layer.mock(RemoteAdmissionIntake)({
+            isLiveClaim: () => false,
+            register: () => undefined,
+            withdraw: ({ id, bindingDigest }, session) =>
+              sql`UPDATE jones_remote_admissions SET status = 'cancelled' WHERE id = ${id}`.pipe(
+                Effect.orDie,
+                Effect.map(() => {
+                  assert.equal(id, origin.sessionId);
+                  assert.equal(session, origin.sessionId);
+                  assert.equal(bindingDigest, "digest");
+                  withdrawals++;
+                  return {
+                    id,
+                    bindingDigest,
+                    status: "cancelled" as const,
+                    commandId: null,
+                    createdAt: heldAt,
+                    updatedAt: heldAt,
+                  };
+                }),
+              ),
+          }),
+        ),
+      );
+      const resolved = yield* resolve;
+      assert.deepEqual(yield* resolve, resolved);
+      assert.equal(withdrawals, state === "held" ? 1 : 0);
+      if (state === "held") {
+        const [foreign] = yield* sql<{ status: string }>`SELECT status FROM jones_remote_admissions
+          WHERE client_id = 'mcp-session:foreign'`;
+        assert.equal(foreign?.status, "held");
+      }
+      const navigation =
+        yield* sql`SELECT 1 FROM jones_thread_links WHERE kind = 'launch' AND to_thread_id = ${threadId}`;
+      assert.lengthOf(navigation, 0);
+      if (state === "started") {
+        const { runs } = yield* threads.getThreadProjection(threadId);
+        assert.deepEqual(resolved, { state: "started", projectId, threadId, runId: runs[0]!.id });
+        assert.lengthOf(runs, 1);
+        assert.deepEqual(
+          yield* reconcileDelegatedLaunchCancellation(
+            [launchId],
+            {
+              ...origin,
+              threadId: ThreadId.make("thread:other-origin"),
+            },
+            projectId,
+          ),
+          { state: "unknown", projectId },
+        );
+        const stopInput = {
+          threadId,
+          originalRunId: runs[0]!.id,
+          taskId: NodeId.make("node:delegated-receiver"),
+          generation: 1,
+        };
+        const stop = (input: typeof stopInput) =>
+          acceptDelegatedTaskStop(input).pipe(Effect.provideService(McpInvocationContext, scope));
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              stop({
+                ...stopInput,
+                originalRunId: RunId.make("run:other"),
+              }),
+            ),
+          ),
+        );
+        const stopped = yield* stop(stopInput);
+        assert.deepEqual(stopped, { ...stopInput, state: "accepted" });
+        assert.deepEqual(yield* stop(stopInput), stopped);
+        assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "interrupted");
+      } else {
+        assert.deepEqual(resolved, { state: "closed", projectId });
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(launches.launch(prompt))));
+        if (state === "shell") {
+          const { runs, messages } = yield* threads.getThreadProjection(threadId);
+          assert.lengthOf(runs, 0);
+          assert.lengthOf(messages, 0);
+        } else {
+          assert.isFalse(
+            (yield* threads.listProjectThreads({ projectId, includeSubagents: true })).some(
+              (thread) => thread.id === threadId,
+            ),
+          );
+        }
+      }
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 it.effect("runs a thread-bound automation on the provider the thread uses now", () => {
   const harness = makeHarness({ adapters: [adapter, claudeAdapter] });

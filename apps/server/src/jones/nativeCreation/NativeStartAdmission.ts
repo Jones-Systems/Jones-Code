@@ -344,7 +344,11 @@ export const layer = Layer.effect(
             },
             publishing,
           );
-          if (!settledClaim) yield* claim.value.check;
+          if (!settledClaim) {
+            yield* claim.value.check;
+            if (!(yield* outbox.allowsClaimedTaskStart(captured, input.attemptId)))
+              return yield* refused();
+          }
           if (
             recoveryResend &&
             continuation === undefined &&

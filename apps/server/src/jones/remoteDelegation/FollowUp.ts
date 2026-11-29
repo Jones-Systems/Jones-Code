@@ -569,6 +569,7 @@ export const make = Effect.gen(function* () {
     if (intent?.status === "pending") yield* recoverOne(intent);
   });
   return {
+    byTask: store.byTask,
     prepare,
     send,
     reconcile,

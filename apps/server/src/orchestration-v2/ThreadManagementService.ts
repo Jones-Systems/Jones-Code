@@ -1,3 +1,4 @@
+import { ScopedTaskStop, type TaskStopReceipt } from "../jones/remoteDelegation/StopScope.ts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type { PreparationContext } from "../jones/ordinaryCheckout/CheckoutCommit.ts";
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
@@ -633,6 +634,8 @@ export interface ThreadManagementServiceShape
   >;
   readonly stopDelegatedTasks: (input: {
     readonly acceptedStop?: true;
+    readonly ownedTaskIds?: ReadonlyArray<import("@t3tools/contracts").NodeId>;
+    readonly rootStop?: TaskStopReceipt;
     readonly remoteDispatch?: Orchestrator.OrchestratorV2["Service"]["dispatch"];
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
@@ -2209,8 +2212,9 @@ const make = Effect.gen(function* () {
     );
     const childrenBornAfterStop = new Set(laterChildren.map(({ child_id }) => child_id));
     const stoppedChildThreadIds = new Set<ThreadId>();
+    const scoped = input.ownedTaskIds === undefined ? undefined : new Set(input.ownedTaskIds);
     for (const task of subagents) {
-      if (task.origin !== "app_owned") continue;
+      if (task.origin !== "app_owned" || (scoped !== undefined && !scoped.has(task.id))) continue;
       if (task.childThreadId === null) {
         if (remoteTasksBornAfterStop.has(task.id)) continue;
         // A task in a linked environment ends here; its follower then stops it there.
@@ -2249,6 +2253,22 @@ const make = Effect.gen(function* () {
         continue;
       }
       const threadId = task.childThreadId;
+      if (scoped !== undefined) {
+        yield* dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`${input.commandId}:owned-stop:${task.id}`),
+          threadId,
+        }).pipe(
+          Effect.provideService(ScopedTaskStop, {
+            kind: "local",
+            taskId: task.id,
+            parentThreadId: input.threadId,
+            rootStop: input.rootStop ?? { threadId: input.threadId, commandId: input.commandId },
+          }),
+          Effect.catch((error) => Effect.sync(() => failures.push(error))),
+        );
+        continue;
+      }
       // Follow-up tasks reuse a child thread; walk its subtree only once.
       if (childrenBornAfterStop.has(threadId) || stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);

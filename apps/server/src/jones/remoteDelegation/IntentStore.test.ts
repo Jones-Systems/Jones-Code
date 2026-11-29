@@ -281,31 +281,38 @@ const followUpEnvelope = (id: CommandId, title?: string): Store.FollowUpEnvelope
   },
 });
 
-it.effect("retains a bound follow-up's Stop identity for the lifetime of its task", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-09-01T00:00:00.000Z"));
-    const sql = yield* SqlClient.SqlClient;
-    const store = yield* Store.make;
-    const followUps = yield* Store.makeFollowUps;
-    const key = CommandId.make("old-follow-up");
-    const taskId = NodeId.make("old-follow-up-task");
-    const intent = yield* followUps.prepare(key, {}, followUpEnvelope(key));
-    yield* followUps.reserved(key, taskId);
-    yield* followUps.finish(key, "recorded");
-    yield* sql`CREATE TABLE orchestration_v2_projection_subagents (
-      subagent_id TEXT PRIMARY KEY,
-      thread_id TEXT NOT NULL
-    )`;
-    yield* sql`INSERT INTO orchestration_v2_projection_subagents
-      (subagent_id, thread_id)
-      VALUES (${taskId}, ${intent.envelope.request.parentThreadId})`;
-    const cutoff = "2026-10-11T12:00:00.000Z";
-    assert.equal(yield* store.pruneFinished(cutoff), 0);
-    assert.isTrue(yield* (yield* Store.makeFollowUps).isRecordedTask(taskId));
-    yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = ${taskId}`;
-    assert.equal(yield* store.pruneFinished(cutoff), 1);
-    assert.isFalse(yield* followUps.isRecordedTask(taskId));
-  }).pipe(Effect.provide(layer)),
+it.effect.each(["launch", "follow-up"] as const)(
+  "retains a bound %s's Stop identity for the lifetime of its task",
+  (kind) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-09-01T00:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const store = yield* Store.make;
+      const followUps = yield* Store.makeFollowUps;
+      const key = CommandId.make(`old-${kind}`);
+      const taskId = NodeId.make(`old-${kind}-task`);
+      if (kind === "launch") {
+        yield* store.prepare(key, {}, envelope);
+        yield* store.recorded(key, taskId);
+      } else {
+        yield* followUps.prepare(key, {}, followUpEnvelope(key));
+        yield* followUps.reserved(key, taskId);
+        yield* followUps.finish(key, "recorded");
+      }
+      yield* sql`CREATE TABLE orchestration_v2_projection_subagents (
+        subagent_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL
+      )`;
+      yield* sql`INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id)
+        VALUES (${taskId}, ${envelope.request.parentThreadId})`;
+      const cutoff = "2026-10-11T12:00:00.000Z";
+      assert.equal(yield* store.pruneFinished(cutoff), 0);
+      assert.deepEqual(yield* remaining, [key]);
+      yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = ${taskId}`;
+      assert.equal(yield* store.pruneFinished(cutoff), 1);
+      assert.deepEqual(yield* remaining, []);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect(

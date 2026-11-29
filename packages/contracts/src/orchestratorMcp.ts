@@ -857,6 +857,8 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
     remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
+    delegatedTaskStopVersion: Schema.optional(Schema.String),
+    delegatedLaunchCancellationVersion: Schema.optional(Schema.String),
     remoteAdmissionObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionPeerStatusVersion: Schema.optional(Schema.String),
     remoteAdmissionRetryObservationVersion: Schema.optional(Schema.String),

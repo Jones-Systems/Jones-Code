@@ -312,9 +312,19 @@ interface DelegatedRunProjection {
   >;
 }
 
-function delegatedRunClosure(projection: DelegatedRunProjection, owned: Set<RunId>) {
+interface AutomaticRunContinuations {
+  readonly failover: ReadonlyArray<{ readonly originRunId: RunId; readonly runId: RunId }>;
+  readonly excludedRunIds: ReadonlySet<RunId>;
+}
+
+function delegatedRunClosure(
+  projection: DelegatedRunProjection,
+  owned: Set<RunId>,
+  automatic?: AutomaticRunContinuations,
+) {
   const successors = new Map<RunId, RunId[]>();
   const link = (source: RunId, next: RunId) => {
+    if (automatic?.excludedRunIds.has(source) || automatic?.excludedRunIds.has(next)) return;
     const existing = successors.get(source);
     if (existing === undefined) successors.set(source, [next]);
     else existing.push(next);
@@ -323,7 +333,10 @@ function delegatedRunClosure(projection: DelegatedRunProjection, owned: Set<RunI
   for (const run of projection.runs) {
     if (run.delegatedTaskId === undefined) untagged.set(run.id, run.userMessageId);
     if (run.restartContinuationOfRunId !== undefined) link(run.restartContinuationOfRunId, run.id);
+    if (automatic !== undefined && run.usageLimitContinuationOfRunId !== undefined)
+      link(run.usageLimitContinuationOfRunId, run.id);
   }
+  for (const edge of automatic?.failover ?? []) link(edge.originRunId, edge.runId);
   // A wake can steer an unrelated active run. Only the run it started belongs to the task.
   for (const { id, runId, delegatedCompletion } of projection.messages) {
     if (runId !== null && untagged.get(runId) === id && delegatedCompletion !== undefined)
@@ -333,20 +346,35 @@ function delegatedRunClosure(projection: DelegatedRunProjection, owned: Set<RunI
   for (const runId of owned) {
     for (const successor of successors.get(runId) ?? []) owned.add(successor);
   }
-  return projection.runs.filter((run) => owned.has(run.id));
+  return projection.runs.filter(
+    (run) => owned.has(run.id) && !automatic?.excludedRunIds.has(run.id),
+  );
 }
 
 /** Runs explicitly tagged with the task, plus their restarts and delegated-completion wakes. */
-export function delegatedTaskRuns(projection: DelegatedRunProjection, taskId: NodeId) {
+export function delegatedTaskRuns(
+  projection: DelegatedRunProjection,
+  taskId: NodeId,
+  automatic?: AutomaticRunContinuations,
+  birthRunIds: ReadonlyArray<RunId> = [],
+) {
   return delegatedRunClosure(
     projection,
-    new Set(projection.runs.filter((run) => run.delegatedTaskId === taskId).map((run) => run.id)),
+    new Set([
+      ...birthRunIds,
+      ...projection.runs.filter((run) => run.delegatedTaskId === taskId).map((run) => run.id),
+    ]),
+    automatic,
   );
 }
 
 /** The receiving thread has no local task ID for its linked root run. */
-export function linkedDelegatedRuns(projection: DelegatedRunProjection, originalRunId: RunId) {
-  return delegatedRunClosure(projection, new Set([originalRunId]));
+export function linkedDelegatedRuns(
+  projection: DelegatedRunProjection,
+  originalRunId: RunId,
+  automatic?: AutomaticRunContinuations,
+) {
+  return delegatedRunClosure(projection, new Set([originalRunId]), automatic);
 }
 
 /**

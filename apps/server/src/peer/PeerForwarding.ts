@@ -50,6 +50,7 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
+      options?: { readonly expectedGeneration?: string; readonly existingTask?: true },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
@@ -222,7 +223,7 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
@@ -234,6 +235,7 @@ const make = Effect.gen(function* () {
         environmentId,
         args,
         Context.get(tool.annotations, Tool.Readonly),
+        options?.expectedGeneration,
       );
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
@@ -248,7 +250,7 @@ const make = Effect.gen(function* () {
       : newest === undefined
         ? forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
-    return Effect.andThen(requireEnabled, forwarded);
+    return options?.existingTask === true ? forwarded : Effect.andThen(requireEnabled, forwarded);
   };
 
   /**

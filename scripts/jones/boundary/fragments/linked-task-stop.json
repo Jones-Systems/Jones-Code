@@ -1,0 +1,69 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "linked-task-stop",
+  "jonesOwnedPaths": [],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchCancellation.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchCancellation.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchFences.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopScope.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/LaunchRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchCancellation.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
+    },
+    {
+      "from": "apps/server/src/peer/RemoteDelegation.test.ts",
+      "to": "apps/server/src/jones/remoteDelegation/StopIngress.ts"
+    },
+    {
+      "from": "apps/server/src/peer/RemoteDelegation.test.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchCancellation.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+      "to": "apps/server/src/jones/provider/RecoveryStartParentStop.ts"
+    }
+  ]
+}

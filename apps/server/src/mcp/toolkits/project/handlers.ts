@@ -255,8 +255,13 @@ const linkedKeyedLaunchCommandId = Effect.fn("mcp.linkedKeyedLaunchCommandId")(f
   const legacy = legacyLinkedLaunchCommandId(namespace, key);
   const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
   // A failed read stops the launch: guessing could create a duplicate thread.
-  const accepted = yield* receipts.getByCommandId(legacy).pipe(Effect.mapError(unavailable));
-  return Option.isSome(accepted) ? legacy : yield* linkedLaunchCommandId(namespace, key);
+  const previous = yield* receipts.getByCommandId(legacy).pipe(Effect.mapError(unavailable));
+  if (Option.isNone(previous)) return yield* linkedLaunchCommandId(namespace, key);
+  if (previous.value.status === "accepted") return legacy;
+  // Preserve the earlier refusal unless the same key already has a newer accepted identity.
+  const current = yield* linkedLaunchCommandId(namespace, key);
+  const receipt = yield* receipts.getByCommandId(current).pipe(Effect.mapError(unavailable));
+  return Option.isSome(receipt) && receipt.value.status === "accepted" ? current : legacy;
 });
 
 const linkedWorkflowRun = (

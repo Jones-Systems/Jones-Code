@@ -13,6 +13,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  type RunId,
   ThreadId,
   withMessageSenderNote,
 } from "@t3tools/contracts";
@@ -55,6 +56,11 @@ export interface ProviderTurnControlServiceV2Shape {
   readonly interrupt: (input: {
     /** The outbox verified the accepted Stop receipt for this exact effect. */
     readonly committedStop?: true;
+    readonly owned?: {
+      readonly runId: RunId;
+      readonly attemptId: RunAttemptId;
+      readonly backgroundTaskId?: string;
+    };
     readonly subagent?: {
       readonly id: NodeId;
       readonly nativeTaskId: string;
@@ -141,6 +147,7 @@ export const layer: Layer.Layer<
       readonly providerThreadId: ProviderThreadId;
       readonly providerTurnId: ProviderTurnId;
       readonly operation: "interrupt" | "restart" | "steer";
+      readonly attemptId?: RunAttemptId;
       readonly messageId?: MessageId;
     }) {
       const context = yield* projections.getProviderControlContext(input.threadId, input);
@@ -303,7 +310,45 @@ export const layer: Layer.Layer<
         function* (input) {
           // One Stop budget covers the child fleet; adapters inherit it as their control deadline.
           const interruptDeadline = (yield* Clock.currentTimeMillis) + STOP_CHILD_BUDGET_MS;
-          const loaded = yield* load({ ...input, operation: "interrupt" });
+          const owned = input.owned;
+          const loaded = yield* load({
+            ...input,
+            operation: "interrupt",
+            ...(owned === undefined ? {} : { attemptId: owned.attemptId }),
+          });
+          if (owned !== undefined) {
+            const stale = () =>
+              new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: "The task-owned provider execution is no longer current.",
+              });
+            if (
+              loaded.providerTurn.runAttemptId !== owned.attemptId ||
+              loaded.context.attempt?.runId !== owned.runId
+            )
+              return yield* stale();
+            const background = loaded.providerThread.pendingBackgroundTasks ?? [];
+            if (owned.backgroundTaskId === undefined) {
+              const { runs } = yield* projections.getThreadRecords(input.threadId, ["runs"], {
+                runStatuses: ["preparing", "starting", "running", "waiting"],
+              });
+              if (
+                background.some((task) => task.runId !== owned.runId) ||
+                runs.some(
+                  (run) =>
+                    run.providerThreadId === input.providerThreadId &&
+                    (run.id !== owned.runId || run.activeAttemptId !== owned.attemptId),
+                )
+              )
+                return yield* stale();
+            } else {
+              const matches = background.filter((task) => task.taskId === owned.backgroundTaskId);
+              if (matches.length === 0) return;
+              if (matches.length !== 1 || matches[0]?.runId !== owned.runId) return yield* stale();
+            }
+          }
           const session = Option.isSome(loaded.session)
             ? loaded.session
             : yield* sessions.get(input.providerSessionId);
@@ -316,6 +361,20 @@ export const layer: Layer.Layer<
                 cause: "No live provider session can confirm this subagent's outcome.",
               });
             }
+            return;
+          }
+          if (owned?.backgroundTaskId !== undefined) {
+            if (session.value.stopTask === undefined)
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "interrupt",
+                providerTurnId: input.providerTurnId,
+                cause: "The provider cannot stop this background task individually.",
+              });
+            yield* session.value.stopTask({
+              providerThread: loaded.providerThread,
+              taskId: owned.backgroundTaskId,
+            });
             return;
           }
           if (input.subagent !== undefined) {
@@ -341,7 +400,9 @@ export const layer: Layer.Layer<
             .interruptTurn({
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
-              requestRuntimeRestart: true,
+              ...(owned === undefined
+                ? { requestRuntimeRestart: true }
+                : { requireExactActiveTurn: true, retainStopAfterCallerTimeout: true }),
               ...(input.committedStop === true &&
               loaded.providerTurn.status === "running" &&
               runAttemptId !== null

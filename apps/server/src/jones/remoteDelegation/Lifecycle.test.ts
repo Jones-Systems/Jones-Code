@@ -1,3 +1,4 @@
+import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "./LaunchCancellation.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -140,6 +141,10 @@ const makeFixture = Effect.gen(function* () {
       getCommandReceipt: () => Effect.succeedNone,
     }),
     Layer.mock(Links.PeerLinks)({
+      currentGeneration: () =>
+        Effect.sync(() =>
+          linkState === "original" ? Option.some(envelope.linkGeneration!) : Option.none(),
+        ),
       get: () =>
         Effect.sync(() =>
           linkState === "missing"
@@ -179,7 +184,10 @@ const makeFixture = Effect.gen(function* () {
             if (probeFailure !== undefined) return yield* probeFailure;
             return {
               features: observationSupported
-                ? { remoteTaskObservationVersion: "t3.remote-task-observation/v1" }
+                ? {
+                    remoteTaskObservationVersion: "t3.remote-task-observation/v1",
+                    delegatedLaunchCancellationVersion: DELEGATED_LAUNCH_CANCELLATION_VERSION,
+                  }
                 : {},
             } as never;
           }
@@ -200,20 +208,32 @@ const makeFixture = Effect.gen(function* () {
               status: withdrawalStatus,
             } as never;
           }
-          if (tool.name === "t3_remote_admission_observe") {
+          if (tool.name === "t3_delegated_launch_cancel") {
             observations++;
-            assert.deepEqual<unknown>(input, { clientRequestId: envelope.launch.clientRequestId });
-            return {
-              admission: null,
-              result:
-                remoteExecutions === 0
-                  ? null
-                  : {
-                      outcome: "created",
-                      threadId: result.threadId,
-                      stages: { initialMessage: "accepted" },
-                    },
-            } as never;
+            assert.deepEqual<unknown>(input, {
+              clientRequestId: envelope.launch.clientRequestId,
+              projectId: result.projectId,
+            });
+            if (unreachable)
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Synthetic unreachable",
+              });
+            if (remoteExecutions > 0)
+              return {
+                state: "started",
+                threadId: result.threadId,
+                runId: result.runId,
+                projectId: result.projectId,
+              } as never;
+            if (withdrawalStatus === "dispatching" || withdrawalStatus === "dispatched")
+              return { state: "unknown", projectId: result.projectId } as never;
+            if (held) {
+              withdrawals++;
+              held = false;
+              yield* Deferred.succeed(withdrew, undefined);
+            }
+            return { state: "closed", projectId: result.projectId } as never;
           }
           const saved = yield* store.get(commandId);
           assert.equal(saved?.taskId, taskId);
@@ -717,7 +737,7 @@ it.effect.each(["submit", "startup", "replay", "cancellation"] as const)(
         }
       };
       const count = () =>
-        entry === "cancellation" ? fixture.getCounts().withdrawals : fixture.getCounts().launches;
+        entry === "cancellation" ? fixture.getObservations() : fixture.getCounts().launches;
       const initialCalls = count();
       yield* activate();
       yield* TestClock.adjust("1 hour");
@@ -1006,9 +1026,9 @@ it.effect.each(["dispatching", "denied"] as const)(
       const intent = yield* fixture.store.get(commandId);
       assert.equal(intent?.status, status === "denied" ? "stopped" : "pending");
       if (status === "dispatching") {
-        assert.equal(fixture.getCounts().withdrawals, 8);
+        assert.equal(fixture.getObservations(), 8);
         assert.equal(fixture.getTask().remoteChild, undefined);
-        assert.equal(intent?.admission?.status, "dispatching");
+        assert.equal(intent?.admission?.status, "held");
         const stopped = fixture.getCounts();
         yield* TestClock.adjust("1 day");
         assert.deepEqual(fixture.getCounts(), stopped);

@@ -424,6 +424,51 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          case "provider-turn.interrupt-owned": {
+            const request = effect.request;
+            return Effect.gen(function* () {
+              const receipt = yield* commandReceipts.getByCommandId(effect.commandId);
+              if (
+                Option.isNone(receipt) ||
+                receipt.value.status !== "accepted" ||
+                receipt.value.commandType !== "thread.stop" ||
+                receipt.value.threadId !== effect.threadId
+              )
+                return;
+              yield* providerTurnControl.interrupt({
+                threadId: effect.threadId,
+                providerSessionId: request.providerSessionId,
+                providerThreadId: request.providerThreadId,
+                providerTurnId: request.providerTurnId,
+                committedStop: true,
+                owned: {
+                  runId: request.runId,
+                  attemptId: request.attemptId,
+                  ...(request.backgroundTaskId === undefined
+                    ? {}
+                    : { backgroundTaskId: request.backgroundTaskId }),
+                },
+              });
+              if (request.backgroundTaskId !== undefined) return;
+              yield* threads.dispatch({
+                type: "thread.background-work.settle",
+                commandId: CommandId.make(`${effect.id}:run-settled`),
+                threadId: effect.threadId,
+                providerThreadId: request.providerThreadId,
+                providerTurnId: request.providerTurnId,
+                runOnly: true,
+              });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: request.type,
+                    cause,
+                  }),
+              ),
+            );
+          }
           case "provider-turn.interrupt": {
             const request = effect.request;
             return commandReceipts.getByCommandId(effect.commandId).pipe(
@@ -1245,6 +1290,24 @@ export const layerExecutor: Layer.Layer<
                     }),
                 ),
               );
+          case "delegated-tasks.stop-owned":
+            return threads
+              .stopDelegatedTasks({
+                threadId: effect.threadId,
+                commandId: effect.commandId,
+                ownedTaskIds: effect.request.taskIds,
+                rootStop: effect.request.rootStop,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new OrchestrationEffectExecutionError({
+                      effectId: effect.id,
+                      effectType: effect.request.type,
+                      cause,
+                    }),
+                ),
+              );
           case "delegated-tasks.stop":
             return threads
               .stopDelegatedTasks({
@@ -1276,7 +1339,8 @@ const DELEGATED_TASKS_STOP_TIMEOUT = Duration.seconds(30);
 const boundExecution =
   (effect: EffectOutbox.OrchestrationEffectV2) =>
   (execution: Effect.Effect<void, OrchestrationEffectExecutionError>) =>
-    effect.request.type === "delegated-tasks.stop"
+    effect.request.type === "delegated-tasks.stop" ||
+    effect.request.type === "delegated-tasks.stop-owned"
       ? execution.pipe(
           Effect.timeoutOrElse({
             duration: DELEGATED_TASKS_STOP_TIMEOUT,

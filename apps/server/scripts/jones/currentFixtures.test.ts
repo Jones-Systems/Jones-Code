@@ -269,6 +269,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 169, name: "PreparedStartCheckouts" },
           { id: 170, name: "DiscardedSteerBatches" },
           { id: 171, name: "WakeSteerOutcomes" },
+          { id: 172, name: "DelegatedLaunchFences" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

@@ -3981,6 +3981,16 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           interruptTurn: Effect.fn("CursorAdapterV2.interruptTurn")(
             function* (turnInput: ProviderAdapter.ProviderAdapterV2InterruptInput) {
               const capturedAgent = yield* Ref.get(liveAgent);
+              const capturedTurn = yield* Ref.get(activeTurn);
+              if (
+                turnInput.requireExactActiveTurn === true &&
+                (capturedTurn?.providerTurnId !== turnInput.providerTurnId ||
+                  capturedTurn.agent !== capturedAgent)
+              )
+                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: CursorAgentSdk.CURSOR_PROVIDER,
+                  detail: `Cursor provider turn ${turnInput.providerTurnId} is not active.`,
+                });
               if (
                 capturedAgent !== null &&
                 capturedAgent.nativeThreadId ===

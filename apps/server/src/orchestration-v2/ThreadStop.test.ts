@@ -1,3 +1,5 @@
+import { recoveryStartParentAllowed } from "../jones/provider/RecoveryStartParentStop.ts";
+import { ScopedTaskStop } from "../jones/remoteDelegation/StopScope.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -168,6 +170,130 @@ const threadState = (threadId: ThreadId) =>
         .map((link) => link.number),
     };
   });
+
+it.effect("a delayed task Stop preserves unrelated runs, queued input and the watch", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:owned-stop-delayed");
+    yield* createWatchingThread(threadId, 31);
+    yield* send(threadId, "original", "start_immediately");
+    const [original] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:owned-stop-original-completed"),
+      type: "run.updated",
+      threadId,
+      runId: original!.id,
+      occurredAt: now,
+      payload: { ...original!, status: "completed", completedAt: now },
+    });
+    yield* send(threadId, "unrelated", "start_immediately");
+    yield* send(threadId, "queued", "queue_after_active");
+    const command = {
+      type: "thread.stop",
+      commandId: CommandId.make("command:owned-stop-delayed"),
+      threadId,
+    } as const;
+    const stop = orchestrator.dispatch(command).pipe(
+      Effect.provideService(ScopedTaskStop, {
+        kind: "linked",
+        originalRunId: original!.id,
+        verify: () => Effect.succeed(true),
+      }),
+    );
+    const applied = yield* stop;
+    assert.equal((yield* stop).sequence, applied.sequence);
+    assert.deepEqual(yield* threadState(threadId), {
+      runs: ["completed", "starting", "queued"],
+      watched: [31],
+    });
+    yield* orchestrator.dispatch({
+      ...command,
+      commandId: CommandId.make("command:whole-thread-stop"),
+    });
+    assert.deepEqual(yield* threadState(threadId), {
+      runs: ["completed", "interrupted", "queued:held"],
+      watched: [],
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("task Stop fences only its captured descendant before fan-out", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const parentId = ThreadId.make("thread:owned-stop-parent");
+    yield* createWatchingThread(parentId, 32);
+    yield* send(parentId, "original", "start_immediately");
+    const capturedChild = yield* delegate(parentId, "captured subagent");
+    const ownedGrandchild = yield* delegate(capturedChild, "captured nested subagent");
+    const [original] = (yield* orchestrator.getThreadProjection(parentId)).runs;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:owned-stop-parent-completed"),
+      type: "run.updated",
+      threadId: parentId,
+      runId: original!.id,
+      occurredAt: now,
+      payload: { ...original!, status: "completed", completedAt: now },
+    });
+    yield* send(parentId, "unrelated", "start_immediately");
+    const laterChild = yield* delegate(parentId, "unrelated subagent");
+    const commandId = CommandId.make("command:owned-stop-parent");
+    yield* orchestrator.dispatch({ type: "thread.stop", commandId, threadId: parentId }).pipe(
+      Effect.provideService(ScopedTaskStop, {
+        kind: "linked",
+        originalRunId: original!.id,
+        verify: () => Effect.succeed(true),
+      }),
+    );
+    const lateGrandchild = yield* delegate(capturedChild, "nested subagent born later");
+    const parent = yield* orchestrator.getThreadProjection(parentId);
+    const taskIds = parent.subagents
+      .filter((task) => task.childThreadId === capturedChild)
+      .map(({ id }) => id);
+    assert.lengthOf(taskIds, 1);
+    const allowed = (threadId: ThreadId) =>
+      Effect.gen(function* () {
+        const [run] = (yield* orchestrator.getThreadProjection(threadId)).runs;
+        return (
+          (yield* sql`SELECT 1 WHERE ${recoveryStartParentAllowed(
+            sql,
+            sql`${threadId}`,
+            sql`${run!.id}`,
+          )}`).length !== 0
+        );
+      });
+    assert.isFalse(yield* allowed(capturedChild));
+    assert.isFalse(yield* allowed(ownedGrandchild));
+    assert.isTrue(yield* allowed(laterChild));
+    assert.isTrue(yield* allowed(lateGrandchild));
+    yield* threads.stopDelegatedTasks({ threadId: parentId, commandId, ownedTaskIds: taskIds });
+    const nested = (yield* outbox.listByThreadId(capturedChild)).find(
+      (effect) => effect.request.type === "delegated-tasks.stop-owned",
+    );
+    assert.equal(nested?.request.type, "delegated-tasks.stop-owned");
+    if (nested?.request.type !== "delegated-tasks.stop-owned") return;
+    yield* threads.stopDelegatedTasks({
+      threadId: capturedChild,
+      commandId: nested.commandId,
+      ownedTaskIds: nested.request.taskIds,
+      rootStop: nested.request.rootStop,
+    });
+    assert.deepEqual((yield* threadState(capturedChild)).runs, ["interrupted"]);
+    assert.deepEqual((yield* threadState(ownedGrandchild)).runs, ["interrupted"]);
+    assert.deepEqual((yield* threadState(lateGrandchild)).runs, ["starting"]);
+    assert.deepEqual((yield* threadState(laterChild)).runs, ["starting"]);
+    assert.deepEqual(yield* threadState(parentId), {
+      runs: ["completed", "starting"],
+      watched: [32],
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const waitingRunFixture = (turnStatus: "completed" | "running" = "completed", recordTurn = true) =>
   Effect.gen(function* () {

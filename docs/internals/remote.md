@@ -146,13 +146,28 @@ budget. Startup, identical-key replay and cancellation can reopen a recovery
 window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
-A cancelled reservation must never submit its launch again. The sender checks
-its task and the accepted parent Stop under the same writer that records the
-launch claim. If the claim already exists, recovery can withdraw the exact
-held admission or read the original launch's retained evidence. Absence leaves
-the outcome unresolved, including on peers without the observation tool.
-A late confirmed binding retains its Stop obligation. The follower owns that
-obligation from the durable local cancellation through the peer's reply.
+A cancelled reservation never submits its launch again. The sender checks its
+task and accepted parent Stop in the writer transaction that records the launch
+claim. After a claim, the sender asks a capable receiver to reconcile the
+original key. The receiver reads the creation and first-message receipts and
+closes each unclaimed launch path in the same writer that admits it. A shell may
+remain after its first-message path is closed. A retained accepted first message
+returns its original run, so a late binding can still carry the Stop obligation.
+An existing launch with missing or contradictory receipts remains unresolved.
+An older receiver can withdraw a matching saved admission and still leaves launch
+reconciliation pending.
+
+The follower sends Stop only through the original link generation and only to a
+receiver that advertises task-scoped Stop. It names the original accepted run
+and the Stop generation. The receiver records control for that run, its proved
+automatic continuations, and tasks those runs own. A completion wake that
+steered into unrelated work does not confer ownership. The acknowledgement
+confirms a durable receiver command. Provider interruption uses the captured
+attempt, turn, or individually addressable background task, with outcomes
+recorded separately. Older peers and bindings that lack the necessary evidence
+leave the Stop owed. Public whole-thread Stop remains available to callers that
+explicitly request it.
+
 A held follow-up that arrives after cancellation is withdrawn by its exact
 admission ID and binding digest. Receipt lookup can prove a refusal from a
 matching admission that ended before dispatch. An unknown outcome keeps the

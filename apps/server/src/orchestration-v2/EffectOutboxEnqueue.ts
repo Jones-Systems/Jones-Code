@@ -77,6 +77,17 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
   Schema.Struct({
     request: Schema.optional(Schema.Never),
     nativeCreationExecutionReference: Schema.optional(Schema.Never),
+    type: Schema.Literal("provider-turn.interrupt-owned"),
+    providerSessionId: ProviderSessionId,
+    providerThreadId: ProviderThreadId,
+    providerTurnId: ProviderTurnId,
+    attemptId: RunAttemptId,
+    runId: RunId,
+    backgroundTaskId: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+  Schema.Struct({
+    request: Schema.optional(Schema.Never),
+    nativeCreationExecutionReference: Schema.optional(Schema.Never),
     type: Schema.Literal("provider-turn.steer"),
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
@@ -191,6 +202,13 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     nativeCreationExecutionReference: Schema.optional(Schema.Never),
     type: Schema.Literal("delegated-tasks.stop"),
     reason: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    request: Schema.optional(Schema.Never),
+    nativeCreationExecutionReference: Schema.optional(Schema.Never),
+    type: Schema.Literal("delegated-tasks.stop-owned"),
+    taskIds: Schema.Array(NodeId).check(Schema.isMinLength(1)),
+    rootStop: Schema.Struct({ threadId: ThreadId, commandId: CommandId }),
   }),
 ]);
 export type OrchestrationEffectRequestV2 = typeof OrchestrationEffectRequestV2.Type;

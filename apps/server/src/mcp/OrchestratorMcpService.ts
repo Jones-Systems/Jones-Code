@@ -1,3 +1,5 @@
+import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngress.ts";
+import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "../jones/remoteDelegation/LaunchCancellation.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
 import { remoteAdmissionFeatures } from "../jones/mcp/remoteAdmissionFeatures.ts";
@@ -3167,6 +3169,8 @@ const make = Effect.gen(function* () {
           structuredWorkflowOutput: true,
           remoteTaskObservationVersion: ObservationSupport.version,
           remoteTaskNamedSettlementVersion: REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+          delegatedTaskStopVersion: DELEGATED_TASK_STOP_VERSION,
+          delegatedLaunchCancellationVersion: DELEGATED_LAUNCH_CANCELLATION_VERSION,
           ...(yield* sendIngress.capabilities(scope)),
           ...(resultDependencies === undefined ||
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))

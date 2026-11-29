@@ -79,6 +79,7 @@ import {
   admitsRestartContinuation,
   maySettleRecoveryStartFailure,
 } from "../jones/provider/RecoveryStartParentStop.ts";
+import { makeDelegatedLaunchFences } from "../jones/remoteDelegation/LaunchFences.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
   recordSelfSettlementProjectRemaining,
@@ -477,6 +478,7 @@ export interface EventSinkV2Shape {
     readonly remoteSend?: RemoteSendReceipts.SendCommitContext;
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
+    readonly scopedStopSequence?: number;
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
@@ -680,6 +682,7 @@ const layerBase: Layer.Layer<
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
     const settlementRestores = makeSettlementRestoreStore(sql, tables);
     const queueHolds = makeQueueHoldStore(sql, tables);
+    const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
     const remoteSendReceipts = RemoteSendReceipts.makeRemoteSendReceiptStore(sql, tables);
     const runtimeStops = RuntimeStop.makeRuntimeStopMethods(sql, tables);
     const stopError = (cause: unknown) => new EventSinkWriteError({ eventCount: 0, cause });
@@ -1788,6 +1791,17 @@ const layerBase: Layer.Layer<
               };
             }
           }
+          if (
+            input.scopedStopSequence !== undefined &&
+            (yield* eventStore.latestSequence({ threadId: input.threadId })) !==
+              input.scopedStopSequence
+          )
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "Task-owned Stop changed before commit.",
+            });
+          yield* delegatedLaunchFences.check(input.commandType, input.commandId, input.threadId);
           if (legacy === undefined) yield* legacyStorage.assertUnreserved(input.commandId);
           else {
             yield* LegacyTransaction.validate(legacyStorage, legacy, input.events);

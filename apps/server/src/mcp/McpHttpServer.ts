@@ -10,6 +10,8 @@ import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
 import * as WorkstreamFleetPeerTools from "../jones/workstreams/personal/fleetPeerTools.ts";
+import * as DelegatedTaskStop from "../jones/remoteDelegation/StopIngress.ts";
+import * as DelegatedLaunchCancellation from "../jones/remoteDelegation/LaunchCancellation.ts";
 import * as RemoteAdmissionCancel from "../jones/remoteAdmissionIntegration/cancelTool.ts";
 import * as ThreadResultMcpDependencies from "../jones/threadResultDependencies/McpDependencies.ts";
 import * as UserResponseRequest from "../jones/mcp/userResponseRequest/UserResponseRequestMcpService.ts";
@@ -1877,5 +1879,12 @@ const layerWorkstreamFleetPeerTools = toolkitRegistration(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerWorkstreamFleetPeerTools, layerToolSearch, layerMilestoneEvents),
+  Layer.mergeAll(
+    layerTools,
+    layerWorkstreamFleetPeerTools,
+    toolkitRegistration(DelegatedLaunchCancellation.toolkit, DelegatedLaunchCancellation.handlers),
+    toolkitRegistration(DelegatedTaskStop.toolkit, DelegatedTaskStop.handlers),
+    layerToolSearch,
+    layerMilestoneEvents,
+  ),
 );

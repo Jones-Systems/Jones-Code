@@ -463,6 +463,7 @@ it.effect(
         [169, "PreparedStartCheckouts"],
         [170, "DiscardedSteerBatches"],
         [171, "WakeSteerOutcomes"],
+        [172, "DelegatedLaunchFences"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

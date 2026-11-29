@@ -41,6 +41,7 @@ export interface IntentEnvelope {
   readonly scope: Pick<McpThreadInvocationScope, "environmentId" | "requestNamespace" | "thread">;
   readonly environmentId: EnvironmentId;
   readonly linkedAt: string;
+  readonly linkGeneration?: string;
   readonly label: string;
   readonly launch: Tool.Parameters<LaunchTool>;
   readonly request: Omit<Request, "remoteChild">;
@@ -85,6 +86,7 @@ const StoredEnvelope = Schema.Struct({
   }),
   environmentId: EnvironmentId,
   linkedAt: Schema.String,
+  linkGeneration: Schema.optionalKey(Schema.NonEmptyString),
   label: Schema.String,
   launch: ProjectToolkit.tools.t3_thread_launch.parametersSchema,
   request: Schema.Struct({
@@ -208,6 +210,15 @@ export const make = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(storageFailure),
       ),
+    captureUnsubmittedLink: (commandId: CommandId, generation: string) =>
+      sql`UPDATE jones_remote_delegation_intents
+          SET envelope_json = json_set(envelope_json, '$.linkGeneration', ${generation})
+          WHERE command_id = ${commandId} AND status = 'pending' AND launch_started = 0
+            AND json_extract(envelope_json, '$.linkGeneration') IS NULL
+          RETURNING command_id`.pipe(
+        Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(storageFailure()))),
+        Effect.mapError(storageFailure),
+      ),
     // Claim on the writer shared by the accepted Stop and task result. The
     // network request starts only after this transaction commits.
     claimLaunch: (
@@ -225,6 +236,8 @@ export const make = Effect.gen(function* () {
               sql,
               parentThreadId,
               intent.commandId,
+              task.id,
+              parentRunId,
             );
             if (reservation === undefined) return yield* storageFailure();
             if (
@@ -272,7 +285,7 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     /**
-     * Prunes old finished intents in bounded batches. Keep recorded follow-ups while their
+     * Prunes old finished intents in bounded batches. Keep recorded launches and follow-ups while their
      * task exists: even a terminal task can receive a later Stop and still owns its key.
      */
     pruneFinished: Effect.fn("RemoteDelegationIntentStore.pruneFinished")(function* (
@@ -284,7 +297,7 @@ export const make = Effect.gen(function* () {
             WHERE task.subagent_id = intent.task_id
               AND task.thread_id = json_extract(intent.envelope_json, '$.request.parentThreadId')
           )`
-        : sql.literal("1");
+        : sql`intent.task_id IS NOT NULL`;
       let removed = 0;
       while (true) {
         const batch = yield* sql<{ readonly command_id: string }>`
@@ -294,10 +307,7 @@ export const make = Effect.gen(function* () {
             WHERE intent.status != 'pending' AND intent.created_at < ${cutoff}
               AND NOT (
                 intent.status = 'recorded'
-                AND CASE WHEN json_valid(intent.envelope_json)
-                  THEN json_extract(intent.envelope_json, '$.kind') IS 'remote-followup/v1'
-                    AND ${taskExists}
-                  ELSE 0 END
+                AND CASE WHEN json_valid(intent.envelope_json) THEN ${taskExists} ELSE 0 END
               )
             LIMIT ${PRUNE_BATCH_SIZE}
           )
@@ -456,18 +466,22 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     stoppedAfterReservation: (intent: FollowUpIntent) =>
-      readStopAfterRemoteReservation(
-        sql,
-        intent.envelope.request.parentThreadId,
-        intent.commandId,
-      ).pipe(
-        Effect.flatMap(([reservation]) =>
-          reservation === undefined
-            ? Effect.fail(storageFailure())
-            : Effect.succeed(reservation.stopped === 1),
-        ),
-        Effect.mapError(storageFailure),
-      ),
+      intent.taskId === null
+        ? Effect.fail(storageFailure())
+        : readStopAfterRemoteReservation(
+            sql,
+            intent.envelope.request.parentThreadId,
+            intent.commandId,
+            intent.taskId,
+            intent.envelope.request.parentRunId,
+          ).pipe(
+            Effect.flatMap(([reservation]) =>
+              reservation === undefined
+                ? Effect.fail(storageFailure())
+                : Effect.succeed(reservation.stopped === 1),
+            ),
+            Effect.mapError(storageFailure),
+          ),
     beginSend: (id: CommandId, taskId: NodeId) =>
       sql`UPDATE jones_remote_delegation_intents SET launch_started = 1
       WHERE command_id = ${id} AND task_id = ${taskId} AND status = 'pending'
