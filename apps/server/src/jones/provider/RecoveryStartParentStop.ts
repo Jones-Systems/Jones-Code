@@ -120,9 +120,10 @@ function scopedRunAncestry(
   sql: SqlClient.SqlClient,
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
+  ownerNode: Statement.Fragment,
 ) {
   return sql`owned_ancestry(thread_id, run_id, owner_node_id) AS (
-    SELECT ${threadId}, ${runId}, NULL
+    SELECT ${threadId}, ${runId}, ${ownerNode}
     UNION
     SELECT ancestry.thread_id, json_extract(run.payload_json, '$.restartContinuationOfRunId'), NULL
     FROM owned_ancestry AS ancestry
@@ -177,7 +178,7 @@ function includesOwnedChild(
   effect: Statement.Fragment,
   threadId: Statement.Fragment,
   runId: Statement.Fragment,
-  reservation?: Statement.Fragment,
+  reservation?: { readonly receipt: Statement.Fragment; readonly ownerNode: Statement.Fragment },
 ) {
   return sql`EXISTS (
     WITH RECURSIVE stop_root AS (
@@ -189,10 +190,10 @@ function includesOwnedChild(
         ${
           reservation === undefined
             ? sql``
-            : sql`AND receipt.rowid > ${reservation}.rowid
-            AND receipt.result_sequence >= ${reservation}.result_sequence`
+            : sql`AND receipt.rowid > ${reservation.receipt}.rowid
+            AND receipt.result_sequence >= ${reservation.receipt}.result_sequence`
         }
-    ), ${scopedRunAncestry(sql, threadId, runId)}
+    ), ${scopedRunAncestry(sql, threadId, runId, reservation?.ownerNode ?? sql`NULL`)}
     SELECT 1 FROM owned_ancestry AS ancestry, stop_root
     JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
       AND run.run_id = ancestry.run_id
@@ -274,7 +275,15 @@ export function readStopAfterRemoteReservation(
             AND fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop-owned'
             AND ((fanout.thread_id = ${threadId} AND EXISTS (
               SELECT 1 FROM json_each(fanout.payload_json, '$.taskIds') WHERE value = ${taskId}
-            )) OR ${includesOwnedChild(sql, sql`fanout`, sql`${threadId}`, sql`${runId}`, sql`reserved`)}))
+            )) OR ${includesOwnedChild(sql, sql`fanout`, sql`${threadId}`, sql`${runId}`, {
+              receipt: sql`reserved`,
+              ownerNode: sql`(
+                SELECT json_extract(task.payload_json, '$.parentNodeId')
+                FROM orchestration_v2_projection_subagents AS task
+                WHERE task.thread_id = ${threadId} AND task.run_id = ${runId}
+                  AND task.subagent_id = ${taskId} AND task.origin = 'app_owned'
+              )`,
+            })}))
         ) AND stopped.aggregate_kind = 'thread'
         AND (stopped.aggregate_id = reserved.aggregate_id
           OR stopped.aggregate_id IN (SELECT thread_id FROM ancestors))

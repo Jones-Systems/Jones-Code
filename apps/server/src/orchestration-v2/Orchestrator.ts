@@ -17578,14 +17578,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: { ...run, status: "interrupted", completedAt: now },
       });
-      // Stop cancels a pending restart, so it must end the turn that restart could not stop.
-      const supersededTurn = projection.providerTurns.findLast(
-        (candidate) =>
-          candidate.status === "running" &&
-          projection.attempts.some(
-            (attempt) => attempt.id === candidate.runAttemptId && attempt.runId === run.id,
-          ),
-      );
+      // Whole-thread Stop also ends the predecessor of a pending restart. A task-owned
+      // Stop before provider start only cancels its captured attempt.
+      const supersededTurn = ownsInterruptEffect
+        ? undefined
+        : projection.providerTurns.findLast(
+            (candidate) =>
+              candidate.status === "running" &&
+              projection.attempts.some(
+                (attempt) => attempt.id === candidate.runAttemptId && attempt.runId === run.id,
+              ),
+          );
       const supersededOwner =
         supersededTurn === undefined
           ? undefined
@@ -17594,7 +17597,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             );
       if (
         supersededTurn !== undefined &&
-        (!ownsInterruptEffect || supersededTurn.runAttemptId !== null) &&
         supersededOwner !== undefined &&
         supersededOwner.providerSessionId !== null &&
         Option.isSome(
@@ -17610,13 +17612,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             commandId: command.commandId,
             threadId: command.threadId,
             request: {
-              ...(ownsInterruptEffect && supersededTurn.runAttemptId !== null
-                ? {
-                    type: "provider-turn.interrupt-owned" as const,
-                    attemptId: supersededTurn.runAttemptId,
-                    runId: run.id,
-                  }
-                : { type: "provider-turn.interrupt" as const }),
+              type: "provider-turn.interrupt",
               providerSessionId: supersededOwner.providerSessionId,
               providerThreadId: supersededOwner.id,
               providerTurnId: supersededTurn.id,
@@ -18080,17 +18076,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const presentAtStop =
       birthOrder &&
       new Set(birthOrder.filter((row) => row.birth_order === "before").map((row) => row.task_id));
-    if (presentAtStop !== undefined) {
-      const wakeIds = new Set(
-        projection.messages.flatMap((message) =>
-          message.delegatedCompletion?.taskIds.some((id) => !presentAtStop.has(id))
-            ? [message.id]
-            : [],
-        ),
-      );
-      for (const run of projection.runs)
-        if (wakeIds.has(run.userMessageId)) excludedRunIds.add(run.id);
-    }
+    const isWithinAttemptScope = (attempt: OrchestrationV2RunAttempt) =>
+      (startAttempt?.runId !== attempt.runId ||
+        attempt.attemptOrdinal >= startAttempt.attemptOrdinal) &&
+      attempt.attemptOrdinal < (manualAttemptByRun.get(attempt.runId) ?? Infinity);
+    const restrictsTaskOwnership = (runId: RunId) =>
+      terminalRunIds.has(runId) || startAttempt?.runId === runId;
+    const capturedRoots = new Set(
+      projection.attempts.filter(isWithinAttemptScope).map(({ rootNodeId }) => rootNodeId),
+    );
+    const nodeRoots = new Map(projection.nodes.map(({ id, rootNodeId }) => [id, rootNodeId]));
+    const belongsToCapturedAttempt = (task: OrchestrationV2Subagent, runId: RunId) =>
+      task.runId === runId &&
+      (!restrictsTaskOwnership(runId) ||
+        capturedRoots.has(nodeRoots.get(task.parentNodeId) ?? task.parentNodeId));
+    const tasksById = new Map(projection.subagents.map((task) => [task.id, task]));
+    const wakeIds = new Set(
+      projection.messages.flatMap((message) => {
+        const wake = message.delegatedCompletion;
+        if (wake === undefined) return [];
+        return wake.taskIds.some((id) => {
+          if (presentAtStop !== undefined && !presentAtStop.has(id)) return true;
+          if (!restrictsTaskOwnership(wake.parentRunId)) return false;
+          const task = tasksById.get(id);
+          return task === undefined || !belongsToCapturedAttempt(task, wake.parentRunId);
+        })
+          ? [message.id]
+          : [];
+      }),
+    );
+    for (const run of projection.runs)
+      if (wakeIds.has(run.userMessageId)) excludedRunIds.add(run.id);
     let captured: ReadonlyArray<OrchestrationV2Run>;
     if (scope.kind === "linked") {
       if (!projection.runs.some((run) => run.id === scope.originalRunId)) return yield* invalid();
@@ -18123,13 +18139,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const preStart: Array<{ runId: RunId; attemptId: RunAttemptId }> = [];
     const observedAttempts: RunAttemptId[] = [];
     const capturedIds = new Set(captured.map(({ id }) => id));
-    const isOriginalAttempt = (attempt: OrchestrationV2RunAttempt) =>
-      capturedIds.has(attempt.runId) &&
-      (startAttempt?.runId !== attempt.runId ||
-        attempt.attemptOrdinal >= startAttempt.attemptOrdinal) &&
-      attempt.attemptOrdinal < (manualAttemptByRun.get(attempt.runId) ?? Infinity);
     const originalAttempts = new Map(
-      projection.attempts.filter(isOriginalAttempt).map((attempt) => [attempt.id, attempt]),
+      projection.attempts
+        .filter((attempt) => capturedIds.has(attempt.runId) && isWithinAttemptScope(attempt))
+        .map((attempt) => [attempt.id, attempt]),
     );
     const turnForAttempt = (attempt: OrchestrationV2RunAttempt) =>
       projection.providerTurns.find(
@@ -18147,15 +18160,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const unknownBirths = new Set(
       birthOrder?.filter((row) => row.birth_order === "unknown").map((row) => row.task_id),
     );
-    const capturedRoots = new Set(
-      [...originalAttempts.values()].map(({ rootNodeId }) => rootNodeId),
-    );
-    const nodeRoots = new Map(projection.nodes.map(({ id, rootNodeId }) => [id, rootNodeId]));
     const ownsTask = (task: OrchestrationV2Subagent) =>
       task.runId !== null &&
       capturedIds.has(task.runId) &&
-      ((!terminalRunIds.has(task.runId) && startAttempt?.runId !== task.runId) ||
-        capturedRoots.has(nodeRoots.get(task.parentNodeId) ?? task.parentNodeId));
+      belongsToCapturedAttempt(task, task.runId);
     let unconfirmed = projection.subagents.some(
       (task) => task.origin === "app_owned" && ownsTask(task) && unknownBirths.has(task.id),
     );

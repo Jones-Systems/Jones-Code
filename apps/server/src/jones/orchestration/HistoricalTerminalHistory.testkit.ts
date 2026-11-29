@@ -1208,7 +1208,31 @@ export const historyScenario = ({
       assert.isFalse(yield* stop.confirmed(ids.threadId, stopId));
       assert.isNotEmpty(yield* publishSeal(capture));
       assert.isTrue(yield* stop.confirmed(ids.threadId, stopId));
-      assert.deepEqual((yield* projections.getThreadProjection(ids.threadId)).runs, before.runs);
+      const running = { ...nextRun, status: "running" as const };
+      yield* sink.write({ events: [event("replacement-running", "run.updated", running)] });
+      const staleRoster: OrchestrationV2ProviderThread = {
+        ...providerThread,
+        status: "idle",
+        pendingBackgroundTasks: [
+          { taskId: "witnessed-exit", kind: "command", runId: run.id, attemptId: attempt.id },
+        ],
+      };
+      // Finalization already cached the run-scoped snapshot when the session recorded the exit.
+      const finalized = yield* sink.writeIfRunCurrent({
+        threadId: ids.threadId,
+        runId: ids.runId,
+        activeAttemptId: replacementAttemptId,
+        expectedStatus: "running",
+        runtimeEvidence: capture,
+        keepCursorBackgroundRoster: true,
+        events: [event("finalization-with-stale-roster", "provider-thread.updated", staleRoster)],
+      });
+      assert.isTrue(finalized.committed);
+      assert.isTrue(yield* stop.confirmed(ids.threadId, stopId));
+      const final = yield* projections.getThreadProjection(ids.threadId);
+      assert.deepEqual(final.runs, [running]);
+      assert.equal(final.providerThreads[0]?.status, "idle");
+      assert.isEmpty(final.providerThreads[0]!.pendingBackgroundTasks!);
     }
   }).pipe(
     Effect.provide(Layer.mergeAll(testLayer, Logger.layer([logger], { mergeWithExisting: false }))),

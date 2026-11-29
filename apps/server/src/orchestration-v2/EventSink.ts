@@ -213,6 +213,7 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
 interface RuntimeWriteContext {
   readonly skipUnchangedProviderNodes?: boolean;
   readonly backgroundShellRosterClosedFor?: RunAttemptId;
+  readonly keepCursorBackgroundRoster?: true;
   readonly historicalTerminal?: HistoricalTerminalHistory.HistoricalTerminalInput;
   readonly runtimeIdentityRequest?: RequestedRuntimeIdentity;
   readonly runtimeIdentityPreviousRequest?: RequestedRuntimeIdentity;
@@ -908,6 +909,7 @@ const layerBase: Layer.Layer<
         Parameters<EventSinkV2Shape["write"]>[0],
         | "events"
         | "historicalTerminal"
+        | "keepCursorBackgroundRoster"
         | "runtimeEvidence"
         | "runtimeIdentityObservation"
         | "runtimeIdentityBoundary"
@@ -1003,7 +1005,10 @@ const layerBase: Layer.Layer<
         );
       }
       if (capture === undefined)
-        return yield* runtimeEvidenceGuard.retainStoredIdentity(input.events);
+        return yield* runtimeEvidenceGuard.retainStoredIdentity(
+          input.events,
+          input.keepCursorBackgroundRoster,
+        );
       const current =
         (yield* projectionStore.getThreadRecords(capture.threadId, [
           "providerThreads",
@@ -1015,6 +1020,7 @@ const layerBase: Layer.Layer<
           current,
           reason: mismatch ?? "provider_thread_missing",
           events: input.events,
+          keepCursorRoster: input.keepCursorBackgroundRoster === true,
           settleRunOnLostEvidence:
             input.settleRunOnLostRuntimeEvidence === true &&
             input.runtimeIdentityRequest === undefined &&
@@ -1063,7 +1069,9 @@ const layerBase: Layer.Layer<
           ? {
               ...event,
               payload: {
-                ...event.payload,
+                ...(input.keepCursorBackgroundRoster
+                  ? RuntimeEvidenceGuard.retainCursorBackgroundRoster(current, event.payload)
+                  : event.payload),
                 runtimeIdentity:
                   input.runtimeIdentityObservation === undefined
                     ? input.runtimeIdentityRequest === undefined
