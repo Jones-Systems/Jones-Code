@@ -676,7 +676,6 @@ export const make = Effect.gen(function* () {
     const task = records.subagents.find((candidate) => candidate.id === taskId);
     if (task?.remoteChild === undefined) return true;
     const remote = task.remoteChild;
-    const isFollowUp = yield* durableFollowUps.isRecordedTask(task.id);
     const scope = followScope(
       { threadId: parentThreadId, providerInstanceId: records.thread.providerInstanceId },
       remote,
@@ -690,6 +689,7 @@ export const make = Effect.gen(function* () {
         ((task.status === "cancelled" || task.status === "interrupted") &&
           remote.stoppedThere !== true)
       ) {
+        const isFollowUp = yield* durableFollowUps.isRecordedTask(task.id);
         const key = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
         // Multiple follow-ups in one thread own separate stop debts.
         const requestKey = isFollowUp
@@ -752,13 +752,10 @@ export const make = Effect.gen(function* () {
       remote.environmentId,
       forwarding.waitForThread(scope, remote.environmentId, {
         threadId: remote.threadId,
-        ...(remote.runId === undefined ? {} : { runId: remote.runId }),
+        runId: remote.runId,
         timeoutMs: FOLLOW_WAIT_MS,
-        // Follow-ups own one run and its restarts. A new delegation also waits for
-        // its child's delegated work to settle.
-        ...(isFollowUp
-          ? {}
-          : { untilDelegatedWorkSettled: true, childProgressForRunId: remote.runId }),
+        untilDelegatedWorkSettled: true,
+        childProgressForRunId: remote.runId,
         observeBlockingQuestions: true,
         ...(previousObservation === undefined
           ? {}
@@ -816,7 +813,6 @@ export const make = Effect.gen(function* () {
           "The remote wait selected an unfinished result run; reconciliation remains pending.",
       });
     if (
-      !isFollowUp &&
       waited.resultRun?.originalRunId !== undefined &&
       waited.resultRun.originalRunId !== remote.runId
     )
@@ -825,9 +821,7 @@ export const make = Effect.gen(function* () {
         message: "The remote wait returned a result for a different original run.",
       });
     const exactResult =
-      !isFollowUp && waited.resultRun?.originalRunId === remote.runId
-        ? waited.resultRun
-        : undefined;
+      waited.resultRun?.originalRunId === remote.runId ? waited.resultRun : undefined;
     // A legacy peer still returns the selected run and its restart chain. Its
     // thread-wide resultRun cannot attest which task produced that reply.
     const resultRun = exactResult ?? {

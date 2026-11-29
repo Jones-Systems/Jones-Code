@@ -1934,14 +1934,22 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     originalRunId: RunId,
     includeProgress = true,
+    questionSnapshot?: {
+      readonly questions: RemoteTaskObservation["blockingQuestions"] | undefined;
+    },
   ) {
     const records = yield* threadManagement
-      .getThreadRecords(threadId, ["runs", "messages", "runtimeRequests", "nodes"], {
-        messageRoles: ["user"],
-      })
+      .getThreadRecords(
+        threadId,
+        questionSnapshot === undefined
+          ? ["runs", "messages", "runtimeRequests", "nodes"]
+          : ["runs", "messages"],
+        { messageRoles: ["user"] },
+      )
       .pipe(Effect.mapError(threadManagementFailure));
     const original = records.runs.find((run) => run.id === originalRunId);
-    const questions = blockingQuestions(records);
+    const questions =
+      questionSnapshot === undefined ? blockingQuestions(records) : questionSnapshot.questions;
     if (original === undefined || questions === undefined)
       return yield* failure(
         "orchestration_error",
@@ -4485,6 +4493,7 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      const namedRun = input.runId === input.childProgressForRunId ? input.runId : undefined;
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
@@ -4499,10 +4508,7 @@ const make = Effect.gen(function* () {
             Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
-          ...(input.childProgressForRunId === undefined ||
-          input.runId !== input.childProgressForRunId
-            ? {}
-            : { delegatedResultForRunId: input.childProgressForRunId }),
+          ...(namedRun === undefined ? {} : { delegatedResultForRunId: namedRun }),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -4547,19 +4553,13 @@ const make = Effect.gen(function* () {
               input.threadId,
               observationRunId,
               input.childProgressForRunId !== undefined,
+              namedRun === undefined && result.blockingQuestions === undefined
+                ? undefined
+                : { questions: result.blockingQuestions },
             )
           : undefined;
       return {
-        ...(remoteObservation === undefined
-          ? {}
-          : {
-              remoteObservation: {
-                ...remoteObservation,
-                ...(result.blockingQuestions === undefined
-                  ? {}
-                  : { blockingQuestions: result.blockingQuestions }),
-              },
-            }),
+        ...(remoteObservation === undefined ? {} : { remoteObservation }),
         ...(result.observationChanged === undefined
           ? {}
           : { observationChanged: result.observationChanged }),

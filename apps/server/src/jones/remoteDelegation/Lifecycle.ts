@@ -519,12 +519,8 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     commandId: CommandId,
     reason?: string,
   ) {
-    const intent = yield* store.byTask(task.id);
-    if (intent === undefined)
-      return yield* new OrchestratorMcpFailure({
-        code: "task_not_found",
-        message: "Remote delegation intent was not found.",
-      });
+    // The reservation can be visible before its intent gains the task index.
+    // The local cancellation still fences the launch when reservation resumes.
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
@@ -538,7 +534,8 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
             : `Cancelled: ${reason}. Remote launch reconciliation remains pending.`,
       })
       .pipe(Effect.mapError(unavailable));
-    yield* activate(intent.commandId);
+    const intent = yield* store.byTask(task.id);
+    if (intent?.status === "pending") yield* activate(intent.commandId);
     return { taskId: task.id, status: "cancel_requested" as const };
   });
   return {

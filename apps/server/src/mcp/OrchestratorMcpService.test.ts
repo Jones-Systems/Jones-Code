@@ -870,6 +870,8 @@ describe("OrchestratorMcpService", () => {
       let finished = false;
       let firstRun = false;
       let pendingRequest: "live" | "message" | null = null;
+      const foreignRoot = NodeId.make("node:mcp-next-unrelated");
+      let foreignQuestions = 0;
       const parentProjection = () =>
         ({
           thread: { id: parentThreadId },
@@ -903,22 +905,42 @@ describe("OrchestratorMcpService", () => {
             title: "Child task",
             forkedFrom: { type: "node", nodeId: taskId },
           },
-          runs: [childRun()],
+          runs: [
+            childRun(),
+            ...(foreignQuestions === 0
+              ? []
+              : [
+                  {
+                    id: RunId.make("run:mcp-next-unrelated"),
+                    rootNodeId: foreignRoot,
+                    ordinal: 2,
+                    status: "completed",
+                  },
+                ]),
+          ],
           contextTransfers: [],
           messages: [],
           subagents: [],
           providerThreads: [],
           providerTurns: [],
           runtimeRequests:
-            pendingRequest === null
-              ? []
-              : [
-                  {
-                    kind: "user_input",
-                    status: "pending",
-                    responseCapability: { type: pendingRequest },
-                  },
-                ],
+            foreignQuestions > 0
+              ? Array.from({ length: foreignQuestions }, (_, index) => ({
+                  id: RuntimeRequestId.make(`request:mcp-next-unrelated-${index}`),
+                  nodeId: foreignRoot,
+                  kind: "user_input",
+                  status: "pending",
+                  responseCapability: { type: "live" },
+                }))
+              : pendingRequest === null
+                ? []
+                : [
+                    {
+                      kind: "user_input",
+                      status: "pending",
+                      responseCapability: { type: pendingRequest },
+                    },
+                  ],
           nodes: [],
           turnItems: [],
         }) as unknown as OrchestrationV2ThreadProjection;
@@ -930,12 +952,21 @@ describe("OrchestratorMcpService", () => {
             Effect.succeed(threadId === parentThreadId ? parentProjection() : childProjection()),
           getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
           getProjectThreadRecords: () => Effect.succeed(childProjection()),
-          waitForThread: () =>
-            Effect.succeed({
+          waitForThread: (input) => {
+            const run = childRun() as unknown as OrchestrationV2ThreadProjection["runs"][number];
+            return Effect.succeed({
               threadId: childThreadId,
-              run: childRun() as unknown as OrchestrationV2ThreadProjection["runs"][number],
+              run,
               timedOut: !finished || firstRun,
-            }),
+              ...(input.delegatedResultForRunId === undefined
+                ? {}
+                : {
+                    resultRun: run,
+                    resultForRunId: input.delegatedResultForRunId,
+                    blockingQuestions: { requests: [], resumeToken: "[]" },
+                  }),
+            });
+          },
           dispatch: () => Effect.succeed({} as never),
         }),
         Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -1000,6 +1031,24 @@ describe("OrchestratorMcpService", () => {
         const waited = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.equal(waited.status, "completed");
         assert.notProperty(waited, "next");
+
+        // An unrelated question set exceeds the ordinary observation bound.
+        foreignQuestions = 65;
+        const id = childRun().id;
+        for (const observeBlockingQuestions of [true, false]) {
+          const named = yield* service.waitForThread(scope, {
+            threadId: childThreadId,
+            runId: id,
+            childProgressForRunId: id,
+            observeBlockingQuestions,
+            untilDelegatedWorkSettled: true,
+          });
+          assert.equal(named.resultRun?.originalRunId, id);
+          assert.deepEqual(named.remoteObservation?.blockingQuestions, {
+            requests: [],
+            resumeToken: "[]",
+          });
+        }
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );

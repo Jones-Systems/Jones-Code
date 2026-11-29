@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { canonicalJson, PRUNE_BATCH_SIZE } from "./shared.ts";
 import { readStopAfterRemoteReservation } from "../provider/RecoveryStartParentStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
@@ -131,6 +132,9 @@ const compiledIs1 = Schema.is(OrchestratorMcpFailure);
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const hasSubagentProjection = makeJonesTablePresence(sql)(
+    "orchestration_v2_projection_subagents",
+  );
   const runtimeStop = makeRuntimeStopMethods(sql);
   const read = (commandId: CommandId) =>
     sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`;
@@ -268,19 +272,33 @@ export const make = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     /**
-     * Deletes intents that have left `pending` and were created before `cutoff`, in bounded
-     * batches. A pending intent is never removed: it may still owe a launch or a stop.
+     * Prunes old finished intents in bounded batches. Keep recorded follow-ups while their
+     * task exists: even a terminal task can receive a later Stop and still owns its key.
      */
     pruneFinished: Effect.fn("RemoteDelegationIntentStore.pruneFinished")(function* (
       cutoff: string,
     ) {
+      const taskExists = (yield* hasSubagentProjection)
+        ? sql`EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents AS task
+            WHERE task.subagent_id = intent.task_id
+              AND task.thread_id = json_extract(intent.envelope_json, '$.request.parentThreadId')
+          )`
+        : sql.literal("1");
       let removed = 0;
       while (true) {
         const batch = yield* sql<{ readonly command_id: string }>`
           DELETE FROM jones_remote_delegation_intents
           WHERE command_id IN (
-            SELECT command_id FROM jones_remote_delegation_intents
-            WHERE status != 'pending' AND created_at < ${cutoff}
+            SELECT intent.command_id FROM jones_remote_delegation_intents AS intent
+            WHERE intent.status != 'pending' AND intent.created_at < ${cutoff}
+              AND NOT (
+                intent.status = 'recorded'
+                AND CASE WHEN json_valid(intent.envelope_json)
+                  THEN json_extract(intent.envelope_json, '$.kind') IS 'remote-followup/v1'
+                    AND ${taskExists}
+                  ELSE 0 END
+              )
             LIMIT ${PRUNE_BATCH_SIZE}
           )
           RETURNING command_id`;

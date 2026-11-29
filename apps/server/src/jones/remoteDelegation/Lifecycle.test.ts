@@ -51,6 +51,9 @@ const makeFixture = Effect.gen(function* () {
   let probes = 0;
   let observations = 0;
   let blockProbe = false;
+  let blockReservationIndex = false;
+  const reservationVisible = yield* Deferred.make<void>();
+  const releaseReservation = yield* Deferred.make<void>();
   const probeEntered = yield* Deferred.make<void>();
   const probeRelease = yield* Deferred.make<void>();
   let activeLaunches = 0;
@@ -93,6 +96,10 @@ const makeFixture = Effect.gen(function* () {
               status: "running",
               childThreadId: null,
             } as OrchestrationV2Subagent;
+            if (blockReservationIndex) {
+              yield* Deferred.succeed(reservationVisible, undefined);
+              yield* Deferred.await(releaseReservation);
+            }
             return {
               sequence: 1,
               storedEvents: [{ event: { type: "subagent.updated", payload: task } }],
@@ -277,6 +284,11 @@ const makeFixture = Effect.gen(function* () {
   return {
     create,
     store,
+    blockReservationIndex: () => {
+      blockReservationIndex = true;
+    },
+    reservationVisible,
+    releaseReservation,
     bound,
     withdrew,
     keys,
@@ -521,6 +533,31 @@ it.effect(
       assert.equal(fixture.getTask().remoteChild?.stoppedThere, false);
       yield* restarted.close;
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("cancels a visible reservation before its task id is indexed", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture;
+    fixture.blockReservationIndex();
+    const active = yield* fixture.create();
+    const submitting = yield* active.lifecycle
+      .submit(commandId, { task: "Inspect fixture" }, envelope)
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(fixture.reservationVisible);
+    assert.isNull((yield* fixture.store.get(commandId))?.taskId);
+    assert.equal(
+      (yield* active.lifecycle.cancelPending(fixture.getTask(), cancelId)).status,
+      "cancel_requested",
+    );
+    assert.equal(fixture.getTask().status, "cancelled");
+    yield* Deferred.succeed(fixture.releaseReservation, undefined);
+    yield* Fiber.join(submitting);
+    assert.equal(fixture.getCounts().launches, 0);
+    const intent = yield* fixture.store.get(commandId);
+    assert.equal(intent?.status, "stopped");
+    assert.isFalse(intent?.launchStarted);
+    yield* active.close;
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("cancel committed during the capability read prevents claiming the launch", () =>

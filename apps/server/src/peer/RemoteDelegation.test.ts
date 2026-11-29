@@ -404,6 +404,27 @@ const boxToolkitLayer = (thread: BoxThread) => {
               Effect.timeoutOption(input.timeoutMs),
             );
             // Settled, the thread's answer is the run queued behind it, once there is one.
+            const hasNestedWork =
+              Option.isSome(laterDone) &&
+              input.untilDelegatedWorkSettled === true &&
+              (yield* Ref.get(thread.nested));
+            if (hasNestedWork) {
+              yield* Deferred.succeed(thread.nestedWaiting, undefined);
+              const settled = yield* Deferred.await(thread.nestedSettled).pipe(
+                Effect.timeoutOption(input.timeoutMs),
+              );
+              return {
+                threadId: input.threadId,
+                run: { id: boxLaterRunId, status: "completed" } as OrchestrationV2Run,
+                timedOut: Option.isNone(settled),
+                ...(Option.isSome(settled)
+                  ? {
+                      resultRun: { id: boxQueuedRunId, status: "completed" } as OrchestrationV2Run,
+                      resultForRunId: input.delegatedResultForRunId,
+                    }
+                  : {}),
+              };
+            }
             const queued =
               Option.isSome(laterDone) &&
               input.untilDelegatedWorkSettled === true &&
@@ -463,7 +484,14 @@ const boxToolkitLayer = (thread: BoxThread) => {
             } as OrchestrationV2Run,
             timedOut: Option.isNone(done),
           };
-        }),
+        }).pipe(
+          Effect.map((result) => ({
+            ...result,
+            ...(input.delegatedResultForRunId === undefined
+              ? {}
+              : { blockingQuestions: { requests: [], resumeToken: "[]" } }),
+          })),
+        ),
       getTimelinePage: (threadId, options) =>
         Effect.gen(function* () {
           if (options.afterPosition === 299 && options.itemId === undefined) {
@@ -3099,6 +3127,49 @@ it.effect.each([
         });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a linked follow-up waits for its own nested completion wake", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* a.remote.start();
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const delegated = yield* delegateToBox(a);
+      yield* Ref.set(thread.reply, "Initial task complete.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* taskResult(a, delegated.taskId);
+      const followUp = yield* a.call("t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: delegated.remoteChild.threadId,
+        message: "Start a nested review and return the findings.",
+        clientRequestId: "nested-review-follow-up",
+      });
+      const { taskId } = followUp.structuredContent as { taskId: NodeId };
+      yield* Ref.set(thread.nested, true);
+      yield* Ref.set(thread.laterReply, "The review is in progress.");
+      yield* Deferred.succeed(thread.laterFinished, undefined);
+      const first = yield* Effect.raceFirst(
+        Deferred.await(thread.nestedWaiting).pipe(Effect.as("waiting there" as const)),
+        taskResult(a, taskId).pipe(Effect.as("completed here" as const)),
+      );
+      expect(first).toBe("waiting there");
+      yield* Ref.set(thread.queuedReply, "The nested review found one issue.");
+      yield* Deferred.succeed(thread.nestedSettled, undefined);
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "The nested review found one issue.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each([

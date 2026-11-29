@@ -1424,11 +1424,11 @@ const make = Effect.gen(function* () {
       const current = yield* outcome(runs);
       const selectResult = current.settled && untilDelegatedWorkSettled;
       const observeBlockingQuestions = input.observeBlockingQuestions === true;
-      if (resultForRunId !== undefined && (selectResult || observeBlockingQuestions)) {
+      if (resultForRunId !== undefined) {
         const { resultRun, questions } = yield* orchestrator
           .linkedDelegatedTaskState(input.threadId, resultForRunId, {
             selectResult,
-            observeBlockingQuestions,
+            observeBlockingQuestions: true,
           })
           .pipe(Effect.mapError(loadError));
         return {
@@ -1437,7 +1437,9 @@ const make = Effect.gen(function* () {
           resultRun,
           questions,
           questionChanged:
-            questions !== undefined && questionsChanged(questions, input.questionResumeToken),
+            observeBlockingQuestions &&
+            questions !== undefined &&
+            questionsChanged(questions, input.questionResumeToken),
         };
       }
       let questions: RemoteBlockingQuestions | undefined;
