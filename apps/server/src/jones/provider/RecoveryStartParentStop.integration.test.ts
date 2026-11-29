@@ -798,6 +798,15 @@ it.effect.each([
     attempts: 1,
     sends: 1,
   },
+  {
+    name: "a queue admission after an eventless root Stop",
+    source: "delegated",
+    stop: "before queued send",
+    eventlessStop: true,
+    useAncestor: true,
+    attempts: 1,
+    sends: 1,
+  },
 ] as const)("gates a recovered start for $name", (scenario) =>
   Effect.gen(function* () {
     const { source, stop, attempts, sends } = scenario;
@@ -805,7 +814,7 @@ it.effect.each([
     const f = yield* fixture(
       source,
       queued,
-      stop === "before queued send",
+      stop === "before queued send" && !("eventlessStop" in scenario),
       "useAncestor" in scenario,
     );
     const outbox = yield* Outbox.EffectOutboxV2;
@@ -1073,7 +1082,8 @@ it.effect.each([
   "pruned later run",
   "pruned older birth",
   "later attempt",
-  "older restart continuation",
+  "older cancelled continuation",
+  "older completed continuation",
 ] as const)("limits the real delayed Stop fan-out with %s", (scenario) =>
   Effect.gen(function* () {
     const f = yield* fixture("delegated", false, false, true);
@@ -1083,6 +1093,12 @@ it.effect.each([
     const outbox = yield* Outbox.EffectOutboxV2;
     const laterMessageId = MessageId.make("message:after-older-stop");
     const olderMessageId = MessageId.make("message:before-older-stop");
+    const continuationStatus =
+      scenario === "older cancelled continuation"
+        ? "cancelled"
+        : scenario === "older completed continuation"
+          ? "completed"
+          : undefined;
     const requestSettlement = Effect.gen(function* () {
       const now = yield* DateTime.now;
       const commandId = CommandId.make("command:fixture:self-settlement");
@@ -1128,7 +1144,7 @@ it.effect.each([
     if (scenario === "older run") yield* requestSettlement;
     if (scenario === "later queued input") yield* send(olderMessageId);
     if (scenario !== "pruned later run") yield* f.recordStop;
-    if (scenario === "later queued input" || scenario === "older restart continuation")
+    if (scenario === "later queued input" || continuationStatus !== undefined)
       yield* send(laterMessageId);
     if (scenario === "pruned later run") {
       yield* pruneEventLogLikeUpstream(yield* sink.latestSequence({ threadId: childId }));
@@ -1179,16 +1195,30 @@ it.effect.each([
       });
       laterSettlement = yield* requestSettlement;
     }
-    if (scenario === "older restart continuation") {
+    if (continuationStatus !== undefined) {
       const now = yield* DateTime.now;
       // Load the recovered state without waking the queue reactor before fan-out.
       yield* projections.apply({
         type: "run.updated",
-        id: eventId("cancelled-for-restart"),
+        id: eventId("restart-continuation-source"),
         threadId: childId,
         runId: f.run.id,
         occurredAt: now,
-        payload: { ...f.run, status: "cancelled", completedAt: now },
+        payload: {
+          ...f.run,
+          status: continuationStatus,
+          completedAt: now,
+          ...(continuationStatus === "completed"
+            ? {
+                // Work in this conversation after the original delegation finished.
+                delegatedTaskId: undefined,
+                startedAt: now,
+                restartCancelledBackgroundWork: [
+                  { kind: "monitor", label: "Awaited check", awaited: true },
+                ],
+              }
+            : {}),
+        },
       });
       yield* outbox.enqueue([
         {
@@ -1207,9 +1237,7 @@ it.effect.each([
       runs.find((run) => run.id === f.run.id)?.status,
       scenario === "pruned later run" || scenario === "later attempt"
         ? "starting"
-        : scenario === "older restart continuation"
-          ? "cancelled"
-          : "interrupted",
+        : (continuationStatus ?? "interrupted"),
     );
     if (scenario === "later attempt" || scenario === "older run")
       assert.deepEqual(
@@ -1218,12 +1246,12 @@ it.effect.each([
       );
     if (scenario === "later queued input")
       assert.isTrue(runs.find((run) => run.userMessageId === olderMessageId)?.queueHeld);
-    if (scenario === "later queued input" || scenario === "older restart continuation") {
+    if (scenario === "later queued input" || continuationStatus !== undefined) {
       const laterRun = runs.find((run) => run.userMessageId === laterMessageId);
       assert.equal(laterRun?.status, "queued");
       assert.isFalse(laterRun?.queueHeld ?? false);
     }
-    if (scenario === "older restart continuation") {
+    if (continuationStatus !== undefined) {
       const stopRequested = yield* projections.hasRunInterruptRequest(childId, f.run.id);
       const continued = CommandId.make("command:fixture:restart-continuation");
       yield* orchestrator.dispatch({

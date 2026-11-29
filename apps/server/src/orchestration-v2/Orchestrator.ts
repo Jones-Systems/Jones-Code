@@ -16089,6 +16089,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Stop must reach those sources even when interrupting the resumed run succeeds.
       if (
         (run.status === "cancelled" ||
+          ((run.status === "completed" || run.status === "waiting") &&
+            (run.restartCancelledBackgroundWork?.length ?? 0) > 0) ||
           (run.status === "failed" && run.restartContinuationOfRunId !== undefined)) &&
         (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(input.command)))
       ) {

@@ -128,9 +128,9 @@ export function admitsRecoveryStartClaim(sql: SqlClient.SqlClient) {
   END`;
 }
 
-// The start effect for queued or prepared work is written after birth. Use
-// the retained Stop event to order the birth, or the parent's receipt order
-// for a prepared delegation when the Stop recorded the parent's prior event.
+// The start effect for queued or prepared work is written after birth.
+// A Stop with no event records a prior cursor, so order the birth's accepted
+// receipt as well as its event when using that cursor.
 function originalStartAfterStop(sql: SqlClient.SqlClient) {
   const retainedStopAnchor = sql`
     stop_event.sequence = stop_receipt.result_sequence
@@ -177,11 +177,12 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
               AND json_extract(birth.payload_json, '$.userMessageId') = target.message_id
               AND json_extract(birth.payload_json, '$.status') = 'queued'
           JOIN orchestration_command_receipts AS sent ON sent.command_id = birth.command_id
-          WHERE ${retainedStopAnchor} AND stop_event.command_id = stop.command_id
+          WHERE ${retainedStopAnchor}
             AND sent.aggregate_kind = 'thread' AND sent.aggregate_id = target.child_id
             AND sent.status = 'accepted' AND sent.error IS NULL
             AND sent.command_type IN ('message.dispatch', 'thread.create')
             AND sent.result_sequence >= birth.sequence
+            AND sent.rowid > stop_receipt.rowid AND sent.rowid < accepted.rowid
         ))
         OR (accepted.command_type = 'prepared-run.release'
           AND original.payload_json = json_object('type', 'provider-turn.start', 'runId', target.run_id)
