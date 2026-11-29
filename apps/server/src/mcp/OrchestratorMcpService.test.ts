@@ -1503,6 +1503,7 @@ describe("OrchestratorMcpService", () => {
   const cancelOverRaisedGrandchild = (child: {
     readonly deleted: boolean;
     readonly raisedDuringStop?: boolean;
+    readonly replay?: boolean;
   }) =>
     Effect.gen(function* () {
       const parentThreadId = ThreadId.make("thread:mcp-cancel-grandchild-parent");
@@ -1619,20 +1620,30 @@ describe("OrchestratorMcpService", () => {
                 ),
             ),
           getThreadShell: (threadId) =>
-            Effect.succeed(
-              threadId === grandchildThreadId && child.raisedDuringStop !== true
-                ? liveThreadShell(threadId)
-                : threadId === childThreadId && child.deleted
-                  ? null
-                  : liveThreadShell(threadId, { runtimeMode: "approval-required" }),
+            Ref.get(stoppedBelow).pipe(
+              Effect.map((stopped) =>
+                threadId === grandchildThreadId &&
+                child.raisedDuringStop !== true &&
+                (child.replay !== true || stopped)
+                  ? liveThreadShell(threadId)
+                  : threadId === childThreadId && child.deleted
+                    ? null
+                    : liveThreadShell(threadId, { runtimeMode: "approval-required" }),
+              ),
             ),
           dispatch: (command) =>
             Ref.update(dispatched, (commands) => [...commands, command]).pipe(
               Effect.as({} as never),
             ),
           cancelDelegatedTask: ({ command, stopDescendants }) =>
-            stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
-              Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
+            Ref.get(stoppedBelow).pipe(
+              Effect.flatMap((stopped) =>
+                stopped
+                  ? Effect.void
+                  : stopDescendants(() => Effect.die("No remote descendants in this test")).pipe(
+                      Effect.andThen(Ref.update(dispatched, (commands) => [...commands, command])),
+                    ),
+              ),
             ),
           stopDelegatedTasks: () =>
             Effect.gen(function* () {
@@ -1681,9 +1692,17 @@ describe("OrchestratorMcpService", () => {
 
       return yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        const error = yield* service
-          .cancelTask(scope, { taskId, clientRequestId: "cancel-grandchild-above-modes" })
-          .pipe(Effect.flip);
+        const input = { taskId, clientRequestId: "cancel-grandchild-above-modes" };
+        let code: string;
+        if (child.replay === true) {
+          yield* service.cancelTask(scope, input);
+          const replayed = yield* service.cancelTask(scope, input);
+          assert.equal(replayed.taskId, taskId);
+          code = "replayed";
+        } else {
+          const error = yield* service.cancelTask(scope, input).pipe(Effect.flip);
+          code = error.code;
+        }
         // No read decodes every task a thread has dispatched.
         for (const filter of yield* Ref.get(subagentReads)) {
           assert.isTrue(
@@ -1691,7 +1710,7 @@ describe("OrchestratorMcpService", () => {
           );
         }
         return {
-          code: error.code,
+          code,
           dispatched: yield* Ref.get(dispatched),
           stoppedBelow: yield* Ref.get(stoppedBelow),
         };
@@ -1723,6 +1742,19 @@ describe("OrchestratorMcpService", () => {
         dispatched: [],
         stoppedBelow: false,
       });
+    }),
+  );
+
+  it.effect("replays cancellation after a grandchild's mode is raised", () =>
+    Effect.gen(function* () {
+      const outcome = yield* cancelOverRaisedGrandchild({ deleted: false, replay: true });
+      assert.equal(outcome.code, "replayed");
+      assert.lengthOf(
+        outcome.dispatched.filter(
+          (command) => (command as { type: string }).type === "thread.stop",
+        ),
+        1,
+      );
     }),
   );
 });
@@ -7384,6 +7416,7 @@ describe("OrchestratorMcpService thread stop", () => {
             Layer.provide(layerDatabase),
           ),
         ),
+        Layer.provide(layerDatabase),
         Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
       );
       const layerTest = layerOrchestratorService.pipe(

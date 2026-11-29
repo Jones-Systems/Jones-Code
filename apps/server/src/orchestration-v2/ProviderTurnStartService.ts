@@ -1712,7 +1712,10 @@ export const layer: Layer.Layer<
               }),
             ),
         });
-      const checkoutAnswer = message.context?.checkoutRecovery;
+      const preparedCheckoutRequired = capturedAdmission.revalidateCheckout !== undefined;
+      const checkoutAnswer = preparedCheckoutRequired
+        ? undefined
+        : message.context?.checkoutRecovery;
       const recoveryRequest =
         checkoutAnswer === undefined
           ? undefined
@@ -1736,7 +1739,7 @@ export const layer: Layer.Layer<
         offer.applied.branch === savedBranch;
       let recoverySourcePath = appliedRecovery ? offer.worktreePath : undefined;
       let recreatedWorkspace = appliedRecovery;
-      if (worktreePath !== null) {
+      if (worktreePath !== null && !preparedCheckoutRequired) {
         if (input.nativeCreationGuard !== undefined && !(yield* fileSystem.exists(worktreePath)))
           return yield* new ProviderTurnStartError({
             runId,
@@ -2035,7 +2038,9 @@ export const layer: Layer.Layer<
       // No project folders and leftover-only folders. A native-verified
       // workspace is never restored by ordinary means.
       const recreateResult = yield* Effect.result(
-        input.nativeCreationGuard === undefined && projection.thread.worktreePath !== null
+        input.nativeCreationGuard === undefined &&
+          projection.thread.worktreePath !== null &&
+          !preparedCheckoutRequired
           ? guardClaim(
               Effect.andThen(
                 assertAdmission(providerThread),
@@ -2301,7 +2306,11 @@ export const layer: Layer.Layer<
           projection.thread.lineage.parentThreadId,
         );
       }
-      if (Option.isSome(conversations) && projection.thread.worktreePath === null) {
+      if (
+        !preparedCheckoutRequired &&
+        Option.isSome(conversations) &&
+        projection.thread.worktreePath === null
+      ) {
         const shared = yield* conversations.value.lookup(projection.thread.id);
         if (shared?.state === "attached" && shared.ownerThreadId !== projection.thread.id) {
           yield* assertAdmission(providerThread);
@@ -2315,7 +2324,9 @@ export const layer: Layer.Layer<
         }
       }
       const conversationTurn =
-        Option.isSome(conversations) && projection.thread.worktreePath === null
+        !preparedCheckoutRequired &&
+        Option.isSome(conversations) &&
+        projection.thread.worktreePath === null
           ? yield* conversations.value.startTurn(projection.thread.id, run.id)
           : null;
       if (conversationTurn !== null) {
@@ -2362,6 +2373,9 @@ export const layer: Layer.Layer<
         conversationTurn === null
           ? resolvedPolicy.success
           : { ...resolvedPolicy.success, cwd: conversationTurn.binding.path };
+      const revalidatePreparedCheckout = () =>
+        capturedAdmission.revalidateCheckout?.(resolvedRuntimePolicy.cwd) ?? Effect.void;
+      yield* revalidatePreparedCheckout();
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,
@@ -2453,7 +2467,9 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      yield* assertAdmission(providerThread);
+      const admitOpen = () =>
+        revalidatePreparedCheckout().pipe(Effect.andThen(assertAdmission(providerThread)));
+      yield* admitOpen();
       const brokenNativeThread =
         providerThread.status === "error" &&
         !keepWarm &&
@@ -2485,7 +2501,7 @@ export const layer: Layer.Layer<
           : providerSessions.open({
               threadId: projection.thread.id,
               providerSessionId,
-              revalidateStartAdmission: assertAdmission(providerThread),
+              revalidateStartAdmission: admitOpen(),
               ...(capturedAdmission.nativeCreationGuard === undefined
                 ? {}
                 : {
@@ -2534,7 +2550,7 @@ export const layer: Layer.Layer<
           return rawSession.providerSession;
         },
         ensureThread: (value: Parameters<typeof rawSession.ensureThread>[0]) =>
-          assertAdmission(providerThread).pipe(
+          admitOpen().pipe(
             Effect.andThen(
               rawSession.ensureThread({
                 ...value,
@@ -2543,26 +2559,17 @@ export const layer: Layer.Layer<
                   : { nativeCreationGuard: capturedAdmission.nativeCreationGuard }),
               }),
             ),
-            Effect.provideService(
-              StartAdmission.CurrentRevalidation,
-              assertAdmission(providerThread),
-            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
           ),
         resumeThread: (value: Parameters<typeof rawSession.resumeThread>[0]) =>
-          assertAdmission(providerThread).pipe(
+          admitOpen().pipe(
             Effect.andThen(rawSession.resumeThread(value)),
-            Effect.provideService(
-              StartAdmission.CurrentRevalidation,
-              assertAdmission(providerThread),
-            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
           ),
         forkThread: (value: Parameters<typeof rawSession.forkThread>[0]) =>
-          assertAdmission(providerThread).pipe(
+          admitOpen().pipe(
             Effect.andThen(rawSession.forkThread(value)),
-            Effect.provideService(
-              StartAdmission.CurrentRevalidation,
-              assertAdmission(providerThread),
-            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
           ),
       };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
@@ -2991,6 +2998,7 @@ export const layer: Layer.Layer<
       let portableForkEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [];
       let recoveryTurnItem: OrchestrationV2TurnItem | undefined;
       const loadedProviderThread = yield* Effect.gen(function* () {
+        yield* revalidatePreparedCheckout();
         if (nativeForkTransfer !== undefined) {
           let sourceProjection = yield* projectionStore.getThreadRecords(
             nativeForkTransfer.sourceThreadId,
@@ -4168,7 +4176,15 @@ export const layer: Layer.Layer<
               }
             }
             if (!(yield* isCurrentAttemptInStatus("running"))) return false;
-            yield* revalidateDispatch;
+            if (capturedAdmission.revalidateCheckout !== undefined) {
+              const revalidateStartAdmission = capturedAdmission
+                .revalidateCheckout(dispatchInput.runtimePolicy.cwd)
+                .pipe(Effect.andThen(dispatchInput.revalidateStartAdmission ?? revalidateDispatch));
+              yield* revalidateStartAdmission;
+              dispatchInput = { ...dispatchInput, revalidateStartAdmission };
+            } else {
+              yield* revalidateDispatch;
+            }
             // The adapter confirms the captured continuation session at its native boundary.
             yield* withNativeStartContext(
               compact ? session.compactThread!(dispatchInput) : session.startTurn(dispatchInput),

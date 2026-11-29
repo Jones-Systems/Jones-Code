@@ -10,7 +10,11 @@ import {
   CodexInlineHistoryStart,
   makeCodexHistoryDeliveryPersistence,
 } from "../../jones/provider/codex/HistoryDeliveryOutcome.ts";
-import { CurrentStartedTurnContinuation } from "../../jones/provider/StartAdmission.ts";
+import {
+  CurrentRevalidation,
+  CurrentStartedTurnContinuation,
+  UnappliedEnsureThread,
+} from "../../jones/provider/StartAdmission.ts";
 import { buildAppIdentityInstructions } from "../../jones/runtimeIdentity/AppIdentity.ts";
 import { historyResponseItems, selectHistory } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -1977,6 +1981,90 @@ describe("CodexAdapterV2 session initialize", () => {
         initializeRequests: () => initializeRequests,
       };
     });
+
+  it.effect("rechecks native thread creation after waiting for the startup permit", () =>
+    Effect.gen(function* () {
+      const firstLoaded = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      let admitSecond = true;
+      const session = yield* openJonesReplaySession(
+        makeCodexReplayTranscript({
+          scenario: "native-load-readmission",
+          entries: [
+            ...replayPreamble("first-load").slice(0, 5),
+            ...replayPreamble("second-load")
+              .slice(3, 5)
+              .map((entry) => withReplayRequestId(entry, 3)),
+          ],
+        }),
+        undefined,
+        {
+          onResponse: (method) =>
+            method === "thread/start"
+              ? Deferred.succeed(firstLoaded, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseFirst)),
+                )
+              : Effect.void,
+        },
+      );
+      const first = yield* session
+        .ensureThread("thread-first-load")
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(firstLoaded);
+      const revalidate = Effect.suspend(() =>
+        admitSecond
+          ? Effect.void
+          : Effect.fail(
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+                detail: "The prepared checkout changed while waiting.",
+              }),
+            ),
+      );
+      const second = yield* session
+        .ensureThread("thread-second-load")
+        .pipe(
+          Effect.provideService(CurrentRevalidation, revalidate),
+          Effect.result,
+          Effect.forkChild({ startImmediately: true }),
+        );
+      assert.isUndefined(second.pollUnsafe());
+      admitSecond = false;
+      yield* Deferred.succeed(releaseFirst, undefined);
+      assert.equal((yield* Fiber.join(first)).nativeThreadRef?.nativeId, "first-load");
+      const rejected = yield* Fiber.join(second);
+      assert.equal(rejected._tag, "Failure");
+      if (rejected._tag !== "Failure") return;
+      const error = rejected.failure;
+      assert.equal(error._tag, "ProviderAdapterEnsureThreadError");
+      if (error._tag !== "ProviderAdapterEnsureThreadError") return;
+      assert.instanceOf(error.cause, UnappliedEnsureThread);
+      assert.lengthOf(
+        session.requests.filter((request) => request === "thread/start"),
+        1,
+      );
+      admitSecond = true;
+      const retried = yield* session
+        .ensureThread("thread-second-load")
+        .pipe(Effect.provideService(CurrentRevalidation, revalidate));
+      assert.equal(retried.nativeThreadRef?.nativeId, "second-load");
+      assert.lengthOf(
+        session.requests.filter((request) => request === "thread/start"),
+        2,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          ControlAdmission.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
     Effect.gen(function* () {

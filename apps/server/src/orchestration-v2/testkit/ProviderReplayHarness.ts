@@ -587,6 +587,7 @@ export function layerWithRegistryAndServices<Error>(
     readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
     readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
     readonly runEffectWorker?: boolean;
+    readonly useProductionThreadManagement?: boolean;
     readonly idleTimeoutMs?: number;
     readonly mcpSessionRegistryLayer?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
     readonly startRefusalProbeLayer?: Layer.Layer<StartRefusalProbe.Probe> | false;
@@ -969,7 +970,7 @@ export function layerWithRegistryAndServices<Error>(
       ),
     ),
   );
-  const layerThreadManagementProvided = Layer.unwrap(
+  const layerThreadManagementStub = Layer.unwrap(
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -999,6 +1000,20 @@ export function layerWithRegistryAndServices<Error>(
       });
     }),
   ).pipe(Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandReceiptStoreProvided)));
+  const layerThreadManagementProvided =
+    options.useProductionThreadManagement === true
+      ? ThreadManagementService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerOrchestratorProvided,
+              layerProviderSessionManagerProvided,
+              layerCommandReceiptStoreProvided,
+              layerServerSettings,
+              layerDatabase,
+            ),
+          ),
+        )
+      : layerThreadManagementStub;
   const layerContinuationWorkerProvided =
     options.runContinuationWorker === true
       ? ProviderContinuationService.layer.pipe(

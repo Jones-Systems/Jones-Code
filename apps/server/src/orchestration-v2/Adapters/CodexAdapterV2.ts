@@ -14,7 +14,11 @@ import { GoalNotificationNotDelivered } from "../../jones/goals/GoalNotification
 import * as CodexFailoverEvidence from "../../jones/codexFailover/CodexFailoverEvidence.ts";
 import { makeCodexFailoverNativeEvidence } from "../../jones/codexFailover/CodexFailoverNativeEvidence.ts";
 import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
-import { CurrentStartedTurnContinuation } from "../../jones/provider/StartAdmission.ts";
+import {
+  CurrentRevalidation,
+  CurrentStartedTurnContinuation,
+  UnappliedEnsureThread,
+} from "../../jones/provider/StartAdmission.ts";
 import { boundedSteer, verifyCodexProcessExit } from "../../jones/orchestration/LateSteer.ts";
 import {
   rootStartWaitMs,
@@ -11848,11 +11852,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               yield* guard;
               yield* ensureInitialized;
+              const revalidate = ((yield* CurrentRevalidation) ?? Effect.void).pipe(
+                Effect.mapError((cause) => new UnappliedEnsureThread(threadInput.threadId, cause)),
+              );
+              yield* revalidate;
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy.cwd);
               const mcpSession = yield* mcpSessions.read(threadInput.threadId);
               yield* guard;
               yield* rejectIfRetired;
               yield* admitThread(producer, threadInput.threadId);
+              yield* revalidate;
               const response = yield* startup.observe(
                 producer,
                 client.request("thread/start", {
@@ -11943,6 +11952,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       () => producer.active && producer === currentProducer,
                     )
                   : undefined;
+              const revalidate = (yield* CurrentRevalidation) ?? Effect.void;
+              yield* revalidate;
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
@@ -11959,6 +11970,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               });
               const response = yield* ensureInitialized.pipe(
+                Effect.andThen(revalidate),
                 Effect.andThen(
                   appThreadId === null
                     ? resume
@@ -13514,6 +13526,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               yield* admitThread(issuer, threadInput.targetThreadId);
               yield* ensureInitialized;
+              const revalidate = (yield* CurrentRevalidation) ?? Effect.void;
+              yield* revalidate;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
               yield* requestAdmission("thread/fork", { threadId }, issuer);
@@ -13526,6 +13540,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (sourceBinding !== undefined && issuer.bindings.get(threadId) !== sourceBinding)
               )
                 return yield* toProtocolError("Codex fork issuer changed before dispatch.");
+              yield* revalidate;
               const fork = startup.observe(
                 issuer,
                 issuer.client.request("thread/fork", {

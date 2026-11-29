@@ -24,6 +24,11 @@ import {
 import type { RemoteBlockingQuestions } from "@t3tools/contracts";
 import * as Queue from "effect/Queue";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import {
+  AcceptedDelegatedStop,
+  readChildrenBornAfterStop,
+} from "../jones/provider/RecoveryStartParentStop.ts";
 import { dispatchDeliveryEvidence } from "../jones/orchestration/deliveryEvidence.ts";
 import type { DispatchDeliveryEvidence } from "@t3tools/contracts/jones/deliveryEvidence";
 import type {
@@ -98,7 +103,11 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import { cancelledBeforeStart } from "./RestartBackgroundNote.ts";
+import {
+  cancelledBeforeStart,
+  continuationFailedBeforePrompt,
+  isRestartContinuationSource,
+} from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -618,6 +627,7 @@ export interface ThreadManagementServiceShape
     ThreadManagementBackgroundWaitError
   >;
   readonly stopDelegatedTasks: (input: {
+    readonly acceptedStop?: true;
     readonly remoteDispatch?: Orchestrator.OrchestratorV2["Service"]["dispatch"];
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
@@ -714,6 +724,7 @@ const make = Effect.gen(function* () {
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const getLegacyBootstrapRecords = yield* LegacyBootstrapRecords.make;
+  const database = yield* Effect.serviceOption(SqlClient.SqlClient);
   const remoteHooks = orchestrator as typeof orchestrator &
     ObservationPorts &
     SendIngressPorts &
@@ -2086,9 +2097,15 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
+  const stopDelegatedTasks: (
+    input: Parameters<ThreadManagementServiceShape["stopDelegatedTasks"]>[0],
+    stopThreadId?: ThreadId,
+  ) => ReturnType<ThreadManagementServiceShape["stopDelegatedTasks"]> = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
-  )(function* (input) {
+  )(function* (
+    input: Parameters<ThreadManagementServiceShape["stopDelegatedTasks"]>[0],
+    stopThreadId = input.acceptedStop === true ? input.threadId : undefined,
+  ) {
     const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
     const failures: Array<
       Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -2102,6 +2119,26 @@ const make = Effect.gen(function* () {
           : [],
       ),
     );
+    const laterChildren =
+      stopThreadId === undefined
+        ? []
+        : Option.isNone(database)
+          ? yield* new Orchestrator.OrchestratorProjectionError({
+              threadId: input.threadId,
+              cause: "The accepted Stop has no database reader.",
+            })
+          : yield* readChildrenBornAfterStop(
+              database.value,
+              input.threadId,
+              stopThreadId,
+              input.commandId,
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
+              ),
+            );
+    const childrenBornAfterStop = new Set(laterChildren.map(({ child_id }) => child_id));
     const stoppedChildThreadIds = new Set<ThreadId>();
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
@@ -2142,7 +2179,7 @@ const make = Effect.gen(function* () {
       }
       const threadId = task.childThreadId;
       // Follow-up tasks reuse a child thread; walk its subtree only once.
-      if (stoppedChildThreadIds.has(threadId)) continue;
+      if (childrenBornAfterStop.has(threadId) || stoppedChildThreadIds.has(threadId)) continue;
       stoppedChildThreadIds.add(threadId);
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);
@@ -2156,22 +2193,42 @@ const make = Effect.gen(function* () {
               turnItemStatuses: ["pending", "running", "waiting"],
             },
           );
-          shouldStop = childNeedsStop(child);
+          shouldStop =
+            childNeedsStop(child) ||
+            (child.thread.deletedAt === null &&
+              Option.isSome(
+                yield* Effect.findFirst(child.runs, (run) =>
+                  isRestartContinuationSource(run, []) || continuationFailedBeforePrompt(run, [])
+                    ? orchestrator.restartContinuationPending(run)
+                    : Effect.succeed(false),
+                ),
+              ));
           hasAppOwnedChildren = child.subagents.some(
             (childTask) => childTask.origin === "app_owned",
           );
         }
         if (shouldStop) {
-          yield* dispatch({
+          const stop = dispatch({
             type: "thread.stop",
             commandId: CommandId.make(`${input.commandId}:stop:${threadId}`),
             threadId,
             stopDelegatedTasks: false,
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           });
+          yield* stopThreadId === undefined
+            ? stop
+            : stop.pipe(
+                Effect.provideService(AcceptedDelegatedStop, {
+                  threadId: stopThreadId,
+                  commandId: input.commandId,
+                }),
+              );
         }
         if (hasAppOwnedChildren) {
-          yield* stopDelegatedTasks({ threadId, commandId: input.commandId, reason: input.reason });
+          yield* stopDelegatedTasks(
+            { threadId, commandId: input.commandId, reason: input.reason },
+            stopThreadId,
+          );
         }
       }).pipe(
         Effect.catch((error) =>
