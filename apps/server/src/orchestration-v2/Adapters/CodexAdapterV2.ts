@@ -3835,9 +3835,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           sleepingCapacityRetries.delete(nativeThreadId);
           return sleeping;
         };
-        const goalActivations = new Map<string, { stopped: boolean }>();
-        // Held runs must not complete while Stop resolves its target.
-        const goalStops = new Map<string, number>();
+        const goalActivations = new Map<
+          string,
+          { readonly input: ProviderAdapterV2TurnInput; stopped: boolean }
+        >();
+        // Retained Stops can hold native Goal work only for their captured attempt.
+        const goalStops = new Map<string, Set<() => boolean>>();
+        const holdGoalStop = (nativeThreadId: string, ownsStop?: () => boolean) => {
+          const stops = goalStops.get(nativeThreadId) ?? new Set();
+          const isCurrent = () => ownsStop?.() !== false;
+          stops.add(isCurrent);
+          goalStops.set(nativeThreadId, stops);
+          return () => {
+            stops.delete(isCurrent);
+            if (stops.size === 0) goalStops.delete(nativeThreadId);
+          };
+        };
+        const hasGoalStop = (nativeThreadId: string) =>
+          goalStops
+            .get(nativeThreadId)
+            ?.values()
+            .some((isCurrent) => isCurrent()) ?? false;
         // Goals paused because a delegated task will wake the thread; the next ordinary turn resumes them.
         const goalsPausedForWake = new Set<string>();
         const latestRunTurnId = (providerTurnId: ProviderTurnId) =>
@@ -7494,7 +7512,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               (sleepingRetry !== undefined || admittedRetry !== undefined) &&
               currentCapacityBinding(request) &&
               goalsByNativeThread.get(payload.threadId)?.status === "active" &&
-              !goalStops.has(payload.threadId)
+              !hasGoalStop(payload.threadId)
             ) {
               const continuity = yield* bindContinuity(request.input, producer);
               let successor = admittedRetry;
@@ -7584,7 +7602,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 goalHold.capacityContinuation.runtimeGeneration === currentProducer.generation) &&
               !capacityScopeClosed &&
               !hasUnknownNativeStart() &&
-              !goalStops.has(payload.threadId)
+              !hasGoalStop(payload.threadId)
             ) {
               const continuity = yield* bindContinuity(goalHold.context.input, producer);
               goalHolds.delete(payload.threadId);
@@ -7645,7 +7663,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (
               rootProviderThreads.has(payload.threadId) &&
               (goalsByNativeThread.get(payload.threadId)?.status === "active" ||
-                goalStops.has(payload.threadId))
+                hasGoalStop(payload.threadId))
             ) {
               yield* Effect.logWarning("orchestration-v2.codex-goal-turn-without-run", {
                 nativeThreadId: payload.threadId,
@@ -9394,20 +9412,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             producer !== currentProducer ||
             !producer.active ||
             hold?.event !== expected ||
-            goalStops.has(nativeThreadId) ||
+            hasGoalStop(nativeThreadId) ||
             goalsByNativeThread.get(nativeThreadId)?.status !== "active"
           ) {
             return undefined;
           }
           goalHolds.delete(nativeThreadId);
           // Keeps a turn Codex starts before settlement an orphan once the goal reads paused.
-          goalStops.set(nativeThreadId, (goalStops.get(nativeThreadId) ?? 0) + 1);
-          return hold;
+          return { hold, releaseStop: holdGoalStop(nativeThreadId) };
         };
 
         const pauseClaimedGoal = Effect.fnUntraced(function* (
           nativeThreadId: string,
-          hold: CodexGoalHold,
+          { hold, releaseStop }: NonNullable<ReturnType<typeof claimGoalHold>>,
           waitsForWake: boolean,
         ) {
           if (!waitsForWake) {
@@ -9433,13 +9450,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.ensuring(
                 turnTerminalizationPermit.withPermits(1)(settleGoalHold(hold, "completed")),
               ),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  const stops = (goalStops.get(nativeThreadId) ?? 1) - 1;
-                  if (stops > 0) goalStops.set(nativeThreadId, stops);
-                  else goalStops.delete(nativeThreadId);
-                }),
-              ),
+              Effect.ensuring(Effect.sync(releaseStop)),
             );
         });
 
@@ -9471,7 +9482,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           expected?: CodexRootTerminalEvent,
         ) {
           const hold = goalHolds.get(nativeThreadId);
-          if (hold === undefined || goalStops.has(nativeThreadId)) return;
+          if (hold === undefined || hasGoalStop(nativeThreadId)) return;
           if (expected !== undefined && hold.event !== expected) return;
           // A queued release must leave a dead producer's hold for termination to fail.
           if (!(yield* canEmitFor((yield* CodexProducerContext) ?? currentProducer))) return;
@@ -10143,7 +10154,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         if (
                           !scheduled ||
                           (yield* Ref.get(activeTurns)).get(terminal.nativeTurnId) !== context ||
-                          goalStops.has(nativeThreadId) ||
+                          hasGoalStop(nativeThreadId) ||
                           (yield* Ref.get(interruptingNativeTurns)).has(terminal.nativeTurnId)
                         )
                           return false;
@@ -11287,7 +11298,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return exactTurn;
           }
           goalsPausedForWake.delete(goalThreadId);
-          goalStops.set(goalThreadId, (goalStops.get(goalThreadId) ?? 0) + 1);
+          const releaseStop = holdGoalStop(goalThreadId, ownsStop);
           return yield* Effect.gen(function* () {
             // The run can settle while the pause is in flight, which drops its record.
             const requestedTurnId = latestRunTurnId(turnInput.providerTurnId);
@@ -11328,24 +11339,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
                 if (!held || !(yield* canEmitFor((yield* CodexProducerContext) ?? currentProducer)))
                   return { turnInput: { ...turnInput, providerTurnId }, goalTurns, goalPauseIssue };
+                if (ownsStop?.() === false) return exactTurn;
                 goalHolds.delete(goalThreadId);
                 yield* settleGoalHold(hold, "interrupted");
                 return {
-                  turnInput: { ...turnInput, providerTurnId, requestRuntimeRestart: true },
+                  turnInput: {
+                    ...turnInput,
+                    providerTurnId,
+                    ...(ownsStop === undefined ? { requestRuntimeRestart: true } : {}),
+                  },
                   goalTurns,
                   goalPauseIssue,
                 };
               }),
             );
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                const stops = (goalStops.get(goalThreadId) ?? 1) - 1;
-                if (stops > 0) goalStops.set(goalThreadId, stops);
-                else goalStops.delete(goalThreadId);
-              }),
-            ),
-          );
+          }).pipe(Effect.ensuring(Effect.sync(releaseStop)));
         });
 
         // Codex refuses to resume a session archived elsewhere until it is unarchived, and
@@ -11404,7 +11412,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           goalsPausedForWake.delete(threadId);
           // Hold fast first turns until activation.
-          const activation = { stopped: false };
+          const activation = { input: turnInput, stopped: false };
           goalActivations.set(threadId, activation);
           yield* Effect.gen(function* () {
             yield* applyThreadName(threadId, turnInput.appThread.title);
@@ -12445,7 +12453,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // A first acknowledgement can arrive after another attempt has taken the conversation.
               // Only the captured turn can authorize cancellation or a native goal pause.
               const ownsGoalStop = retainedStop
-                ? () => ownsRecovery && capacityByThread.get(nativeThreadId ?? "") === recovery
+                ? () => {
+                    if (
+                      !ownsRecovery ||
+                      recovery.state.phase === "terminal" ||
+                      !currentCapacityBinding(recovery)
+                    )
+                      return false;
+                    const activation = goalActivations.get(nativeThreadId ?? "");
+                    return (
+                      activation === undefined ||
+                      (activation.input.runId === recovery.input.runId &&
+                        activation.input.attemptId === recovery.input.attemptId)
+                    );
+                  }
                 : undefined;
               const stoppedRetry = ownsRecovery
                 ? withdrawSleepingCapacityRetry(recovery)
@@ -13084,18 +13105,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.acquireUseRelease(
                 Effect.sync(() => {
                   const nativeThreadId = requestedInput.providerThread.nativeThreadRef?.nativeId;
-                  if (nativeThreadId != null)
-                    goalStops.set(nativeThreadId, (goalStops.get(nativeThreadId) ?? 0) + 1);
-                  return nativeThreadId;
+                  return nativeThreadId == null || requestedInput.retainStopAfterCallerTimeout
+                    ? undefined
+                    : holdGoalStop(nativeThreadId);
                 }),
                 () => effect,
-                (nativeThreadId) =>
-                  Effect.sync(() => {
-                    if (nativeThreadId == null) return;
-                    const stops = (goalStops.get(nativeThreadId) ?? 1) - 1;
-                    if (stops > 0) goalStops.set(nativeThreadId, stops);
-                    else goalStops.delete(nativeThreadId);
-                  }),
+                (releaseStop) =>
+                  releaseStop === undefined ? Effect.void : Effect.sync(releaseStop),
               ).pipe(
                 Effect.mapError((cause) =>
                   cause._tag === "ProviderAdapterInterruptTimeoutError"
@@ -14128,7 +14144,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               capacityByThread.size > 0 ||
               goalHolds.size > 0 ||
               goalActivations.size > 0 ||
-              goalStops.size > 0 ||
+              goalStops.keys().some(hasGoalStop) ||
               providerThread.goal?.status === "active" ||
               [...goalsByNativeThread.values()].some((goal) => goal?.status === "active") ||
               [...continuityByThread.values()].some((entry) => entry.recovery.held) ||
@@ -14586,7 +14602,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     Ref.getUnsafe(pendingRootTurns).size === 0 &&
                     !goalHolds.has(nativeThreadId) &&
                     !goalActivations.has(nativeThreadId) &&
-                    !goalStops.has(nativeThreadId) &&
+                    !hasGoalStop(nativeThreadId) &&
                     goalsByNativeThread.get(nativeThreadId)?.status !== "active" &&
                     value.providerThread.goal?.status !== "active" &&
                     !capacityByThread.has(nativeThreadId) &&
@@ -14709,7 +14725,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeGeneration: currentProducer.generation,
               nativeThreadId: value.providerThread.nativeThreadRef?.nativeId ?? "",
             };
-            if (handoffCompaction.owns(binding)) {
+            // A retained Stop is for an acknowledged prompt. Handoff maintenance
+            // precedes prompt submission and is owned by the ordinary Stop path.
+            if (value.retainStopAfterCallerTimeout !== true && handoffCompaction.owns(binding)) {
               const turnId = handoffCompaction.nativeTurnId(binding);
               yield* handoffCompaction.cancel("cancelled");
               if (turnId !== undefined)
