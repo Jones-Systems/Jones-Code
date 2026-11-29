@@ -30,6 +30,15 @@ import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.t
 const recoveryFailureBudget = 8;
 const heldAdmission = (error: OrchestratorMcpFailure) =>
   error.code === "remote_admission_pending" && error.remoteAdmission?.status === "held";
+const terminalAdmission = (admission: IntentStore.Intent["admission"] | undefined) =>
+  admission?.status === "denied" || admission?.status === "cancelled";
+const matchesFirstHold = (
+  intent: IntentStore.Intent,
+  admission: NonNullable<OrchestratorMcpFailure["remoteAdmission"]>,
+) =>
+  intent.admission?.firstExactHold === true &&
+  intent.admission.id === admission.id &&
+  intent.admission.bindingDigest === admission.bindingDigest;
 const permanentRefusal = (error: OrchestratorMcpFailure) =>
   error.code === "invalid_request" ||
   error.code === "request_conflict" ||
@@ -239,6 +248,20 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         const intent = yield* reserve(saved);
         const task = yield* taskFor(intent);
         if (task === undefined) return yield* unavailable();
+        const admission = intent.admission;
+        if (
+          intent.launched === null &&
+          admission?.firstExactHold === true &&
+          terminalAdmission(admission)
+        )
+          return yield* finishDenied(
+            intent,
+            new OrchestratorMcpFailure({
+              code: "remote_admission_denied",
+              message: "The original held admission ended.",
+              remoteAdmission: admission,
+            }),
+          );
         if (task.result !== null && !intent.launchStarted) {
           yield* store.finish(id, "stopped");
           return;
@@ -335,15 +358,14 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
               );
             if (outcome._tag === "Failure") {
               const error = outcome.failure;
-              if (error.remoteAdmission !== undefined && heldAdmission(error)) {
+              if (error.remoteAdmission !== undefined) {
                 const firstExactHold =
-                  !intent.launchStarted ||
-                  (intent.admission?.firstExactHold === true &&
-                    intent.admission.id === error.remoteAdmission.id &&
-                    intent.admission.bindingDigest === error.remoteAdmission.bindingDigest);
-                yield* store.admission(id, { ...error.remoteAdmission, firstExactHold });
-              } else if (error.remoteAdmission !== undefined) {
-                yield* store.admission(id, error.remoteAdmission);
+                  (!intent.launchStarted && heldAdmission(error)) ||
+                  matchesFirstHold(intent, error.remoteAdmission);
+                yield* store.admission(id, {
+                  ...error.remoteAdmission,
+                  ...(firstExactHold ? { firstExactHold: true } : {}),
+                });
               }
               if (heldAdmission(error)) {
                 const progress = `Awaiting owner approval in ${envelope.label}.`;
@@ -405,11 +427,9 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
               // Never clear launchStarted to turn uncertainty into a rejection.
               const exactHeldRefusal =
                 error.code === "remote_admission_denied" &&
-                (error.remoteAdmission?.status === "denied" ||
-                  error.remoteAdmission?.status === "cancelled") &&
-                intent.admission?.firstExactHold === true &&
-                intent.admission.id === error.remoteAdmission.id &&
-                intent.admission.bindingDigest === error.remoteAdmission.bindingDigest;
+                error.remoteAdmission !== undefined &&
+                terminalAdmission(error.remoteAdmission) &&
+                matchesFirstHold(intent, error.remoteAdmission);
               return (
                 intent.launchStarted && !exactHeldRefusal ? park(id) : finishDenied(intent, error)
               ).pipe(
@@ -496,6 +516,7 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
   });
   const cancelPending = Effect.fn("RemoteDelegationLifecycle.cancelPending")(function* (
     task: OrchestrationV2Subagent,
+    commandId: CommandId,
     reason?: string,
   ) {
     const intent = yield* store.byTask(task.id);
@@ -507,7 +528,7 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
-        commandId: CommandId.make(`${intent.commandId}:cancel-pending`),
+        commandId,
         parentThreadId: task.threadId,
         taskId: task.id,
         status: "cancelled",

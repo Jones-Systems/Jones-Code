@@ -59,6 +59,9 @@ const fixture = Effect.gen(function* () {
   let stopDebt = false;
   let failBind = false;
   let withdrawals = 0;
+  const probeEntered = yield* Deferred.make<void>();
+  const releaseProbe = yield* Deferred.make<void>();
+  let blockProbe = false;
   let withdrawalStatus = "dispatching";
   const readCalls: Array<{
     tool: string;
@@ -112,10 +115,21 @@ const fixture = Effect.gen(function* () {
             code: "orchestration_error",
             message: "injected bind failure",
           });
+        assert.isTrue(locked);
+        const replay = receipts.get(command.commandId);
+        if (replay) return replay;
+        if (
+          command.type === "delegated_task.remote.complete" &&
+          tasks.some(
+            (task) =>
+              task.id === command.taskId && task.result !== null && task.remoteChild === undefined,
+          )
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "A completion for a terminal, unbound task records no events.",
+          });
         return yield* Effect.sync(() => {
-          assert.isTrue(locked);
-          const replay = receipts.get(command.commandId);
-          if (replay) return replay;
           let storedEvents: Array<{ event: { type: string; payload: unknown } }> = [];
           if (command.type === "delegated_task.remote.request") {
             const { remoteChild: _oldBinding, ...unbound } = oldTask;
@@ -173,6 +187,10 @@ const fixture = Effect.gen(function* () {
             : { generation: input.expectedGeneration }),
         });
         let result: unknown;
+        if (input.tool === "orchestrator_capabilities" && blockProbe) {
+          yield* Deferred.succeed(probeEntered, undefined);
+          yield* Deferred.await(releaseProbe);
+        }
         if (input.tool === "orchestrator_capabilities")
           result = {
             features:
@@ -301,6 +319,18 @@ const fixture = Effect.gen(function* () {
     endParent: () => {
       runs = runs.map((run) => ({ ...run, status: "completed" }));
     },
+    stopReservation: (taskId: NodeId) => {
+      tasks = tasks.map((task) =>
+        task.id === taskId
+          ? { ...task, status: "interrupted", result: "Stopped with its parent." }
+          : task,
+      );
+    },
+    blockProbe: () => {
+      blockProbe = true;
+    },
+    probeEntered,
+    releaseProbe,
     receipt: (
       intent: Store.FollowUpIntent,
       outcome: "accepted" | "rejected" | "unknown",
@@ -369,6 +399,38 @@ it.effect(
       );
       assert.equal(f.counts().sends, 0);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Stop during a pre-SEND probe releases the unstarted follow-up", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    f.blockProbe();
+    const sending = yield* f.service
+      .send(intent, () => f.network())
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    f.stopReservation(intent.taskId!);
+    yield* f.service.resumeStopped(intent.taskId!).pipe(Effect.result);
+    f.nextParentRun();
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    assert.equal((yield* Fiber.join(sending))._tag, "Failure");
+    assert.equal(f.counts().sends, 0);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+    assert.equal(
+      f.tasks().find((task) => task.id === intent.taskId)?.result,
+      "Stopped with its parent.",
+    );
+    const next = yield* f.service.prepare({
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId: "after-stop" },
+      },
+    });
+    assert.isDefined(next?.taskId);
+    assert.notEqual(next?.taskId, intent.taskId);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("timeout or lost ACK survives restart as unknown and never redispatches SEND", () =>
@@ -466,7 +528,9 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
-      assert.isTrue(yield* f.service.cancel(intent.taskId!, "Stopped"));
+      assert.isTrue(
+        yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped"),
+      );
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       f.receipt(intent, "accepted");
       yield* (yield* f.make()).start;
@@ -598,7 +662,7 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
-      yield* f.service.cancel(intent.taskId!, "Stopped");
+      yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped");
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       assert.equal(f.counts().withdrawals, 1);
       f.withdrawal("cancelled");

@@ -1938,6 +1938,47 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("replaying an unbound cancel after late binding sends one Stop", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const accepted = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Ref.set(
+        thread.afterLaunch,
+        Deferred.succeed(accepted, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      const launching = yield* delegateToBox(a).pipe(Effect.forkChild);
+      yield* Deferred.await(accepted);
+      const records = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
+      const task = records.subagents.find((candidate) => candidate.driver === "remote")!;
+      expect(task.remoteChild).toBeUndefined();
+      const cancel = { taskId: task.id, clientRequestId: "original-unbound-cancel" };
+      const first = yield* a.call("task_cancel", cancel);
+      expect(first.structuredContent).toEqual({ taskId: task.id, status: "cancel_requested" });
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(launching);
+      yield* stoppedThere(a, task.id, null);
+      expect((yield* a.call("task_cancel", cancel)).structuredContent).toEqual(
+        first.structuredContent,
+      );
+      const settled = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
+      const binding = settled.subagents.find((candidate) => candidate.id === task.id)?.remoteChild;
+      expect(binding?.stoppedThere).toBe(true);
+      expect(binding?.stopCount).toBeUndefined();
+      expect(yield* Ref.get(thread.interrupted)).toBe(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("replaying the original cancel after a newer debt keeps the newer generation owed", () =>
   Effect.scoped(
     Effect.gen(function* () {

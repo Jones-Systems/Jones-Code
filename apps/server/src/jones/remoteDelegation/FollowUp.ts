@@ -102,14 +102,16 @@ export const make = Effect.gen(function* () {
     reason: string,
   ) {
     const port = yield* owner();
-    yield* port.dispatch({
-      type: "delegated_task.remote.complete",
-      commandId: CommandId.make(`${intent.commandId}:release`),
-      parentThreadId: intent.envelope.request.parentThreadId,
-      taskId: intent.taskId!,
-      status: "cancelled",
-      result: reason,
-    });
+    const task = yield* taskFor(intent);
+    if (task?.result === null)
+      yield* port.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make(`${intent.commandId}:release`),
+        parentThreadId: intent.envelope.request.parentThreadId,
+        taskId: task.id,
+        status: "cancelled",
+        result: reason,
+      });
     yield* store.finish(intent.commandId, "denied");
   });
   const bind = Effect.fn("RemoteFollowUp.bind")(function* (intent: Store.FollowUpIntent) {
@@ -536,7 +538,11 @@ export const make = Effect.gen(function* () {
         yield* reconcile(row).pipe(Effect.ignore);
       return yield* taskFor(row);
     }),
-    cancel: Effect.fn("RemoteFollowUp.cancel")(function* (taskId: NodeId, reason?: string) {
+    cancel: Effect.fn("RemoteFollowUp.cancel")(function* (
+      taskId: NodeId,
+      commandId: CommandId,
+      reason?: string,
+    ) {
       const intent = yield* store.byTask(taskId);
       if (intent === undefined) return false;
       const port = yield* owner();
@@ -544,7 +550,7 @@ export const make = Effect.gen(function* () {
         intent.envelope.request.parentThreadId,
         port.dispatch({
           type: "delegated_task.remote.complete",
-          commandId: CommandId.make(`${intent.commandId}:cancel`),
+          commandId,
           parentThreadId: intent.envelope.request.parentThreadId,
           taskId,
           status: "cancelled",

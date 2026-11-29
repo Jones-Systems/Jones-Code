@@ -308,7 +308,7 @@ export function cancelledBeforeStart(
 interface DelegatedRunProjection {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly messages: ReadonlyArray<
-    Pick<OrchestrationV2ConversationMessage, "runId" | "delegatedCompletion">
+    Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "delegatedCompletion">
   >;
 }
 
@@ -319,13 +319,14 @@ function delegatedRunClosure(projection: DelegatedRunProjection, owned: Set<RunI
     if (existing === undefined) successors.set(source, [next]);
     else existing.push(next);
   };
-  const untagged = new Set<RunId>();
+  const untagged = new Map<RunId, OrchestrationV2Run["userMessageId"]>();
   for (const run of projection.runs) {
-    if (run.delegatedTaskId === undefined) untagged.add(run.id);
+    if (run.delegatedTaskId === undefined) untagged.set(run.id, run.userMessageId);
     if (run.restartContinuationOfRunId !== undefined) link(run.restartContinuationOfRunId, run.id);
   }
-  for (const { runId, delegatedCompletion } of projection.messages) {
-    if (runId !== null && untagged.has(runId) && delegatedCompletion !== undefined)
+  // A wake can steer an unrelated active run. Only the run it started belongs to the task.
+  for (const { id, runId, delegatedCompletion } of projection.messages) {
+    if (runId !== null && untagged.get(runId) === id && delegatedCompletion !== undefined)
       link(delegatedCompletion.parentRunId, runId);
   }
   // Set iteration also visits the successors added during the walk.

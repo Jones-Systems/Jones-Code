@@ -27,6 +27,7 @@ import type * as Tool from "effect/ai/Tool";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import { canonicalJson, PRUNE_BATCH_SIZE } from "./shared.ts";
+import { readStopAfterRemoteReservation } from "../provider/RecoveryStartParentStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 
 type LaunchTool = typeof ProjectToolkit.tools.t3_thread_launch;
@@ -216,22 +217,11 @@ export const make = Effect.gen(function* () {
             if (task?.result !== null || task.runId !== intent.envelope.request.parentRunId)
               return "task_ended" as const;
             const { parentThreadId, parentRunId } = intent.envelope.request;
-            const [reservation] = yield* sql<{ stopped: number }>`
-            SELECT EXISTS (
-              SELECT 1 FROM orchestration_command_receipts AS stopped
-              JOIN orchestration_v2_effect_outbox AS fanout
-                ON fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop'
-                AND fanout.thread_id = stopped.aggregate_id AND fanout.effect_type = 'delegated-tasks.stop'
-              WHERE stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = reserved.aggregate_id
-                AND stopped.command_type IN ('thread.stop', 'run.interrupt')
-                AND stopped.status = 'accepted' AND stopped.error IS NULL
-                AND stopped.rowid > reserved.rowid
-            ) AS stopped FROM orchestration_command_receipts AS reserved
-            WHERE reserved.command_id = ${intent.commandId} AND reserved.aggregate_kind = 'thread'
-              AND reserved.aggregate_id = ${parentThreadId}
-              AND reserved.command_type = 'delegated_task.remote.request'
-              AND reserved.status = 'accepted' AND reserved.error IS NULL
-          `;
+            const [reservation] = yield* readStopAfterRemoteReservation(
+              sql,
+              parentThreadId,
+              intent.commandId,
+            );
             if (reservation === undefined) return yield* storageFailure();
             if (
               reservation.stopped === 1 ||

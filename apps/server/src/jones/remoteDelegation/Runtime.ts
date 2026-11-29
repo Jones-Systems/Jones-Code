@@ -907,21 +907,22 @@ export const make = Effect.gen(function* () {
 
   const cancel: RemoteDelegation["Service"]["cancel"] = Effect.fn("RemoteDelegation.cancel")(
     function* (scope, task, input) {
-      const remote = task.remoteChild;
-      if (remote === undefined) {
-        if (yield* durableFollowUps.cancel(task.id, input.reason))
-          return { taskId: task.id, status: "cancel_requested" as const };
-        return yield* lifecycle.cancelPending(task, input.reason);
-      }
-      // Use the same command and receipt before and after the first result.
+      // Keep the receipt identity stable across late binding and the first result.
       // Only the follower sends Stop, binding each reply to its read of stopCount.
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4().pipe(Effect.orDie))
       }`;
+      const commandId = CommandId.make(`command:remote-cancel:${task.id}:${key}`);
+      const remote = task.remoteChild;
+      if (remote === undefined) {
+        if (yield* durableFollowUps.cancel(task.id, commandId, input.reason))
+          return { taskId: task.id, status: "cancel_requested" as const };
+        return yield* lifecycle.cancelPending(task, commandId, input.reason);
+      }
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.complete",
-          commandId: CommandId.make(`command:remote-cancel:${task.id}:${key}`),
+          commandId,
           parentThreadId: task.threadId,
           taskId: task.id,
           status: "cancelled",
