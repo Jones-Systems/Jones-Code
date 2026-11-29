@@ -150,6 +150,7 @@ const runtime = Layer.mergeAll(
   Layer.provide(checkout),
 );
 
+const ancestorId = ThreadId.make("thread:recovery-root");
 const parentId = ThreadId.make("thread:recovery-parent");
 const childId = ThreadId.make("thread:recovery-child");
 const otherId = ThreadId.make("thread:independent-sender");
@@ -162,6 +163,7 @@ const fixture = Effect.fnUntraced(function* (
   source: "delegated" | "independent" | "ambiguous" | "wrong-child",
   queued: boolean,
   stopHasEvent: boolean,
+  useAncestor = false,
 ) {
   yield* TestClock.setTime(time);
   const now = yield* DateTime.now;
@@ -177,6 +179,7 @@ const fixture = Effect.fnUntraced(function* (
     VALUES(${projectId},'Recovery fixture',${cwd},'[]',${timestamp},${timestamp})`;
   const modelSelection = { instanceId: providerInstanceId, model: "test" };
   const actor = { createdBy: "agent", creationSource: "mcp" } as const;
+  const stopThreadId = useAncestor ? ancestorId : parentId;
   const parent: OrchestrationV2AppThread = {
     ...actor,
     id: parentId,
@@ -189,7 +192,11 @@ const fixture = Effect.fnUntraced(function* (
     branch: null,
     worktreePath: null,
     activeProviderThreadId: null,
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: parentId },
+    lineage: {
+      parentThreadId: useAncestor ? ancestorId : null,
+      relationshipToParent: useAncestor ? "subagent" : null,
+      rootThreadId: stopThreadId,
+    },
     forkedFrom: null,
     createdAt: now,
     updatedAt: now,
@@ -221,7 +228,11 @@ const fixture = Effect.fnUntraced(function* (
     id: childId,
     title: "Child",
     activeProviderThreadId: provider.id,
-    lineage: { parentThreadId: parentId, relationshipToParent: "subagent", rootThreadId: parentId },
+    lineage: {
+      parentThreadId: parentId,
+      relationshipToParent: "subagent",
+      rootThreadId: stopThreadId,
+    },
     forkedFrom: { type: "node", nodeId: originalTaskId },
   };
   const run: OrchestrationV2Run = {
@@ -308,11 +319,62 @@ const fixture = Effect.fnUntraced(function* (
     updatedAt: now,
     completionDelivery: { state: "disposed", observedByRunId: null },
   };
+  const ancestorEvent = { threadId: ancestorId, occurredAt: now, providerInstanceId };
+  const ancestorRunId = RunId.make("run:recovery-root");
   const parentEvent = { threadId: parentId, occurredAt: now, providerInstanceId };
   const childEvent = { threadId: childId, occurredAt: now, providerInstanceId };
   yield* sink.write({
     events: [
+      ...(useAncestor
+        ? [
+            {
+              ...ancestorEvent,
+              id: eventId("ancestor"),
+              type: "thread.created" as const,
+              payload: {
+                ...parent,
+                id: ancestorId,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: ancestorId,
+                },
+              },
+            },
+            {
+              ...ancestorEvent,
+              id: eventId("ancestor-run"),
+              type: "run.created" as const,
+              payload: {
+                ...owner,
+                id: ancestorRunId,
+                threadId: ancestorId,
+                userMessageId: MessageId.make("message:recovery-root"),
+              },
+            },
+          ]
+        : []),
       { ...parentEvent, id: eventId("parent"), type: "thread.created", payload: parent },
+      ...(useAncestor
+        ? [
+            {
+              ...ancestorEvent,
+              id: eventId("ancestor-task"),
+              type: "subagent.updated" as const,
+              payload: {
+                ...task,
+                id: NodeId.make("node:recovery-root-task"),
+                threadId: ancestorId,
+                childThreadId: parentId,
+                runId: ancestorRunId,
+                parentNodeId: NodeId.make("node:recovery-root"),
+                status: "completed" as const,
+                result: "Parent delegation finished",
+                completedAt: now,
+              },
+            },
+          ]
+        : []),
       { ...parentEvent, id: eventId("owner"), type: "run.created", payload: owner },
       ...(stopHasEvent
         ? [
@@ -468,7 +530,7 @@ const fixture = Effect.fnUntraced(function* (
     const stopped = yield* orchestrator.dispatch({
       type: "thread.stop",
       commandId: stopCommandId,
-      threadId: parentId,
+      threadId: stopThreadId,
     });
     assert.equal(stopped.storedEvents.length > 0, stopHasEvent);
   });
@@ -674,6 +736,30 @@ it.effect.each([
     sends: 0,
   },
   { name: "Stop after capture", source: "delegated", stop: "after capture", attempts: 1, sends: 0 },
+  {
+    name: "root Stop before claim on a grandchild",
+    source: "delegated",
+    stop: "before claim",
+    useAncestor: true,
+    attempts: 0,
+    sends: 0,
+  },
+  {
+    name: "root Stop after capture on a grandchild",
+    source: "delegated",
+    stop: "after capture",
+    useAncestor: true,
+    attempts: 1,
+    sends: 0,
+  },
+  {
+    name: "a newer grandchild send after root Stop",
+    source: "delegated",
+    stop: "before send",
+    useAncestor: true,
+    attempts: 1,
+    sends: 1,
+  },
   { name: "ordinary recovery", source: "delegated", stop: "none", attempts: 1, sends: 1 },
   { name: "a newer send", source: "delegated", stop: "before send", attempts: 1, sends: 1 },
   {
@@ -711,10 +797,16 @@ it.effect.each([
     attempts: 1,
     sends: 1,
   },
-] as const)("gates a recovered start for $name", ({ source, stop, attempts, sends }) =>
+] as const)("gates a recovered start for $name", (scenario) =>
   Effect.gen(function* () {
+    const { source, stop, attempts, sends } = scenario;
     const queued = stop === "before promotion" || stop === "before queued send";
-    const f = yield* fixture(source, queued, stop === "before queued send");
+    const f = yield* fixture(
+      source,
+      queued,
+      stop === "before queued send",
+      "useAncestor" in scenario,
+    );
     const outbox = yield* Outbox.EffectOutboxV2;
     const projections = yield* Projections.ProjectionStoreV2;
     const recovery = yield* Recovery.ProviderRuntimeRecoveryService;

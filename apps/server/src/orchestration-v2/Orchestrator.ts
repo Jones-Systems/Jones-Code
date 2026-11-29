@@ -21631,6 +21631,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* threadDispatch.withLock(
           command.threadId,
           Effect.gen(function* () {
+            const existing = yield* commandReceipts
+              .getByCommandId(command.commandId)
+              .pipe(mapDispatchError(command));
+            if (Option.isSome(existing)) {
+              yield* dispatchWithReceiptEffect(command);
+              return;
+            }
             // Hold intake closed until descendants stop and this thread's Stop commits.
             yield* input.stopDescendants((command) =>
               requireLifecycleCommand(command).pipe(

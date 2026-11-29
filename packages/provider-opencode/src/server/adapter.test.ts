@@ -198,6 +198,8 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
     readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
+    readonly nativeEventLogger?: ProviderEventLoggers.EventNdjsonLogger;
+    readonly revalidateStartAdmission?: ProviderAdapter.ProviderAdapterV2TurnInput["revalidateStartAdmission"];
   } = {},
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
@@ -215,6 +217,9 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     instanceId,
     settings: OPEN_CODE_TEST_SETTINGS,
     environment: {},
+    ...(turnSettings.nativeEventLogger === undefined
+      ? {}
+      : { nativeEventLogger: turnSettings.nativeEventLogger }),
   }).pipe(
     Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
       connectToOpenCodeServer: () =>
@@ -294,6 +299,9 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
       },
       modelSelection: { ...modelSelection, model: continuation?.model ?? modelSelection.model },
       runtimePolicy: turnPolicy,
+      ...(turnSettings.revalidateStartAdmission === undefined
+        ? {}
+        : { revalidateStartAdmission: turnSettings.revalidateStartAdmission }),
     });
   return {
     ...trackProviderTurns(runtime),
@@ -309,6 +317,63 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapterV2", () => {
+  it.effect("rechecks recovered checkout after outgoing prompt diagnostics", () =>
+    Effect.gen(function* () {
+      const sessionId = "ses_checkout_changed";
+      const nativeEvents = asyncEventStream();
+      const calls: Array<string> = [];
+      let checkoutChanged = false;
+      const harness = yield* makeOpenCodeRuntimeHarness(
+        sessionId,
+        sessionId,
+        {
+          event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+          session: {
+            create: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+            get: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+            messages: async () => ({ data: [] }),
+            children: async () => ({ data: [] }),
+            promptAsync: async () => {
+              calls.push("prompt");
+              return { data: true };
+            },
+          },
+        },
+        {},
+        {
+          nativeEventLogger: {
+            filePath: "/tmp/opencode-checkout-replay.ndjson",
+            write: (entry) =>
+              Effect.sync(() => {
+                if (encodeUnknownJson(entry).includes('"method":"session.promptAsync"')) {
+                  checkoutChanged = true;
+                }
+              }),
+            close: () => Effect.void,
+          },
+          revalidateStartAdmission: Effect.suspend(() =>
+            checkoutChanged
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "The checkout no longer matches the original start",
+                  }),
+                )
+              : Effect.void,
+          ),
+        },
+      );
+      const result = yield* harness.startTurn().pipe(Effect.exit);
+      assert.isTrue(checkoutChanged);
+      assert.isTrue(Exit.isFailure(result));
+      assert.isEmpty(calls);
+      assert.include(yield* harness.awaitLatestTurn((turn) => turn.status === "failed"), {
+        status: "failed",
+        promptDropped: true,
+      });
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
   it.effect("cleans abandoned native descendants before registering their root thread", () =>
     Effect.gen(function* () {
       const aborted: string[] = [];

@@ -40,7 +40,7 @@ import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -932,6 +932,73 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* Fiber.join(started);
       assert.include(yield* Fiber.join(terminal), { status: "interrupted", promptDropped: true });
       assert.lengthOf(prompts, 0);
+    }),
+  );
+
+  it.effect("rechecks recovered checkout after extracting document text", () =>
+    Effect.gen(function* () {
+      let checkoutChanged = false;
+      const prompts: Array<unknown> = [];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          reply("session.instructions.entry.put", null),
+        ],
+        {
+          attachmentsDir: "/attachments",
+          onPrompt: (input) => prompts.push(input),
+          resolveExtractedTextPath: () =>
+            Effect.sync(() => {
+              checkoutChanged = true;
+              return undefined;
+            }),
+        },
+      );
+      const input = turnInput(thread);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const result = yield* runtime
+        .startTurn({
+          ...input,
+          revalidateStartAdmission: Effect.suspend(() =>
+            checkoutChanged
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "The checkout no longer matches the original start.",
+                  }),
+                )
+              : Effect.void,
+          ),
+          message: {
+            ...input.message,
+            attachments: [
+              ChatFileAttachment.make({
+                type: "file",
+                id: ChatAttachmentId.make(
+                  "thread-opencode2-adapter-12345678-1234-1234-1234-123456789abc",
+                ),
+                name: "report.rtf",
+                mimeType: "application/rtf",
+                sizeBytes: 4,
+              }),
+            ],
+          },
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(result));
+      if (Exit.isFailure(result)) {
+        assert.include(
+          Cause.pretty(result.cause),
+          "The checkout no longer matches the original start",
+        );
+      }
+      assert.include(yield* Fiber.join(terminal), { status: "failed", promptDropped: true });
+      assert.isTrue(checkoutChanged);
+      assert.isEmpty(prompts);
     }),
   );
 

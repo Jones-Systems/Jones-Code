@@ -34,7 +34,7 @@ export function admitsRecoveryStartClaim(sql: SqlClient.SqlClient) {
 function originalStartAfterStop(sql: SqlClient.SqlClient) {
   const retainedStopAnchor = sql`
     stop_event.sequence = stop_receipt.result_sequence
-    AND stop_event.stream_id = target.parent_id
+    AND stop_event.stream_id = stop.thread_id
     AND stop_event.aggregate_kind = 'thread' AND stop_event.application_event_version = 2
     AND stop_event.sequence > COALESCE((
       SELECT last_sequence FROM orchestration_v2_projection_metadata
@@ -110,8 +110,8 @@ function originalStartAfterStop(sql: SqlClient.SqlClient) {
   )`;
 }
 
-// The parent's durable fan-out fences older delegated starts before the child
-// Stop arrives. A missing task ID leaves old starts ambiguous unless the stored
+// An ancestor's durable fan-out fences older delegated starts before the
+// local Stop arrives. A missing task ID leaves old starts ambiguous unless the stored
 // message identifies an independent sender.
 export function recoveryStartParentAllowed(
   sql: SqlClient.SqlClient,
@@ -125,7 +125,7 @@ export function recoveryStartParentAllowed(
       : sql`json_extract(run.payload_json, '$.activeAttemptId') IS ${expectedRun.activeAttemptId}
       AND json_extract(run.payload_json, '$.delegatedTaskId') IS ${expectedRun.delegatedTaskId ?? null}`;
   return sql`EXISTS (
-    WITH target AS (
+    WITH RECURSIVE target AS (
       SELECT child.thread_id AS child_id, run.run_id,
         json_extract(child.payload_json, '$.lineage.parentThreadId') AS parent_id,
         json_extract(child.payload_json, '$.lineage.relationshipToParent') AS relationship,
@@ -140,6 +140,14 @@ export function recoveryStartParentAllowed(
         ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
           AND message.thread_id = child.thread_id AND message.run_id = run.run_id AND message.role = 'user'
       WHERE run.run_id = ${runId} AND run.thread_id = ${threadId} AND ${binding}
+    ), ancestors(thread_id) AS (
+      SELECT parent_id FROM target WHERE relationship = 'subagent' AND parent_id IS NOT NULL
+      UNION
+      SELECT json_extract(parent.payload_json, '$.lineage.parentThreadId')
+      FROM ancestors
+      JOIN orchestration_v2_projection_threads AS parent ON parent.thread_id = ancestors.thread_id
+      WHERE json_extract(parent.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+        AND json_type(parent.payload_json, '$.lineage.parentThreadId') = 'text'
     )
     SELECT 1 FROM target
     WHERE (target.task_id IS NULL OR (
@@ -155,15 +163,17 @@ export function recoveryStartParentAllowed(
         WHEN target.relationship IS NOT 'subagent' OR target.parent_id IS NULL THEN 1
         WHEN target.task_id IS NULL AND (
           (target.sender_id IS NULL AND (target.sender_kind IS 'user' OR target.scheduled_task_id IS NOT NULL))
-          OR (typeof(target.sender_id) = 'text' AND target.sender_id NOT IN (target.parent_id, target.child_id))
+          OR (typeof(target.sender_id) = 'text' AND target.sender_id <> target.child_id
+            AND target.sender_id NOT IN (SELECT thread_id FROM ancestors))
         ) THEN 1
         ELSE NOT EXISTS (
           SELECT 1 FROM orchestration_v2_effect_outbox AS stop
           LEFT JOIN orchestration_command_receipts AS stop_receipt ON stop_receipt.command_id = stop.command_id
-            AND stop_receipt.aggregate_kind = 'thread' AND stop_receipt.aggregate_id = target.parent_id
+            AND stop_receipt.aggregate_kind = 'thread' AND stop_receipt.aggregate_id = stop.thread_id
             AND stop_receipt.command_type IN ('thread.stop', 'run.interrupt')
             AND stop_receipt.status = 'accepted' AND stop_receipt.error IS NULL
-          WHERE stop.thread_id = target.parent_id AND stop.effect_type = 'delegated-tasks.stop'
+          WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
+            AND stop.effect_type = 'delegated-tasks.stop'
             AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
             AND NOT (${originalStartAfterStop(sql)})
         )

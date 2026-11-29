@@ -1219,11 +1219,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           threadId: input.threadId,
         });
 
-        const sdkCall = <A>(
+        const sdkCall = <A, E = never>(
           method: string,
           payload: unknown,
           call: (signal: AbortSignal) => Promise<A>,
-        ): Effect.Effect<A, OpenCodeRuntime.OpenCodeRuntimeError> =>
+          beforeSend?: Effect.Effect<void, E>,
+        ) =>
           logProtocolEvent({
             direction: "outgoing",
             messageKind: "request",
@@ -1231,6 +1232,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             payload,
           }).pipe(
             Effect.andThen(requireAdoption),
+            Effect.andThen(beforeSend ?? Effect.void),
             Effect.andThen(OpenCodeRuntime.runOpenCodeSdk(method, call)),
             Effect.tap((response) =>
               logProtocolEvent({
@@ -2373,7 +2375,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 ).pipe(Effect.exit);
               }
               // OpenCode can save a submitted prompt after acknowledging Stop.
-              const promptDropped = status === "interrupted" && turn.unsentRootPromptId !== null;
+              const promptDropped = status !== "completed" && turn.unsentRootPromptId !== null;
               yield* emitProviderTurn(state, turn, status, completedAt, promptDropped);
               const threadDisposition = terminal?.threadDisposition ?? "reusable";
               yield* updateProviderThread(state, {
@@ -3606,6 +3608,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           },
           abortController: AbortController,
           messageText: string,
+          revalidateStartAdmission?: ProviderAdapter.ProviderAdapterV2TurnInput["revalidateStartAdmission"],
         ) {
           const sendIfLive =
             <A>(send: (signal: AbortSignal) => Promise<A>) =>
@@ -3641,6 +3644,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               "session.promptAsync",
               payload,
               sendIfLive((signal) => client.session.promptAsync(payload, { signal })),
+              revalidateStartAdmission,
             ).pipe(Effect.asVoid);
           }
           const receipt = Deferred.makeUnsafe<void>();
@@ -3666,6 +3670,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             "session.command",
             commandPayload,
             sendIfLive((signal) => client.session.command(commandPayload, { signal })),
+            revalidateStartAdmission,
           ).pipe(
             Effect.asVoid,
             // OpenCode answers only when generation ends; once admitted, the event stream owns the outcome.
@@ -4030,11 +4035,18 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 yield* sdkCall(
                   "session.summarize",
                   { sessionID: sessionId, ...parsedModel, auto: false },
-                  (signal) =>
-                    client.session.summarize(
+                  async (signal) => {
+                    const requestSignal = AbortSignal.any([
+                      signal,
+                      admissionAbortController!.signal,
+                    ]);
+                    if (requestSignal.aborted || !turnIsLive(state, turn)) return;
+                    return client.session.summarize(
                       { sessionID: sessionId, ...parsedModel, auto: false },
-                      { signal: AbortSignal.any([signal, admissionAbortController!.signal]) },
-                    ),
+                      { signal: requestSignal },
+                    );
+                  },
+                  turnInput.revalidateStartAdmission,
                 ).pipe(
                   Effect.tap(() =>
                     turn.interrupted ||
@@ -4068,6 +4080,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 },
                 admissionAbortController!,
                 turnInput.message.text,
+                turnInput.revalidateStartAdmission,
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted
