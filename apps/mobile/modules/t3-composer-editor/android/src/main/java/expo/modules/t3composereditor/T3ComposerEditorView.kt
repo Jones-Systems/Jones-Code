@@ -436,7 +436,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
 
   private fun editorEventPayload(
     start: Int = editor.selectionStart,
-    end: Int = editor.selectionEnd,
+    end: Int = editor.selectionEnd
   ): Map<String, Any> =
     mapOf(
       "value" to editor.text.toString(),
