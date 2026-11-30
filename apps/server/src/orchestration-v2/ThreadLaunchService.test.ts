@@ -2119,7 +2119,8 @@ it.effect.each(["fails", "is interrupted", "is stopped again during retry"] as c
         const retried = yield* threads.getThreadProjection(launched.threadId);
         assert.isNotNull(retried.thread.worktreePath);
         assert.equal(retried.runs[0]?.id, firstRunId);
-        assert.equal(retried.runs.at(-1)?.queueHeld, false);
+        // A subsequent thread-wide Stop is a separate hold even when the setup retry succeeds.
+        assert.equal(retried.runs.at(-1)?.queueHeld, ending === "is stopped again during retry");
         const shell = yield* threads.getShellSnapshot({ threadIds: [launched.threadId] });
         assert.isFalse(shell.threads[0]?.latestRunStopRequested);
       }).pipe(Effect.provide(harness.layer));

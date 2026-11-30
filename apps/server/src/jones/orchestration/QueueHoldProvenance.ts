@@ -164,7 +164,7 @@ export function classifyAutomaticQueueHolds(input: {
           rootError?.code === "workspace_preparation_failed";
         const interrupt =
           owner === undefined ? undefined : interruptedPreparations.get(owner.run.id);
-        const receipt = stored.commandId === null ? undefined : receipts.get(stored.commandId);
+        const receipt = interrupt === undefined ? undefined : receipts.get(interrupt.commandId);
         const preparationInterrupt =
           owner !== undefined &&
           owner.run.status === "interrupted" &&
@@ -174,9 +174,10 @@ export function classifyAutomaticQueueHolds(input: {
           interrupt !== undefined &&
           interrupt.nodeId === owner.run.rootNodeId &&
           receipt?.command_type === "run.interrupt" &&
-          receipt.command_id === interrupt.commandId &&
           receipt.command_id === owner.interruptCommandId &&
-          receipt.result_sequence >= sequence
+          (stored.commandId === null
+            ? receipt.result_sequence > 0 && receipt.result_sequence < sequence
+            : stored.commandId === receipt.command_id && receipt.result_sequence >= sequence)
             ? receipt.command_id
             : undefined;
         const failureHold =

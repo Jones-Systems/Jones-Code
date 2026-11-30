@@ -34,6 +34,7 @@ import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTermi
 import { acceptingSendReceipts } from "../jones/remoteDelegation/RemoteDelegation.testkit.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";

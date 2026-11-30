@@ -11,7 +11,7 @@ import {
 type JsonObject = Record<string, unknown>;
 const EXPO_MANIFEST_HASH = "d31ae95bbfa77080c46056d92209b2f613855ffc81f1de6f0df8e63bcb279e09";
 const EXPO_STORE_PATH =
-  "node_modules/.pnpm/expo@58.0.26_94fb6ad0cce1f16546d77ab5b82b0a4d/node_modules/expo";
+  "node_modules/.pnpm/expo@58.0.26_69e292b6fa4f46be773b81856259f1db/node_modules/expo";
 export interface ConfigurationProject {
   directory: string;
   configFile?: string;

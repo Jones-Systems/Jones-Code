@@ -1593,7 +1593,12 @@ it.effect.each([
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const liveProcess = yield* VcsProcess.VcsProcess;
-      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capture-index-nested-" });
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capture-index-nested-" });
+      const fixtureDriver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { cwd, git, gitDir, gitCommonDir, checkpointRef } = yield* makeCheckpointFixture(
+        fixtureDriver,
+        root,
+      );
       const data = path.join(cwd, "data.txt");
       // 2000-01-01, in seconds.
       const past = 946_684_800;
@@ -1615,18 +1620,17 @@ it.effect.each([
           },
         }),
       );
-      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
       yield* git(["config", "core.trustctime", "false"]);
       yield* fs.writeFileString(data, "before\n");
       yield* fs.utimes(data, past, past);
       yield* git([...args, "worktrees/nested"]);
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
       // In the file's second, the kept index leaves the file's entry racy.
-      const keptIndexes = path.join(cwd, ".git", "t3-checkpoint-indexes");
+      const keptIndexes = path.join(gitCommonDir, "t3-checkpoint-indexes");
       const keptIndex = yield* fs.glob("*/index.*", { root: keptIndexes });
       assert.strictEqual(keptIndex.length, 1);
       yield* fs.utimes(path.join(keptIndexes, keptIndex[0]!), past, past);
-      trace = path.join(cwd, ".git", "trace2.json");
+      trace = path.join(gitDir, "trace2.json");
       yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
 
       const events = (yield* fs.readFileString(trace)).split("\n");
@@ -3878,8 +3882,8 @@ it.effect("deletes checkpoint refs without walking submodules in a repository th
         },
       }),
     );
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-delete-" });
-    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-delete-" });
+    const { cwd, git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
     yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
     commands.length = 0;
 
@@ -3897,8 +3901,8 @@ it.effect("copies a checkpoint under another name without making a commit", () =
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const driver = yield* GitVcsDriver.makeVcsDriverShape();
-    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-copy-" });
-    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-copy-" });
+    const { cwd, git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
     const ref = (ordinal: number) => CheckpointRef.make(`${checkpointRef}/${ordinal}`);
     const commitOf = (ordinal: number) =>
       git(["rev-parse", ref(ordinal)]).pipe(Effect.map((result) => result.stdout));

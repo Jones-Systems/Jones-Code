@@ -137,6 +137,7 @@ const toolHandlerServices = Layer.mergeAll(
   HandoffTestkit.layerUnused,
   Layer.mock(ThreadManagementService)({}),
   Layer.mock(ThreadSearch)({}),
+  Layer.mock(ThreadViewers.ThreadViewers)({}),
   Layer.mock(VcsStatusBroadcaster)({}),
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerTest),

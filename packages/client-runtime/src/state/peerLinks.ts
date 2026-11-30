@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadShell,
   type PeerLinkSummary,
   type PeerLinkThreadInput,
+  type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -19,10 +20,11 @@ import {
   keepLinkedThreadView,
   type LinkedThreadView,
 } from "../linkedThread.ts";
-import { request, subscribe } from "../rpc/client.ts";
+import { request, requestGuarded, subscribe } from "../rpc/client.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentQueryAtomFamily,
   followStreamInEnvironment,
 } from "./runtime.ts";
 
@@ -190,9 +192,10 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
   });
   return {
     adopt,
-    options: createEnvironmentRpcQueryAtomFamily(runtime, {
+    options: createEnvironmentQueryAtomFamily(runtime, {
       label: "environment-data:thread-handoff:options",
-      tag: WS_METHODS.threadHandoffOptions,
+      execute: (input: { readonly threadId: ThreadId }) =>
+        requestGuarded(WS_METHODS.threadHandoffOptions, input),
       // Each read asks every linked environment for a matching project.
       staleTimeMs: 15_000,
     }),

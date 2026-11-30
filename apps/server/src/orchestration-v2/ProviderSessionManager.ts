@@ -3268,6 +3268,11 @@ export const layerWithOptions = (
                 },
               );
               if (unloadsLoadedThread === null) return "skipped" as const;
+              const generation = pending.providerThread.runtimeIdentity?.runtimeGeneration;
+              const binding =
+                generation === undefined
+                  ? undefined
+                  : runtimeBinding(pending.providerThread, generation);
               const unload = (archiveThread: boolean) =>
                 unloadThread({
                   providerThread: pending.providerThread,
@@ -3295,8 +3300,15 @@ export const layerWithOptions = (
                     linkedEnvironmentsByThread.delete(input.threadId);
                     // Session updates go to every attached thread, so a shared process that kept
                     // its finished threads attached wrote each update once per thread ever run.
+                    // Keep the exact Codex writer attached while it can still prove retirement.
+                    const retainsWriter =
+                      binding !== undefined &&
+                      (latest.runtime as Partial<AccountTransfer.WriterRetirementRuntime>)[
+                        AccountTransfer.CanCaptureWriterRetirement
+                      ]?.(binding) === true;
                     const detach =
                       latest.supportsMultipleProviderThreads &&
+                      !retainsWriter &&
                       !latest.loadedProviderThreadKeyByThread.has(input.threadId) &&
                       ![...latest.idleThreadUnloads.values()].some(
                         (other) => other.threadId === input.threadId,
@@ -6764,7 +6776,13 @@ export const layerWithOptions = (
               const loadedKey = currentEntry.loadedProviderThreadKeyByThread.get(input.threadId);
               const expectedBindings =
                 selected?.complete === true &&
-                selected.providerThreads.some((thread) => isLoadKeyFor(loadedKey, thread))
+                (selected.providerThreads.some((thread) => isLoadKeyFor(loadedKey, thread)) ||
+                  (loadedKey === undefined &&
+                    AccountTransfer.matchesCapturedWriters(
+                      currentEntry.runtime,
+                      selected.bindings,
+                      selected.bindings,
+                    )))
                   ? selected.bindings
                   : undefined;
               const decision = AccountTransfer.decideAccountTransfer({

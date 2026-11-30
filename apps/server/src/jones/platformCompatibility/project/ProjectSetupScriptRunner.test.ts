@@ -66,6 +66,9 @@ it.effect("resolves setup scripts through the standalone project service", () =>
   const closeIdle = vi.fn(
     (_input: Parameters<TerminalManager.TerminalManager["Service"]["closeIdle"]>[0]) => Effect.void,
   );
+  const close = vi.fn(
+    (_input: Parameters<TerminalManager.TerminalManager["Service"]["close"]>[0]) => Effect.void,
+  );
   const subscribe: TerminalManager.TerminalManager["Service"]["subscribe"] = (listener) =>
     Effect.sync(() => {
       listeners.add(listener);
@@ -114,6 +117,7 @@ it.effect("resolves setup scripts through the standalone project service", () =>
           write,
           subscribe,
           closeIdle,
+          close,
           getShell: () => Effect.succeed("/bin/bash"),
         }),
         // `thread-linked` was started from a linked environment, `thread-trusted`
@@ -245,9 +249,10 @@ it.effect("resolves setup scripts through the standalone project service", () =>
       data: "$ ",
     });
     assert.deepEqual((yield* Fiber.join(completion)).exitCode, 0);
-    assert.deepEqual(closeIdle.mock.calls[0]?.[0], {
+    assert.deepEqual(close.mock.calls[0]?.[0], {
       threadId: "thread-1",
       terminalId: observedTerminalId,
+      reason: "settle",
     });
 
     // The project's own script never runs for work a link below full access started.

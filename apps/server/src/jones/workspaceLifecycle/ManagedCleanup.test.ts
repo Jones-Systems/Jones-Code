@@ -28,6 +28,7 @@ import * as GitManager from "../../git/GitManager.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Settlement from "../../orchestration-v2/ThreadSettlementService.ts";
+import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectScripts from "../../project/ProjectSetupScriptRunner.ts";
 import * as PullRequests from "../../pullRequest/PullRequestService.ts";
 import * as Settings from "../../serverSettings.ts";
@@ -142,6 +143,7 @@ it.effect("settlement records exact native output duties with retirement disable
           Effect.provide(
             Layer.mergeAll(
               Settings.layerTest(cleanupSettings),
+              PendingSettleScripts.layer,
               Layer.mock(GitManager.GitManager)({}),
               Layer.mock(PullRequests.PullRequestService)({
                 subscribeMerges: Effect.succeed(Stream.empty),
@@ -403,6 +405,7 @@ it.effect.each([
             Effect.provide(
               Layer.mergeAll(
                 Settings.layerTest(),
+                PendingSettleScripts.layer,
                 Layer.mock(GitManager.GitManager)({}),
                 Layer.mock(PullRequests.PullRequestService)({
                   subscribeMerges: Effect.succeed(Stream.empty),
