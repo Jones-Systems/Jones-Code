@@ -1,4 +1,9 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { test } = require("node:test");
 const { readWorkspace } = require("../../../.github/scripts/ci-changes.cjs");
 const { changedPaths, packageBatch, select } = require("./linux-changes.cjs");
@@ -13,6 +18,14 @@ const event = {
     head: { sha: "b".repeat(40) },
   },
 };
+
+function commitTypes(options) {
+  return options.input
+    .trimEnd()
+    .split("\n")
+    .map((sha) => `${sha} commit\n`)
+    .join("");
+}
 
 test("docs-only changes skip package work; all unknown/global/manifest changes select the full graph", () => {
   const docs = select(["docs/operations/development.md", "README.md"], packages);
@@ -87,14 +100,14 @@ test("the split and package batch partition every previously enrolled workspace 
 
 test("exact PR diffs include both rename sides without line-oriented filename loss", () => {
   const calls = [];
-  const result = changedPaths("pull_request", event, (command, args) => {
+  const result = changedPaths("pull_request", event, (command, args, options) => {
     calls.push([command, args]);
-    return command === "gh"
-      ? JSON.stringify(event.pull_request)
-      : "apps/web/src/deleted.ts\0docs/moved file.md\0";
+    if (command === "gh") return JSON.stringify(event.pull_request);
+    if (args[0] === "cat-file") return commitTypes(options);
+    return "apps/web/src/deleted.ts\0docs/moved file.md\0";
   });
   assert.deepEqual(result.files, ["apps/web/src/deleted.ts", "docs/moved file.md"]);
-  assert.deepEqual(calls[1], [
+  assert.deepEqual(calls[2], [
     "git",
     [
       "diff",
@@ -155,8 +168,9 @@ test("unavailable commits, malformed events and truncated or ambiguous diffs run
     null,
   );
   for (const paths of [null, "apps/web/src/a.ts", "docs/line\nbreak.md\0", "../escape\0"]) {
-    const result = changedPaths("pull_request", event, (command) => {
+    const result = changedPaths("pull_request", event, (command, args, options) => {
       if (command === "gh") return JSON.stringify(event.pull_request);
+      if (args[0] === "cat-file") return commitTypes(options);
       if (paths === null) throw new Error("missing commit");
       return paths;
     });
@@ -199,8 +213,9 @@ test("cache reuse is limited to exact same-repository ordinary PR diffs", () => 
   const repo = event.repository;
   const pr = { ...event.pull_request, head: { ...event.pull_request.head, repo } };
   const evaluate = (candidate, metadata, paths) =>
-    changedPaths("pull_request", { ...event, pull_request: candidate }, (cmd) => {
+    changedPaths("pull_request", { ...event, pull_request: candidate }, (cmd, args, options) => {
       if (cmd === "gh") return JSON.stringify(metadata);
+      if (args[0] === "cat-file") return commitTypes(options);
       if (paths === null) throw new Error("no exact diff");
       return paths;
     }).serverCacheEligible;
@@ -211,6 +226,118 @@ test("cache reuse is limited to exact same-repository ordinary PR diffs", () => 
   assert.notEqual(evaluate(pr, { ...pr, stack: {} }, paths), true);
   assert.notEqual(evaluate(pr, { ...pr, head: { ...pr.head, sha: "c".repeat(40) } }, paths), true);
   assert.notEqual(evaluate(pr, pr, null), true);
+});
+
+test("a depth-two merge checkout recovers the missing event base and keeps the merge HEAD", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "jones-ci-pr-objects-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "source");
+  const checkout = path.join(root, "checkout");
+  fs.mkdirSync(source);
+  fs.mkdirSync(checkout);
+  const git = (cwd, args, options) =>
+    execFileSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: [options?.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "Fixture",
+        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+        GIT_COMMITTER_NAME: "Fixture",
+        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+      },
+      ...options,
+    });
+  const commit = (file) => {
+    fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
+    fs.writeFileSync(path.join(source, file), file);
+    git(source, ["add", "--", file]);
+    git(source, ["commit", "-m", file]);
+    return git(source, ["rev-parse", "HEAD"]).trim();
+  };
+  git(source, ["init", "-b", "main"]);
+  const base = commit("README.md");
+  git(source, ["checkout", "-b", "feature"]);
+  const head = commit("docs/example.md");
+  git(source, ["checkout", "main"]);
+  commit("apps/server/src/new-on-main.ts");
+  git(source, ["merge", "--no-ff", "--no-edit", "feature"]);
+  const merge = git(source, ["rev-parse", "HEAD"]).trim();
+  const fixtureUrl = pathToFileURL(source).href;
+  git(checkout, ["init"]);
+  git(checkout, ["fetch", "--depth=2", fixtureUrl, merge]);
+  git(checkout, ["checkout", "--detach", merge]);
+  assert.throws(() => git(checkout, ["diff", "--name-only", base, head, "--"]), /bad object/);
+  const repo = { ...event.repository, id: 123 };
+  const pr = {
+    number: 12,
+    base: { sha: base, ref: "main", repo },
+    head: { sha: head, repo },
+  };
+  const fixture = { repository: repo, pull_request: pr };
+  const run = (command, args, options) => {
+    if (command === "gh") return JSON.stringify(pr);
+    const remoteIndex = args.indexOf("https://github.com/Jones-Systems/Jones-Code.git");
+    if (remoteIndex === -1) return git(checkout, args, options);
+    assert.deepEqual(args.slice(remoteIndex + 1), [base]);
+    assert.ok(args.includes("--depth=1"));
+    assert.ok(args.includes("--no-write-fetch-head"));
+    assert.equal(options.timeout, 30_000);
+    return git(checkout, args.with(remoteIndex, fixtureUrl), options);
+  };
+  const result = changedPaths("pull_request", fixture, run, repo.full_name);
+  assert.deepEqual(result.files, ["docs/example.md"]);
+  assert.equal(select(result.files, packages).test_server, false);
+  assert.equal(result.serverCacheEligible, true);
+  assert.equal(git(checkout, ["rev-parse", "HEAD"]).trim(), merge);
+  assert.equal(git(checkout, ["status", "--porcelain"]), "");
+});
+
+test("missing PR object recovery fails closed on unbound identity, missing commits and racing metadata", () => {
+  const repo = { ...event.repository, id: 123 };
+  const pr = {
+    ...event.pull_request,
+    base: { ...event.pull_request.base, repo },
+    head: { ...event.pull_request.head, repo: { full_name: "contributor/fork", id: 456 } },
+  };
+  for (const scenario of ["unbound", "wrong type", "unavailable", "race", "fork"]) {
+    let fetched = false;
+    let outcome;
+    const result = changedPaths(
+      "pull_request",
+      { repository: repo, pull_request: pr },
+      (cmd, args, options) => {
+        if (cmd === "gh") {
+          return JSON.stringify(scenario === "race" && fetched ? { ...pr, stack: {} } : pr);
+        }
+        if (args[0] === "cat-file") {
+          if (scenario === "wrong type") return `${pr.base.sha} tag\n`;
+          if (!fetched || scenario === "unavailable") {
+            return options.input
+              .trimEnd()
+              .split("\n")
+              .map((sha) => `${sha} missing\n`)
+              .join("");
+          }
+          return commitTypes(options);
+        }
+        if (args.includes("fetch")) {
+          outcome = args.slice(-2);
+          fetched = true;
+          return "";
+        }
+        return "apps/server/src/changed.ts\0";
+      },
+      scenario === "unbound" ? "other/repo" : repo.full_name,
+    );
+    assert.equal(fetched, !["unbound", "wrong type"].includes(scenario), scenario);
+    if (fetched) assert.deepEqual(outcome, [pr.base.sha, pr.head.sha]);
+    assert.deepEqual(result.files, scenario === "fork" ? ["apps/server/src/changed.ts"] : null);
+    assert.notEqual(result.serverCacheEligible, true, scenario);
+  }
 });
 
 test("package execution accepts known selected names, and missing/malformed outputs run the full batch", () => {
