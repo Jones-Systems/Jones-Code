@@ -293,6 +293,16 @@ export function buildThreadActionMenuItems(
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
       : []),
+    ...(state.canContinueElsewhere
+      ? [
+          {
+            id: "continue-elsewhere" as const,
+            label: resolve(msg("Continue on another machine…")),
+            icon: "monitor-up",
+            disabled: state.isRunning,
+          },
+        ]
+      : []),
     {
       id: "rename",
       label: resolve(msg("Rename thread")),

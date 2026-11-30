@@ -44,6 +44,7 @@ import { usePromptStashStore } from "~/promptStashStore";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { environmentThreadDetails } from "~/state/threads";
 import { cancelPreparingComposerImages } from "./chat/preparingComposerImages";
 import {
@@ -74,8 +75,8 @@ async function chatViewport(width = 1400, height = 900) {
 
 const rightPanelKeybindings = mergeWithDefaultKeybindings(
   compileResolvedKeybindingsConfig([
-    { key: "ctrl+t", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
-    { key: "ctrl+t", command: "rightPanel.toggle", when: "!rightPanelOpen" },
+    { key: "ctrl+shift+y", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
+    { key: "ctrl+shift+y", command: "rightPanel.toggle", when: "!rightPanelOpen" },
   ]),
 );
 
@@ -186,26 +187,30 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
     title: "Keep tabs visible",
   };
   const grouped = threadWithHistory("issue-grouped", 1);
-  using _environment = installFakeEnvironment([
-    first,
-    {
-      ...linked,
-      issues: [issue],
-      pullRequests: [
-        {
-          host: "github.com",
-          repository: "pingdotgg/t3code",
-          number: 124,
-          url: "https://github.com/pingdotgg/t3code/pull/124",
-          source: "manual",
-          linkedAt: "2026-01-01T00:00:00.000Z",
-          snapshot: null,
-          stack: null,
-        },
-      ],
-    },
-    { ...grouped, issues: [completed, issue] },
-  ]);
+  // The fake primary connection retains its first server configuration across this file.
+  using _environment = installFakeEnvironment(
+    [
+      first,
+      {
+        ...linked,
+        issues: [issue],
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: 124,
+            url: "https://github.com/pingdotgg/t3code/pull/124",
+            source: "manual",
+            linkedAt: "2026-01-01T00:00:00.000Z",
+            snapshot: null,
+            stack: null,
+          },
+        ],
+      },
+      { ...grouped, issues: [completed, issue] },
+    ],
+    { keybindings: rightPanelKeybindings },
+  );
   const liveTitle = "Add keyboard shortcuts to the sidebar";
   using _detail = answerRpc(WS_METHODS.issuesDetail, (input: IssueRef) => {
     const isCompleted = input.key === completed.key;
@@ -1057,10 +1062,20 @@ it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel"
   const composer = page.getByTestId("composer-editor");
   const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
   await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
-  await toggle.click();
+  await expect
+    .poll(() =>
+      appAtomRegistry
+        .get(primaryServerKeybindingsAtom)
+        .some(({ command, shortcut }) => command === "rightPanel.new" && shortcut.key === "y"),
+    )
+    .toBe(true);
+  await composer.click();
+  const pressShortcut = () => userEvent.keyboard("{Control>}{Shift>}y{/Shift}{/Control}");
+  await pressShortcut();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: /^Files/ }).click();
   await composer.click();
-  await userEvent.keyboard("{Meta>}t{/Meta}");
+  await pressShortcut();
   await expect.element(page.getByRole("menuitem", { name: /Files/ })).toBeVisible();
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 });

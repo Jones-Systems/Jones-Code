@@ -483,8 +483,10 @@ it("keeps replacement behavior at a prose mention boundary", async () => {
   await using screen = await mountEditor("echo @prod next");
   const { editor } = screen;
   await act(async () => {
-    editor.commands.setTextSelection({ from: 7, to: 12 });
-    typeText(editor, 7, 12, "(");
+    const from = "echo @prod".length + 1;
+    const to = "echo @prod next".length + 1;
+    editor.commands.setTextSelection({ from, to });
+    typeText(editor, from, to, "(");
   });
   expect(serializeEditorDoc(editor.state.doc).value).toBe("echo @prod(");
 });
