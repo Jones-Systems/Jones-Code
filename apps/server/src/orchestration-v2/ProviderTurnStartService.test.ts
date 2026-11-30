@@ -2125,7 +2125,7 @@ function makeLocalCommandHarness(
         workerPersistence === undefined
           ? Effect.die("Worker persistence must be bound before accepting its command.")
           : workerPersistence.commitEffect(effect),
-      ),
+      ).pipe(Effect.provide(NodeCrypto.layer)),
     writeWorkerEvents: (write: Parameters<EventSink.EventSinkV2["Service"]["write"]>[0]) =>
       Effect.suspend(() =>
         workerPersistence === undefined
