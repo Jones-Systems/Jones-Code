@@ -49,13 +49,13 @@ it.effect.each([
     kind: "openaiCompatible",
     path: "/v1/chat/completions",
     auth: ["authorization", "Bearer secret"],
-    reply: { choices: [{ message: { content: '{"title":"Fix login"}' } }] },
+    reply: { choices: [{ finish_reason: "stop", message: { content: '{"title":"Fix login"}' } }] },
   },
   {
     kind: "anthropic",
     path: "/v1/messages",
     auth: ["x-api-key", "secret"],
-    reply: { content: [{ type: "text", text: '{"title":"Fix login"}' }] },
+    reply: { stop_reason: "end_turn", content: [{ type: "text", text: '{"title":"Fix login"}' }] },
   },
 ] as const)("$kind generates structured text with its API's request shape", (api) =>
   Effect.gen(function* () {
@@ -105,12 +105,36 @@ it.effect.each([
   }),
 );
 
+it.effect("HTTP error detail does not split an emoji at the cutoff", () =>
+  Effect.gen(function* () {
+    const prefix = "a".repeat(299);
+    const upstream: typeof fetch = async () =>
+      Response.json({ error: { message: `${prefix}🚀` } }, { status: 400 });
+    const failure = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
+      .listModels({ baseUrl: "https://api.test/v1", apiKey: "", label: "Test API" })
+      .pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.flip,
+      );
+
+    expect(failure.detail).toBe(`Test API returned HTTP 400: ${prefix}`);
+  }),
+);
+
 it.effect.each([
   {
+    reason: "a missing finish reason",
+    kind: "openaiCompatible",
+    reply: { choices: [{ message: { content: "{}" } }] },
+  },
+  {
+    reason: "a tool-call finish reason",
     kind: "openaiCompatible",
     reply: { choices: [{ finish_reason: "tool_calls", message: { content: "{}" } }] },
   },
   {
+    reason: "tool calls in the message",
     kind: "openaiCompatible",
     reply: {
       choices: [
@@ -119,13 +143,19 @@ it.effect.each([
     },
   },
   {
+    reason: "a missing stop reason",
+    kind: "anthropic",
+    reply: { content: [{ type: "text", text: "{}" }] },
+  },
+  {
+    reason: "a tool-use content block",
     kind: "anthropic",
     reply: {
       stop_reason: "end_turn",
       content: [{ type: "text", text: "{}" }, { type: "tool_use" }],
     },
   },
-] as const)("prompt-only $kind rejects tool-call replies", ({ kind, reply }) =>
+] as const)("prompt-only $kind rejects $reason", ({ kind, reply }) =>
   Effect.gen(function* () {
     const generators = yield* TextGenerators.TextGenerators.pipe(
       Effect.provide(layer({ kind, apiKey: "synthetic" })),
