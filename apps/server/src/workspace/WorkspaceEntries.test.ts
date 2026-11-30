@@ -203,28 +203,23 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           const indexes = yield* LayerMap.make(lookup, {
             idleTimeToLive: WorkspaceSearchIndex.WORKSPACE_INDEX_IDLE_TTL,
           });
-          let priming = true;
           const entries = yield* WorkspaceEntries.make.pipe(
             Effect.provideService(WorkspaceSearchIndex.WorkspaceSearchIndexMap, {
               ...indexes,
-              get: (key) =>
-                !priming && failure === "create" && key === failedKey
-                  ? Layer.effect(
-                      WorkspaceSearchIndex.WorkspaceSearchIndex,
-                      Effect.fail(
-                        new WorkspaceSearchIndex.WorkspaceSearchIndexCreateFailed({
-                          cwd,
-                          reason: "test acquisition failure",
-                        }),
-                      ),
+              contextEffectOption: (key) =>
+                failure === "create" && key === failedKey
+                  ? Effect.fail(
+                      new WorkspaceSearchIndex.WorkspaceSearchIndexCreateFailed({
+                        cwd,
+                        reason: "test acquisition failure",
+                      }),
                     )
-                  : indexes.get(key),
+                  : indexes.contextEffectOption(key),
             }),
           );
 
           yield* primeIndex(entries, cwd, failingVariant);
           yield* primeIndex(entries, cwd, siblingVariant);
-          priming = false;
           yield* entries.refresh(cwd);
 
           expect(refreshed.toSorted()).toEqual(

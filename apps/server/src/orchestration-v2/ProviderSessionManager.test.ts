@@ -5778,11 +5778,12 @@ it.effect.each([
           nativeThreadId: "native-thread:first",
           now,
         });
+        const secondNativeThreadId = "native-thread-second";
         const secondProviderThread = makeProviderThread({
           idAllocator,
           threadId: secondThreadId,
           providerSessionId,
-          nativeThreadId: "native-thread-second",
+          nativeThreadId: secondNativeThreadId,
           now,
         });
         const firstRunId = idAllocator.derive.run({ threadId: firstThreadId, ordinal: 1 });
@@ -5926,7 +5927,7 @@ it.effect.each([
         yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
         yield* resumeSecondThread;
         assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
-        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread-second"]);
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [secondNativeThreadId]);
         const subscribe = firstRuntime.subscribeEvents;
         assert.isDefined(subscribe);
         if (subscribe === undefined) return;
@@ -5962,8 +5963,8 @@ it.effect.each([
         assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
 
         assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [
-          "native-thread:second",
-          "native-thread:second",
+          secondNativeThreadId,
+          secondNativeThreadId,
         ]);
 
         const loadCases = [
@@ -6007,8 +6008,8 @@ it.effect.each([
         assert.equal((yield* Ref.get(state)).closeCount, 0);
         assert.equal((yield* Ref.get(state)).interruptCount, 1);
         assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [
-          "native-thread:second",
-          "native-thread:second",
+          secondNativeThreadId,
+          secondNativeThreadId,
           "native-thread:first",
         ]);
 
@@ -6582,13 +6583,16 @@ it.effect(
             } satisfies OrchestrationV2DomainEvent,
           ],
         });
+        const admission = makeTestAdmission();
         const runtime = yield* manager.open({
+          ...admission.input,
           threadId,
           providerSessionId,
           modelSelection,
           runtimePolicy,
         });
         yield* runtime.startTurn({
+          ...admission.input,
           appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
           threadId,
           runId,
@@ -6838,13 +6842,16 @@ it.effect(
             yield* makeThreadCreatedEvent({ idAllocator, threadId: liveThreadId, now }),
           ],
         });
+        const admission = makeTestAdmission();
         const runtime = yield* manager.open({
+          ...admission.input,
           threadId: finishedThreadId,
           providerSessionId,
           modelSelection,
           runtimePolicy,
         });
         yield* manager.open({
+          ...makeTestAdmission().input,
           threadId: liveThreadId,
           providerSessionId,
           modelSelection,
@@ -6858,7 +6865,19 @@ it.effect(
           now,
           nativeThreadId: "native-idle-detach",
         });
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: finishedThreadId }),
+              type: "provider-thread.updated",
+              threadId: finishedThreadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+          ],
+        });
         yield* runtime.startTurn({
+          ...admission.input,
           appThread: (yield* projectionStore.getThreadProjection(finishedThreadId)).thread,
           threadId: finishedThreadId,
           runId,
