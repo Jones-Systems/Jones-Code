@@ -330,7 +330,7 @@ export function ComposerEditor({
     },
   }));
 
-  const { systemColorsActive } = useAppearancePreferences();
+  const { systemColorsActive, fontFamilies } = useAppearancePreferences();
   const themeJson = JSON.stringify({
     ...createNativeComposerTheme(theme),
     selection: Platform.OS === "android" || systemColorsActive ? theme["--color-focus"] : null,

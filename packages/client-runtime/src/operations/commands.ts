@@ -57,6 +57,7 @@ import {
   request,
   requestInSession,
 } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { freezePreparedTurnRequest } from "./jonesPreparedTurn.ts";
 import { translatableMessage } from "../errors/translatable.ts";
 import { msg } from "gt-i18n";
@@ -814,6 +815,17 @@ export const updateThreadMetadata = Effect.fn("EnvironmentCommands.updateThreadM
       });
     }
     return result ?? { sequence: 0 };
+  },
+);
+
+export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadToolOverrides")(
+  function* (input: SetThreadToolOverridesInput) {
+    return yield* dispatch({
+      type: "thread.tool-overrides.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      toolOverrides: input.toolOverrides,
+    });
   },
 );
 

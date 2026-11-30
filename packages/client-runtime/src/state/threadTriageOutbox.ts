@@ -131,7 +131,7 @@ export function createThreadTriageOutbox<R, E, SendError, RE>(input: {
   ) {
     for (const entry of yield* read(registry)) {
       if (entry.environmentId !== environmentId) continue;
-      const find = (rows: OrchestrationV2ThreadFamily | null) =>
+      const find = (rows: Pick<OrchestrationV2ThreadFamily, "threads"> | null) =>
         rows?.threads.find((candidate) => candidate.id === entry.threadId);
       const shell = () => registry.get(input.sourceSnapshotAtom(environmentId));
       const target = { environmentId, input: { threadId: entry.threadId } };
@@ -240,7 +240,7 @@ export function createThreadTriageOutbox<R, E, SendError, RE>(input: {
     },
     CE,
   >(
-    command: AtomCommand<Target<I>, { readonly sequence: number }, CE>,
+    command: AtomCommand<Target<I>, ShellCommandReceipt, CE>,
     toAction: (input: I) => PendingThreadTriage["action"],
   ): typeof command {
     return {

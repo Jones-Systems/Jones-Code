@@ -426,6 +426,12 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    setToolOverrides: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:set-tool-overrides",
+      execute: setThreadToolOverrides,
+      scheduler,
+      concurrency,
+    }),
     prepareTurn: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:prepare-turn",
       execute: (input: StartThreadTurnInput) => prepareThreadTurn(input),

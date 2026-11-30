@@ -116,7 +116,7 @@ export async function openWordDocument(
   const requirements = decodeFontRequirements(requirementsJson).map(
     ({ scripts, ...requirement }) => ({
       ...requirement,
-      ...(scripts ? { scripts: [...scripts] } : {}),
+      ...(scripts ? { scripts: scripts.filter(isBundledWordScript) } : {}),
     }),
   );
   trace?.("font-requirements-decode-ready");

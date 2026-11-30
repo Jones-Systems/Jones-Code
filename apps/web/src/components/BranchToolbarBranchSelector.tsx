@@ -466,6 +466,14 @@ export function BranchToolbarBranchSelector({
   };
 
   const latestSelectionRef = useRef<symbol | null>(null);
+  const cancelBranchPick = () => {
+    latestSelectionRef.current = null;
+    if (hasServerThread) return;
+    const targetId = draftId ?? useComposerDraftStore.getState().getDraftIdByRef(threadRef);
+    if (!targetId) return;
+    latestDraftPicks.get(targetId)?.stop();
+    latestDraftPicks.delete(targetId);
+  };
   const beginBranchPick = () => {
     const token = Symbol();
     latestSelectionRef.current = token;
@@ -800,7 +808,7 @@ export function BranchToolbarBranchSelector({
 
   function selectPickerItem(itemValue: string) {
     if (itemValue === defaultBaseItem) {
-      latestSelectionIdRef.current++;
+      cancelBranchPick();
       if (setThreadBranch(null, null)) {
         handleOpenChange(false);
         onComposerFocusRequest?.();
@@ -810,7 +818,7 @@ export function BranchToolbarBranchSelector({
       prReference &&
       onCheckoutPullRequestRequest
     ) {
-      latestSelectionIdRef.current++;
+      cancelBranchPick();
       handleOpenChange(false);
       onCheckoutPullRequestRequest(prReference);
     } else if (itemValue === createBranchItemValue) {

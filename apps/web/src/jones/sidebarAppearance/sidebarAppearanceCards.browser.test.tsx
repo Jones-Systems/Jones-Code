@@ -24,6 +24,7 @@ vi.mock("../../state/environments", async (original) => ({
   useEnvironment: () => ({
     label: device.label,
     displayLabel: device.visible,
+    connection: { phase: "disconnected" },
     serverConfig: { settings: { environmentIcon: device.override ? "server" : null } },
   }),
 }));

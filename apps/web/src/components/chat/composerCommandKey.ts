@@ -304,7 +304,7 @@ export function composerCommandKeyHandler(input: {
           context: getShortcutContext(event.target),
           isSoftwareKeyboardOpen,
           isDraftThread: routeKind === "draft",
-          isRunning: phase === "running",
+          isRunning: phase === "running" || phase === "connecting",
           sendShortcut,
           prompt: promptRef.current,
         },
@@ -315,7 +315,7 @@ export function composerCommandKeyHandler(input: {
           submitComposer(
             undefined,
             resolveComposerDispatchMode({
-              running: phase === "running",
+              running: phase === "running" || phase === "connecting",
               alternateModifier: intent === "alternate",
               activeTurnDefault: followUpBehavior,
               canSteer: canSteer && !steeringBlockedByQuestion,

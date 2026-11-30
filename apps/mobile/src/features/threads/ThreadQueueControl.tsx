@@ -185,6 +185,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   const busyRef = useRef(false);
   const queuedRuns = workflow?.queuedRuns ?? [];
+  // A fresh message starts its own turn. It can skip compaction, but cannot steer into a turn.
+  const canPromote = ({ run, stopBlocksPromotion }: (typeof queuedRuns)[number]) =>
+    workflow?.canPromoteToSteer === true &&
+    !stopBlocksPromotion &&
+    (run.freshContext !== true || workflow.promoteSkipsCompaction === true);
   const batch = useMobileQueuedSteerBatch({
     ...target,
     projection,
@@ -246,11 +251,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
 
   const act = async (runId: RunId, action: QueueAction) => {
     if (busyRef.current) return;
-    const index = queuedRuns.findIndex(({ run }) => run.id === runId);
-    if (index < 0) return;
+    const entry = queuedRuns.find(({ run }) => run.id === runId);
+    if (entry === undefined) return;
     if (action === "edit") {
       if (editBlockedReason !== null) return;
-      const entry = queuedRuns[index]!;
       void Haptics.selectionAsync();
       beginQueuedRunEdit(
         threadKey,
@@ -279,6 +283,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       return;
     }
     if (action !== "steer" && action !== "remove") return;
+    const canPromoteEntry = canPromote(entry);
     if (action === "steer" && workflow?.canSendNow) {
       if (!canSendNow) return;
       if (importedThread) {
@@ -286,6 +291,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         return;
       }
     }
+    if (action === "steer" && !canSendNow && !canPromoteEntry) return;
     busyRef.current = true;
     setBusyRunId(runId);
     void Haptics.selectionAsync();
@@ -294,7 +300,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         ? await cancel(buildCancelQueuedRunCommand({ ...target, runId }))
         : canSendNow
           ? await resume({ ...target, input: { threadId: target.threadId, runId } })
-          : workflow?.activeRun && workflow.canPromoteToSteer
+          : workflow?.activeRun && canPromoteEntry
             ? await promote({
                 ...target,
                 input: {
@@ -364,14 +370,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           <T>No messages waiting in this queue.</T>
         </Text>
       ) : null}
-      {queuedRuns.map(({ run, text, attachments, context, message }, index) => {
+      {queuedRuns.map((entry, index) => {
+        const { run, text, attachments, context, message } = entry;
         const controls = resolveThreadQueueRowControls({
           busy: busyRunId !== null,
-          // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
-          canPromoteToSteer:
-            (workflow?.canPromoteToSteer ?? false) &&
-            !queuedRuns[index]!.stopBlocksPromotion &&
-            (run.freshContext !== true || workflow?.promoteSkipsCompaction === true),
+          canPromoteToSteer: canPromote(entry),
           canSendNow: workflow?.canSendNow ?? false,
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,

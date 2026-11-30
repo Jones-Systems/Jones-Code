@@ -695,11 +695,14 @@ export function createEnvironmentThreadShellAtoms(input: {
     // point subscriptions otherwise reevaluate for every streaming count tick.
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const requests = get(pendingSubagentRequestsAtom(environmentId));
+      const connectionPhase = get(input.connectionPhaseAtom(environmentId));
       const index = get(environmentThreadIndexAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (hidden.has(threadKey({ environmentId, threadId: thread.id }))) continue;
         const source = index.get(thread.id);
-        if (source !== undefined) next.push(scopedThread(environmentId, source, requests));
+        if (source !== undefined) {
+          next.push(scopedThread(environmentId, source, requests, connectionPhase));
+        }
       }
     }
     return keepQuietShellList(next);

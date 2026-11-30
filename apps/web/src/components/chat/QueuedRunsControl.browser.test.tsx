@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { createRef, Profiler, useState, type ComponentProps, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   threadState: null as unknown as Atom.Writable<AsyncResult.AsyncResult<EnvironmentThreadState>>,
@@ -105,6 +105,7 @@ import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../..
 import { handleComposerEnter } from "./composerSubmission";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./QueuedRunsControl";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
+import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 
 function setup() {
@@ -991,7 +992,7 @@ it("keeps the send shortcut from the composer while Stop blocks the queued messa
 
   await expect.element(page.getByText("Follow up", { exact: true })).toBeVisible();
   expect(ref.current?.steerNext(false)).toBe(true);
-  expect(state.commandCalls).toBe(0);
+  expect(state.promote).not.toHaveBeenCalled();
 });
 
 it("shares the hover tooltip between Remove and Edit and keeps it when Edit is disabled", async () => {

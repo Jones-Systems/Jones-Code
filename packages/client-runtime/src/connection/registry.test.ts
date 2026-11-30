@@ -175,6 +175,9 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     ) => Effect.Effect<ConnectionBlockedError | undefined>;
     readonly initialDisabled?: ReadonlyArray<EnvironmentId>;
     readonly directEndpoints?: ServerConfig["directEndpoints"];
+    readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
+    readonly beforeProfilePut?: Effect.Effect<void, ConnectionTransientError>;
+    readonly beforeSetRoutes?: Effect.Effect<void>;
     readonly initialCompatibilityHints?: ReadonlyArray<StoredConnectionCompatibilityHint>;
     readonly hintRead?: Effect.Effect<
       ReadonlyArray<StoredConnectionCompatibilityHint>,

@@ -303,10 +303,11 @@ export function WorkspaceBrowserPreview(props: {
     absolutePath: props.absolutePath,
   });
   const [retryRevision, setRetryRevision] = useState(0);
+  const assetRevision = withRefreshRevision(props.workspaceMutationId, props.refreshRevision ?? 0);
   const refresh = useAssetUrlRefresh(props.environmentId, resource);
   // Each workspace mutation re-mints the URL: a file outside the workspace is signed by its
   // inode, which an atomic replace changes.
-  const assetUrl = useAssetUrlState(props.environmentId, resource, props.workspaceMutationId);
+  const assetUrl = useAssetUrlState(props.environmentId, resource, assetRevision);
   // Servers that report the file's revision let an unchanged page stay loaded; older ones only
   // offer the workspace mutation, which changes after every command.
   const fileRevision = assetUrl._tag === "Success" ? assetUrl.fileRevision : undefined;

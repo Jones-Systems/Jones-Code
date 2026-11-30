@@ -1,4 +1,5 @@
 import {
+  backgroundWorkHoldsCompletion,
   shellAttentionInput,
   type ThreadRunSummary,
   type ThreadRuntimeSummary,

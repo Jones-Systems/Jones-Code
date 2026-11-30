@@ -309,6 +309,7 @@ it("isolates pending sidebar commits and preserves permission and delegated visi
   const graph = createEnvironmentThreadShellAtoms({
     snapshotAtom,
     catalogValueAtom,
+    connectionPhaseAtom: () => Atom.make(undefined),
     hiddenThreadTagsAtom: () => Atom.make(null),
   });
   registry.set(snapshotAtom(A), snapshot(WIRES));

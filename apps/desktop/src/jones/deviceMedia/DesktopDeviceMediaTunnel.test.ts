@@ -65,6 +65,7 @@ function fixture(options?: {
           )
         : Effect.succeed(true),
     canListenOnHost: () => Effect.succeed(true),
+    probeListenOnHost: () => Effect.succeed(true),
     isPortAvailableOnLoopback: () => Effect.succeed(true),
     findAvailablePort: () => Effect.sync(() => ++nextPort),
   });

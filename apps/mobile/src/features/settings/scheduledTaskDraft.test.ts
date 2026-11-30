@@ -408,10 +408,10 @@ describe("scheduled fresh project allocation inheritance", () => {
   it("clears the old project's base branch and checkout when the project changes", () => {
     const other = ProjectId.make("other");
     const worktree = editDraft({
-      ...rootTask,
+      ...legacyTask,
       workspaceStrategy: { type: "worktree", baseRef: "release", startFromOrigin: false },
     });
-    expect(changeDraftProject(worktree, rootTask.projectId)).toBe(worktree);
+    expect(changeDraftProject(worktree, legacyTask.projectId)).toBe(worktree);
     expect(changeDraftProject(worktree, other)).toMatchObject({
       projectId: other,
       workspace: "worktree",
@@ -419,7 +419,7 @@ describe("scheduled fresh project allocation inheritance", () => {
       startFromOrigin: false,
     });
     const checkout = editDraft({
-      ...rootTask,
+      ...legacyTask,
       workspaceStrategy: { type: "existing_worktree", worktreePath: "/work/project-a" },
     });
     expect(changeDraftProject(checkout, other)).toMatchObject({

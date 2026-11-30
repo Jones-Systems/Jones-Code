@@ -19,6 +19,7 @@ import { cn, isMacPlatform } from "~/lib/utils";
 
 import {
   acquireBrowserSurfaceActivity,
+  browserSurfaceElementId,
   resolveBrowserSurfacePanelRect,
   useBrowserSurfaceStore,
 } from "./browserSurfaceStore";

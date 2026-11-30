@@ -14,9 +14,12 @@ const { requestHandler, checkHandler } = vi.hoisted(() => ({
   checkHandler: vi.fn(),
 }));
 vi.mock("electron", () => ({
+  app: { userAgentFallback: "" },
   BrowserWindow: { fromWebContents: () => undefined },
   session: {
     fromPartition: () => ({
+      getSpellCheckerLanguages: () => ["en-US"],
+      availableSpellCheckerLanguages: ["en-US"],
       setPermissionRequestHandler: requestHandler,
       setPermissionCheckHandler: checkHandler,
       webRequest: { onBeforeSendHeaders: vi.fn() },
@@ -28,7 +31,10 @@ import * as ElectronApp from "../../electron/ElectronApp.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 
 // Certificate-error registration is an app listener; clipboard handling never raises one here.
-const layerElectronApp = Layer.mock(ElectronApp.ElectronApp, { on: () => Effect.void });
+const layerElectronApp = Layer.mock(ElectronApp.ElectronApp, {
+  on: () => Effect.void,
+  preferredSystemLanguages: Effect.succeed(["en-US"]),
+});
 
 it.effect(
   "denies clipboard reads on companion guests through both existing permission handlers",

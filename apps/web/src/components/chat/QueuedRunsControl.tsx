@@ -67,6 +67,7 @@ import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from ".
 import { cn } from "~/lib/utils";
 import { Button, InlineButton } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
@@ -287,37 +288,39 @@ export function QueuedRunsControl({
   const canSteerRun = (freshContext: boolean) =>
     workflow?.canPromoteToSteer === true &&
     (!freshContext || workflow.promoteSkipsCompaction === true);
-  const canDispatchRun = (freshContext: boolean) =>
+  const canDispatchRun = (freshContext: boolean, stopBlocksPromotion = false) =>
     canDispatchQueuedRun({
       busy: liveQuestion || queueBusy,
       importedHistory: importedEligible,
       canStart: workflow?.canSendNow === true,
-      canSteer: canSteerRun(freshContext),
+      canSteer: !stopBlocksPromotion && canSteerRun(freshContext),
       queuedRunStart: serverConfig?.environment.capabilities.queuedRunStart,
     });
   const items = [
-    ...queued.map(({ run, text, attachments, context, message }, serverIndex) => ({
-      key: run.id,
-      message,
-      runId: run.id,
-      messageId: run.userMessageId,
-      freshContext: run.freshContext === true,
-      stopBlocksPromotion: queued[serverIndex]!.stopBlocksPromotion,
-      serverIndex,
-      text,
-      // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
-      attachments,
-      thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
-        const previewUrl = queuedImageUrlById.get(attachment.id);
-        return {
-          ...attachment,
-          type: "image",
-          ...(previewUrl ? { previewUrl } : {}),
-        };
+    ...queued.map(
+      ({ run, text, attachments, context, message, stopBlocksPromotion }, serverIndex) => ({
+        key: run.id,
+        message,
+        runId: run.id,
+        messageId: run.userMessageId,
+        freshContext: run.freshContext === true,
+        stopBlocksPromotion,
+        serverIndex,
+        text,
+        // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
+        editable: context?.guest === undefined,
+        attachments,
+        thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
+          const previewUrl = queuedImageUrlById.get(attachment.id);
+          return {
+            ...attachment,
+            type: "image",
+            ...(previewUrl ? { previewUrl } : {}),
+          };
+        }),
+        pending: false,
       }),
-      pending: false,
-    })),
+    ),
     ...optimisticQueued.map((message) => ({
       key: message.id,
       message: undefined,
@@ -362,10 +365,14 @@ export function QueuedRunsControl({
   };
 
   const sendQueuedMessage = async (queuedRunId: RunId) => {
-    const freshContext = queued.some(
-      ({ run }) => run.id === queuedRunId && run.freshContext === true,
-    );
-    if (!canDispatchRun(freshContext) || steerInFlightRef.current || removals.isBusy()) return;
+    const message = queued.find(({ run }) => run.id === queuedRunId);
+    if (
+      !message ||
+      !canDispatchRun(message.run.freshContext === true, message.stopBlocksPromotion) ||
+      steerInFlightRef.current ||
+      removals.isBusy()
+    )
+      return;
     steerInFlightRef.current = true;
     setBusyRunId(queuedRunId);
     await (async () => {
@@ -390,6 +397,7 @@ export function QueuedRunsControl({
     steerNext(repeat) {
       const next = queued[0];
       if (!next || !canDispatchRun(next.run.freshContext === true)) return false;
+      if (!canDispatchRun(next.run.freshContext === true, next.stopBlocksPromotion)) return true;
       if (!repeat && !queueBusy) void sendQueuedMessage(next.run.id);
       return true;
     },
@@ -564,7 +572,9 @@ export function QueuedRunsControl({
                     <GripVerticalIcon />
                   </Button>
                 ) : null}
-                {(workflow?.canSendNow || canSteerRun(item.freshContext)) && !isEditing ? (
+                {(workflow?.canSendNow ||
+                  (!item.stopBlocksPromotion && canSteerRun(item.freshContext))) &&
+                !isEditing ? (
                   <>
                     <Tooltip>
                       <TooltipTrigger render={<span className="flex shrink-0" />}>
@@ -628,71 +638,67 @@ export function QueuedRunsControl({
                   </>
                 ) : (
                   <>
-                    <Tooltip>
-                      {/* The span keeps the tooltip, and its reason, on a disabled button. */}
-                      <TooltipTrigger render={<span className="flex shrink-0" />}>
+                    {/* The span keeps the tooltip, and its reason, on a disabled button. */}
+                    <SharedTooltipTrigger
+                      render={<span className="flex shrink-0" />}
+                      label={
+                        props.editBlockedReason ??
+                        (item.serverIndex === queued.length - 1 && props.editShortcutLabel
+                          ? gt("Edit in the composer ({shortcut})", {
+                              shortcut: props.editShortcutLabel,
+                            })
+                          : gt("Edit in the composer"))
+                      }
+                    >
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label={gt("Edit queued message")}
+                        disabled={
+                          item.runId === null ||
+                          !item.editable ||
+                          queueBusy ||
+                          props.editBlockedReason !== null
+                        }
+                        onClick={() => {
+                          if (
+                            queueBusy ||
+                            steerInFlightRef.current ||
+                            removals.isBusy() ||
+                            props.editBlockedReason !== null
+                          )
+                            return;
+                          if (item.runId !== null && item.messageId !== null) {
+                            props.onEditQueuedRun({
+                              runId: item.runId,
+                              messageId: item.messageId,
+                              text: item.text,
+                              attachments: item.attachments,
+                            });
+                          }
+                        }}
+                      >
+                        <PencilIcon />
+                      </Button>
+                    </SharedTooltipTrigger>
+                    <SharedTooltipTrigger
+                      render={
                         <Button
                           size="icon-xs"
                           variant="ghost-muted"
-                          aria-label={gt("Edit queued message")}
+                          aria-label={gt("Remove queued message")}
                           disabled={
-                            item.runId === null ||
-                            !item.editable ||
-                            queueBusy ||
-                            props.editBlockedReason !== null
+                            item.runId === null || removalBlocked || removals.isRemoving(item.runId)
                           }
                           onClick={() => {
-                            if (
-                              queueBusy ||
-                              steerInFlightRef.current ||
-                              removals.isBusy() ||
-                              props.editBlockedReason !== null
-                            )
-                              return;
-                            if (item.runId !== null && item.messageId !== null) {
-                              props.onEditQueuedRun({
-                                runId: item.runId,
-                                messageId: item.messageId,
-                                text: item.text,
-                                attachments: item.attachments,
-                              });
-                            }
+                            if (item.runId !== null) void removals.remove([item.runId]);
                           }}
-                        >
-                          <PencilIcon />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {props.editBlockedReason ??
-                          (item.serverIndex === queued.length - 1 && props.editShortcutLabel
-                            ? gt("Edit in the composer ({shortcut})", {
-                                shortcut: props.editShortcutLabel,
-                              })
-                            : gt("Edit in the composer"))}
-                      </TooltipPopup>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label="Remove queued message"
-                            disabled={
-                              item.runId === null ||
-                              removalBlocked ||
-                              removals.isRemoving(item.runId)
-                            }
-                            onClick={() => {
-                              if (item.runId !== null) void removals.remove([item.runId]);
-                            }}
-                          />
-                        }
-                      >
-                        <XIcon />
-                      </TooltipTrigger>
-                      <TooltipPopup>Remove from queue</TooltipPopup>
-                    </Tooltip>
+                        />
+                      }
+                      label={<T>Remove from queue</T>}
+                    >
+                      <XIcon />
+                    </SharedTooltipTrigger>
                   </>
                 )}
               </QueuedMessage>

@@ -971,17 +971,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly searchQuery?: string;
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
 }) {
-  const { width: windowWidth, fontScale } = useWindowDimensions();
-  const titleTypography = useScaledTextRole("body");
-  const metadataTypography = useScaledTextRole("label");
-  const projectIconSize = titleTypography.fontSize * 1.25 * fontScale;
-  const machineIconSize = metadataTypography.fontSize * fontScale;
-  // Android's nonlinear system text scaling can differ from the fontScale estimate.
-  const [androidTitleLineHeight, setTitleLineHeight] = useState(
-    titleTypography.lineHeight * fontScale,
-  );
-  const titleLineHeight =
-    Platform.OS === "android" ? androidTitleLineHeight : titleTypography.lineHeight * fontScale;
+  const { width: windowWidth } = useWindowDimensions();
+  const metrics = useThreadRowMetrics();
   const navigation = useNavigation();
   const gt = useGT();
   const m = useMessages();
@@ -1120,6 +1111,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const triageOnly = !operateDenied && !canOperateThread;
   const canShareWithGuest = useCanShareWithGuest(thread.environmentId);
+  const canContinueElsewhere =
+    useCanMoveThreads(thread.environmentId) && threadCanStartHandoff(thread.handoff);
   const restoreCapabilities = useAtomValue(environmentServerConfigsAtom).get(thread.environmentId)
     ?.environment.capabilities;
   const handleRegenerateTitle = useCallback(

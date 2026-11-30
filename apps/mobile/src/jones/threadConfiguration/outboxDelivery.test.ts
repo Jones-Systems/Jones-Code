@@ -250,6 +250,7 @@ function dispatcher(send: (method: string, payload: unknown) => Promise<unknown>
       initialConfig: Effect.die("Replay must not read capabilities or catalog"),
       subscribeServerConfig: (input) => client.subscribeServerConfig(input ?? {}),
       inboundFrames: Effect.succeed(0),
+      awaitingReply: Effect.succeed(false),
       ready: Effect.void,
       probe: Effect.void,
       closed: Effect.never,

@@ -380,7 +380,7 @@ export function createVcsEnvironmentAtoms<R, E>(
           cwd: input.cwd,
           localOnly: true,
         }),
-      onSettled: invalidateRefsIfChanged,
+      ...refreshStatusInvalidation,
     }),
     createWorktree: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:create-worktree",

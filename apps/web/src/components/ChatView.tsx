@@ -2147,10 +2147,11 @@ export default function ChatView(props: ChatViewProps) {
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
-  const onSteerNextQueuedMessage = () => {
+  const steerNextQueuedMessage = (repeat = false) => {
     if (sendInFlightRef.current || pendingQuestionBlocksSteering(pendingUserInputs)) return false;
-    return queuedRunsControlRef.current?.steerNext(false) ?? false;
+    return queuedRunsControlRef.current?.steerNext(repeat) ?? false;
   };
+  const steerNextQueuedMessageStable = useStableCallback(steerNextQueuedMessage);
 
   const {
     activatePanelTerminalStable,
@@ -4197,7 +4198,6 @@ export default function ChatView(props: ChatViewProps) {
                                 onPageScrollKeyUp={onComposerPageScrollKeyUpStable}
                                 onPageScrollRelease={onComposerPageScrollReleaseStable}
                                 onCompactContext={onComposerCompactContextStable}
-                                onSteerNextQueuedMessage={onSteerNextQueuedMessage}
                                 onSend={onComposerSendStable}
                                 onSteerNextQueuedMessage={steerNextQueuedMessageStable}
                                 captureDetachedSend={captureDetachedSend}

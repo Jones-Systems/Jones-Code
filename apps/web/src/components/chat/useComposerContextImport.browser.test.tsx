@@ -164,9 +164,7 @@ it.each([
     pendingUserInputs: isQuestion ? [request] : [],
     composerContextRecords: new Map(),
     composerImages: [],
-    composerFilesRef: { current: [] },
 
-    promptRef,
     addComposerFilesToDraft: (files: Parameters<typeof store.addFiles>[1]) =>
       store.addFiles(target, files, { appendReference: !isQuestion }),
   } satisfies ImportInput;
@@ -178,6 +176,7 @@ it.each([
         importer = value;
       }}
     />,
+    { router: false },
   );
   const end = pendingDraftWork.end.bind(pendingDraftWork);
   using _settled = vi.spyOn(pendingDraftWork, "end").mockImplementation((key) => {
@@ -362,15 +361,14 @@ it.each(["same", "other-environment"] as const)(
           pendingUserInputs: [],
           composerContextRecords: new Map([[first.contextId, { kind: "thread", record: first }]]),
           composerImages: [],
-          composerFilesRef: { current: [] },
 
-          promptRef: { current: "" },
           addComposerFilesToDraft: () => [],
         }}
         ready={(value) => {
           importer = value;
         }}
       />,
+      { router: false },
     );
     let importedId: string | undefined;
     await act(() => {
@@ -402,13 +400,10 @@ function referenceInput(target: DraftId): ImportInput {
     composerDraftTarget: target,
     attachmentDraftTarget: target,
     attachmentTargetKey: target,
-    attachmentTargetKeyRef: { current: target },
     questionAttachmentTarget: null,
     pendingUserInputs: [],
     composerContextRecords: new Map(),
     composerImages: [],
-    composerFilesRef: { current: [] },
-    promptRef: { current: "ordinary draft" },
     addComposerFilesToDraft: () => {
       throw new Error("A thread reference must not become a file");
     },
@@ -428,6 +423,7 @@ it("captures unlinked ordinary thread references from their source without trans
         importer = value;
       }}
     />,
+    { router: false },
   );
   const record = threadContextRecord(
     {
@@ -475,7 +471,9 @@ it("does not apply an ordinary reference capture after changing composer routes"
   const ready = (value: Importer) => {
     importer = value;
   };
-  await using screen = await render(<Harness input={referenceInput(target)} ready={ready} />);
+  await using screen = await render(<Harness input={referenceInput(target)} ready={ready} />, {
+    router: false,
+  });
   const record = threadContextRecord(
     { environmentId: EnvironmentId.make("source"), threadId: ThreadId.make("route-bound-thread") },
     "Remote work",
