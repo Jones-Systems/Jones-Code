@@ -54,7 +54,8 @@ vi.mock("react", async (importOriginal) => ({
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
 }));
-vi.mock("../state/session", () => ({
+vi.mock(import("../state/session"), async (original) => ({
+  ...(await original()),
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.granted.has(environmentId),
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
@@ -98,6 +99,10 @@ vi.mock("../state/threads", () => ({
   },
 }));
 vi.mock("../rpc/atomRegistry", () => ({ appAtomRegistry: {} }));
+vi.mock(import("../state/threadHandoff"), async (original) => ({
+  ...(await original()),
+  readCanMoveThreads: () => false,
+}));
 vi.mock("../state/orchestration", () => ({
   orchestrationEnvironment: {
     v2: { threadProjection: () => "thread-projection" },

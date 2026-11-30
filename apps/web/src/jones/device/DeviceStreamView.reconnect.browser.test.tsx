@@ -118,6 +118,7 @@ async function setup() {
         Object.defineProperty(globalThis, "VideoDecoder", videoDecoder);
       });
     }
+    resources.use(stubGlobal("RTCPeerConnection", undefined));
     resources.use(stubGlobal("fetch", () => Promise.resolve(new Response("prime"))));
     resources.use(
       stubGlobal(

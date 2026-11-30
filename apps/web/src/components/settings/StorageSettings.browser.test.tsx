@@ -239,17 +239,21 @@ it.each([
     setup();
     setRetentionValues([1], [8]);
     const translations = await getTranslationsSnapshot(locale);
-    await using screen = await render(
-      <GTProvider locale={locale} translations={translations}>
-        {panel()}
-      </GTProvider>,
-    );
+    try {
+      await using screen = await render(
+        <GTProvider locale={locale} translations={translations}>
+          {panel()}
+        </GTProvider>,
+      );
 
-    const unitBesideAge = (age: string) =>
-      Array.from(screen.container.querySelectorAll("input")).find((input) => input.value === age)
-        ?.nextElementSibling?.textContent;
-    await expect.poll(() => unitBesideAge("1")).toBe(one);
-    expect(unitBesideAge("8")).toBe(other);
+      const unitBesideAge = (age: string) =>
+        Array.from(screen.container.querySelectorAll("input")).find((input) => input.value === age)
+          ?.nextElementSibling?.textContent;
+      await expect.poll(() => unitBesideAge("1")).toBe(one);
+      expect(unitBesideAge("8")).toBe(other);
+    } finally {
+      initializeI18n(() => {});
+    }
   },
 );
 

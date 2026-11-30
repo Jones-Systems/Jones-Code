@@ -98,6 +98,7 @@ function setup(): Disposable {
     isPending: false,
     canReadDiagnostics: false,
     isConnected: true,
+    accessRequests: [],
     error: "Diagnostics are unavailable for this synthetic session.",
     summary: null,
   };

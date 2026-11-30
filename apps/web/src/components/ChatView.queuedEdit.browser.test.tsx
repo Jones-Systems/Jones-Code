@@ -4,6 +4,7 @@ import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
@@ -32,6 +33,11 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
 
 // Its own file: the app's server config subscription outlives a test, and it must offer usage limits.
 it("Enter in a queued-message edit saves /usage-limits as its text", async () => {
+  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 800);
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+  };
   const history = threadWithHistory("limits-edit", 2);
   const queued = { ...history.runs[1]!, status: "queued" as const, completedAt: null };
   const thread = { ...history, runs: [history.runs[0]!, queued] };

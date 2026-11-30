@@ -35,6 +35,11 @@ const state = vi.hoisted(() => ({
   diffWorkersReady: true,
 }));
 
+// Observe the in-app viewer's input and mount across workspace revision changes.
+vi.mock(import("./PdfPreview"), () => ({
+  default: ({ src }: { src: string }) => <div data-pdf-source={src} />,
+}));
+
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
   runAtomCommand: ((_registry: unknown, _command: unknown, request: unknown) =>
@@ -998,7 +1003,6 @@ describe("workspace browser preview refresh", () => {
     },
   ])("$label", async ({ relativePath, workspaceMutationId, withFileRevision }) => {
     using _settings = setup();
-    using _native = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(true);
     localStorage.setItem("t3code.fileExplorerOpen", "true");
     const isPdf = relativePath.endsWith(".pdf");
     const mediaType = isPdf ? "application/pdf" : "text/html";
@@ -1025,16 +1029,24 @@ describe("workspace browser preview refresh", () => {
     };
 
     await using screen = await render(filePreview(relativePath, workspaceMutationId));
-    const shownIframeSrc = () =>
-      screen.container.querySelector('iframe:not([aria-hidden="true"])')?.getAttribute("src");
-    await vi.waitFor(() => expect(shownIframeSrc()?.startsWith(v1Url)).toBe(true));
+    const shownDocument = () =>
+      screen.container.querySelector(
+        isPdf ? "[data-pdf-source]" : 'iframe:not([aria-hidden="true"])',
+      );
+    const shownSrc = () => shownDocument()?.getAttribute(isPdf ? "data-pdf-source" : "src");
+    await vi.waitFor(() => expect(shownSrc()?.startsWith(v1Url)).toBe(true));
+    const originalDocument = shownDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Refresh workspace files" }));
 
-    await vi.waitFor(() => expect(shownIframeSrc()?.startsWith(v2Url)).toBe(true));
+    await vi.waitFor(() => expect(shownSrc()?.startsWith(v2Url)).toBe(true));
     expect(seenRevisions.at(-1)).not.toBe(workspaceMutationId);
-    if (isPdf) expect(state.fileRefresh).not.toHaveBeenCalled();
-    else expect(state.fileRefresh).toHaveBeenCalledOnce();
+    if (isPdf) {
+      expect(shownDocument()).not.toBe(originalDocument);
+      expect(state.fileRefresh).not.toHaveBeenCalled();
+    } else {
+      expect(state.fileRefresh).toHaveBeenCalledOnce();
+    }
   });
 });
 

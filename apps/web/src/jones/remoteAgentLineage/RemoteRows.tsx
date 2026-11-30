@@ -22,7 +22,10 @@ import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { openLinkedThreadRead } from "../../lib/sideChatPane";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useEnvironment } from "../../state/environments";
+import { useQuietThreadShell } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { useLinkedEnvironments } from "../../state/peerLinks";
+import { useEnvironmentQuery } from "../../state/query";
 import { useMachineLocation } from "./useMachineLocation";
 import type { useParentLink } from "./useParentLink";
 
@@ -44,6 +47,16 @@ export function RemoteSubagentRow(props: {
   const destination = useEnvironment(remoteChild.environmentId);
   const source = useEnvironment(viaEnvironmentId);
   const connected = destination?.connection.phase === "connected";
+  const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
+  const child = useQuietThreadShell(childRef);
+  const titles = useEnvironmentQuery(
+    connected && child === null
+      ? orchestrationEnvironment.threadTitles({
+          environmentId: childRef.environmentId,
+          input: { threadIds: [childRef.threadId] },
+        })
+      : null,
+  );
   const linkedLabel = useLinkedEnvironments(
     connected || source?.connection.phase !== "connected" ? null : viaEnvironmentId,
     remoteChild.environmentId,
@@ -59,7 +72,9 @@ export function RemoteSubagentRow(props: {
     completedAt: props.agent.completedAt ? DateTime.formatIso(props.agent.completedAt) : null,
   };
   const showElapsed = !failed && deriveSubagentElapsedMs(timing, 0) !== null;
-  const title = formatSubagentDisplayTitle(props.agent.title ?? "Subagent");
+  const title = formatSubagentDisplayTitle(
+    child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? "Subagent",
+  );
   const label = machine?.label ?? destination?.label ?? remoteChild.label;
   const hint = connected
     ? machine
@@ -72,9 +87,7 @@ export function RemoteSubagentRow(props: {
     if (connected) {
       void navigate({
         to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(
-          scopeThreadRef(remoteChild.environmentId, remoteChild.threadId),
-        ),
+        params: buildThreadRouteParams(childRef),
       });
     } else if (linkedLabel !== undefined) {
       openLinkedThreadRead({

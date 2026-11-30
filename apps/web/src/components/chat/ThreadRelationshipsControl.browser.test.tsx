@@ -2,11 +2,8 @@ import * as DateTime from "effect/DateTime";
 import {
   EnvironmentId,
   NodeId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
   type OrchestrationV2ThreadFamily,
-  type OrchestrationV2ThreadProjection,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -21,6 +18,7 @@ const state = vi.hoisted(() => ({
   commandSucceeds: false,
   relatedShells: [] as unknown[],
   remoteShells: new Map<string, { title: string }>(),
+  remoteListeners: new Set<() => void>(),
   connectedEnvironment: null as EnvironmentId | null,
   family: null as OrchestrationV2ThreadFamily | null,
   familyQuery: {},
@@ -30,6 +28,11 @@ const state = vi.hoisted(() => ({
   connectedEnvironments: new Set<string>(),
   peerNamesByEnvironment: new Map<string, ReadonlyMap<string, string>>(),
 }));
+
+function subscribeRemote(listener: () => void) {
+  state.remoteListeners.add(listener);
+  return () => state.remoteListeners.delete(listener);
+}
 
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
@@ -59,26 +62,34 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
   useAtomValue: (() => false) as never,
 }));
 
-vi.mock(import("../../state/entities"), async (original) => ({
-  ...(await original()),
-  useThreadProjection: ((ref: unknown) =>
-    ref === null ? null : { projection: state.projection }) as never,
-  useQuietThreadShell: (() => null) as never,
-  useQuietThreadProjection: ((ref: unknown) =>
-    ref === null ? null : { projection: state.projection }) as never,
-  useThreadRelationshipShells: (() =>
-    state.projection === null
-      ? []
-      : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
-  useProjects: (() => []) as never,
-  useHiddenThreadKeys: (() => new Set()) as never,
-  useAnyEnvironmentHiding: (() => false) as never,
-}));
+vi.mock(import("../../state/entities"), async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...(await original()),
+    useThreadProjection: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
+    useQuietThreadShell: (ref) =>
+      useSyncExternalStore(subscribeRemote, () =>
+        ref === null
+          ? null
+          : (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null),
+      ) as never,
+    useQuietThreadProjection: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
+    useThreadRelationshipShells: (() =>
+      state.projection === null
+        ? []
+        : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
+    useProjects: (() => []) as never,
+    useHiddenThreadKeys: (() => new Set()) as never,
+    useAnyEnvironmentHiding: (() => false) as never,
+  };
+});
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => ({ environments: [] })) as never,
   useEnvironment: ((id: string | null) =>
-    id !== null && state.connectedEnvironments.has(id)
+    id !== null && (id === state.connectedEnvironment || state.connectedEnvironments.has(id))
       ? { label: id, connection: { phase: "connected" } }
       : null) as never,
   useEnvironmentProviders: (() => new Map()) as never,
@@ -519,9 +530,11 @@ it("shows the full title and reads a remote subagent through its linked source",
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
 
   const renamed = "Renamed remote child";
-  state.connectedEnvironment = remoteEnvId;
-  state.remoteShells.set(`${remoteEnvId}/${remoteThreadId}`, { title: renamed });
-  await screen.rerender(panel());
+  await act(() => {
+    state.connectedEnvironment = remoteEnvId;
+    state.remoteShells.set(`${remoteEnvId}/${remoteThreadId}`, { title: renamed });
+    state.remoteListeners.forEach((listener) => listener());
+  });
   const renamedRow = screen.getByRole("button", { name: new RegExp(renamed) });
   await expect.element(renamedRow).toBeVisible();
   await userEvent.hover(screen.getByRole("button", { name: /Previous agents/ }));
@@ -530,9 +543,11 @@ it("shows the full title and reads a remote subagent through its linked source",
     expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(renamed),
   );
 
-  state.remoteShells.clear();
-  state.threadTitles[remoteThreadId] = "Renamed idle remote child";
-  await screen.rerender(panel());
+  await act(() => {
+    state.remoteShells.clear();
+    state.threadTitles[remoteThreadId] = "Renamed idle remote child";
+    state.remoteListeners.forEach((listener) => listener());
+  });
   await expect
     .element(screen.getByRole("button", { name: /Renamed idle remote child/ }))
     .toBeVisible();
@@ -712,6 +727,7 @@ it("shares the hover delay between adjacent lineage rows", async () => {
       showSideChats={false}
     />,
   );
+  await screen.getByRole("button", { name: /^Children/ }).click();
   using _timers = fakeTimers();
   const first = screen.getByRole("button", { name: /^First agent/ });
   const second = screen.getByRole("button", { name: /^Second agent/ });
