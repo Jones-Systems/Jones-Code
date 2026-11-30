@@ -2667,6 +2667,7 @@ describe("ThreadSettlementServiceV2 terminals", () => {
             terminalId: `settle-${input.threadId}`,
             cwd: input.worktreePath,
             async: true,
+            writeCompletion: Effect.void,
             completion: (input.threadId === first.id
               ? Deferred.await(firstFinished)
               : Effect.void

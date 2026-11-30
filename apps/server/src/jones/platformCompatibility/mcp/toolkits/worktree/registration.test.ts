@@ -52,6 +52,10 @@ import * as ServerSecretStore from "../../../../../auth/ServerSecretStore.ts";
 import * as AssetSigner from "../../../../../assets/AssetSigner.ts";
 import * as ManagedProjectFolders from "../../../../../project/ManagedProjectFolders.ts";
 import * as ThreadLaunchService from "../../../../../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadImportService from "../../../../../orchestration-v2/ThreadImportService.ts";
+import * as ThreadViewers from "../../../../../orchestration-v2/ThreadViewers.ts";
+import * as HandoffTestkit from "../../../../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HostResources from "../../../../../resourceTelemetry/HostResources.ts";
 import * as ThreadIssueService from "../../../../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../../../../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewManager from "../../../../../preview/Manager.ts";
@@ -93,6 +97,10 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(DeviceService.DeviceService)({}),
     Layer.mock(FeedbackStore.FeedbackStore)({}),
     Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+    Layer.mock(ThreadImportService.ThreadImportService)({}),
+    ThreadViewers.layer,
+    HandoffTestkit.layerUnused,
+    Layer.mock(HostResources.HostResources)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
     Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
     Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({

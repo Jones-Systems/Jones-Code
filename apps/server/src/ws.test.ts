@@ -782,6 +782,7 @@ it.effect("shell resume keeps a repeated unpin receipt from a later replay batch
           Stream.runCollect,
         ),
       ),
+      Effect.provide(ShellMaterialization.layer),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         listActiveSubagentThreadIds: () => Effect.succeed([]),
         getThreadShell: () => Effect.succeed(shell),

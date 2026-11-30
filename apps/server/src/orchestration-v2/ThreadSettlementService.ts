@@ -1239,6 +1239,9 @@ export const make = Effect.gen(function* () {
 
   return {
     start,
-    drain: Effect.andThen(fullSweeps.drain, FiberSet.awaitEmpty(threadSweeps)),
+    drain: fullSweeps.drain.pipe(
+      Effect.andThen(FiberSet.awaitEmpty(threadSweeps)),
+      Effect.andThen(FiberSet.awaitEmpty(settleScriptRuns)),
+    ),
   } satisfies ThreadSettlementServiceV2["Service"];
 });

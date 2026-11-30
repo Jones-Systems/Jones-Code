@@ -276,7 +276,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly mergedBy?: PullRequestActor | null;
   readonly closedAt: string | null;
   readonly reviewers: ReadonlyArray<PullRequestActor>;
-  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly checks: ReadonlyArray<ProviderCheck>;
   readonly jonesCheckObservation?: PullRequestCheckObservation | undefined;
   readonly mergeCapabilities: PullRequestMergeCapabilities;
   readonly viewerPermissions: PullRequestViewerPermissions;
@@ -446,7 +446,9 @@ export interface PullRequestProviderApi {
   readonly getChangeRequestChecks?: (
     input: ProviderRepositoryRef & { readonly number: number },
   ) => Effect.Effect<
-    Pick<PullRequestChecks, "state" | "checks" | "jonesCheckObservation">,
+    Pick<PullRequestChecks, "state" | "jonesCheckObservation"> & {
+      readonly checks: ReadonlyArray<ProviderCheck>;
+    },
     PullRequestProviderError
   >;
 

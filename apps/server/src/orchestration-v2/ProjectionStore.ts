@@ -5699,7 +5699,10 @@ export const layer = Layer.effect(
         const tables: ReadonlyArray<{
           readonly name: string;
           readonly id: string;
-          readonly decode: (payload: string, entityId: string) => Effect.Effect<unknown, unknown>;
+          readonly decode: (
+            payload: string,
+            entityId: string,
+          ) => Effect.Effect<unknown, Schema.SchemaError>;
         }> = [
           {
             name: "threads",
@@ -10066,8 +10069,8 @@ export const layer = Layer.effect(
       const threadRows = [...rowsByThreadId.values()];
       const threadIds = [...rowsByThreadId.keys()];
       const forkSourceIds = shellForkSourceIds(threadRows);
-      const readForThreadIds = <A>(
-        read: (ids: ReadonlyArray<ThreadId>) => Effect.Effect<ReadonlyArray<A>, unknown>,
+      const readForThreadIds = <A, E>(
+        read: (ids: ReadonlyArray<ThreadId>) => Effect.Effect<ReadonlyArray<A>, E>,
         ids: ReadonlyArray<ThreadId> = threadIds,
       ) => (ids.length === 0 ? Effect.succeed([] as ReadonlyArray<A>) : read(ids));
       const [

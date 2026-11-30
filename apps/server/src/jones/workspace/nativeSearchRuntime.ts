@@ -20,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import type {
@@ -51,6 +52,7 @@ import {
 // Node single-executable (only built-ins resolve there), so load it through
 // `require`, which reads from the real filesystem in every runtime.
 const requireForFff = NodeModule.createRequire(import.meta.url);
+const encodeReincludedPaths = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 // Resolve through the filesystem, including the repository's ASAR/native-loading patch.
 // Refuse an accidentally substituted package before creating any finder.
 let packageDirectory = NodePath.dirname(requireForFff.resolve("@ff-labs/fff-node"));
@@ -808,7 +810,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       for (const path of reincludedPaths) {
         if (
           paths.length === 64 ||
-          Buffer.byteLength(JSON.stringify([...paths, path])) > PROBE_LIMITS.headerBytes
+          Buffer.byteLength(encodeReincludedPaths([...paths, path])) > PROBE_LIMITS.headerBytes
         )
           break;
         paths.push(path);

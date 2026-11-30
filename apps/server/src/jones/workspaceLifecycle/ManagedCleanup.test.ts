@@ -147,6 +147,7 @@ it.effect("settlement records exact native output duties with retirement disable
               Layer.mock(GitManager.GitManager)({}),
               Layer.mock(PullRequests.PullRequestService)({
                 subscribeMerges: Effect.succeed(Stream.empty),
+                subscribeRefreshes: Stream.empty,
               }),
               Layer.mock(Terminals.TerminalManager)({
                 closeIdle: () => Effect.void,
@@ -409,6 +410,7 @@ it.effect.each([
                 Layer.mock(GitManager.GitManager)({}),
                 Layer.mock(PullRequests.PullRequestService)({
                   subscribeMerges: Effect.succeed(Stream.empty),
+                  subscribeRefreshes: Stream.empty,
                 }),
                 Layer.mock(Terminals.TerminalManager)({
                   closeIdle: () => Effect.void,
@@ -573,6 +575,7 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
           }).pipe(
             Effect.provide(
               Storage.layer.pipe(
+                Layer.provide(PendingSettleScripts.layer),
                 Layer.provide(f.configured),
                 Layer.provide(Layer.succeed(Git.GitVcsDriver, f.git)),
                 Layer.provide(Settings.layerTest(cleanupSettings)),
@@ -588,6 +591,7 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
                 ),
                 Layer.provide(
                   Layer.mock(Terminals.TerminalManager)({
+                    listMetadata: Effect.succeed([]),
                     subscribeMetadata: () => Effect.succeed(() => {}),
                   }),
                 ),

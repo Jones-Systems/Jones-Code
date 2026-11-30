@@ -2960,6 +2960,7 @@ it.effect("imports a native ACP session again after its T3 thread is deleted", (
         NodeCrypto.layer,
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getInstance: () => Effect.succeed(instance),
+          getCatalogSource: () => instance,
         }),
         Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({
           withSessionMutation: (effect) => effect,
@@ -3016,6 +3017,7 @@ it.effect("does not report a native ACP session as imported when its history rea
         NodeCrypto.layer,
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
           getInstance: () => Effect.succeed(instance),
+          getCatalogSource: () => instance,
         }),
         Layer.mock(AcpRegistryRuntimeCoordinator.AcpRegistryRuntimeCoordinator)({
           withSessionMutation: (effect) => effect,

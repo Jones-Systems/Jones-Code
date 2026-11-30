@@ -85,7 +85,10 @@ it.effect("preflights upstream migration 120 independently of Jones migration 12
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-peer-migration-plan-"));
     const databasePath = NodePath.join(root, "statev2.sqlite");
     const jones = jonesMigrationEntries.filter(([id]) => id <= 120);
-    const manifests = { upstream: migrationManifest, jones };
+    const manifests = {
+      upstream: migrationManifest,
+      jones: jones.map(([id, name]) => [id, name] as const),
+    };
     const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
       effect.pipe(
         Effect.provide(

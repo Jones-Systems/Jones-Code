@@ -131,9 +131,18 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     const body = yield* httpClient.execute(authenticatedRequest).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap((response) => response.text),
-      Effect.mapError(
-        () => new CliUpdateError({ reason: `Could not list t3 releases from ${releaseIndexUrl}.` }),
-      ),
+      Effect.mapError((cause) => {
+        const status = HttpClientError.isHttpClientError(cause)
+          ? cause.response?.status
+          : undefined;
+        return new CliUpdateError({
+          reason:
+            githubToken !== undefined && (status === 401 || status === 403)
+              ? `GitHub rejected the provided token while listing t3 releases from ${releaseIndexUrl}. Check \`--github-token\` (or GH_TOKEN / GITHUB_TOKEN).`
+              : `Could not list t3 releases from ${releaseIndexUrl}.`,
+          cause,
+        });
+      }),
       Effect.timeoutOrElse({
         duration: RELEASE_INDEX_TIMEOUT,
         orElse: () =>
@@ -158,8 +167,15 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     if (version !== undefined) return version;
     if (releases.length === 0) break;
   }
+  const source = cliReleaseIndexPageUrl(1);
+  const missing = `No published ${channel} release was found in ${source}.`;
+  if (channel !== "preview") return yield* new CliUpdateError({ reason: missing });
+  const command = retryCommand ?? buildAuthenticatedUpdateCommand({ channel });
   return yield* new CliUpdateError({
-    reason: `No published ${channel} release was found in ${cliReleaseIndexPageUrl(1)}.`,
+    reason:
+      githubToken === undefined
+        ? `${missing} If it's behind auth, run \`${command}\`.`
+        : `${missing} Make sure your GitHub token has access to pingdotgg/t3code.`,
   });
 });
 

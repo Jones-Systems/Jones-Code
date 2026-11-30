@@ -104,6 +104,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { LinkPullRequestResult, UnlinkPullRequestResult } from "./toolkits/pullRequests/tools.ts";
 
 const layerOrchestratorToolkit = McpHttpServer.layerOrchestratorToolkit.pipe(
+  Layer.provide(HandoffTestkit.layerUnused),
   Layer.provide(SqlitePersistence.layerMemory),
   Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
   Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),

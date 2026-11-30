@@ -126,7 +126,7 @@ it.effect(
       );
       assert.equal(
         unauthenticated.message,
-        "No published preview release was found. If it's behind auth, run `t3 update --channel preview --github-token $(gh auth token)`.",
+        `No published preview release was found in ${cliReleaseIndexPageUrl(1)}. If it's behind auth, run \`t3 update --channel preview --github-token $(gh auth token)\`.`,
       );
 
       const rejected = yield* resolveNewestVersion("preview", "bad-token").pipe(
@@ -992,6 +992,8 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-404-" });
+      const requests: string[] = [];
+      const releaseBaseUrl = "https://releases.example/download";
       const service = Layer.mock(BootService.BootService, {
         status: Effect.succeed<BootService.BootServiceStatus>({
           supported: true,
@@ -1020,17 +1022,23 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
             ManagedPolicy.layerTest(),
             Layer.succeed(
               HttpClient.HttpClient,
-              HttpClient.make((request) =>
-                Effect.succeed(
+              HttpClient.make((request) => {
+                requests.push(request.url);
+                return Effect.succeed(
                   HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
-                ),
-              ),
+                );
+              }),
             ),
             Layer.fresh(TestConsole.layer),
           ),
         ),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: "",
+          T3CODE_RELEASE_BASE_URL: releaseBaseUrl,
+        }),
       );
 
+      assert.deepEqual(requests, [`${releaseBaseUrl}/v99.0.0/SHA256SUMS`]);
       assert.equal(
         error.message,
         "No release archive was found for t3@99.0.0. If it's behind auth, run `t3 update 99.0.0 --yes --github-token $(gh auth token)`.",
@@ -1225,7 +1233,7 @@ describe("t3 update release source", () => {
         Effect.provideService(HttpClient.HttpClient, client),
         Effect.flip,
       );
-      assert.equal(
+      assert.include(
         error.reason,
         `No published preview release was found in ${cliReleaseIndexPageUrl(1)}.`,
       );

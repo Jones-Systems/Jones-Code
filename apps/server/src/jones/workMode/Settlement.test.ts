@@ -180,6 +180,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
         updateSettings: () => Effect.die("Unexpected settings update"),
         updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
         withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
+        updateProjectMcpServer: () => Effect.die("The settle fixture does not update MCP servers"),
         streamChanges: Stream.fromPubSub(settingsChanges),
         subscribeChanges: PubSub.subscribe(settingsChanges).pipe(
           Effect.map((subscription) => Stream.fromSubscription(subscription)),

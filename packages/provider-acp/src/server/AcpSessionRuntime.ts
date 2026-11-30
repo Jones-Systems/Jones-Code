@@ -29,12 +29,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import {
-  AgentScope,
-  AgentScopeThreadId,
-  RAISE_OOM_SCORE_LINE,
-  type AgentScopeCommand,
-} from "@t3tools/shared/AgentScope";
+import { AgentScope, AgentScopeThreadId, RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
@@ -1561,7 +1556,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
         });
-  const scopedSpawnCommand: AgentScopeCommand & { readonly shell: boolean } =
+  const scopedSpawnCommand =
     scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };
   // Finalizers run in reverse order: reap detached work after terminating the agent.
   const scopeUnit = scopedLaunch?.unit;
@@ -1569,7 +1564,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     scopeUnit === undefined ? Effect.void : yield* Effect.cached(agentScope.stop(scopeUnit));
   yield* Scope.addFinalizer(runtimeScope, stopScope);
 
-  const stopAgentScope = scopedSpawnCommand.stop?.pipe(
+  const stopAgentScope = scopedLaunch?.stop?.pipe(
     Effect.mapError(
       (cause) =>
         new AcpProcessGroupTerminationError({

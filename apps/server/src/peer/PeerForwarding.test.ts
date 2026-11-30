@@ -326,6 +326,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       )
       .pipe(
         Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+        Layer.provide(Layer.mock(ThreadImportService.ThreadImportService)({})),
         Layer.provide(boxLaunches(seen)),
         Layer.provide(
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
