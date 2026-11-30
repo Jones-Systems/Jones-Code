@@ -850,8 +850,15 @@ function UsageOverview({
                   )}
                 >
                   {metric === "cost"
-                    ? `${formatPercent(share)} of cost · ${formatTokens(totals?.totalTokens ?? 0)} tokens`
-                    : `${formatPercent(share)} of tokens · ${formatUsd(totals?.costUsd ?? 0)}`}
+                    ? gt("{share} of cost · {tokens} {n, plural, one {token} other {tokens}}", {
+                        n: Math.round(totals?.totalTokens ?? 0),
+                        share: formatPercent(share),
+                        tokens: formatTokens(totals?.totalTokens ?? 0),
+                      })
+                    : gt("{share} of tokens · {cost}", {
+                        share: formatPercent(share),
+                        cost: formatUsd(totals?.costUsd ?? 0, locale),
+                      })}
                 </span>
               </UsageProviderSummary>
             );

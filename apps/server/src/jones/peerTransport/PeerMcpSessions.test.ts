@@ -348,14 +348,13 @@ it.effect(
         yield* Deferred.await(started);
         // A remote route's handshake bound, well inside the 60-second per-request deadline.
         yield* TestClock.adjust("10 seconds");
-        expect(yield* Fiber.join(stalled)).toMatchObject({
+        const failure = yield* Fiber.join(stalled);
+        expect(failure).toMatchObject({
           code: "orchestration_error",
-          message: "The linked environment stopped answering.",
+          message: expect.stringContaining("The call did not run there."),
         });
         expect(calls).toBe(0);
-        expect(outcomes).toEqual([
-          { generation: "generation-1", error: "The linked environment stopped answering." },
-        ]);
+        expect(outcomes).toEqual([{ generation: "generation-1", error: failure.message }]);
         // The failed opening is not cached: the next call opens afresh and clears the failure.
         expect(yield* client.call(input)).toEqual({ ok: true });
         expect(opens).toBe(2);

@@ -1118,21 +1118,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       .map((entry) => path.join(cwd, entry));
   });
 
-  // `submodule foreach` starts a shell, so skip it when the checkout has no submodule manifest.
-  const mayHaveSubmodules = Effect.fn("GitVcsDriver.mayHaveSubmodules")(
-    function* (cwd: string) {
-      const topLevel = (yield* fileSystem.exists(path.join(cwd, ".git")))
-        ? cwd
-        : yield* resolveCapturePath(
-            cwd,
-            ["rev-parse", "--show-toplevel"],
-            "GitVcsDriver.checkpoints.mayHaveSubmodules",
-          );
-      return yield* fileSystem.exists(path.join(topLevel, ".gitmodules"));
-    },
-    Effect.orElseSucceed(() => true),
-  );
-
   // Flush objects and refs before publication. Apple Git 157 batch staging fails
   // in the private object store; full fsync retains bulk packs but flushes each
   // loose object. Windows keeps batch after fsync for Git 2.36 compatibility.
@@ -2845,7 +2830,19 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             }),
           { discard: true },
         );
-        if (!(yield* mayHaveSubmodules(input.cwd))) return;
+        // A populated submodule may still be indexed when .gitmodules is absent from the worktree.
+        const hasGitlinks = yield* execute({
+          operation: "GitVcsDriver.checkpoints.hasGitlinks",
+          cwd: input.cwd,
+          args: ["ls-files", "--format=%(objectmode)", "-z"],
+          outputMode: "truncate",
+        }).pipe(
+          Effect.match({
+            onFailure: () => true,
+            onSuccess: (result) => result.stdoutTruncated || result.stdout.includes("160000\0"),
+          }),
+        );
+        if (!hasGitlinks) return;
         const submodules = yield* listSubmodules(input.cwd).pipe(Effect.orElseSucceed(() => []));
         for (const cwd of submodules) {
           yield* checkpoints.deleteCheckpointRefs({ cwd, checkpointRefs: input.checkpointRefs });
