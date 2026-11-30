@@ -45,6 +45,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
+import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerConfig from "../../../config.ts";
@@ -52,6 +53,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
@@ -406,6 +408,7 @@ it.effect("starts a project from just a title when workspaceRoot is omitted", ()
 
 const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (input: {
   readonly runtimeModeCeiling: RuntimeMode;
+  readonly linked?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly defaultThreadEnvMode?: "local" | "worktree";
@@ -636,6 +639,7 @@ it.effect(
           readonly title: string;
           readonly generateTitle?: boolean;
           readonly message?: string;
+          readonly outputSchema?: { readonly type: "object" };
           readonly runtimeMode?: RuntimeMode;
           readonly targeted?: false;
           readonly overrideModel?: ModelSelection;
@@ -696,6 +700,20 @@ it.effect(
         });
         expect(idleTitled.result).toMatchObject({ code: "invalid_request" });
         expect(idleTitled.launched).toHaveLength(0);
+      }
+
+      // Clients that fill every optional field send a blank `message`: the thread starts idle.
+      for (const message of ["", " \n "]) {
+        const idle = yield* launchWith("full-access", "full-access", { title: "Fix", message });
+        expect(idle.launched).toHaveLength(1);
+        expect(idle.launched[0]?.initialMessage).toBeUndefined();
+        const schemaWithoutAsk = yield* launchWith("full-access", "full-access", {
+          title: "Fix",
+          message,
+          outputSchema: { type: "object" },
+        });
+        expect(schemaWithoutAsk.result).toMatchObject({ code: "invalid_request" });
+        expect(schemaWithoutAsk.launched).toHaveLength(0);
       }
 
       const aboveCeiling = yield* launchWith("auto-accept-edits", "full-access", {
@@ -801,6 +819,42 @@ it.effect("a launch steps an inherited mode down to the provider's, and refuses 
 
     const offered = yield* launchPi("approval-required");
     expect(offered.launched[0]?.runtimeMode).toBe("approval-required");
+  }),
+);
+
+it.effect("a worker launched by a thread starts with that thread's tool overrides", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const toolOverrides = { mcpServers: { github: true }, skills: { "grill-me": false } };
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched,
+      callerThread: {
+        id: ThreadId.make("thread:bot"),
+        projectId: ProjectId.make("project:client-target"),
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus",
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        toolOverrides,
+        providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        activeRunId: "run:bot",
+        archivedAt: null,
+        deletedAt: null,
+      } as unknown as OrchestrationV2ThreadShell,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    yield* toolkit
+      .handle("t3_thread_launch", { projectId, title: "Worker", modelSelection })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+    expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
   }),
 );
 
@@ -1228,6 +1282,38 @@ it.effect("a retried launch replays after the project loses its default model", 
   }),
 );
 
+it.effect("a retried launch keeps the launched thread's modelSelection", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const launchWith = (selection: typeof modelSelection) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          title: "Fix",
+          projectId,
+          clientRequestId: "fix-replay-model",
+          modelSelection: selection,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+    yield* launchWith(modelSelection);
+    yield* launchWith({
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "unadvertised-retry-model",
+    });
+
+    expect(launched.map((input) => input.modelSelection)).toEqual([modelSelection, modelSelection]);
+  }),
+);
+
 it.effect("a launch binds only an existing checkout that is one of the project's worktrees", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1248,6 +1334,7 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       runtimeModeCeiling: "auto",
       launched,
       workspaceRoot: repo,
+      linked: true,
     });
     const git = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provide(dependencies));
     for (const args of [
@@ -1292,6 +1379,39 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       { type: "existing_worktree", worktreePath: repo },
       { type: "existing_worktree", worktreePath: worktree },
     ]);
+
+    const imports = Layer.mock(ThreadImportService.ThreadImportService)({
+      importThread: (input) => {
+        expect(input.worktreePath).toBe(worktree);
+        return Effect.succeed({
+          threadId: ThreadId.make("thread:import:test"),
+          projectId,
+          created: true,
+          runId: null,
+        });
+      },
+    });
+    const imported = yield* toolkit
+      .handle("t3_thread_import", {
+        source: {
+          environmentId: EnvironmentId.make("elsewhere"),
+          threadId: ThreadId.make("thread-there"),
+          handoffId: "handoff-alias",
+        },
+        projectId,
+        title: "Moved",
+        modelSelection,
+        messages: [],
+        worktreePath: alias,
+      })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.provide(
+          Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+        ),
+      );
+    expect(imported.at(-1)?.result).toMatchObject({ projectId, created: true });
 
     yield* fileSystem.remove(worktree, { recursive: true });
     yield* fileSystem.makeDirectory(worktree);
@@ -1597,6 +1717,44 @@ it.effect("a launch into an unknown project says the project was not found", () 
   }),
 );
 
+it.effect("a client that is not a linked environment cannot import a thread", () =>
+  Effect.gen(function* () {
+    const { modelSelection, dependencies } = clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      launched: [],
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_import", {
+        source: {
+          environmentId: EnvironmentId.make("elsewhere"),
+          threadId: ThreadId.make("thread-there"),
+          handoffId: "handoff-1",
+        },
+        projectId: ProjectId.make("project:client-target"),
+        title: "Moved",
+        modelSelection,
+        messages: [],
+      })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.provide(
+          Layer.mergeAll(
+            dependencies,
+            Layer.mock(ThreadImportService.ThreadImportService)({}),
+            Layer.mock(HandoffImport.HandoffImport)({}),
+          ),
+        ),
+      );
+    expect(result.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+  }),
+);
+
 it.effect("a retried worktree launch replays after its base ref is gone", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -1745,9 +1903,22 @@ it.effect("creating a project through MCP refuses a model default instead of dro
     const harness = yield* clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
     const dependencies = Layer.merge(
       harness.dependencies,
-      Layer.mock(Project.ProjectService)({
-        create: () => Effect.die("the project was created without its model default"),
-      }),
+      Layer.mergeAll(
+        Layer.mock(Project.ProjectService)({
+          create: () => Effect.die("the project was created without its model default"),
+          getById: (id) => Effect.succeedSome({ ...deletedProject(id), deletedAt: null }),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          createNamedProject: (input) =>
+            Effect.sync(() => named.push(input)).pipe(
+              Effect.as({
+                projectId: harness.projectId,
+                workspaceRoot: "/projects/client-target",
+              }),
+            ),
+        }),
+      ),
     );
     const toolkit = yield* ProjectToolkit.pipe(
       Effect.provide(
@@ -1755,18 +1926,38 @@ it.effect("creating a project through MCP refuses a model default instead of dro
       ),
     );
 
-    const refused = yield* toolkit
-      .handle("t3_project_create", {
-        title: "client-target",
-        workspaceRoot: "/projects/client-target",
-        defaultModelSelection: harness.modelSelection,
-      })
+    for (const workspaceRoot of ["/projects/client-target", undefined]) {
+      const refused = yield* toolkit
+        .handle("t3_project_create", {
+          title: "client-target",
+          ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+          defaultModelSelection: harness.modelSelection,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+      expect(refused.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("t3_project_update"),
+      });
+    }
+
+    const accepted = yield* toolkit
+      .handle("t3_project_create", { title: "client-target", defaultModelSelection: null })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
-    expect(refused.at(-1)?.result).toMatchObject({
-      code: "invalid_request",
-      message: expect.stringContaining("t3_project_update"),
+    expect(accepted.at(-1)?.result).toMatchObject({
+      id: harness.projectId,
+      defaultModelSelection: null,
     });
+
+    // An empty scripts list is an override (no scripts), not a request for the defaults.
+    for (const empty of [{ scripts: [] }, { trackedFolders: [] }]) {
+      const created = yield* toolkit
+        .handle("t3_project_create", { title: "client-target", ...empty })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(created.at(-1)?.result).toMatchObject({ id: harness.projectId });
+    }
+    expect(named.slice(-2).map((input) => input.scripts)).toEqual([[], undefined]);
   }),
 );
 

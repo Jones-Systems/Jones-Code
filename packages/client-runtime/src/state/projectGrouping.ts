@@ -62,13 +62,17 @@ function deriveRepositoryRelativeProjectPath(
     return "";
   }
 
-  const separator = normalizedRootPath.includes("\\") ? "\\" : "/";
-  const rootPrefix = `${normalizedRootPath}${separator}`;
+  const separator = preferredPathSeparator(normalizedRootPath);
+  // A volume root such as `/` or `d:\` already ends with its separator.
+  const rootPrefix = normalizedRootPath.endsWith(separator)
+    ? normalizedRootPath
+    : `${normalizedRootPath}${separator}`;
   if (!normalizedProjectPath.startsWith(rootPrefix)) {
     return null;
   }
 
-  return normalizedProjectPath.slice(rootPrefix.length).replaceAll("\\", "/");
+  const relativePath = normalizedProjectPath.slice(rootPrefix.length);
+  return separator === "\\" ? relativePath.replaceAll("\\", "/") : relativePath;
 }
 
 /** The project's workspace root is its repository's git top-level, not a sub-folder. */
@@ -83,6 +87,19 @@ export function selectGroupDefaultProject<
   TProject extends Pick<EnvironmentProject, "workspaceRoot" | "repositoryIdentity">,
 >(projects: ReadonlyArray<TProject>): TProject | undefined {
   return projects.find(isRepositoryRootProject) ?? projects[0];
+}
+
+/**
+ * The members a group's icon falls back to, in order, when its representative has no icon.
+ * A repository root often has none while a project nested in it does.
+ */
+export function groupIconFallbacks<
+  TProject extends Pick<EnvironmentProject, "environmentId" | "id">,
+>(members: ReadonlyArray<TProject>, representative: Pick<TProject, "environmentId" | "id">) {
+  return members.filter(
+    (member) =>
+      member.environmentId !== representative.environmentId || member.id !== representative.id,
+  );
 }
 
 export function derivePhysicalProjectKeyFromPath(environmentId: string, cwd: string): string {
@@ -236,7 +253,7 @@ export function deriveProjectGroupLabel(input: {
   readonly groupKey: string;
   readonly representative: Pick<EnvironmentProject, "title" | "repositoryIdentity">;
   readonly members: ReadonlyArray<
-    Pick<EnvironmentProject, "title" | "hasCustomTitle" | "repositoryIdentity">
+    Pick<EnvironmentProject, "title" | "hasCustomTitle" | "repositoryIdentity" | "workspaceRoot">
   >;
 }): string {
   const savedTitle = sharedSavedProjectTitle(input.members);

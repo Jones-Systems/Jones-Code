@@ -14,6 +14,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as AutomaticPort from "./automaticPort.ts";
 import {
   type CliServerFlags,
+  normalizeServerCwdArgument,
   resolveServerConfig,
   type ServerConfigOptions,
   sharedServerCommandFlags,
@@ -48,7 +49,7 @@ const runServerCommand = Effect.fnUntraced(function* (
 
 export const runDefaultServerCommand = Effect.fnUntraced(function* (flags: CliServerFlags) {
   if (Option.isSome(flags.cwd)) {
-    const cwd = flags.cwd.value.trim();
+    const cwd = yield* normalizeServerCwdArgument(flags.cwd.value);
     const fs = yield* FileSystem.FileSystem;
     const platform = yield* HostProcess.Platform;
     const explicitPath =

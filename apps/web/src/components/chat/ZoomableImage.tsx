@@ -17,6 +17,7 @@ import {
   windowControlsOverlayHeight,
 } from "../../lib/windowControlsOverlay";
 
+import { cn } from "~/lib/utils";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { useGT } from "gt-react";
 
@@ -47,6 +48,9 @@ function subscribeViewerSize(onChange: () => void) {
   };
 }
 
+/** The shown image's natural size, for an overlay drawn in its pixel space. */
+export const ZoomableImageNaturalSize = createContext({ width: 0, height: 0 });
+
 export interface ZoomableImageHandle {
   pan: (key: string) => boolean;
   zoomTo: (value: number) => void;
@@ -58,6 +62,7 @@ export function ZoomableImage({
   name,
   mimeType,
   onError,
+  overlay,
   ref,
   layout = "dialog",
   controls = true,
@@ -67,6 +72,8 @@ export function ZoomableImage({
   name: string;
   mimeType?: string | undefined;
   onError: () => void;
+  /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
+  overlay?: ReactNode;
   ref?: Ref<ZoomableImageHandle>;
   layout?: "dialog" | "panel";
   controls?: boolean;
@@ -396,6 +403,9 @@ export function ZoomableImage({
       <span className="sr-only" aria-live="polite">
         {gt("{percent}% zoom", { percent: Math.round(zoom * 100) })}
       </span>
+      {overlay && naturalSize.width ? (
+        <ZoomableImageNaturalSize value={naturalSize}>{overlay}</ZoomableImageNaturalSize>
+      ) : null}
     </div>
   );
   return renderLayout

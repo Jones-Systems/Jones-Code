@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   executeCommand: vi.fn<(command: string, input: unknown) => Promise<unknown>>(),
   toast: vi.fn(),
   effects: [] as string[],
+  latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
   shown: deferred<void>(),
   settled: false,
@@ -217,6 +218,7 @@ beforeEach(() => {
   state.hasCompletedRun = true;
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.latestRun = null;
   state.completed = deferred<void>();
   state.shown = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);

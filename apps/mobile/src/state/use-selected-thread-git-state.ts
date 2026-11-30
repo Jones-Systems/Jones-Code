@@ -40,6 +40,5 @@ export function useSelectedThreadGitState(repository?: GitRepositoryTarget) {
   return {
     gitOperationLabel: vcsActionLabelText(gitActionState, messages),
     selectedThreadBranches,
-    selectedThreadBranchesLoading: selectedThreadBranchState.isPending,
   };
 }

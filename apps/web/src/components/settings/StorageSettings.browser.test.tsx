@@ -10,6 +10,8 @@ import { type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { initializeI18n } from "~/i18n/initializeI18n";
+
 import "~/index.css";
 
 const state = vi.hoisted(() => ({
@@ -226,6 +228,29 @@ const withSavedAge = (days: number) => {
     storageCleanup: { ...state.settings.storageCleanup, browserArtifactsAfterDays: days },
   };
 };
+
+it.each([
+  { locale: "en", one: "day", other: "days" },
+  { locale: "de", one: "Tag", other: "Tage" },
+])(
+  "labels retention ages of 1 and 8 as $one and $other in $locale",
+  async ({ locale, one, other }) => {
+    setup();
+    setRetentionValues([1], [8]);
+    const translations = await getTranslationsSnapshot(locale);
+    await using screen = await render(
+      <GTProvider locale={locale} translations={translations}>
+        {panel()}
+      </GTProvider>,
+    );
+
+    const unitBesideAge = (age: string) =>
+      Array.from(screen.container.querySelectorAll("input")).find((input) => input.value === age)
+        ?.nextElementSibling?.textContent;
+    await expect.poll(() => unitBesideAge("1")).toBe(one);
+    expect(unitBesideAge("8")).toBe(other);
+  },
+);
 
 it("saves a newly enabled retention rule only once its age is committed", async () => {
   setup();

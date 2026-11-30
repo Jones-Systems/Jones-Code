@@ -644,6 +644,7 @@ const backgroundSubagent = {
     title: "Background reviewer",
     status: "running",
   },
+  pendingBackgroundTasks: [],
   work: {
     kind: "subagent" as const,
     label: "Background reviewer",
@@ -660,8 +661,41 @@ const devServer = {
     type: "command_execution",
     input: "vp run dev",
     status: "running",
+    nativeItemRef: { driver, nativeId: "sh_dev", strength: "strong" },
   },
+  pendingBackgroundTasks: [{ taskId: "sh_dev", kind: "command", description: "vp run dev" }],
   work: { kind: "shell" as const, label: "vp run dev", id: "turn-item:dev-server" },
+};
+const awaitedBuild = {
+  turnItem: {
+    ...devServer.turnItem,
+    id: "turn-item:awaited-build",
+    input: "cargo build",
+    nativeItemRef: { driver, nativeId: "sh_build", strength: "strong" },
+  },
+  pendingBackgroundTasks: [
+    { taskId: "sh_build", kind: "command", description: "cargo build", awaited: true },
+  ],
+  work: {
+    kind: "shell" as const,
+    label: "cargo build",
+    id: "turn-item:awaited-build",
+    awaited: true as const,
+  },
+};
+
+// Claude rosters key a shell by its SDK task id and point at the turn item through nativeItemId.
+const awaitedTaskBuild = {
+  ...awaitedBuild,
+  pendingBackgroundTasks: [
+    {
+      taskId: "task-build",
+      nativeItemId: "sh_build",
+      kind: "command",
+      description: "cargo build",
+      awaited: true,
+    },
+  ],
 };
 
 const laterFollowUp = {
@@ -698,6 +732,12 @@ it.effect.each([
                   startedAt: followUp === "queued" ? null : now,
                 },
               ]),
+        ],
+        providerThreads: [
+          {
+            ...base.providerThreads[0]!,
+            pendingBackgroundTasks: background.pendingBackgroundTasks,
+          },
         ],
         providerTurns: [{ ...base.providerTurns[0]!, status: "completed" }],
         turnItems: [background.turnItem],

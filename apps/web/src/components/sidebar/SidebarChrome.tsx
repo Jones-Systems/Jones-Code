@@ -215,6 +215,7 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
+      <SidebarHostPressureWarning />
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <InstallStatusPanel />
