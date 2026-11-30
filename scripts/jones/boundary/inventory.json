@@ -2951,6 +2951,7 @@
     "scripts/jones/updates/recover-qualified-stage.ts": "jones-owned",
     "scripts/jones/updates/recover-staged-selection.test.ts": "jones-owned",
     "scripts/jones/updates/recover-staged-selection.ts": "jones-owned",
+    "scripts/knip-check.test.ts": "jones-tests-in-upstream",
     "scripts/knip-schemas.ts": "accepted-shared",
     "scripts/lib/brand-assets.ts": "accepted-shared",
     "scripts/mobile-behavior/device.ts": "accepted-shared",
