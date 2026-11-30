@@ -2594,7 +2594,7 @@ function layerStartEffectWorker(
         return Context.merge(stores, worker);
       }).pipe(Effect.provide(stores));
     }),
-  );
+  ).pipe(Layer.provide(NodeCrypto.layer));
 }
 
 const enqueueStart = (
