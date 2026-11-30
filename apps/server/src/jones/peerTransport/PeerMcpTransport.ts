@@ -270,15 +270,16 @@ export const make = Effect.gen(function* () {
             Effect.map((text) => ({ status: response.status, headers: response.headers, text })),
           ),
         ),
-        Effect.catchTag("HttpClientError", () =>
-          Effect.fail(
-            phase === "handshake"
-              ? sessionNotStarted()
-              : transportFailure(
-                  `The connection to the linked environment dropped before its reply arrived. ${OUTCOME_UNKNOWN}`,
-                ),
-          ),
-        ),
+        Effect.catchTags({
+          HttpClientError: () =>
+            Effect.fail(
+              phase === "handshake"
+                ? sessionNotStarted()
+                : transportFailure(
+                    `The connection to the linked environment dropped before its reply arrived. ${OUTCOME_UNKNOWN}`,
+                  ),
+            ),
+        }),
         // Only the handshake can establish that a tool timeout happened before dispatch.
         Effect.timeoutOrElse({
           duration: POST_TIMEOUT_MS,
