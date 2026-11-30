@@ -5147,72 +5147,70 @@ it.effect(
     }),
 );
 
-it.effect(
-  "ProviderSessionManagerV2 a late release keeps the status of a replacement that already ended",
-  () =>
-    Effect.gen(function* () {
-      const state = yield* Ref.make(emptyState);
-      const scopeCloseReached = yield* Deferred.make<void>();
-      const scopeCloseGate = yield* Deferred.make<void>();
-      const effect = Effect.gen(function* () {
-        const eventSink = yield* EventSink.EventSinkV2;
-        const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-        const threadId = ThreadId.make("thread-provider-session-manager-release-after-replacement");
-        const providerSessionId = yield* idAllocator.allocate.providerSession({
-          providerInstanceId: modelSelection.instanceId,
-          threadId,
-        });
-        const now = yield* DateTime.now;
-        yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
-        });
-        const latestStatus = projectionStore
-          .getThreadProjection(threadId)
-          .pipe(Effect.map((projection) => projection.providerSessions.at(-1)?.status));
-        const open = manager.open({
-          ...makeTestAdmission().input,
-          threadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
-        yield* open;
-
-        // The old runtime is still shutting down after it left the live map...
-        const closing = yield* manager.close(providerSessionId).pipe(Effect.forkChild);
-        yield* Deferred.await(scopeCloseReached);
-
-        // ...while a replacement opens and fails, leaving the live map empty again.
-        yield* open;
-        yield* manager.release({
-          providerSessionId,
-          reason: "runtime_error",
-          detail: "replacement failed",
-        });
-        assert.isFalse(yield* manager.isLive(providerSessionId));
-        assert.equal(yield* latestStatus, "error");
-
-        yield* Deferred.succeed(scopeCloseGate, undefined);
-        yield* Fiber.join(closing);
-
-        assert.equal((yield* Ref.get(state)).openCount, 2);
-        assert.equal(yield* latestStatus, "error");
+it.effect("ProviderSessionManagerV2 waits for the original writer to retire before reopening", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const scopeCloseReached = yield* Deferred.make<void>();
+    const scopeCloseGate = yield* Deferred.make<void>();
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread-provider-session-manager-release-after-replacement");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
       });
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const latestStatus = projectionStore
+        .getThreadProjection(threadId)
+        .pipe(Effect.map((projection) => projection.providerSessions.at(-1)?.status));
+      const open = manager.open({
+        ...makeTestAdmission().input,
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* open;
 
-      yield* effect.pipe(
-        Effect.provide(
-          layerTest({
-            state,
-            idleTimeoutMs: 60_000,
-            hangSessionScopeClose: true,
-            scopeCloseReached,
-            scopeCloseGate,
-          }),
-        ),
-      );
-    }),
+      // The old runtime is still shutting down after it left the live map.
+      const closing = yield* manager.close(providerSessionId).pipe(Effect.forkChild);
+      yield* Deferred.await(scopeCloseReached);
+      const refused = yield* open.pipe(Effect.flip);
+      assert.include(String(refused.cause), "original native writer has not finished retiring");
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* Deferred.succeed(scopeCloseGate, undefined);
+      yield* Fiber.join(closing);
+
+      yield* open;
+      yield* manager.release({
+        providerSessionId,
+        reason: "runtime_error",
+        detail: "replacement failed",
+      });
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.equal(yield* latestStatus, "error");
+
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    });
+
+    yield* effect.pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          hangSessionScopeClose: true,
+          scopeCloseReached,
+          scopeCloseGate,
+        }),
+      ),
+    );
+  }),
 );
 
 // regression: #15048 runs got stuck after a failed session release
