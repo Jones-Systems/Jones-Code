@@ -1002,7 +1002,11 @@ export const make = Effect.gen(function* () {
         ? Effect.succeed("exited" as const)
         : selectedCompletionShell === "powershell"
           ? Effect.succeed("ready" as const)
-          : readiness.wait
+          : readiness.wait.pipe(
+              Effect.tap((status) =>
+                status === "ready" ? (observed?.expectLineEditor ?? Effect.void) : Effect.void,
+              ),
+            )
     ).pipe(
       Effect.flatMap(
         (
@@ -1077,7 +1081,17 @@ export const make = Effect.gen(function* () {
             )
           : legacy === undefined
             ? observeRequested && result.exitCode === 0
-              ? terminalManager.closeIdle({ threadId: input.threadId, terminalId })
+              ? trigger === "settle" && input.preferredTerminalId === undefined
+                ? terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("failed to close settle script terminal", {
+                        ...errorContext,
+                        terminalId,
+                        error: error.message,
+                      }),
+                    ),
+                  )
+                : terminalManager.closeIdle({ threadId: input.threadId, terminalId })
               : Effect.void
             : legacy.afterCompletion(result).pipe(
                 Effect.mapError(

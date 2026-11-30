@@ -394,6 +394,7 @@ export class TerminalManager extends Context.Service<
     readonly subscribeMetadata: (
       listener: (event: TerminalMetadataStreamEvent) => Effect.Effect<void>,
     ) => Effect.Effect<() => void>;
+    readonly listMetadata: Effect.Effect<ReadonlyArray<TerminalSummary>>;
   }
 >()("t3/terminal/Manager/TerminalManager") {}
 
@@ -5688,6 +5689,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     lastActivityAt: Effect.sync(() => lastActivityAt),
     subscribe,
     subscribeMetadata,
+    listMetadata: readAllTerminalMetadata(),
   });
 });
 

@@ -38,10 +38,9 @@ export class WorkspaceSearchIndex extends Context.Service<
       void,
       WorkspaceSearchIndexRefreshFailed | WorkspaceSearchIndexScanTimedOut
     >;
-    readonly refresh: () => Effect.Effect<
-      void,
-      WorkspaceSearchIndexRefreshFailed | WorkspaceSearchIndexScanTimedOut
-    >;
+    readonly refresh: (
+      mode?: "passive",
+    ) => Effect.Effect<void, WorkspaceSearchIndexRefreshFailed | WorkspaceSearchIndexScanTimedOut>;
   }
 >()("t3/workspace/WorkspaceSearchIndex") {}
 

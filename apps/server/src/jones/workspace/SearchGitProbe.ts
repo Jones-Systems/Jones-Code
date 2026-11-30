@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { ProjectSearchContentsInput } from "@t3tools/contracts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { parseIgnoreFile } from "../../workspace/IgnorePatterns.ts";
 import type { FinderToken } from "../serverParallelism/computeContract.ts";
 import { isKey, type Bootstrap, type Operation } from "../serverCompute/protocol.ts";
 import {
@@ -177,6 +178,7 @@ export function probeCommand(
               "submodule.recurse=false",
               "grep",
               "--untracked",
+              ...(input.reincludedPaths === undefined ? [] : ["--no-exclude-standard"]),
               "--no-textconv",
               "--no-recurse-submodules",
               "--threads=1",
@@ -188,10 +190,17 @@ export function probeCommand(
               "100",
               ...(input.onlyMatching ? ["-o", "--column"] : []),
               ...(input.ignoreCase ? ["-i"] : []),
-              ...(wholeWord && !input.regexMode && /^\w+$/.test(input.pattern) ? ["-w"] : []),
+              ...(wholeWord &&
+              !input.regexMode &&
+              /^[\p{Letter}\p{Mark}\p{Number}_]+$/u.test(input.pattern)
+                ? ["-w"]
+                : []),
               input.regexMode ? "-P" : "-F",
               "-e",
               input.pattern,
+              ...(input.reincludedPaths === undefined
+                ? []
+                : ["--", ...input.reincludedPaths.map((path) => `:(literal)${path}`)]),
             ];
   if (!Number.isFinite(remainingMs) || remainingMs <= 0) throw probeFailure("deadline");
   return {
@@ -224,6 +233,53 @@ export const make = Effect.gen(function* () {
   const vcs = yield* VcsProcess.VcsProcess;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const validateReincludedPaths = Effect.fn("SearchGitProbe.validateReincludedPaths")(function* (
+    root: string,
+    paths: ReadonlyArray<string>,
+  ) {
+    const rules = new Map<string, ReturnType<typeof parseIgnoreFile> | undefined>();
+    for (const relative of paths) {
+      const segments = relative.split("/");
+      const target = path.join(root, ...segments);
+      if (
+        path.relative(root, target).split(path.sep).join("/") !== relative ||
+        (yield* fs.realPath(target)) !== target
+      )
+        return yield* Effect.fail(probeFailure("protocol"));
+      const entry = yield* fs.stat(target);
+      if (entry.type !== "File" && entry.type !== "Directory")
+        return yield* Effect.fail(probeFailure("protocol"));
+      let included = false;
+      for (let depth = segments.length - 1; depth >= 0; depth--) {
+        const directory = path.join(root, ...segments.slice(0, depth));
+        if (!rules.has(directory)) {
+          const ignoreFile = path.join(directory, ".ignore");
+          const file = yield* Effect.gen(function* () {
+            if ((yield* fs.realPath(ignoreFile)) !== ignoreFile) return undefined;
+            const info = yield* fs.stat(ignoreFile);
+            if (info.type !== "File" || info.size > 65536n) return undefined;
+            const handle = yield* fs.open(ignoreFile);
+            const bytes = yield* handle.readAlloc(65537);
+            return Option.isSome(bytes) && bytes.value.length <= 65536
+              ? parseIgnoreFile(new TextDecoder().decode(bytes.value))
+              : undefined;
+          }).pipe(
+            Effect.scoped,
+            Effect.orElseSucceed(() => undefined),
+          );
+          rules.set(directory, file);
+        }
+        const decision = rules
+          .get(directory)
+          ?.decide(segments.slice(depth).join("/"), entry.type === "Directory");
+        if (decision !== undefined) {
+          included = decision === "included";
+          break;
+        }
+      }
+      if (!included) return yield* Effect.fail(probeFailure("protocol"));
+    }
+  });
   const scope = yield* Effect.scope;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
@@ -566,6 +622,8 @@ export const make = Effect.gen(function* () {
         const actual = yield* fs.realPath(cwd);
         if (actual !== cwd || (actual !== root && !actual.startsWith(`${root}${path.sep}`)))
           return yield* Effect.fail(probeFailure("protocol"));
+        if (input.kind === "grep" && input.reincludedPaths !== undefined)
+          yield* validateReincludedPaths(root, input.reincludedPaths);
         // Use the parent-owned request to select the bounded Git prefilter. The
         // worker descriptor still carries the exact original query and regex mode.
         const search =

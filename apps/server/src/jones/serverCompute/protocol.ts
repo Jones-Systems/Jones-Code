@@ -236,6 +236,7 @@ function envelope(
 }
 export function validInput(operation: Operation, input: unknown): boolean {
   if (operation === "open") return isKey(input);
+  if (operation === "refresh") return input === null || input === "passive";
   // undefined is represented as null on the wire.
   if (operation !== "search" && operation !== "searchContents") return input === null;
   if (!record(input) || typeof input.query !== "string" || !counter(input.limit)) return false;
