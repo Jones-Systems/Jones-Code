@@ -17,6 +17,7 @@ on:
       - scripts/update-release-package-versions.ts
       - scripts/stamp-jones-build.ts
       - scripts/jones/updates/build-provenance.ts
+      - scripts/jones/ci/nightly-mac-artifact.mjs
       - scripts/jones/updates/desktop-worker-smoke*
       - packages/shared/src/jones/nativeWriterFence*
       - apps/server/src/jones/updates/**
@@ -44,10 +45,14 @@ concurrency:
 jobs:
   build:
     name: Unsigned Apple Silicon DMG
+    needs: nightly_preflight
     if: >-
+      !cancelled() &&
       github.repository == 'Jones-Systems/Jones-Code' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' &&
+        (needs.nightly_preflight.result != 'success' || needs.nightly_preflight.outputs.duplicate != 'true')) ||
+       github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: macos-15
     timeout-minutes: 45
@@ -356,6 +361,33 @@ jobs:
             fi
           fi
           rm -rf -- "$TMPDIR"
+
+  nightly_preflight:
+    name: Check for a qualified push DMG
+    if: github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    continue-on-error: true
+    outputs:
+      duplicate: ${{ steps.record_duplicate.outputs.duplicate }}
+    steps:
+      - name: Check exact-source push and picker evidence
+        id: proof
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # The raw URL is bound to the canonical repository and event SHA.
+          script=$(curl --fail --silent --show-error --max-time 12 \
+            "https://raw.githubusercontent.com/Jones-Systems/Jones-Code/$GITHUB_SHA/scripts/jones/ci/nightly-mac-artifact.mjs")
+          printf '%s\n' "$script" 'await runPreflightCommand("nightly");' | node --input-type=module -
+
+      - name: Record duplicate nightly
+        id: record_duplicate
+        if: steps.proof.outputs.duplicate == 'true'
+        run: echo 'duplicate=true' >> "$GITHUB_OUTPUT"
 
   reproduce_original_stage:
     name: "Reproduce #873 with the original packaged worker"
