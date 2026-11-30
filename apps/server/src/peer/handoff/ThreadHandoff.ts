@@ -952,6 +952,8 @@ const make = Effect.gen(function* () {
   const start_: ThreadHandoff["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
+        // Keep terminal events that arrive while the startup recovery is scanning.
+        const events = yield* threads.acquireDomainEvents;
         // Moves a restart cut short, or that were waiting for a turn that ended meanwhile.
         const shells = yield* projections.getShellSnapshot().pipe(
           Effect.map((snapshot) => snapshot.threads),
@@ -964,7 +966,7 @@ const make = Effect.gen(function* () {
           (shell) => settle(shell.id),
           { discard: true },
         );
-        yield* threads.streamDomainEvents.pipe(
+        yield* events.pipe(
           Stream.filter(
             (event) =>
               event.type === "run.updated" &&
