@@ -1144,9 +1144,10 @@ it.live("keeps the link to a repository inside a linked folder when adding it fa
 
       // A repository with no commit gets no worktree, and the thread folder still shows it.
       yield* taskFolders.addRepository({ threadId, repositoryPath: unborn }).pipe(Effect.flip);
+      assert.equal(yield* fileSystem.readLink(path.join(root, "tools")), path.join(shop, "tools"));
       assert.equal(
-        yield* fileSystem.readLink(path.join(root, "tools", "run.sh")),
-        path.join(shop, "tools", "run.sh"),
+        yield* fileSystem.readFileString(path.join(root, "tools", "run.sh")),
+        "#!/bin/sh\n",
       );
       assert.isTrue(yield* fileSystem.exists(path.join(root, "tools", "unborn")));
     }),

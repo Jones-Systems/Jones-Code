@@ -27,6 +27,7 @@ import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointServi
 import {
   DEFAULT_SERVER_SETTINGS,
   ServerSettingsError,
+  trimAsciiWhitespace,
   type StorageCleanupReportEntry,
   type WorktreeKeepWhen,
   type StorageCleanupSettings,
@@ -407,10 +408,6 @@ const cleanupFixture = (
     let projectReadFailure: ProjectId | null = null;
     let findTaskFolder: TaskFolders.TaskFolders["Service"]["find"] = () => Effect.succeed(null);
     let terminals: TerminalSummary[] = [];
-    let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
-      find: () => Effect.succeed(null),
-      remove: () => Effect.succeed({ removed: [], kept: [] }),
-    };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     const activated = yield* Deferred.make<void>();
     const lifetime = yield* Effect.scope;
@@ -755,7 +752,7 @@ const cleanupFixture = (
       Effect.provideService(GitWorkflowService.GitWorkflowService, {
         currentBranch: (cwd: string) =>
           command(cwd, ["branch", "--show-current"]).pipe(
-            Effect.map((result) => result.stdout.trim() || null),
+            Effect.map((result) => trimAsciiWhitespace(result.stdout) || null),
           ),
       } as unknown as GitWorkflowService.GitWorkflowService["Service"]),
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {

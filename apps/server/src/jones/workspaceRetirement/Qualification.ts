@@ -471,7 +471,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         })
       )
         .toString()
-        .trim() || null;
+        .replace(/\r?\n$/u, "") || null;
     stage = "tracked_status";
     const status = (
       await g([
@@ -558,8 +558,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     stage = "ref_containment";
     const containing = (await g(["for-each-ref", "--contains", result.head, "--format=%(refname)"]))
       .toString()
-      .trim()
-      .split("\n")
+      .split(/\r?\n/u)
       .filter(Boolean);
     // The executor creates these after final qualification. They preserve objects
     // but must not change this candidate's containment comparison during removal.

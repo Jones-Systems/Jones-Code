@@ -227,6 +227,7 @@ export class TaskFolders extends Context.Service<
 >()("t3/workspace/TaskFolders") {}
 
 const isTaskFolderError = Schema.is(TaskFolderError);
+const isTaskFolderCheckoutBlockedError = Schema.is(TaskFolderCheckoutBlockedError);
 const isGitCommandError = Schema.is(GitCommandError);
 
 /** A checkout that is not the thread's worktree sits where one of its worktrees belongs. */
@@ -1804,6 +1805,9 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(verifyPath)))
         )
           return yield* refuse(`The repository ${folder.name} has no commit at its worktree base.`);
+        const { commitSha: expectedCommit } = yield* gitDriver
+          .resolveCommit({ cwd: repositoryPath, revision: refName })
+          .pipe(Effect.mapError(verifyPath));
         yield* assertDestination(taskFolder.root, taskFolder.projectPath, "add-repository");
         const insideLinkedProject =
           !taskFolder.projectIsWorktree &&
@@ -1842,6 +1846,33 @@ const make = Effect.gen(function* () {
           ...taskFolder,
           repositories: [...taskFolder.repositories, checkout],
         };
+        const rollBackAdd = Effect.gen(function* () {
+          if (!issued) return yield* relink;
+          yield* assertDestination(taskFolder.root, worktreePath, "add-repository");
+          if (!samePath(realRepository, yield* fileSystem.realPath(repositoryPath))) return;
+          if (yield* hasWorktreeRegistration(checkout)) {
+            if ((yield* unadoptable(checkout, branch)) !== null) return;
+            const { commitSha } = yield* gitDriver.resolveCommit({
+              cwd: worktreePath,
+              revision: "HEAD",
+            });
+            if (commitSha !== expectedCommit || (yield* checkoutRemovalReason(checkout)) !== null)
+              return;
+            yield* removeCheckout(checkout);
+          }
+          if ((yield* lstatIfPresent(worktreePath)) !== null) return;
+          yield* store.put(taskFolder);
+          if (!existing) {
+            const tip = yield* gitDriver
+              .resolveCommit({ cwd: repositoryPath, revision: `refs/heads/${branch}` })
+              .pipe(Effect.option);
+            if (Option.isSome(tip) && tip.value.commitSha === expectedCommit)
+              yield* git
+                .deleteLocalBranch({ cwd: repositoryPath, refName: branch, force: false })
+                .pipe(Effect.ignoreCause({ log: true }));
+          }
+          yield* relink;
+        }).pipe(Effect.ignoreCause({ log: true }));
         yield* Effect.gen(function* () {
           yield* fileSystem.makeDirectory(path.dirname(worktreePath), { recursive: true });
           yield* assertDestination(taskFolder.root, worktreePath, "add-repository");
@@ -1858,7 +1889,7 @@ const make = Effect.gen(function* () {
           const reason = yield* unadoptable(checkout, branch);
           if (reason !== null) return yield* refuse(reason);
         }).pipe(
-          Effect.onError(() => (issued ? Effect.void : relink)),
+          Effect.onError(() => rollBackAdd),
           Effect.mapError(fail("add-repository", `Could not create the ${folder.name} worktree`)),
         );
         return updated;
@@ -2088,7 +2119,7 @@ const make = Effect.gen(function* () {
         }
       }).pipe(
         Effect.mapError((cause) =>
-          isTaskFolderError(cause) || cause instanceof TaskFolderCheckoutBlockedError
+          isTaskFolderError(cause) || isTaskFolderCheckoutBlockedError(cause)
             ? cause
             : fail("create", "Could not verify task folder recovery")(cause),
         ),
@@ -2097,9 +2128,10 @@ const make = Effect.gen(function* () {
   });
   const assertReady: TaskFolders["Service"]["assertReady"] = (input) =>
     verifyReady(input, false).pipe(
-      Effect.catchTag("TaskFolderCheckoutBlockedError", (cause) =>
-        Effect.fail(new TaskFolderError({ operation: "create", detail: cause.message })),
-      ),
+      Effect.catchTags({
+        TaskFolderCheckoutBlockedError: (cause) =>
+          Effect.fail(new TaskFolderError({ operation: "create", detail: cause.message })),
+      }),
     );
 
   const layoutCommands: TaskFolders["Service"]["layoutCommands"] = Effect.fn(
@@ -2131,7 +2163,7 @@ const make = Effect.gen(function* () {
     removeForProjectFolder,
     registeredPathReason,
     renameBranch,
-    restore: (input) => verifyReady(input, true),
+    restore: Effect.fn("TaskFolders.restore")((input) => verifyReady(input, true)),
     assertReady,
     layoutCommands,
   });

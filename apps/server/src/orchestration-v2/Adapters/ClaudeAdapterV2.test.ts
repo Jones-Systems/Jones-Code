@@ -19671,9 +19671,19 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     "does not keep a turn silently running when Claude goes quiet $case",
     ({ requesting, backgroundProgress = false, forkedTask = false, nestedTaskStarted = false }) =>
       Effect.gen(function* () {
+        const unknownTermination = backgroundProgress || nestedTaskStarted;
         const harness = yield* makeWakeHarnessWithOptions({
-          // The fake SDK emits no termination proof for these retained background tasks.
-          expectUncertainCleanup: backgroundProgress || nestedTaskStarted,
+          expectUncertainCleanup: unknownTermination,
+          ...(unknownTermination
+            ? {
+                termination: Effect.fail(
+                  new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                    method: "close",
+                    cause: "Synthetic unknown native termination",
+                  }),
+                ),
+              }
+            : {}),
         });
         const now = yield* DateTime.now;
         yield* harness.runtime.startTurn(
