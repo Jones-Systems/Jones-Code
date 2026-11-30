@@ -1060,7 +1060,7 @@ describe("orchestration v2 provider switching", () => {
         }
         assert.equal(
           projection.runs.at(-1)?.status,
-          "completed",
+          scenario === "compact-legacy" ? "failed" : "completed",
           JSON.stringify(projection.turnItems.filter((item) => item.type === "error")),
         );
         if (exhaustedTarget) {
@@ -1165,6 +1165,14 @@ describe("orchestration v2 provider switching", () => {
           assert.deepEqual((yield* Ref.get(capturedTurns)).at(-1)!.attachments, screenshots);
         }
         if (scenario === "compact-legacy") {
+          assert.isTrue(
+            projection.turnItems.some(
+              (item) => item.type === "compaction" && item.title === "Nothing to compact yet",
+            ),
+          );
+          assert.isFalse(
+            (yield* Ref.get(capturedTurns)).some((turn) => turn.driver === CLAUDE_DRIVER),
+          );
           const { history: _history, ...legacyHandoff } = handoff;
           yield* eventSink.write({
             events: [
@@ -1181,15 +1189,13 @@ describe("orchestration v2 provider switching", () => {
           assert.isUndefined(handoff.delivery);
           yield* dispatch(3, "Continue after compact", CLAUDE_MODEL_SELECTION);
           yield* wait(3);
+          const afterCompact = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(afterCompact.runs.at(-1)?.status, "completed");
           assert.include(
             (yield* Ref.get(capturedTurns)).at(-1)!.text,
             "Original request with constraints",
           );
-          assert.equal(
-            (yield* orchestrator.getThreadProjection(threadId)).contextHandoffs.at(-1)?.delivery
-              ?.status,
-            "inline",
-          );
+          assert.equal(afterCompact.contextHandoffs.at(-1)?.delivery?.status, "inline");
         } else if (
           scenario === "delivery-write-failure" ||
           (scenario.startsWith("screenshot") && scenario.endsWith("fallback"))
