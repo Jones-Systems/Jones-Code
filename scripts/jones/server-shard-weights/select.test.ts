@@ -1,11 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off - Fixtures build artifact zip archives in memory with Node's zlib.
 import * as NodeZlib from "node:zlib";
 
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   manifestDigest,
   serializeWeightsEnvelope,
+  sha256,
   weightsDigest,
   type WeightsSource,
 } from "./envelope.ts";
@@ -18,6 +19,7 @@ import {
   formatSummary,
   parseShardCount,
   readSingleZipEntry,
+  restActionsClient,
   selectWeights,
   type ActionsClient,
   type RunArtifact,
@@ -114,13 +116,19 @@ function weightsText(source: WorkflowRun, options: WeightsOptions = {}): string 
   });
 }
 
+type PublishedArtifact = Partial<RunArtifact> & { archive?: Uint8Array | undefined };
+
 interface Published {
   run: WorkflowRun;
-  artifacts?: (Partial<RunArtifact> & { archive?: Uint8Array })[];
+  originalAttempt?: WorkflowRun;
+  artifacts?: PublishedArtifact[];
 }
 
 /** An Actions API whose runs, artifacts and archives come from `published`. */
-function fakeClient(published: Published[], failures: { list?: boolean; download?: boolean } = {}) {
+function fakeClient(
+  published: Published[],
+  failures: { list?: boolean; download?: boolean; originalAttempt?: boolean } = {},
+) {
   const calls: string[] = [];
   const archives = new Map<number, Uint8Array>();
   let nextId = 1;
@@ -128,7 +136,7 @@ function fakeClient(published: Published[], failures: { list?: boolean; download
     published.map(({ run, artifacts = [] }): [number, RunArtifact[]] => [
       run.id,
       artifacts.map(({ archive, ...artifact }) => {
-        const id = nextId++;
+        const id = artifact.id ?? nextId++;
         if (archive) archives.set(id, archive);
         return {
           id,
@@ -142,10 +150,15 @@ function fakeClient(published: Published[], failures: { list?: boolean; download
     ]),
   );
   const client: ActionsClient = {
-    listSourceRuns: async (limit) => {
-      calls.push(`list ${limit}`);
+    listSourceRuns: async (limit, range) => {
+      calls.push(range ? `history ${range.created}` : `list ${limit}`);
       if (failures.list) throw new Error("/actions/workflows/ci.yml/runs returned 502");
-      return published.map(({ run }) => run);
+      const runs = published.map(({ run }) => run);
+      if (!range) return runs;
+      const [start = "", end = ""] = range.created.split("..");
+      return runs.filter(
+        ({ created_at }) => created_at && start <= created_at && created_at <= end,
+      );
     },
     getRun: async (runId) => {
       calls.push(`get ${runId}`);
@@ -153,9 +166,17 @@ function fakeClient(published: Published[], failures: { list?: boolean; download
       if (!found) throw new Error(`/actions/runs/${runId} returned 404`);
       return found.run;
     },
-    listArtifacts: async (runId) => {
-      calls.push(`artifacts ${runId}`);
-      return artifactsByRun.get(Number(runId)) ?? [];
+    getOriginalAttempt: async (runId) => {
+      calls.push(`attempt 1 of ${runId}`);
+      if (failures.originalAttempt) throw new Error("original attempt returned 404");
+      const found = published.find(({ run }) => String(run.id) === runId);
+      if (!found) throw new Error("run not found");
+      return found.originalAttempt ?? found.run;
+    },
+    listArtifacts: async (runId, filter) => {
+      calls.push(filter ? `original artifacts ${runId}` : `artifacts ${runId}`);
+      const artifacts = artifactsByRun.get(Number(runId)) ?? [];
+      return filter ? artifacts.filter(({ name }) => name === filter.name) : artifacts;
     },
     downloadArtifact: async (artifactId) => {
       calls.push(`download ${artifactId}`);
@@ -379,6 +400,239 @@ describe("selectWeights", () => {
     await expect(selectWeights(client, { ...options, pinnedRunId: "7000" })).rejects.toThrow(
       SelectionRefusal,
     );
+  });
+});
+
+const PR_CREATED_AT = "2026-11-30T17:18:27Z";
+const prOptions = { ...options, pullRequestCreatedAt: PR_CREATED_AT };
+const REPOSITORY_ID = 1394424242;
+const WORKFLOW_ID = 369837552;
+
+function mainPush(id: number, createdAt: string, completedAt: string): WorkflowRun {
+  return run(id, {
+    workflow_id: WORKFLOW_ID,
+    created_at: createdAt,
+    run_started_at: createdAt,
+    updated_at: completedAt,
+    repository: { id: REPOSITORY_ID, full_name: REPO },
+    head_repository: { id: REPOSITORY_ID, full_name: REPO },
+  });
+}
+
+const original = mainPush(8002, "2026-11-29T14:14:30Z", "2026-11-29T14:30:52Z");
+const older = mainPush(8001, "2026-11-28T14:00:00Z", "2026-11-28T14:20:00Z");
+const later = mainPush(8004, "2026-11-30T17:38:08Z", "2026-11-30T17:54:30Z");
+
+function originalArtifact(source: WorkflowRun, archive = archiveOf(weightsText(source))) {
+  return {
+    id: 10_000 + source.id,
+    name: "server-shard-weights-a1",
+    archive,
+    size_in_bytes: archive.byteLength,
+    digest: `sha256:${sha256(archive)}`,
+    expired: false,
+    created_at: source.updated_at!,
+    expires_at: "2026-12-29T14:30:23Z",
+    workflow_run: {
+      id: source.id,
+      head_sha: source.head_sha,
+      head_branch: "main",
+      repository_id: REPOSITORY_ID,
+      head_repository_id: REPOSITORY_ID,
+    },
+  };
+}
+
+describe("PR creation anchor", () => {
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-30T18:00:00Z"));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("uses the newest original success by PR creation even after newer pushes and completions", async () => {
+    const finishedLater = mainPush(8003, "2026-11-30T17:04:11Z", "2026-11-30T17:38:20Z");
+    const { client, calls } = fakeClient([
+      valid(later),
+      { run: older, artifacts: [originalArtifact(older)] },
+      { run: original, artifacts: [originalArtifact(original)] },
+      { run: finishedLater, artifacts: [originalArtifact(finishedLater)] },
+    ]);
+
+    const selection = await selectWeights(client, prOptions);
+
+    expect(selection).toMatchObject({
+      mode: "runtime",
+      reason: "PR creation anchor: using server-shard-weights-a1 from run 8002",
+      sourceRunId: "8002",
+      digest: weightsDigest(weightsText(original)),
+      skipped: [],
+    });
+    expect(calls).toEqual([
+      "history 2026-11-23T17:18:27Z..2026-11-30T17:18:27Z",
+      "attempt 1 of 8003",
+      "attempt 1 of 8002",
+      "original artifacts 8002",
+      "download 18002",
+    ]);
+  });
+
+  it("uses attempt 1 and its exact artifact after a later attempt fails", async () => {
+    const rerun = {
+      ...original,
+      run_attempt: 2,
+      conclusion: "failure",
+      updated_at: later.updated_at,
+    };
+    const { archive, ...artifact } = originalArtifact(original);
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ total_count: 1, workflow_runs: [rerun] }))
+      .mockResolvedValueOnce(Response.json(original))
+      .mockResolvedValueOnce(Response.json({ total_count: 1, artifacts: [artifact] }))
+      .mockResolvedValueOnce(new Response(Buffer.from(archive)));
+    const client = restActionsClient({
+      apiUrl: "https://api.github.test",
+      repository: REPO,
+      token: "test",
+    });
+
+    const selection = await selectWeights(client, prOptions);
+
+    expect(selection).toMatchObject({
+      mode: "runtime",
+      sourceRunId: "8002",
+      artifactName: "server-shard-weights-a1",
+      digest: weightsDigest(weightsText(original)),
+    });
+    const [list, attempt, artifacts, download] = fetch.mock.calls.map(
+      ([url]) => new URL(String(url)),
+    );
+    expect(list?.pathname).toBe(`/repos/${REPO}/actions/workflows/ci.yml/runs`);
+    expect(Object.fromEntries(list!.searchParams)).toMatchObject({
+      created: "2026-11-23T17:18:27Z..2026-11-30T17:18:27Z",
+      branch: "main",
+      event: "push",
+      per_page: "100",
+    });
+    expect(list?.searchParams.has("status")).toBe(false);
+    expect(attempt?.pathname).toBe(`/repos/${REPO}/actions/runs/8002/attempts/1`);
+    expect(artifacts?.pathname).toBe(`/repos/${REPO}/actions/runs/8002/artifacts`);
+    expect(Object.fromEntries(artifacts!.searchParams)).toEqual({
+      name: "server-shard-weights-a1",
+      per_page: "2",
+    });
+    expect(download?.pathname).toBe(`/repos/${REPO}/actions/artifacts/${artifact.id}/zip`);
+  });
+
+  it.each<[string, PublishedArtifact]>([
+    ["expired", { expired: true }],
+    ["created after the original attempt completed", { created_at: "2026-11-30T17:10:00Z" }],
+    [
+      "bound to a different head repository",
+      { workflow_run: { ...originalArtifact(original).workflow_run, head_repository_id: 42 } },
+    ],
+    ["bad archive digest", { digest: `sha256:${"0".repeat(64)}` }],
+    ["bad archive size", { size_in_bytes: 1 }],
+    ["invalid envelope", originalArtifact(original, archiveOf('{"schema":"x"}\n'))],
+    ["unreadable archive", { archive: undefined }],
+  ])("uses ordinary newest-good selection when the anchor is %s", async (_name, overrides) => {
+    const { client, calls } = fakeClient([
+      valid(later),
+      { run: original, artifacts: [{ ...originalArtifact(original), ...overrides }] },
+      { run: older, artifacts: [originalArtifact(older)] },
+    ]);
+
+    const selection = await selectWeights(client, prOptions);
+
+    expect(selection).toMatchObject({ mode: "runtime", sourceRunId: "8004" });
+    expect(selection.skipped).toEqual([
+      expect.stringMatching(/^PR creation anchor: run 8002, attempt 1:/),
+    ]);
+    expect(calls).not.toContain("attempt 1 of 8001");
+    expect(calls).not.toContain("artifacts 8002");
+  });
+
+  it("falls back when the original attempt endpoint cannot prove the source", async () => {
+    const { client } = fakeClient([valid(later), valid(original)], { originalAttempt: true });
+    const selection = await selectWeights(client, prOptions);
+    expect(selection).toMatchObject({
+      mode: "runtime",
+      sourceRunId: "8004",
+      skipped: [expect.stringContaining("original attempt returned 404")],
+    });
+  });
+
+  it("bounds original-attempt probes when recent pushes were still pending", async () => {
+    const pending = Array.from({ length: 8 }, (_, i) => {
+      const time = `2026-11-30T17:0${i}:00Z`;
+      return {
+        run: { ...mainPush(8100 + i, time, time), status: "queued", conclusion: null },
+      };
+    });
+    const { client, calls } = fakeClient([
+      valid(later),
+      ...pending,
+      { run: original, artifacts: [originalArtifact(original)] },
+    ]);
+
+    expect(await selectWeights(client, prOptions)).toMatchObject({
+      mode: "runtime",
+      sourceRunId: "8004",
+      skipped: [expect.stringContaining("within the lookup limits")],
+    });
+    expect(calls.filter((call) => call.startsWith("attempt 1 of"))).toHaveLength(8);
+    expect(calls).not.toContain("attempt 1 of 8002");
+  });
+
+  it("does not anchor from a partial history page", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ total_count: 101, workflow_runs: [original] }))
+      .mockResolvedValueOnce(Response.json({ total_count: 0, workflow_runs: [] }));
+    const client = restActionsClient({
+      apiUrl: "https://api.github.test",
+      repository: REPO,
+      token: "test",
+    });
+
+    const selection = await selectWeights(client, prOptions);
+
+    expect(selection).toMatchObject({
+      mode: "checked-in",
+      skipped: [expect.stringContaining("incomplete main runs")],
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects an ambiguous original artifact instead of retrying it through newest-good selection", async () => {
+    const { client } = fakeClient([
+      { run: original, artifacts: [originalArtifact(original), originalArtifact(original)] },
+    ]);
+
+    expect(await selectWeights(client, prOptions)).toMatchObject({
+      mode: "checked-in",
+      skipped: [expect.stringContaining("no unique original weights artifact")],
+    });
+  });
+
+  it.each([undefined, "", "2026-02-30T17:18:27Z", "2026-12-01T00:00:00Z"])(
+    "uses ordinary selection without a valid enabled cutoff (%s)",
+    async (pullRequestCreatedAt) => {
+      const { client, calls } = fakeClient([valid(later), valid(original)]);
+      const selection = await selectWeights(client, { ...options, pullRequestCreatedAt });
+      expect(selection).toMatchObject({ mode: "runtime", sourceRunId: "8004" });
+      expect(calls[0]).toBe(`list ${MAX_SOURCE_RUNS}`);
+    },
+  );
+
+  it("still refuses an unusable explicit pin without checking PR history", async () => {
+    const { client, calls } = fakeClient([valid(original)]);
+    await expect(selectWeights(client, { ...prOptions, pinnedRunId: "7000" })).rejects.toThrow(
+      SelectionRefusal,
+    );
+    expect(calls).toEqual(["get 7000"]);
   });
 });
 

@@ -102,7 +102,7 @@ function recoverCommits(run, revisions) {
     throw new Error("Exact PR commits unavailable after fetch");
 }
 
-function changedPaths(eventName, event, run, githubRepository) {
+function changedPaths(eventName, event, run, githubRepository, githubRunAttempt) {
   if (eventName !== "pull_request") return { files: null, reason: "Non-PR full qualification" };
   let pilotComparison;
   try {
@@ -114,11 +114,22 @@ function changedPaths(eventName, event, run, githubRepository) {
     const repository = event.repository?.full_name;
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? ""))
       throw new Error("Missing repository identity");
-    const readMetadata = () => {
+    const identityMatches = (candidate) =>
+      candidate?.full_name === CANONICAL_REPOSITORY && candidate.id === event.repository.id;
+    const hasCanonicalBase = (metadata) =>
+      githubRepository === CANONICAL_REPOSITORY &&
+      repository === CANONICAL_REPOSITORY &&
+      Number.isSafeInteger(event.repository.id) &&
+      identityMatches(pr.base.repo) &&
+      identityMatches(metadata.base.repo) &&
+      metadata.base.repo.default_branch === pr.base.ref;
+
+    const readMetadata = ({ allowMovedBase = false } = {}) => {
       const metadata = JSON.parse(run("gh", ["api", `repos/${repository}/pulls/${pr.number}`]));
       if (
         metadata.head?.sha !== pr.head.sha ||
-        metadata.base?.sha !== pr.base.sha ||
+        !sha.test(metadata.base?.sha) ||
+        (!allowMovedBase && metadata.base.sha !== pr.base.sha) ||
         metadata.base?.ref !== pr.base.ref ||
         metadata.number !== pr.number
       ) {
@@ -135,22 +146,37 @@ function changedPaths(eventName, event, run, githubRepository) {
       }
       return metadata;
     };
-    let metadata = readMetadata();
+    let metadata = readMetadata({ allowMovedBase: true });
+    if (metadata.base.sha !== pr.base.sha) {
+      if (
+        /^[1-9][0-9]{0,3}$/.test(githubRunAttempt) &&
+        githubRunAttempt !== "1" &&
+        pr.base.ref === "main" &&
+        pr.state === "open" &&
+        metadata.state === "open" &&
+        hasCanonicalBase(metadata) &&
+        identityMatches(pr.head.repo) &&
+        identityMatches(metadata.head.repo)
+      ) {
+        // GitHub reruns the original checkout. A moved base prevents narrowing
+        // the job set, while the bound head and per-file checks allow cache use.
+        return {
+          files: null,
+          serverCacheEligible: true,
+          reason:
+            "Same-head rerun after canonical main moved; full qualification with cache eligibility",
+        };
+      }
+      throw new Error("PR metadata changed or is incomplete");
+    }
     if (pr.head.repo?.full_name === repository) {
       pilotComparison = `repos/${repository}/compare/${pr.base.sha}...${pr.head.sha}`;
     }
     const missing = missingCommits(run, [...new Set([pr.base.sha, pr.head.sha])]);
     if (missing.length) {
-      const identityMatches = (candidate) =>
-        candidate?.full_name === CANONICAL_REPOSITORY && candidate.id === event.repository.id;
       const verifyRecoveryIdentity = (candidate) => {
         if (
-          githubRepository !== CANONICAL_REPOSITORY ||
-          repository !== CANONICAL_REPOSITORY ||
-          !Number.isSafeInteger(event.repository.id) ||
-          !identityMatches(pr.base.repo) ||
-          !identityMatches(candidate.base.repo) ||
-          candidate.base.repo.default_branch !== pr.base.ref ||
+          !hasCanonicalBase(candidate) ||
           !Number.isSafeInteger(pr.head.repo?.id) ||
           candidate.head.repo?.id !== pr.head.repo.id ||
           candidate.head.repo?.full_name !== pr.head.repo.full_name
@@ -245,6 +271,7 @@ function main() {
               : { ...process.env, GH_HOST: "github.com" },
         }),
       process.env.GITHUB_REPOSITORY,
+      process.env.GITHUB_RUN_ATTEMPT,
     );
   } catch (error) {
     console.error(`Could not read event: ${error.message}`);
