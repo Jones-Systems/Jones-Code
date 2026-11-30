@@ -816,7 +816,9 @@ process.exit(0);
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-no-state-" });
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-no-state-" }),
+      );
       const versionDir = path.join(root, "runtime", "versions", "1.0.0");
       yield* writeFakeRuntime(
         fs,
@@ -828,12 +830,110 @@ writeFileSync(new URL("./started", import.meta.url), "");
 process.exit(0);
 `,
       );
+      vi.stubEnv("T3_BOOT_SERVICE_UNIT", undefined);
 
       yield* Effect.promise(() =>
         expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       assert.isTrue(yield* fs.exists(path.join(versionDir, "started")));
+      assert.deepEqual(
+        yield* Effect.promise(() =>
+          readServiceState(path.join(root, "runtime", "service-state.json")),
+        ),
+        { protocol: SERVICE_LAUNCHER_PROTOCOL, activeVersion: "1.0.0" },
+      );
+      assert.isFalse(
+        yield* fs.exists(path.join(root, "runtime", "jones-launcher-capability.json")),
+      );
+    }),
+  );
+
+  it.effect.each([
+    { unit: "the same home", selected: "1.0.0" },
+    { unit: "another home", selected: "2.0.0" },
+  ])("recovers missing state with a unit for $unit", ({ unit, selected }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-no-state-unit-" }),
+      );
+      const home = path.join(root, "manager");
+      const unitPath = path.join(home, "Library", "LaunchAgents", "t3code.plist");
+      const unitBase = unit === "the same home" ? root : path.join(root, "other");
+      yield* fs.makeDirectory(unitBase, { recursive: true });
+      yield* fs.makeDirectory(path.dirname(unitPath), { recursive: true });
+      yield* fs.writeFileString(
+        unitPath,
+        renderBootServicePlist(unitPlan(unitBase, "1.0.0"), { homeDir: home, environmentPath: "" }),
+      );
+      for (const version of ["1.0.0", "2.0.0"]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", version),
+          "process.exit(0);\n",
+        );
+      }
+      const uninstalled = path.join(root, "uninstalled", "3.0.0");
+      yield* writeFakeRuntime(fs, path, uninstalled, "process.exit(1);\n");
+      yield* fs.symlink(uninstalled, path.join(root, "runtime", "versions", "3.0.0"));
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.plist");
+
+      yield* Effect.promise(() =>
+        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+      );
+
+      assert.deepEqual(
+        yield* Effect.promise(() =>
+          readServiceState(path.join(root, "runtime", "service-state.json")),
+        ),
+        { protocol: SERVICE_LAUNCHER_PROTOCOL, activeVersion: selected },
+      );
+    }),
+  );
+
+  it.effect.each([
+    { version: "2.0.0-preview.20261130.1", evidence: undefined },
+    { version: "2.0.0", evidence: "versions/2.0.0/.jones-runtime-receipt.json" },
+    { version: "2.0.0", evidence: "staged-updates/retained.json" },
+    { version: "2.0.0", evidence: "db-backup/interrupted/.restore-pending" },
+  ])("holds missing state with cached $version and evidence $evidence", ({ version, evidence }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-recovery-hold-" }),
+      );
+      const runtime = path.join(root, "runtime");
+      for (const candidate of ["1.0.0", version]) {
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(runtime, "versions", candidate),
+          "process.exit(0);\n",
+        );
+      }
+      const evidencePath = evidence === undefined ? undefined : path.join(runtime, evidence);
+      if (evidencePath !== undefined) {
+        yield* fs.makeDirectory(path.dirname(evidencePath), { recursive: true });
+        yield* fs.writeFileString(evidencePath, "retained evidence\n");
+      }
+      vi.stubEnv("T3_BOOT_SERVICE_UNIT", undefined);
+      const childCount = spawnedChildren.length;
+
+      yield* Effect.promise(() =>
+        expect(runLauncher(root)).rejects.toThrow(
+          "Service state is missing and retained runtime or recovery evidence requires reconciliation.",
+        ),
+      );
+
+      assert.equal(spawnedChildren.length, childCount);
+      assert.isFalse(yield* fs.exists(path.join(runtime, "service-state.json")));
+      if (evidencePath !== undefined)
+        assert.equal(yield* fs.readFileString(evidencePath), "retained evidence\n");
     }),
   );
 
