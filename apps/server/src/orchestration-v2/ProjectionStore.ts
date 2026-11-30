@@ -5,6 +5,11 @@ import {
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
 import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts";
+import {
+  makeDiscardedSteerBatchStore,
+  processLossCancellation,
+  recordedSteerBatchRestoration,
+} from "../jones/orchestration/SteerRecovery.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
@@ -403,6 +408,7 @@ export interface ProjectionRecordFilter {
   readonly providerTurnIds?: ReadonlyArray<ProviderTurnId>;
   readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
   readonly attemptIds?: ReadonlyArray<RunAttemptId>;
+  readonly attemptRunIds?: ReadonlyArray<RunId>;
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly monitorNotificationsOnly?: boolean;
   /** User messages that are monitor notifications or delegated-completion wakes, through their partial index. */
@@ -787,6 +793,10 @@ export interface ProjectionStoreV2Shape {
     > & { readonly hasConversation: boolean },
     ProjectionStoreV2Error
   >;
+  /** Keep the checked snapshot current through a synchronous dispatch, without waiting for its result. */
+  readonly fenceHandoffDispatch?: <A, E>(
+    dispatch: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | import("effect/sql/SqlError").SqlError>;
   readonly getTurnStartHistory: (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -2504,6 +2514,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
     const legacyStorage = LegacyStorage.make(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const jonesTables = makeJonesTablePresence(sql);
+    const discardedSteerBatches = makeDiscardedSteerBatchStore(sql, jonesTables);
     const resultDependencies = makeDependencyStore(sql, jonesTables);
     const runtimeStops = makeRuntimeStopMethods(sql, jonesTables);
 
@@ -4438,7 +4449,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             ORDER BY ordinal ASC
           `,
           (fields !== undefined && !fields.includes("attempts")) ||
-          (window === undefined && matchesNothing(filter?.attemptIds))
+          (window === undefined && matchesNothing(filter?.attemptIds, filter?.attemptRunIds))
             ? Effect.succeed([])
             : window === undefined
               ? sql<PayloadRow>`
@@ -4446,6 +4457,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             FROM orchestration_v2_projection_run_attempts
             WHERE ${threadColumn(filter?.attemptIds)} = ${threadId}
               ${filter?.attemptIds === undefined ? sql`` : sql`AND attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.attemptIds)}))`}
+              ${filter?.attemptRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.attemptRunIds)}))`}
               ${inRecentRuns("run_id")}
             ORDER BY run_id ASC, attempt_ordinal ASC
           `
@@ -5389,6 +5401,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           readonly exclude?: ReadonlyArray<string>;
         },
       ) {
+        const discardRecovery =
+          kind === "unread-steers" ? yield* discardedSteerBatches.recoveryUnion : sql``;
         const candidates = (() => {
           switch (kind) {
             case "self-settlement":
@@ -5415,6 +5429,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   AND CASE WHEN json_valid(item.payload_json)
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
                     ELSE 0 END
+                UNION
+                SELECT thread_id FROM orchestration_v2_effect_outbox
+                WHERE effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+                  AND status = 'cancelled' AND attempt_count = 0
+                  AND last_error = ${processLossCancellation}
+                UNION
+                SELECT thread_id FROM orchestration_v2_effect_outbox
+                WHERE ${recordedSteerBatchRestoration(sql)}
+                ${discardRecovery}
               `;
             case "delegated-completions":
               return sql`
@@ -10582,6 +10605,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getOpenRemoteDelegatedTasks: getOpenRemoteDelegatedTasks.pipe(NodeSqliteClient.readOnly),
       getThreadProjection: readOnReader(getThreadProjection),
       getTurnStartContext: readOnReader(getTurnStartContext),
+      fenceHandoffDispatch: (dispatch) => sql.withTransaction(dispatch),
       getTurnStartHistory: readOnReader(getTurnStartHistory),
       getRuntimeRecoveryProjection: readOnReader(getRuntimeRecoveryProjection),
       getRunningTurnContext: readOnReader(getRunningTurnContext),

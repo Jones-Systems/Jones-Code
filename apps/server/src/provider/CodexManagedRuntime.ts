@@ -18,6 +18,7 @@ export interface CodexEffectiveRuntime {
   readonly config: CodexSettings;
   readonly environment: NodeJS.ProcessEnv;
   readonly revision: string;
+  readonly managedHandoffProfileKey?: string;
 }
 const decodeSettings = Schema.decodeSync(CodexSettings);
 const managedCodexLaunchArgs = (command: string, args: ReadonlyArray<string>) =>
@@ -85,6 +86,7 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
     );
     const credentials = yield* auth.access;
     const profileKey = yield* auth.profileKey(credentials);
+    const managedHandoffProfileKey = yield* auth.verifiedHandoffProfileKey(credentials);
     const authArgs = selfInvocationArgs(invocation, [
       "__managed-chatgpt-token",
       endpoint,
@@ -133,6 +135,7 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
       }),
       environment,
       revision: profileKey,
+      ...(managedHandoffProfileKey === undefined ? {} : { managedHandoffProfileKey }),
     } satisfies CodexEffectiveRuntime;
   });
   return { auth, resolve, installation, homePath, homeLayout };

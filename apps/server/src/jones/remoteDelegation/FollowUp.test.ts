@@ -22,11 +22,12 @@ import * as Links from "../../peer/PeerLinks.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import { fixture as parentFixture } from "../taskContinuation/testkit.ts";
 import {
-  layer,
   envelope as legacyEnvelope,
   commandId as legacyCommand,
+  recordAcceptedAncestorStop,
 } from "./RemoteDelegation.testkit.ts";
 import * as Store from "./IntentStore.ts";
+import { layerMemory as layer } from "../../persistence/Sqlite.ts";
 import * as FollowUp from "./FollowUp.ts";
 
 // Real production mechanism + released SQLite ledger. Only the authoritative
@@ -59,7 +60,11 @@ const fixture = Effect.gen(function* () {
   let stopDebt = false;
   let failBind = false;
   let withdrawals = 0;
+  const probeEntered = yield* Deferred.make<void>();
+  const releaseProbe = yield* Deferred.make<void>();
+  let blockProbe = false;
   let withdrawalStatus = "dispatching";
+  let failWithdrawal = false;
   const readCalls: Array<{
     tool: string;
     arguments: Record<string, unknown>;
@@ -112,10 +117,28 @@ const fixture = Effect.gen(function* () {
             code: "orchestration_error",
             message: "injected bind failure",
           });
+        assert.isTrue(locked);
+        const replay = receipts.get(command.commandId);
+        if (replay) return replay;
+        if (
+          command.type === "delegated_task.remote.complete" &&
+          tasks.some(
+            (task) =>
+              task.id === command.taskId && task.result !== null && task.remoteChild === undefined,
+          )
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "A completion for a terminal, unbound task records no events.",
+          });
+        if (command.type === "delegated_task.remote.request")
+          yield* sql`INSERT INTO orchestration_command_receipts
+            (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+            VALUES (${command.commandId}, 'thread', ${command.parentThreadId}, ${command.type},
+              ${DateTime.formatIso(base.now)}, ${receipts.size + 1}, 'accepted', NULL)`.pipe(
+            Effect.orDie,
+          );
         return yield* Effect.sync(() => {
-          assert.isTrue(locked);
-          const replay = receipts.get(command.commandId);
-          if (replay) return replay;
           let storedEvents: Array<{ event: { type: string; payload: unknown } }> = [];
           if (command.type === "delegated_task.remote.request") {
             const { remoteChild: _oldBinding, ...unbound } = oldTask;
@@ -173,6 +196,10 @@ const fixture = Effect.gen(function* () {
             : { generation: input.expectedGeneration }),
         });
         let result: unknown;
+        if (input.tool === "orchestrator_capabilities" && blockProbe) {
+          yield* Deferred.succeed(probeEntered, undefined);
+          yield* Deferred.await(releaseProbe);
+        }
         if (input.tool === "orchestrator_capabilities")
           result = {
             features:
@@ -194,6 +221,11 @@ const fixture = Effect.gen(function* () {
           };
         } else if (input.tool === "t3_remote_admission_cancel") {
           withdrawals++;
+          if (failWithdrawal)
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "The peer pruned the original admission.",
+            });
           result = {
             ...input.arguments,
             status: withdrawalStatus,
@@ -285,6 +317,9 @@ const fixture = Effect.gen(function* () {
     withdrawal: (value: string) => {
       withdrawalStatus = value;
     },
+    failWithdrawal: () => {
+      failWithdrawal = true;
+    },
     authenticate: (value: boolean) => {
       authenticated = value;
     },
@@ -301,6 +336,19 @@ const fixture = Effect.gen(function* () {
     endParent: () => {
       runs = runs.map((run) => ({ ...run, status: "completed" }));
     },
+    stopReservation: (taskId: NodeId) => {
+      tasks = tasks.map((task) =>
+        task.id === taskId
+          ? { ...task, status: "interrupted", result: "Stopped with its parent." }
+          : task,
+      );
+    },
+    blockProbe: (hold = true) => {
+      blockProbe = hold;
+    },
+    recordAncestorStop: recordAcceptedAncestorStop(sql, base.parent.thread.id),
+    probeEntered,
+    releaseProbe,
     receipt: (
       intent: Store.FollowUpIntent,
       outcome: "accepted" | "rejected" | "unknown",
@@ -368,6 +416,100 @@ it.effect(
         "Failure",
       );
       assert.equal(f.counts().sends, 0);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Stop during a pre-SEND probe releases the unstarted follow-up", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    f.blockProbe();
+    const sending = yield* f.service
+      .send(intent, () => f.network())
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    f.stopReservation(intent.taskId!);
+    yield* f.service.resumeStopped(intent.taskId!).pipe(Effect.result);
+    f.nextParentRun();
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    assert.equal((yield* Fiber.join(sending))._tag, "Failure");
+    assert.equal(f.counts().sends, 0);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "denied");
+    assert.equal(
+      f.tasks().find((task) => task.id === intent.taskId)?.result,
+      "Stopped with its parent.",
+    );
+    const next = yield* f.service.prepare({
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId: "after-stop" },
+      },
+    });
+    assert.isDefined(next?.taskId);
+    assert.notEqual(next?.taskId, intent.taskId);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stale same-key retry preserves the claimed SEND and late cancellation binding", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const claim = yield* Deferred.make<void>();
+    const receipt = yield* Deferred.make<void>();
+    f.blockProbe();
+    const stale = yield* f.service
+      .send(intent, () => f.network())
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(f.probeEntered);
+    f.blockProbe(false);
+    const first = yield* f.service
+      .send(intent, () =>
+        f.network().pipe(
+          Effect.tap(() => Deferred.succeed(claim, undefined)),
+          Effect.tap(() => Deferred.await(receipt)),
+        ),
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(claim);
+    yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel-in-flight"), "Stopped");
+    yield* Deferred.succeed(f.releaseProbe, undefined);
+    assert.equal((yield* Fiber.join(stale))._tag, "Failure");
+    assert.include((yield* f.store.get(intent.commandId))!, {
+      status: "pending",
+      launchStarted: true,
+    });
+    yield* Deferred.succeed(receipt, undefined);
+    assert.equal((yield* Fiber.join(first)).taskId, intent.taskId);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+    assert.equal(f.counts().sends, 1);
+    assert.isTrue(f.counts().stopDebt);
+    assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.result, "Stopped");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([true, false])(
+  "ancestor Stop during follow-up claim blocks only an earlier reservation (%s)",
+  (stopAfterReservation) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      if (!stopAfterReservation) yield* f.recordAncestorStop;
+      const intent = (yield* f.service.prepare(f.input))!;
+      f.blockProbe();
+      const sending = yield* f.service
+        .send(intent, () => f.network())
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(f.probeEntered);
+      if (stopAfterReservation) yield* f.recordAncestorStop;
+      yield* Deferred.succeed(f.releaseProbe, undefined);
+      const result = yield* Fiber.join(sending);
+      assert.equal(result._tag, stopAfterReservation ? "Failure" : "Success");
+      assert.equal(f.counts().sends, stopAfterReservation ? 0 : 1);
+      const row = yield* f.store.get(intent.commandId);
+      assert.equal(row?.launchStarted, !stopAfterReservation);
+      assert.equal(row?.status, stopAfterReservation ? "denied" : "recorded");
+      if (stopAfterReservation)
+        assert.equal(f.tasks().find((task) => task.id === intent.taskId)?.status, "interrupted");
     }).pipe(Effect.provide(layer)),
 );
 
@@ -466,7 +608,9 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
-      assert.isTrue(yield* f.service.cancel(intent.taskId!, "Stopped"));
+      assert.isTrue(
+        yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped"),
+      );
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       f.receipt(intent, "accepted");
       yield* (yield* f.make()).start;
@@ -573,9 +717,9 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
-it.effect(
-  "Stop withdraws original held admission and restart retains debt until definite cancellation",
-  () =>
+it.effect.each(["withdrawn", "pruned"] as const)(
+  "Stop reconciles a %s held admission without sending the follow-up again",
+  (scenario) =>
     Effect.gen(function* () {
       const f = yield* fixture;
       const intent = (yield* f.service.prepare(f.input))!;
@@ -598,12 +742,26 @@ it.effect(
           ),
         )
         .pipe(Effect.result);
-      yield* f.service.cancel(intent.taskId!, "Stopped");
+      yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel"), "Stopped");
       assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
       assert.equal(f.counts().withdrawals, 1);
-      f.withdrawal("cancelled");
+      if (scenario === "withdrawn") {
+        f.withdrawal("cancelled");
+      } else {
+        f.failWithdrawal();
+        f.receipt(intent, "accepted");
+      }
       yield* (yield* f.make()).start;
-      assert.equal((yield* f.store.get(intent.commandId))?.status, "stopped");
+      assert.equal(
+        (yield* f.store.get(intent.commandId))?.status,
+        scenario === "withdrawn" ? "stopped" : "recorded",
+      );
+      if (scenario === "pruned") {
+        assert.isTrue(f.counts().stopDebt);
+        const task = f.tasks().find(({ id }) => id === intent.taskId);
+        assert.equal(task?.result, "Stopped");
+        assert.equal(task?.remoteChild?.runId, f.sent.runId);
+      }
       assert.equal(f.counts().sends, 1);
       const withdrawal = f.readCalls.find((call) => call.tool === "t3_remote_admission_cancel");
       assert.deepEqual(withdrawal?.arguments, {
@@ -612,6 +770,51 @@ it.effect(
       });
       assert.equal(withdrawal?.generation, intent.envelope.linkGeneration);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a held response arriving after cancellation withdraws its exact admission", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    const sent = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const held = new OrchestratorMcpFailure({
+      code: "remote_admission_pending",
+      message: "held",
+      remoteAdmission: {
+        id: "late-held-admission",
+        bindingDigest: "a".repeat(64),
+        status: "held",
+      },
+    });
+    f.withdrawal("cancelled");
+    const sending = yield* f.service
+      .send(intent, () =>
+        f
+          .network()
+          .pipe(
+            Effect.andThen(Deferred.succeed(sent, undefined)),
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(Effect.fail(held)),
+          ),
+      )
+      .pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(sent);
+    yield* f.service.cancel(
+      intent.taskId!,
+      CommandId.make("command:cancel-before-hold"),
+      "Stopped",
+    );
+    assert.equal(f.counts().withdrawals, 0);
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(sending))._tag, "Failure");
+    assert.deepEqual(f.counts(), { sends: 1, withdrawals: 1, stopDebt: false });
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "stopped");
+    assert.deepEqual(
+      f.readCalls.find((call) => call.tool === "t3_remote_admission_cancel")?.arguments,
+      { id: "late-held-admission", bindingDigest: "a".repeat(64) },
+    );
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("a late steer releases the reservation and cannot masquerade as a new task", () =>

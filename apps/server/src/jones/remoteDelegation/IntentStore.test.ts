@@ -33,7 +33,7 @@ it.effect("persists the exact intent before dispatch and recovers it through a n
     assert.equal((yield* restarted.prepare(commandId, request, envelope)).createdAt, createdAt);
     yield* restarted.reserved(commandId, NodeId.make("reserved:task"));
     assert.equal((yield* restarted.byTask(NodeId.make("reserved:task")))?.createdAt, createdAt);
-    yield* restarted.beginLaunch(commandId);
+    yield* sql`UPDATE jones_remote_delegation_intents SET launch_started = 1 WHERE command_id = ${commandId}`;
     assert.equal((yield* first.get(commandId))?.launchStarted, true);
     assert.equal((yield* first.get(commandId))?.taskId, "reserved:task");
   }).pipe(Effect.provide(layer)),
@@ -280,6 +280,33 @@ const followUpEnvelope = (id: CommandId, title?: string): Store.FollowUpEnvelope
     },
   },
 });
+
+it.effect("retains a bound follow-up's Stop identity for the lifetime of its task", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-09-01T00:00:00.000Z"));
+    const sql = yield* SqlClient.SqlClient;
+    const store = yield* Store.make;
+    const followUps = yield* Store.makeFollowUps;
+    const key = CommandId.make("old-follow-up");
+    const taskId = NodeId.make("old-follow-up-task");
+    const intent = yield* followUps.prepare(key, {}, followUpEnvelope(key));
+    yield* followUps.reserved(key, taskId);
+    yield* followUps.finish(key, "recorded");
+    yield* sql`CREATE TABLE orchestration_v2_projection_subagents (
+      subagent_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL
+    )`;
+    yield* sql`INSERT INTO orchestration_v2_projection_subagents
+      (subagent_id, thread_id)
+      VALUES (${taskId}, ${intent.envelope.request.parentThreadId})`;
+    const cutoff = "2026-10-11T12:00:00.000Z";
+    assert.equal(yield* store.pruneFinished(cutoff), 0);
+    assert.isTrue(yield* (yield* Store.makeFollowUps).isRecordedTask(taskId));
+    yield* sql`DELETE FROM orchestration_v2_projection_subagents WHERE subagent_id = ${taskId}`;
+    assert.equal(yield* store.pruneFinished(cutoff), 1);
+    assert.isFalse(yield* followUps.isRecordedTask(taskId));
+  }).pipe(Effect.provide(layer)),
+);
 
 it.effect(
   "follow-up origins read back from persisted JSON as wire origins, title omitted or present",

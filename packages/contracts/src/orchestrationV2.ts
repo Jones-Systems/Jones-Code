@@ -1,4 +1,5 @@
 import { WorkspaceRetirementOutcome } from "./jones/workspaceRetirement.ts";
+import { AuthoredContextHandoff } from "./jones/authoredContextHandoff.ts";
 import { CheckoutRecoveryOffer } from "./jones/workspaceRecreation.ts";
 import { GuardedThreadSettlement } from "./jones/guardedThreadSettlement.ts";
 import {
@@ -1425,6 +1426,7 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       coverage: Schema.String,
       omittedItems: NonNegativeInt,
       omittedItemIds: Schema.optional(Schema.Array(TurnItemId)),
+      authoredSummary: Schema.optional(AuthoredContextHandoff),
     }),
   ),
   delivery: Schema.optional(
@@ -4033,6 +4035,14 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 export const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("notification.delivery.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    steerEffectId: Schema.optional(TrimmedNonEmptyString),
+    unconfirmed: Schema.optional(Schema.Literal(true)),
+  }),
   // The server validates the submitted value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
@@ -4220,12 +4230,13 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     requestId: CommandId,
     message: TrimmedNonEmptyString,
   }),
-  /** Delivering the answer to request `requestId` failed on its last attempt. */
+  /** The live answer callback failed or was retired with the provider process. */
   Schema.Struct({
     type: Schema.Literal("runtime-request.delivery.fail"),
     commandId: CommandId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
+    processLoss: Schema.optional(Schema.Literals(["unclaimed", "claimed"])),
   }),
   /** The provider did not confirm a Stop of this turn in time. */
   Schema.Struct({

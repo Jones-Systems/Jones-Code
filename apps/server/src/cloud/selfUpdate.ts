@@ -2,6 +2,7 @@ import * as Clock from "effect/Clock";
 import {
   QUALIFIED_RECOVERY_PROTOCOL,
   RECOVERED_QUALIFIED_STAGE_PROTOCOL,
+  stagedRuntimeDirectory,
   type StagedQualifiedRuntime,
 } from "../jones/cloud/qualifiedRuntime.ts";
 export { withRunningThreadContinuation } from "../jones/updateContinuity/Runtime.ts";
@@ -579,6 +580,10 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
           return yield* failWith(
             "bootstrap-required: The launcher cannot activate historical enrollment receipts. Refresh it on this host first.",
           );
+        if (staged.privateStage === true && launcher.qualifiedPrivateStaging !== true)
+          return yield* failWith(
+            "bootstrap-required: The launcher cannot activate private stages. Refresh it on this host first.",
+          );
         const actualDatabase = yield* fs
           .realPath(serverConfig.dbPath)
           .pipe(
@@ -590,13 +595,20 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         yield* timedQualifiedStep(
           "preflight",
           input.operationId,
-          validateQualifiedCandidate(
-            path.join(staged.binding.baseDir, "runtime", "versions", staged.receipt.version, "t3"),
-            staged.binding.dbPath,
-            staged.receipt.version,
-            staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL
-              ? QUALIFIED_RECOVERY_PROTOCOL
-              : undefined,
+          Effect.tryPromise({
+            try: () => stagedRuntimeDirectory(staged),
+            catch: (cause) => failWith("Could not resolve the verified staged runtime.", cause),
+          }).pipe(
+            Effect.flatMap((directory) =>
+              validateQualifiedCandidate(
+                path.join(directory, "t3"),
+                staged.binding.dbPath,
+                staged.receipt.version,
+                staged.protocol === RECOVERED_QUALIFIED_STAGE_PROTOCOL
+                  ? QUALIFIED_RECOVERY_PROTOCOL
+                  : undefined,
+              ),
+            ),
           ),
         );
         yield* reportStep("capturing");

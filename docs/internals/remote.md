@@ -146,11 +146,27 @@ budget. Startup, identical-key replay and cancellation can reopen a recovery
 window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
-Withdrawal cannot cancel an admission whose dispatch was already claimed. After
-checking the originating client and binding, the withdrawal adapter returns the
-existing dispatch or denial status. The source can then recover the original
-child binding and pass its cancellation obligation to the follower. A local
-cancellation alone never proves that remote execution stopped.
+A cancelled reservation must never submit its launch again. The sender checks
+its task and the accepted parent Stop under the same writer that records the
+launch claim. If the claim already exists, recovery can withdraw the exact
+held admission or read the original launch's retained evidence. Absence leaves
+the outcome unresolved, including on peers without the observation tool.
+A late confirmed binding retains its Stop obligation. The follower owns that
+obligation from the durable local cancellation through the peer's reply.
+A held follow-up that arrives after cancellation is withdrawn by its exact
+admission ID and binding digest. Receipt lookup can prove a refusal from a
+matching admission that ended before dispatch. An unknown outcome keeps the
+original reservation open.
+
+The receiving wait selects a linked result from the original run, its restart
+continuations, and wakes tied to those runs by delegated completion records.
+The selected run and its settlement checks share a projection snapshot. The
+reply names the original run so the sender can verify the selection.
+The sender requests named settlement when the receiver advertises
+`remoteTaskNamedSettlementVersion`. On an older receiver it waits for the
+selected run and its restart chain, so unrelated work cannot hold the result.
+Results from nested wakes without that attribution are unavailable.
+A saved result remains readable while fresh remote progress is unavailable.
 
 The link is routing, not isolation: an agent the link starts runs as the
 receiving environment's user. **A full-access link is therefore not fenced**:

@@ -1219,11 +1219,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           threadId: input.threadId,
         });
 
-        const sdkCall = <A>(
+        const sdkCall = <A, E = never>(
           method: string,
           payload: unknown,
           call: (signal: AbortSignal) => Promise<A>,
-        ): Effect.Effect<A, OpenCodeRuntime.OpenCodeRuntimeError> =>
+          beforeSend?: Effect.Effect<void, E>,
+        ) =>
           logProtocolEvent({
             direction: "outgoing",
             messageKind: "request",
@@ -1231,6 +1232,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             payload,
           }).pipe(
             Effect.andThen(requireAdoption),
+            Effect.andThen(beforeSend ?? Effect.void),
             Effect.andThen(OpenCodeRuntime.runOpenCodeSdk(method, call)),
             Effect.tap((response) =>
               logProtocolEvent({
@@ -2373,7 +2375,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 ).pipe(Effect.exit);
               }
               // OpenCode can save a submitted prompt after acknowledging Stop.
-              const promptDropped = status === "interrupted" && turn.unsentRootPromptId !== null;
+              const promptDropped = status !== "completed" && turn.unsentRootPromptId !== null;
+              const evidenceKind =
+                terminal?.evidenceKind ?? (promptDropped ? "local_failure" : undefined);
               yield* emitProviderTurn(state, turn, status, completedAt, promptDropped);
               const threadDisposition = terminal?.threadDisposition ?? "reusable";
               yield* updateProviderThread(state, {
@@ -2429,9 +2433,8 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                         `terminal-failure:${turn.providerTurnId}`,
                       ),
                       status,
-                      ...(terminal?.evidenceKind === undefined
-                        ? {}
-                        : { evidenceKind: terminal.evidenceKind }),
+                      ...(evidenceKind === undefined ? {} : { evidenceKind }),
+                      ...(promptDropped ? { promptDropped: true as const } : {}),
                       failure:
                         terminal?.failure ??
                         makeProviderFailure({
@@ -3606,6 +3609,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           },
           abortController: AbortController,
           messageText: string,
+          revalidateStartAdmission?: ProviderAdapter.ProviderAdapterV2TurnInput["revalidateStartAdmission"],
         ) {
           const sendIfLive =
             <A>(send: (signal: AbortSignal) => Promise<A>) =>
@@ -3641,6 +3645,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               "session.promptAsync",
               payload,
               sendIfLive((signal) => client.session.promptAsync(payload, { signal })),
+              revalidateStartAdmission,
             ).pipe(Effect.asVoid);
           }
           const receipt = Deferred.makeUnsafe<void>();
@@ -3666,6 +3671,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             "session.command",
             commandPayload,
             sendIfLive((signal) => client.session.command(commandPayload, { signal })),
+            revalidateStartAdmission,
           ).pipe(
             Effect.asVoid,
             // OpenCode answers only when generation ends; once admitted, the event stream owns the outcome.
@@ -4027,14 +4033,23 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 }
               }
               if (isCompaction) {
+                let compactionSubmitted = false;
                 yield* sdkCall(
                   "session.summarize",
                   { sessionID: sessionId, ...parsedModel, auto: false },
-                  (signal) =>
-                    client.session.summarize(
+                  async (signal) => {
+                    const requestSignal = AbortSignal.any([
+                      signal,
+                      admissionAbortController!.signal,
+                    ]);
+                    if (requestSignal.aborted || !turnIsLive(state, turn)) return;
+                    compactionSubmitted = true;
+                    return client.session.summarize(
                       { sessionID: sessionId, ...parsedModel, auto: false },
-                      { signal: AbortSignal.any([signal, admissionAbortController!.signal]) },
-                    ),
+                      { signal: requestSignal },
+                    );
+                  },
+                  turnInput.revalidateStartAdmission,
                 ).pipe(
                   Effect.tap(() =>
                     turn.interrupted ||
@@ -4050,6 +4065,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   Effect.tapError((cause) =>
                     finalizeTurn(state, turn, turn.interrupted ? "interrupted" : "failed", {
                       failure: makeProviderFailure({ cause, class: "provider_error" }),
+                      ...(compactionSubmitted ? {} : { evidenceKind: "local_failure" }),
                     }),
                   ),
                   Effect.ensuring(Deferred.succeed(admissionSettled, undefined)),
@@ -4068,6 +4084,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 },
                 admissionAbortController!,
                 turnInput.message.text,
+                turnInput.revalidateStartAdmission,
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted
@@ -4124,6 +4141,14 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           ),
           steerTurn: Effect.fn("OpencodeAdapter.steerTurn")(
             function* (steerInput) {
+              const inactive = () =>
+                steerInput.onNativeSteerOutcome === undefined
+                  ? protocolError(`OpenCode turn ${steerInput.providerTurnId} is not active`)
+                  : new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                      driver: OPENCODE_PROVIDER,
+                      providerThreadId: steerInput.providerThread.id,
+                      providerTurnId: steerInput.providerTurnId,
+                    });
               const sessionId = nativeThreadId(steerInput.providerThread);
               const state = threads.get(sessionId);
               const turn = state?.activeTurn;
@@ -4134,9 +4159,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 turn.providerTurnId !== steerInput.providerTurnId ||
                 turn.interrupted
               ) {
-                return yield* protocolError(
-                  `OpenCode turn ${steerInput.providerTurnId} is not active`,
-                );
+                return yield* inactive();
               }
               const parsedModel = OpenCodeRuntime.parseOpenCodeModelSlug(turn.modelSelection.model);
               if (parsedModel === null) {
@@ -4151,9 +4174,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
               })).trim();
               if (state.activeTurn !== turn || turn.interrupted || turn.finalized) {
-                return yield* protocolError(
-                  `OpenCode turn ${steerInput.providerTurnId} is not active`,
-                );
+                return yield* inactive();
               }
               const files = OpenCodeRuntime.toOpenCodeFileParts({
                 attachments: steerInput.message.attachments,
@@ -4174,9 +4195,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                 if (turn.admissionSettled === pendingAdmission) break;
               }
               if (state.activeTurn !== turn || turn.finalized || turn.interrupted) {
-                return yield* protocolError(
-                  `OpenCode turn ${steerInput.providerTurnId} is not active`,
-                );
+                return yield* inactive();
               }
               // A retry of a steer whose earlier attempt may have reached OpenCode stays uncertain.
               if (!turn.admissionPending) turn.admissionUncertain = false;
@@ -4235,18 +4254,24 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   ]).pipe(Effect.asVoid),
                 ),
               );
+              const accepted = promptAdmissionIsCurrent(state, turn, generation);
               yield* acceptAdmission;
+              if (steerInput.onNativeSteerOutcome !== undefined)
+                return accepted
+                  ? ("provider_accepted" as const)
+                  : ("awaiting_native_delivery" as const);
             },
             (effect, steerInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterSteerRunError({
-                      driver: OPENCODE_PROVIDER,
-                      providerThreadId: steerInput.providerThread.id,
-                      providerTurnId: steerInput.providerTurnId,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterSteerDeclinedError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterSteerRunError({
+                        driver: OPENCODE_PROVIDER,
+                        providerThreadId: steerInput.providerThread.id,
+                        providerTurnId: steerInput.providerTurnId,
+                        cause,
+                      }),
                 ),
               ),
           ),

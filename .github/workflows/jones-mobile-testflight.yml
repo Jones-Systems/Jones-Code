@@ -1,0 +1,56 @@
+name: Jones Code iOS TestFlight build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jones-mobile-testflight
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'Jones-Systems/Jones-Code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: jones-testflight
+    timeout-minutes: 90
+    env:
+      APP_VARIANT: jones-testflight
+      EXPO_NO_DOTENV: "1"
+      JONES_TESTFLIGHT_EXPO_OWNER: ${{ vars.JONES_TESTFLIGHT_EXPO_OWNER }}
+      JONES_TESTFLIGHT_EAS_PROJECT_ID: ${{ vars.JONES_TESTFLIGHT_EAS_PROJECT_ID }}
+      JONES_TESTFLIGHT_IOS_BUNDLE_ID: ${{ vars.JONES_TESTFLIGHT_IOS_BUNDLE_ID }}
+      JONES_TESTFLIGHT_APPLE_TEAM_ID: ${{ vars.JONES_TESTFLIGHT_APPLE_TEAM_ID }}
+    steps:
+      - name: Fetch the selected main revision
+        run: |
+          git init -q .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Install workspace dependencies
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 26.13.1
+          run-install: true
+          cache: false
+
+      - name: Validate the Jones Code app identity
+        working-directory: apps/mobile
+        run: pnpm exec expo config --type public --json > "$RUNNER_TEMP/jones-mobile-expo-config.json"
+
+      - name: Build signed archive on Expo
+        working-directory: apps/mobile
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Configure EXPO_TOKEN in the jones-testflight GitHub environment."
+            exit 1
+          fi
+          npm exec --yes --package=eas-cli@27.11.0 -- eas build --platform ios --profile jones-testflight \
+            --non-interactive --freeze-credentials --wait

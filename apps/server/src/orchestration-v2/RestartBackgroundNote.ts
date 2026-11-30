@@ -10,6 +10,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
+  type RunId,
 } from "@t3tools/contracts";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -304,38 +305,48 @@ export function cancelledBeforeStart(
   return run.status === "cancelled" && neverStarted(run);
 }
 
-/** A follow-up task's runs: those tagged with it, and the untagged wakes for subagents they started. */
-export function delegatedTaskRuns(
-  projection: {
-    readonly runs: ReadonlyArray<OrchestrationV2Run>;
-    readonly messages: ReadonlyArray<
-      Pick<OrchestrationV2ConversationMessage, "runId" | "delegatedCompletion">
-    >;
-  },
-  taskId: NodeId,
-): ReadonlyArray<OrchestrationV2Run> {
-  const owned = new Set(
-    projection.runs.filter((run) => run.delegatedTaskId === taskId).map((run) => run.id),
-  );
-  const untagged = new Set(
-    projection.runs.filter((run) => run.delegatedTaskId === undefined).map((run) => run.id),
-  );
-  for (let grew = owned.size > 0; grew;) {
-    grew = false;
-    for (const { runId, delegatedCompletion } of projection.messages) {
-      if (
-        runId === null ||
-        !untagged.has(runId) ||
-        owned.has(runId) ||
-        delegatedCompletion === undefined ||
-        !owned.has(delegatedCompletion.parentRunId)
-      )
-        continue;
-      owned.add(runId);
-      grew = true;
-    }
+interface DelegatedRunProjection {
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly messages: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "id" | "runId" | "delegatedCompletion">
+  >;
+}
+
+function delegatedRunClosure(projection: DelegatedRunProjection, owned: Set<RunId>) {
+  const successors = new Map<RunId, RunId[]>();
+  const link = (source: RunId, next: RunId) => {
+    const existing = successors.get(source);
+    if (existing === undefined) successors.set(source, [next]);
+    else existing.push(next);
+  };
+  const untagged = new Map<RunId, OrchestrationV2Run["userMessageId"]>();
+  for (const run of projection.runs) {
+    if (run.delegatedTaskId === undefined) untagged.set(run.id, run.userMessageId);
+    if (run.restartContinuationOfRunId !== undefined) link(run.restartContinuationOfRunId, run.id);
+  }
+  // A wake can steer an unrelated active run. Only the run it started belongs to the task.
+  for (const { id, runId, delegatedCompletion } of projection.messages) {
+    if (runId !== null && untagged.get(runId) === id && delegatedCompletion !== undefined)
+      link(delegatedCompletion.parentRunId, runId);
+  }
+  // Set iteration also visits the successors added during the walk.
+  for (const runId of owned) {
+    for (const successor of successors.get(runId) ?? []) owned.add(successor);
   }
   return projection.runs.filter((run) => owned.has(run.id));
+}
+
+/** Runs explicitly tagged with the task, plus their restarts and delegated-completion wakes. */
+export function delegatedTaskRuns(projection: DelegatedRunProjection, taskId: NodeId) {
+  return delegatedRunClosure(
+    projection,
+    new Set(projection.runs.filter((run) => run.delegatedTaskId === taskId).map((run) => run.id)),
+  );
+}
+
+/** The receiving thread has no local task ID for its linked root run. */
+export function linkedDelegatedRuns(projection: DelegatedRunProjection, originalRunId: RunId) {
+  return delegatedRunClosure(projection, new Set([originalRunId]));
 }
 
 /**

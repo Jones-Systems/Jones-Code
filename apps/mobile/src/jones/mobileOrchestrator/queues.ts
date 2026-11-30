@@ -4,6 +4,7 @@ import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import { hasQueuedTurnStart } from "@t3tools/client-runtime/state/thread-settled";
 
 export const FINISHED_WINDOW_MS = 60 * 60 * 1000;
@@ -81,10 +82,12 @@ export function orchestratorQueues(
       continue;
     }
     if (
+      thread.settledAt !== null ||
       thread.settledOverride === "settled" ||
       threadRuntimeIsActive(thread.runtime) ||
       thread.source.activeRunId !== null ||
       thread.blockedOnThreadWait === true ||
+      backgroundWorkHoldsCompletion(thread.source.pendingBackgroundTasks ?? []) ||
       hasQueuedMessages(thread) ||
       hasQueuedTurnStart(thread, { now: nowIso })
     )

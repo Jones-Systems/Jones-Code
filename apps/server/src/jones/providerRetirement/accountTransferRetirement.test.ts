@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
@@ -14,10 +15,13 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import {
   ACCOUNT_CONTINUED,
+  CanCaptureWriterRetirement,
+  type WriterRetirementRuntime,
   SELECTION_CHANGED,
   accountTransferDestination,
   decideAccountTransfer,
   isAccountTransferDetach,
+  matchesCapturedWriters,
   retirementConversationKey,
 } from "./accountTransferRetirement.ts";
 
@@ -127,7 +131,7 @@ it.effect(
     }),
 );
 
-it("only a loaded complete source with a compatible different next Codex account requires proof", () => {
+it("requires a complete live source selection and a compatible different next Codex account", () => {
   assert.deepEqual(decideAccountTransfer(facts), {
     type: "prove",
     loadedKey: facts.loadedKey,
@@ -167,13 +171,56 @@ it("only a loaded complete source with a compatible different next Codex account
   ];
   for (const excluded of exclusions)
     assert.equal(decideAccountTransfer({ ...facts, ...excluded }).type, "ordinary");
-  assert.equal(decideAccountTransfer({ ...facts, loadedKey: undefined }).type, "ordinary");
   assert.equal(decideAccountTransfer({ ...facts, projection: undefined }).type, "ordinary");
   assert.equal(decideAccountTransfer({ ...facts, sourceMetadata: undefined }).type, "ordinary");
   assert.equal(
     decideAccountTransfer({ ...facts, destinationMetadata: undefined }).type,
     "ordinary",
   );
+});
+
+it("carries an expected empty load slot only with an exact source candidate", () => {
+  const unloaded = { ...facts, loadedKey: undefined };
+  assert.deepEqual(decideAccountTransfer(unloaded), {
+    type: "prove",
+    loadedKey: undefined,
+    conversationKey: JSON.stringify(["codex", "shared"]),
+  });
+  assert.equal(decideAccountTransfer({ ...unloaded, complete: false }).type, "ordinary");
+  assert.equal(decideAccountTransfer({ ...unloaded, attached: false }).type, "ordinary");
+});
+
+it("requires every captured writer to retain its exact runtime binding", () => {
+  const earlier = {
+    driver: metadata.driver,
+    providerInstanceId: source,
+    providerSessionId: ProviderSessionId.make("session-A"),
+    providerThreadId: ProviderThreadId.make("provider-thread-earlier"),
+    threadId,
+    nativeThreadId: "native-earlier",
+    runtimeGeneration: "generation-A",
+  };
+  const current = {
+    ...earlier,
+    providerThreadId: ProviderThreadId.make("provider-thread-current"),
+    nativeThreadId: "native-current",
+  };
+  const selected = [earlier, current];
+  let earlierAttached = true;
+  const runtime = {
+    [CanCaptureWriterRetirement]: (binding: typeof earlier) =>
+      binding.providerThreadId === current.providerThreadId || earlierAttached,
+  } satisfies WriterRetirementRuntime;
+  assert.isTrue(matchesCapturedWriters(runtime, selected, selected));
+  assert.isFalse(matchesCapturedWriters(runtime, selected, [current]));
+  assert.isFalse(
+    matchesCapturedWriters(runtime, selected, [
+      earlier,
+      { ...current, runtimeGeneration: "generation-replaced" },
+    ]),
+  );
+  earlierAttached = false;
+  assert.isFalse(matchesCapturedWriters(runtime, selected, selected));
 });
 
 it("next admission uses an unstarted starting run, then saved defaults; queued, preparing and auth-started runs do not name the writer", () => {

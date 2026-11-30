@@ -53,6 +53,8 @@ const isProviderTurnControlError = Schema.is(ProviderTurnControlError);
 
 export interface ProviderTurnControlServiceV2Shape {
   readonly interrupt: (input: {
+    /** The outbox verified the accepted Stop receipt for this exact effect. */
+    readonly committedStop?: true;
     readonly subagent?: {
       readonly id: NodeId;
       readonly nativeTaskId: string;
@@ -74,7 +76,12 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly messageId: MessageId;
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
-  }) => Effect.Effect<void, ProviderTurnControlError>;
+    readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
+  }) => Effect.Effect<
+    void | ProviderAdapter.ProviderAdapterV2SteerResult,
+    ProviderTurnControlError
+  >;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
     readonly threadId: ThreadId;
@@ -178,6 +185,7 @@ export const layer: Layer.Layer<
             providerTurnId: input.providerTurnId,
             turnCompleted:
               providerTurn.status === "completed" || context.message?.notification !== undefined,
+            ...(context.message?.delegatedCompletion === undefined ? {} : { steerDeclined: true }),
             cause: "The provider turn ended before the steering message was delivered.",
           });
         }
@@ -327,12 +335,18 @@ export const layer: Layer.Layer<
                 : { requestedAt: input.subagent.requestedAt }),
             });
           }
+          const { runAttemptId } = loaded.providerTurn;
           // Settled turns still reach adapters, which alone know whether background work remains.
           yield* session.value
             .interruptTurn({
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
               requestRuntimeRestart: true,
+              ...(input.committedStop === true &&
+              loaded.providerTurn.status === "running" &&
+              runAttemptId !== null
+                ? { committedQueuedStopAttemptId: runAttemptId }
+                : {}),
             })
             .pipe(
               Effect.provideService(ProviderControlDeadline, interruptDeadline),
@@ -353,7 +367,6 @@ export const layer: Layer.Layer<
             // Let native terminal ingestion finalize the attempt before the Stop follow-up repairs it.
             // The wait spends only what remains of the Stop budget, at most two seconds.
             const remaining = Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis));
-            const { runAttemptId } = loaded.providerTurn;
             yield* awaitSettled(input.threadId, {
               providerThreadId: input.providerThreadId,
               providerTurnId: input.providerTurnId,
@@ -454,7 +467,7 @@ export const layer: Layer.Layer<
               cohort.delivery.generation !== ownership.generation ||
               cohort.delivery.taskIds.length === 0
             )
-              return;
+              return "obsolete" as const;
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
@@ -567,7 +580,7 @@ export const layer: Layer.Layer<
               cause: "Captured runtime Stop reached this turn before native steer dispatch.",
             });
           }
-          yield* loaded.session.value
+          return yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
               runId: run.id,
@@ -577,6 +590,12 @@ export const layer: Layer.Layer<
                 ? {}
                 : { modelSelection: input.modelSelection }),
               ...(appContext.length === 0 ? {} : { appContext }),
+              ...(batchPayload === undefined || input.onBatchDiscarded === undefined
+                ? {}
+                : { onBatchDiscarded: input.onBatchDiscarded }),
+              ...(ownership !== undefined && input.onNativeSteerOutcome !== undefined
+                ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
+                : {}),
               message: {
                 messageId: message.id,
                 text:
@@ -615,19 +634,19 @@ export const layer: Layer.Layer<
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
-                  const current = yield* projections.getProviderControlContext(
-                    input.threadId,
-                    input,
-                  );
-                  // A plain rejection from a turn the projection shows completed took nothing in.
-                  // Typed steer outcomes stay unknown, as does any other notification failure;
-                  // only the provider's explicit not-delivered result proves no delivery.
+                  const explicitlyNotDelivered = isGoalNotificationNotDelivered(cause);
+                  // A diagnostic read must not replace a typed outcome that prevents replay.
                   const rejectedByCompletedTurn =
+                    ownership === undefined &&
+                    !explicitlyNotDelivered &&
                     findSteerFailure(cause) === undefined &&
-                    current.providerTurn?.status === "completed";
+                    (yield* projections.getProviderControlContext(input.threadId, input).pipe(
+                      Effect.map(({ providerTurn }) => providerTurn?.status === "completed"),
+                      Effect.orElseSucceed(() => false),
+                    ));
                   if (
                     message.notification !== undefined &&
-                    !isGoalNotificationNotDelivered(cause) &&
+                    !explicitlyNotDelivered &&
                     !rejectedByCompletedTurn
                   ) {
                     return yield* new ProviderTurnControlError({
@@ -641,7 +660,7 @@ export const layer: Layer.Layer<
                     threadId: input.threadId,
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
-                    turnCompleted: isGoalNotificationNotDelivered(cause) || rejectedByCompletedTurn,
+                    turnCompleted: explicitlyNotDelivered || rejectedByCompletedTurn,
                     cause,
                   });
                 }),

@@ -22,6 +22,7 @@ import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import * as Admission from "./NativeStartAdmission.ts";
 import { CurrentEffectClaim, EffectClaimLost } from "../workspaceLifecycle/ActiveEffectClaim.ts";
+import { PreparedStartCheckout } from "../workspaceLifecycle/PreparedStartCheckout.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
@@ -68,7 +69,7 @@ function fixture(
     pruned?: boolean;
     generation?: string;
     chained?: boolean;
-    recovery?: "exact" | "wrong-anchor" | "wrong-attempt";
+    recovery?: "exact" | "wrong-anchor" | "wrong-attempt" | "missing-checkout";
     delegation?:
       | "exact"
       | "wrong-type"
@@ -230,6 +231,8 @@ function fixture(
   );
   const dependencies = Layer.mergeAll(
     Layer.mock(Outbox.EffectOutboxV2)({
+      allowsClaimedRecoveryStart: () => Effect.succeed(true),
+      allowsClaimedContinuationStart: () => Effect.succeed(true),
       listByThreadId: () => Effect.succeed(options.unclaimed === undefined ? [] : [sourceEffect]),
       get: () => Effect.succeedSome(sourceEffect),
     }),
@@ -313,6 +316,14 @@ function fixture(
           attempts: [sourceAttempt],
           providerThreads: [provider],
         } as never),
+    }),
+    Layer.mock(PreparedStartCheckout)({
+      forClaim: () =>
+        Effect.succeed(
+          options.recovery === "missing-checkout"
+            ? undefined
+            : { matches: () => Effect.succeed(true), revalidate: () => Effect.void },
+        ),
     }),
     Layer.mock(Control.ControlAdmission)({ assertOpen: () => Effect.void }),
     Layer.mock(Refusals.StartRefusals)({
@@ -489,7 +500,7 @@ it.effect.each([
   }).pipe(Effect.provide(f.layer));
 });
 
-it.effect.each(["exact", "wrong-anchor", "wrong-attempt"] as const)(
+it.effect.each(["exact", "wrong-anchor", "wrong-attempt", "missing-checkout"] as const)(
   "a certified restart resend uses the accepted reconciliation for the exact run attempt: %s",
   (recovery) => {
     const f = fixture({ recovery });
@@ -499,7 +510,11 @@ it.effect.each(["exact", "wrong-anchor", "wrong-attempt"] as const)(
         .capture({ threadId, run, attemptId, providerThread: f.provider })
         .pipe(Effect.exit);
       assert.equal(Exit.isSuccess(captured), recovery === "exact");
-      if (Exit.isSuccess(captured)) yield* captured.value.revalidate;
+      if (Exit.isSuccess(captured)) {
+        yield* captured.value.revalidate;
+        assert.isDefined(captured.value.revalidateCheckout);
+        yield* captured.value.revalidateCheckout!("/workspace");
+      }
       assert.equal(f.crosses(), 0);
     }).pipe(Effect.provide(f.layer));
   },

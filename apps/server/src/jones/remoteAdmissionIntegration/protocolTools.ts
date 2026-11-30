@@ -93,7 +93,7 @@ export class ReceiverPeerProtocol extends Context.Service<
   ReturnType<typeof makePeerProtocol>
 >()("t3/jones/remoteAdmissionIntegration/protocolTools/ReceiverPeerProtocol") {}
 const dependencies = [Invocation.McpInvocationContext, ReceiverPeerProtocol];
-const ObserveTool = Tool.make("t3_remote_admission_observe", {
+export const ObserveTool = Tool.make("t3_remote_admission_observe", {
   description:
     "Read this linked session’s exact retained launch observation. Reading registers or acknowledges nothing.",
   parameters: ObservationParameters,

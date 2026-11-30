@@ -23,7 +23,7 @@ export interface ComposerEditorHandle {
   focus: () => void;
   blur: () => void;
   setSelection: (selection: ComposerEditorSelection) => void;
-  /** iOS: resolves once a native edit still in flight has reached `onChangeText`. */
+  /** Reads native edits that have not yet reached `onChangeText`. */
   flushPendingInput: () => Promise<void>;
 }
 
@@ -63,8 +63,8 @@ export interface ComposerEditorProps {
   readonly textStyle?: StyleProp<TextStyle>;
   readonly onChangeText: (value: string) => void;
   /**
-   * iOS: the owner's reset generation, raised synchronously when it replaces the text outright
-   * (send, discard). Native edits the editor made before applying that reset are dropped.
+   * Raised synchronously when the owner replaces the draft (send, discard, recovery).
+   * Native edits the editor made before applying that reset are dropped.
    */
   readonly readResetGeneration?: () => number;
   readonly onSelectionChange?: (selection: ComposerEditorSelection) => void;

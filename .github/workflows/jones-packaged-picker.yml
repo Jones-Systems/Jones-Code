@@ -1,4 +1,8 @@
 name: Jones packaged picker
+run-name: >-
+  ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      format('Jones packaged picker · push {0}/{1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) ||
+      'Jones packaged picker' }}
 
 on:
   pull_request:
@@ -11,6 +15,7 @@ on:
       - scripts/update-release-package-versions.ts
       - scripts/stamp-jones-build.ts
       - scripts/jones/updates/**
+      - scripts/jones/ci/nightly-mac-artifact.mjs
       - packages/shared/src/jones/nativeWriterFence*
       - apps/server/src/jones/updates/**
       - apps/server/vite.config.ts
@@ -35,7 +40,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: jones-packaged-picker-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  group: jones-packaged-picker-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}${{ github.event.workflow_run.event == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -68,7 +73,19 @@ jobs:
           git -c protocol.version=2 fetch --no-tags --depth=1 origin "$SOURCE_COMMIT"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Check scheduled producer attempt
+        id: nightly
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A triggering revision that predates the preflight cannot have skipped the build.
+          if [[ -f scripts/jones/ci/nightly-mac-artifact.mjs ]]; then
+            node scripts/jones/ci/nightly-mac-artifact.mjs picker
+          fi
+
       - name: Setup Vite+
+        if: steps.nightly.outputs.duplicate != 'true'
         uses: voidzero-dev/setup-vp@8a7496fd44e8a1b0a88a7459e36213b2fefc1d15
         with:
           node-version-file: package.json
@@ -76,10 +93,18 @@ jobs:
           run-install: true
       - name: Locate producer within a finite budget
         id: producer
+        if: steps.nightly.outputs.duplicate != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/jones/updates/packaged-picker-smoke.ts --locate
+          SCHEDULED_PRODUCER: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'schedule' }}
+        run: |
+          set -euo pipefail
+          node scripts/jones/updates/packaged-picker-smoke.ts --locate
+          if [[ "$SCHEDULED_PRODUCER" == true && -f scripts/jones/ci/nightly-mac-artifact.mjs ]]; then
+            node scripts/jones/ci/nightly-mac-artifact.mjs verify-selection
+          fi
       - name: Preserve producer selection
+        if: steps.nightly.outputs.duplicate != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: picker-producer-${{ github.run_id }}-${{ github.run_attempt }}

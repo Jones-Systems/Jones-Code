@@ -26,6 +26,7 @@ import {
   type PreparationRequest,
   type PreparationResult,
 } from "./protocol.ts";
+import { reserveStageStorage } from "../../cloud/stageStorage.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
 
@@ -108,6 +109,23 @@ async function runJob(
   phase("downloading");
   const { stageQualifiedArtifact } = await import("./stageArtifact.ts");
   signal.throwIfAborted();
+  if (job.storage !== undefined) {
+    const mode = job.storage;
+    await withQualifiedRuntimeLock(request.baseDir, "qualified-runtime-lock", () =>
+      reserveStageStorage(
+        request.baseDir,
+        job.cacheRoot,
+        job.candidate.artifactBytes,
+        {
+          handle: request.jobId,
+          version: job.candidate.version,
+          mode,
+        },
+        jobDir,
+      ),
+    );
+  }
+  signal.throwIfAborted();
   const artifact = await new JonesActionsClient().stage(job.candidate, job.cacheRoot);
   signal.throwIfAborted();
   phase("verifying");
@@ -118,6 +136,7 @@ async function runJob(
     activeVersion: job.activeVersion,
     host: job.host,
     scratchParent: jobDir,
+    ...(job.storage === "private" ? { privateStageHandle: request.jobId } : {}),
     signal,
     onNativeEffects: (phase) =>
       preparationLifecycle(request.baseDir, request.jobId).effects(process.pid, phase),

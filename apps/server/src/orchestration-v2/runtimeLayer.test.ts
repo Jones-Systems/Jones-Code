@@ -373,7 +373,7 @@ const layerTest = Layer.mergeAll(
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
@@ -2214,11 +2214,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       );
       // Stands in for a long send or delegated bookkeeping holding the busy thread's lock.
       const lockHeld = yield* Deferred.make<void>();
+      const releaseLock = yield* Deferred.make<void>();
       const busyLock = yield* executor
         .withLock(
           busyThreadId,
           Deferred.succeed(lockHeld, undefined).pipe(
-            Effect.andThen(Effect.sleep("1 minute")),
+            Effect.andThen(Deferred.await(releaseLock)),
             Effect.andThen(Effect.sync(() => order.push("busy thread's lock released"))),
           ),
         )
@@ -2227,9 +2228,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
       yield* endRun(busyRun);
       yield* endRun(idleRun);
-      yield* TestClock.adjust("1 minute");
-      yield* Fiber.join(busyLock);
       yield* Fiber.join(queuedRunStarted);
+      yield* Deferred.succeed(releaseLock, undefined);
+      yield* Fiber.join(busyLock);
 
       assert.deepEqual(order, ["idle thread's queued run started", "busy thread's lock released"]);
     }),
@@ -2823,25 +2824,45 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
-  it.effect("reports an answer that never reaches its provider without reopening it", () =>
+  const checkLiveAnswerDelivery = (
+    delivery:
+      | "worker failure"
+      | "failed notice commit"
+      | "startup before claim"
+      | "startup after claim"
+      | "startup with stopped session",
+  ) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const now = yield* DateTime.now;
-      const threadId = ThreadId.make("runtime-lost-answer");
+      const fixture = `runtime-lost-answer:${delivery.replaceAll(" ", "-")}`;
+      const threadId = ThreadId.make(fixture);
       // Projected as attached, but no live session holds it, so every delivery fails.
-      const providerSessionId = ProviderSessionId.make("runtime-lost-answer-session");
-      const requestId = RuntimeRequestId.make("runtime-lost-answer-request");
-      const nodeId = NodeId.make("runtime-lost-answer-node");
+      const providerSessionId = ProviderSessionId.make(`${fixture}:session`);
+      const providerSession = {
+        id: providerSessionId,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        status: "running" as const,
+        cwd: process.cwd(),
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const requestId = RuntimeRequestId.make(`${fixture}:request`);
+      const nodeId = NodeId.make(`${fixture}:node`);
       yield* orchestrator.dispatch({
         type: "thread.create",
-        commandId: CommandId.make("runtime-lost-answer-create"),
+        commandId: CommandId.make(`${fixture}:create`),
         createdBy: "user",
         creationSource: "web",
         threadId,
-        projectId: ProjectId.make("runtime-lost-answer-project"),
+        projectId: ProjectId.make(`${fixture}:project`),
         title: "Lost answer",
         modelSelection,
         runtimeMode: "full-access",
@@ -2850,29 +2871,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         worktreePath: process.cwd(),
       });
       yield* eventSink.write({
-        commandId: CommandId.make("runtime-lost-answer-seed"),
+        commandId: CommandId.make(`${fixture}:seed`),
         events: [
           {
-            id: EventId.make("runtime-lost-answer-session-event"),
+            id: EventId.make(`${fixture}:session-event`),
             type: "provider-session.attached",
             threadId,
             driver,
             occurredAt: now,
-            payload: {
-              id: providerSessionId,
-              driver,
-              providerInstanceId: modelSelection.instanceId,
-              status: "running",
-              cwd: process.cwd(),
-              model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
-              createdAt: now,
-              updatedAt: now,
-              lastError: null,
-            },
+            payload: providerSession,
           },
           {
-            id: EventId.make("runtime-lost-answer-node-event"),
+            id: EventId.make(`${fixture}:node-event`),
             type: "node.updated",
             threadId,
             nodeId,
@@ -2896,7 +2906,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
             },
           },
           {
-            id: EventId.make("runtime-lost-answer-request-event"),
+            id: EventId.make(`${fixture}:request-event`),
             type: "runtime-request.updated",
             threadId,
             nodeId,
@@ -2915,7 +2925,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           },
         ],
       });
-      const commandId = CommandId.make("runtime-lost-answer-answer");
+      const commandId = CommandId.make(`${fixture}:answer`);
       const answers = { color: "Blue" };
       yield* orchestrator.dispatch({
         type: "runtime-request.respond",
@@ -2930,27 +2940,91 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           Effect.map((projection) => projection.turnItems.filter((item) => item.type === "error")),
         );
 
-      // A delivery that can still be retried reports nothing.
-      yield* worker.drain();
-      assert.deepEqual(yield* errors, []);
-      for (let attempt = 1; attempt < 5; attempt++) {
-        yield* TestClock.adjust("30 seconds");
+      const callbackFailed = delivery === "worker failure" || delivery === "failed notice commit";
+      if (callbackFailed) {
+        const sql = yield* SqlClient.SqlClient;
+        if (delivery === "failed notice commit") {
+          yield* sql`
+            CREATE TRIGGER reject_answer_delivery_notice BEFORE INSERT ON orchestration_events
+            WHEN NEW.command_id LIKE '%:delivery-failed'
+            BEGIN SELECT RAISE(ABORT, 'synthetic answer notice failure'); END
+          `;
+        }
+        // A delivery that can still be retried reports nothing.
         yield* worker.drain();
+        assert.deepEqual(yield* errors, []);
+        for (let attempt = 1; attempt < 5; attempt++) {
+          yield* TestClock.adjust("30 seconds");
+          yield* worker.drain();
+        }
+        if (delivery === "failed notice commit") {
+          assert.deepEqual(yield* errors, []);
+          yield* sql`DROP TRIGGER reject_answer_delivery_notice`;
+        }
+      }
+      if (delivery !== "worker failure") {
+        if (delivery === "startup after claim") {
+          const claimed = yield* outbox.claimNext({ workerId: "before-process-loss" });
+          assert.equal(Option.getOrThrow(claimed).commandId, commandId);
+        }
+        if (delivery === "startup with stopped session") {
+          yield* eventSink.write({
+            commandId: CommandId.make(`${fixture}:stop-session`),
+            events: [
+              {
+                id: EventId.make(`${fixture}:session-stopped`),
+                type: "provider-session.updated",
+                threadId,
+                driver,
+                occurredAt: now,
+                payload: { ...providerSession, status: "stopped" },
+              },
+            ],
+          });
+          // A prior startup may have stopped just after retiring the response.
+          yield* outbox.reconcileAfterProcessLoss;
+        }
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        yield* TestClock.adjust("1 second");
+        yield* recovery.reconcile("startup");
       }
 
       const [deliveryEffect] = yield* outbox.listByCommandId(commandId);
       assert.equal(deliveryEffect?.request.type, "runtime-request.respond");
-      assert.equal(deliveryEffect?.status, "failed");
+      assert.equal(deliveryEffect?.status, callbackFailed ? "failed" : "cancelled");
+      if (callbackFailed) {
+        assert.equal(deliveryEffect?.attemptCount, 5);
+      } else {
+        assert.equal(deliveryEffect?.attemptCount, delivery === "startup after claim" ? 1 : 0);
+      }
       const failed = yield* orchestrator.getThreadProjection(threadId);
-      const reported = failed.turnItems.filter((item) => item.type === "error");
-      assert.equal(reported.length, 1);
-      assert.equal(reported[0]?.status, "failed");
-      assert.equal(reported[0]?.nodeId, nodeId);
       // The answer stays recorded; the user is not asked again.
       const request = failed.runtimeRequests.find((row) => row.id === requestId);
       assert.equal(request?.status, "resolved");
       assert.deepEqual(request?.answers, answers);
-    }),
+      const reported = failed.turnItems.filter((item) => item.type === "error");
+      assert.equal(reported.length, 1);
+      assert.equal(reported[0]?.status, "failed");
+      assert.equal(reported[0]?.nodeId, nodeId);
+      assert.equal(
+        reported[0]?.title,
+        delivery === "startup before claim" || delivery === "startup with stopped session"
+          ? "Answer not sent"
+          : "Answer delivery not confirmed",
+      );
+      assert.equal(failed.messages.length, 0);
+    });
+
+  it.effect.each([
+    "worker failure",
+    "failed notice commit",
+    "startup before claim",
+    "startup after claim",
+    "startup with stopped session",
+  ] as const)(
+    "reports an answer without confirmed delivery and keeps it resolved after %s",
+    checkLiveAnswerDelivery,
   );
 
   it.effect("dismisses message-capable questions directly and while settling", () =>
@@ -7966,18 +8040,19 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect(
-    "admits restart continuations once and rejects a stale continuation behind newer work",
-    () =>
+  it.effect.each([false, true])(
+    "admits a restart continuation once on its source conversation (different conversation: %s)",
+    (differentConversation) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
-        const threadId = ThreadId.make("runtime-layer-restart-continuation");
+        const caseId = differentConversation ? "changed" : "same";
+        const threadId = ThreadId.make(`runtime-layer-restart-continuation-${caseId}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
           createdBy: "user",
           creationSource: "web",
-          commandId: CommandId.make("restart-create"),
+          commandId: CommandId.make(`restart-create-${caseId}`),
           threadId,
           projectId: ProjectId.make("restart-project"),
           title: "Restart",
@@ -7991,24 +8066,29 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           type: "message.dispatch",
           createdBy: "user",
           creationSource: "web",
-          commandId: CommandId.make("restart-user-message"),
+          commandId: CommandId.make(`restart-user-message-${caseId}`),
           threadId,
-          messageId: MessageId.make("restart-user-message"),
+          messageId: MessageId.make(`restart-user-message-${caseId}`),
           text: "Original work",
           attachments: [],
           modelSelection,
           dispatchMode: { type: "start_immediately" },
         });
-        const original = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const initial = yield* orchestrator.getThreadProjection(threadId);
+        const original = initial.runs[0]!;
+        const originalProviderThread = initial.providerThreads.find(
+          (providerThread) => providerThread.id === original.providerThreadId,
+        )!;
+        const otherProviderThreadId = ProviderThreadId.make(`restart-other-conversation-${caseId}`);
         const now = yield* DateTime.now;
         yield* eventSink.commitCommand({
-          commandId: CommandId.make("restart-cancel"),
+          commandId: CommandId.make(`restart-cancel-${caseId}`),
           threadId,
           commandType: "provider-runtime.reconcile",
           acceptedAt: now,
           events: [
             {
-              id: EventId.make("restart-cancel-event"),
+              id: EventId.make(`restart-cancel-event-${caseId}`),
               type: "run.updated",
               threadId,
               runId: original.id,
@@ -8016,14 +8096,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
               payload: { ...original, status: "cancelled", completedAt: now },
             },
             {
-              id: EventId.make("restart-cut-wake-event"),
+              id: EventId.make(`restart-cut-wake-event-${caseId}`),
               type: "run.created",
               threadId,
-              runId: RunId.make("restart-cut-wake"),
+              runId: RunId.make(`restart-cut-wake-${caseId}`),
               occurredAt: now,
               payload: {
                 ...original,
-                id: RunId.make("restart-cut-wake"),
+                id: RunId.make(`restart-cut-wake-${caseId}`),
                 ordinal: 2,
                 status: "cancelled",
                 startedAt: null,
@@ -8033,13 +8113,41 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           ],
           effects: [],
         });
+        if (differentConversation) {
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`restart-other-conversation-event-${caseId}`),
+                type: "provider-thread.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...originalProviderThread,
+                  id: otherProviderThreadId,
+                  providerSessionId: null,
+                  nativeThreadRef: {
+                    driver,
+                    nativeId: "restart-other-conversation",
+                    strength: "strong",
+                  },
+                  firstRunOrdinal: 2,
+                  lastRunOrdinal: 2,
+                },
+              },
+            ],
+          });
+          assert.equal(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.activeProviderThreadId,
+            otherProviderThreadId,
+          );
+        }
         const command = {
           type: "message.dispatch" as const,
           createdBy: "agent" as const,
           creationSource: "server" as const,
-          commandId: CommandId.make("restart-automatic-message"),
+          commandId: CommandId.make(`restart-automatic-message-${caseId}`),
           threadId,
-          messageId: MessageId.make("restart-automatic-message"),
+          messageId: MessageId.make(`restart-automatic-message-${caseId}`),
           text: "Continue where you left off.",
           notification: {
             source: { kind: "system" as const },
@@ -8052,10 +8160,22 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           dispatchMode: { type: "start_immediately" as const },
           restartContinuationOfRunId: original.id,
         };
-        yield* orchestrator.dispatch(command);
-        yield* orchestrator.dispatch(command);
+        const accepted = yield* orchestrator.dispatch(command);
+        const replay = yield* orchestrator.dispatch(command);
+        assert.isTrue(replay.replayed);
+        assert.equal(replay.sequence, accepted.sequence);
         const admitted = yield* orchestrator.getThreadProjection(threadId);
+        if (differentConversation) {
+          assert.isEmpty(accepted.storedEvents);
+          assert.equal(admitted.thread.activeProviderThreadId, otherProviderThreadId);
+          assert.lengthOf(admitted.runs, 2);
+          assert.isFalse(admitted.messages.some((message) => message.id === command.messageId));
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          assert.isEmpty(yield* outbox.listByCommandId(command.commandId));
+          return;
+        }
         assert.lengthOf(admitted.runs, 3);
+        assert.equal(admitted.runs[2]?.providerThreadId, original.providerThreadId);
         assert.equal(admitted.runs[2]?.restartContinuationOfRunId, original.id);
         const continuationItems = admitted.turnItems.filter(
           (item) => item.runId === admitted.runs[2]?.id,
@@ -8069,12 +8189,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
         yield* orchestrator.dispatch({
           ...command,
-          commandId: CommandId.make("restart-stale-race"),
-          messageId: MessageId.make("restart-stale-race"),
+          commandId: CommandId.make(`restart-stale-race-${caseId}`),
+          messageId: MessageId.make(`restart-stale-race-${caseId}`),
         });
         const raced = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(raced.runs, 3);
-        assert.isFalse(raced.messages.some((message) => message.id === "restart-stale-race"));
+        assert.isFalse(
+          raced.messages.some(
+            (message) => message.id === MessageId.make(`restart-stale-race-${caseId}`),
+          ),
+        );
       }),
   );
 

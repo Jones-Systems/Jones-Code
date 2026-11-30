@@ -29,6 +29,8 @@ import type {
 
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
+  finishOrchestratorSubmission: vi.fn(),
+  recoverOrchestratorSubmission: vi.fn(),
   cleanups: [] as Array<() => void>,
   delivery: null as {
     readonly drain: () => void;
@@ -216,7 +218,9 @@ vi.mock("./use-composer-drafts", async () => {
     composerDraftsAtom: Atom.make({}),
     removeDeliveredCloudQueuedMessage: async () => {},
     appendComposerDraftAttachments: vi.fn(),
+    finishOrchestratorSubmission: state.finishOrchestratorSubmission,
     flushComposerDrafts: vi.fn(async () => {}),
+    recoverOrchestratorSubmission: state.recoverOrchestratorSubmission,
     getComposerDraftSnapshot: vi.fn(() => ({ text: state.draftText, attachments: [] })),
     mergeComposerDraftContent: vi.fn(
       async (
@@ -251,6 +255,7 @@ import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
 import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { workspaceConnections } from "./workspace";
+import { orchestratorDraftKey, orchestratorRequest } from "../jones/mobileOrchestrator/draft";
 
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),
@@ -305,6 +310,8 @@ beforeEach(() => {
   setOperateGrant("primary", true);
   setOperateGrant("secondary", false);
   state.draftText = "Keep this draft separate";
+  state.finishOrchestratorSubmission.mockClear();
+  state.recoverOrchestratorSubmission.mockClear();
   state.config.shellThreadFamilies = false;
   state.modelUnavailable.mockReset().mockReturnValue(false);
   state.familyMount.mockReset().mockReturnValue(() => {});
@@ -535,6 +542,36 @@ describe("queued task operation access", () => {
     expect(sendingMessageIds()).toEqual([]);
     expect(remaining()).toEqual([queued]);
   });
+
+  it.each([false, true])(
+    "restores an unsent prompt after its dispatcher disappears (families: %s)",
+    async (hasFamilies) => {
+      setOperateGrant("secondary", true);
+      state.config.shellThreadFamilies = hasFamilies;
+      appAtomRegistry.set(state.threadShells, []);
+      const prompt = "Find the thread handling the iOS build";
+      const queued = message({
+        fromOrchestrator: true,
+        text: orchestratorRequest(prompt, "command"),
+      });
+      await state.manager.enqueue(queued);
+      await runDrain();
+
+      expect(state.familyMount).toHaveBeenCalledTimes(hasFamilies ? 1 : 0);
+      expect(state.finishOrchestratorSubmission).toHaveBeenCalledWith(
+        orchestratorDraftKey(queued),
+        queued.messageId,
+        true,
+      );
+      expect(state.recoverOrchestratorSubmission).toHaveBeenCalledWith(
+        orchestratorDraftKey(queued),
+        queued.messageId,
+        prompt,
+      );
+      expect(state.start).not.toHaveBeenCalled();
+      expect(remaining()).toEqual([]);
+    },
+  );
 
   it("starts one delivery when mounting a thread family changes the rows mid-pass", async () => {
     setOperateGrant("secondary", true);

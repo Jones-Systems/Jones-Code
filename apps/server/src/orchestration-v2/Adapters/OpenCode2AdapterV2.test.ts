@@ -40,7 +40,7 @@ import * as Stream from "effect/Stream";
 import * as Exit from "effect/Exit";
 import { TestClock } from "effect/testing";
 
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
@@ -932,6 +932,73 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
       yield* Fiber.join(started);
       assert.include(yield* Fiber.join(terminal), { status: "interrupted", promptDropped: true });
       assert.lengthOf(prompts, 0);
+    }),
+  );
+
+  it.effect("rechecks recovered checkout after extracting document text", () =>
+    Effect.gen(function* () {
+      let checkoutChanged = false;
+      const prompts: Array<unknown> = [];
+      const { runtime, thread } = yield* resumed(
+        [
+          out("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          reply("session.instructions.entry.put", null),
+        ],
+        {
+          attachmentsDir: "/attachments",
+          onPrompt: (input) => prompts.push(input),
+          resolveExtractedTextPath: () =>
+            Effect.sync(() => {
+              checkoutChanged = true;
+              return undefined;
+            }),
+        },
+      );
+      const input = turnInput(thread);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      const result = yield* runtime
+        .startTurn({
+          ...input,
+          revalidateStartAdmission: Effect.suspend(() =>
+            checkoutChanged
+              ? Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "The checkout no longer matches the original start.",
+                  }),
+                )
+              : Effect.void,
+          ),
+          message: {
+            ...input.message,
+            attachments: [
+              ChatFileAttachment.make({
+                type: "file",
+                id: ChatAttachmentId.make(
+                  "thread-opencode2-adapter-12345678-1234-1234-1234-123456789abc",
+                ),
+                name: "report.rtf",
+                mimeType: "application/rtf",
+                sizeBytes: 4,
+              }),
+            ],
+          },
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(result));
+      if (Exit.isFailure(result)) {
+        assert.include(
+          Cause.pretty(result.cause),
+          "The checkout no longer matches the original start",
+        );
+      }
+      assert.include(yield* Fiber.join(terminal), { status: "failed", promptDropped: true });
+      assert.isTrue(checkoutChanged);
+      assert.isEmpty(prompts);
     }),
   );
 
@@ -7101,6 +7168,96 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
         assert.isTrue(Exit.isSuccess(rollback));
       }
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect.each([
+    { state: "delivered", ambiguous: false },
+    { state: "cancelled", ambiguous: false },
+    { state: "delivered", ambiguous: true },
+    { state: "cancelled", ambiguous: true },
+    { state: "missing", ambiguous: true },
+  ] as const)(
+    "settles an exact OpenCode inbox outcome: $state, ambiguous submit=$ambiguous",
+    ({ state, ambiguous }) =>
+      Effect.gen(function* () {
+        const messageId = MessageId.make("message:opencode2-adapter:steer");
+        const inboxID = `msg_t3_steer_${SESSION}:${messageId}`;
+        const gate = makeProviderReplayGate(["late-outcome"]);
+        const { runtime, thread } = yield* resumed(
+          [
+            out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+            promptAccepted,
+            event("session.execution.started", { sessionID: SESSION }),
+            out("session.prompt", {
+              sessionID: SESSION,
+              id: inboxID,
+              text: "<any>",
+              delivery: "steer",
+            }),
+            ambiguous
+              ? reply("session.prompt", {
+                  status: 500,
+                  body: { _tag: "UnknownError", message: "Steer submit outcome is unknown" },
+                })
+              : replyData("session.prompt", {
+                  id: inboxID,
+                  sessionID: SESSION,
+                  time: { created: 1790656601500 },
+                  type: "user",
+                  payload: { text: "Delegated task completed" },
+                  delivery: "steer",
+                }),
+            ...(state === "missing"
+              ? []
+              : [
+                  event(
+                    `session.inbox.${state}`,
+                    {
+                      sessionID: SESSION,
+                      inboxID: "msg_other",
+                    },
+                    "late-outcome",
+                  ),
+                  event(`session.inbox.${state}`, { sessionID: SESSION, inboxID }),
+                  event(`session.inbox.${state}`, { sessionID: SESSION, inboxID }),
+                ]),
+            event(
+              "session.execution.succeeded",
+              { sessionID: SESSION },
+              state === "missing" ? "late-outcome" : undefined,
+            ),
+          ],
+          { replayGate: gate },
+        );
+        const outcomes: Array<readonly [string, string]> = [];
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* runtime.startTurn(turnInput(thread));
+        const result = yield* runtime
+          .steerTurn({
+            threadId,
+            runId: RunId.make("run:opencode2-adapter"),
+            providerThread: thread,
+            providerTurnId: yield* providerTurnId,
+            message: { ...turnInput(thread).message, messageId, text: "Delegated task completed" },
+            onNativeSteerOutcome: (outcome, id) =>
+              Effect.sync(() => void outcomes.push([outcome, id])),
+          })
+          .pipe(Effect.exit);
+        if (ambiguous) assert.isTrue(Exit.isFailure(result));
+        else assert.deepEqual(result, Exit.succeed("awaiting_native_delivery"));
+        assert.deepEqual(outcomes, []);
+        gate.release("late-outcome");
+        yield* Fiber.join(terminal);
+        assert.deepEqual(
+          outcomes,
+          state === "missing" ? [] : [[state === "delivered" ? "accepted" : "refused", inboxID]],
+        );
+      }),
   );
 
   it.effect("takes back a stranded steer again when its first cancel failed", () =>

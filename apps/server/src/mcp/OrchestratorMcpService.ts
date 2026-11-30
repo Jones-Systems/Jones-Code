@@ -58,6 +58,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -1934,14 +1935,22 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     originalRunId: RunId,
     includeProgress = true,
+    questionSnapshot?: {
+      readonly questions: RemoteTaskObservation["blockingQuestions"] | undefined;
+    },
   ) {
     const records = yield* threadManagement
-      .getThreadRecords(threadId, ["runs", "messages", "runtimeRequests", "nodes"], {
-        messageRoles: ["user"],
-      })
+      .getThreadRecords(
+        threadId,
+        questionSnapshot === undefined
+          ? ["runs", "messages", "runtimeRequests", "nodes"]
+          : ["runs", "messages"],
+        { messageRoles: ["user"] },
+      )
       .pipe(Effect.mapError(threadManagementFailure));
     const original = records.runs.find((run) => run.id === originalRunId);
-    const questions = blockingQuestions(records);
+    const questions =
+      questionSnapshot === undefined ? blockingQuestions(records) : questionSnapshot.questions;
     if (original === undefined || questions === undefined)
       return yield* failure(
         "orchestration_error",
@@ -1995,15 +2004,10 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
+  const loadOwnedTask = Effect.fn("OrchestratorMcpService.loadOwnedTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
-    waitTimedOut = false,
-    acknowledgeTerminal = false,
-    acknowledgementOperation = "task-status-acknowledge",
-    refreshRemoteProgress = false,
-  ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
-    yield* requireCapability(scope);
+  ) {
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
       (candidate) =>
         candidate.id === taskId &&
@@ -2017,6 +2021,19 @@ const make = Effect.gen(function* () {
     ) {
       return yield* taskNotFound(scope, taskId);
     }
+    return task;
+  });
+
+  const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
+    scope: McpThreadInvocationScope,
+    taskId: NodeId,
+    waitTimedOut = false,
+    acknowledgeTerminal = false,
+    acknowledgementOperation = "task-status-acknowledge",
+    refreshRemoteProgress = false,
+  ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    yield* requireCapability(scope);
+    const task = yield* loadOwnedTask(scope, taskId);
     if (task.childThreadId === null) {
       return yield* readRemoteTask(
         scope,
@@ -2345,14 +2362,22 @@ const make = Effect.gen(function* () {
     // A task awaiting admission there has no thread there to observe yet.
     const awaitingAdmission =
       task.remoteChild === undefined && task.status === "waiting" && task.result === null;
+    let unableToRefresh = false;
     if (refreshRemoteProgress && !awaitingAdmission) {
-      const observed = yield* remoteDelegation.observe(scope, task);
-      observation = observed.observation;
-      latestSummary = observed.latestTerminalSummary;
+      const observed = yield* remoteDelegation.observe(scope, task).pipe(Effect.result);
+      if (observed._tag === "Failure") {
+        if (!terminal) return yield* observed.failure;
+        unableToRefresh = true;
+        observation = undefined;
+      } else {
+        observation = observed.success.observation;
+        latestSummary = observed.success.latestTerminalSummary;
+      }
     }
     if (
       acknowledgeTerminal &&
       terminal &&
+      !unableToRefresh &&
       task.completionDelivery?.state !== "acknowledged" &&
       task.completionDelivery?.state !== "disposed"
     ) {
@@ -3141,6 +3166,7 @@ const make = Effect.gen(function* () {
           threadContentEvidence: THREAD_CONTENT_EVIDENCE_CAPABILITY,
           structuredWorkflowOutput: true,
           remoteTaskObservationVersion: ObservationSupport.version,
+          remoteTaskNamedSettlementVersion: REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
           ...(yield* sendIngress.capabilities(scope)),
           ...(resultDependencies === undefined ||
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))
@@ -3413,22 +3439,14 @@ const make = Effect.gen(function* () {
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
-      const current = yield* readTask(scope, input.taskId);
-      const childThreadId = current.childThreadId;
+      yield* requireCapability(scope);
+      const parentTask = yield* loadOwnedTask(scope, input.taskId);
+      const { childThreadId } = parentTask;
+      // Record linked cancellation before any peer status or receipt lookup.
       if (childThreadId === null) {
-        // The task runs in a linked environment: its thread there is stopped through the link.
-        const subagents = yield* loadTasks(scope.thread.threadId, [input.taskId]);
-        const remoteTask = subagents.find(
-          (task) =>
-            task.id === input.taskId &&
-            task.origin === "app_owned" &&
-            task.remoteChild !== undefined,
-        );
-        if (remoteTask === undefined) {
-          return yield* taskNotFound(scope, input.taskId);
-        }
-        return yield* remoteDelegation.cancel(scope, remoteTask, input);
+        return yield* remoteDelegation.cancel(scope, parentTask, input);
       }
+      const current = yield* readTask(scope, input.taskId);
       const key = yield* requestKey(input.clientRequestId);
       const parentProjection = yield* loadThreadRecords(scope.thread.threadId, []);
       // Cancelling stops the child and every task under it, each a write to a
@@ -3454,12 +3472,8 @@ const make = Effect.gen(function* () {
           yield* assertStoppable(childThreadId);
         }
       });
-      yield* assertStoppable(childThreadId);
-      const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
-        (task) => task.id === input.taskId && task.origin === "app_owned",
-      );
       const disposeCompletionDelivery =
-        parentTask?.completionDelivery?.state === "disposed"
+        parentTask.completionDelivery?.state === "disposed"
           ? Effect.void
           : threadManagement
               .dispatch({
@@ -3497,19 +3511,25 @@ const make = Effect.gen(function* () {
             taskId: input.taskId,
             command,
             stopDescendants: (remoteDispatch) =>
-              threadManagement.stopDelegatedTasks({
-                threadId: childThreadId,
-                commandId,
-                reason,
-                remoteDispatch,
-              }),
+              assertStoppable(childThreadId).pipe(
+                Effect.andThen(
+                  threadManagement.stopDelegatedTasks({
+                    threadId: childThreadId,
+                    commandId,
+                    reason,
+                    remoteDispatch,
+                  }),
+                ),
+              ),
           })
           .pipe(
             Effect.mapError((error) =>
-              failure(
-                "task_not_cancellable",
-                `Unable to stop delegated task ${input.taskId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-              ),
+              error._tag === "OrchestratorMcpFailure"
+                ? error
+                : failure(
+                    "task_not_cancellable",
+                    `Unable to stop delegated task ${input.taskId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  ),
             ),
           );
         const stopped = yield* threadManagement
@@ -3537,7 +3557,7 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(threadManagementFailure));
         }
       });
-      // Checked above; a user raising one of these threads meanwhile is
+      // Checked at first acceptance; a user raising one of these threads meanwhile is
       // caught again under that thread's lock, which leaves it running.
       const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
       const stopWithinLimit = stopChild.pipe(
@@ -4475,6 +4495,7 @@ const make = Effect.gen(function* () {
     }),
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
+      const namedRun = input.runId === input.childProgressForRunId ? input.runId : undefined;
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
@@ -4489,6 +4510,7 @@ const make = Effect.gen(function* () {
             Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
+          ...(namedRun === undefined ? {} : { delegatedResultForRunId: namedRun }),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -4533,19 +4555,13 @@ const make = Effect.gen(function* () {
               input.threadId,
               observationRunId,
               input.childProgressForRunId !== undefined,
+              namedRun === undefined && result.blockingQuestions === undefined
+                ? undefined
+                : { questions: result.blockingQuestions },
             )
           : undefined;
       return {
-        ...(remoteObservation === undefined
-          ? {}
-          : {
-              remoteObservation: {
-                ...remoteObservation,
-                ...(result.blockingQuestions === undefined
-                  ? {}
-                  : { blockingQuestions: result.blockingQuestions }),
-              },
-            }),
+        ...(remoteObservation === undefined ? {} : { remoteObservation }),
         ...(result.observationChanged === undefined
           ? {}
           : { observationChanged: result.observationChanged }),
@@ -4557,7 +4573,13 @@ const make = Effect.gen(function* () {
         ...(result.resultRun === undefined
           ? {}
           : {
-              resultRun: { runId: result.resultRun.id, status: runOutcome(result.resultRun) },
+              resultRun: {
+                runId: result.resultRun.id,
+                status: runOutcome(result.resultRun),
+                ...(result.resultForRunId === undefined
+                  ? {}
+                  : { originalRunId: result.resultForRunId }),
+              },
             }),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),
       } satisfies OrchestratorMcpThreadWaitResult;
@@ -4592,9 +4614,9 @@ const make = Effect.gen(function* () {
             reason,
           })
           .pipe(Effect.catch(stopFailed));
-        // A retry with the same clientRequestId repeats only the stops that failed.
+        // Use the original Stop's acceptance when a retry repeats the fan-out.
         yield* threadManagement
-          .stopDelegatedTasks({ threadId: input.threadId, commandId, reason })
+          .stopDelegatedTasks({ acceptedStop: true, threadId: input.threadId, commandId, reason })
           .pipe(Effect.catch(stopFailed));
         // The run this stop interrupted, from its own events, so a retry
         // reports the same run even if another has started since. Stop also

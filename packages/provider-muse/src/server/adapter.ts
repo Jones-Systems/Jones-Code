@@ -2491,6 +2491,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             }).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
             if (result.turnId !== turn.nativeId)
               return yield* protocolError("Muse steering targeted a different turn");
+            if (args.onNativeSteerOutcome !== undefined) return "provider_accepted" as const;
           },
           (effect, args) =>
             effect.pipe(

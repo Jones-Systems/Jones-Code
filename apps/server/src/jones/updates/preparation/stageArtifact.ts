@@ -235,6 +235,7 @@ export async function stageQualifiedArtifact(input: {
   readonly activeVersion: string;
   readonly host: PreparationHost;
   readonly scratchParent: string;
+  readonly privateStageHandle?: string;
   readonly signal?: AbortSignal;
   readonly onNativeEffects?: (phase: "native-effects" | "clean") => Promise<void>;
 }): Promise<QualifiedArtifactStage> {
@@ -292,6 +293,9 @@ export async function stageQualifiedArtifact(input: {
     signal?.throwIfAborted();
     let migrationPlan: MigrationPlan | undefined;
     const qualifiedStage = await stageQualifiedRuntime({
+      ...(input.privateStageHandle === undefined
+        ? {}
+        : { privateStage: true as const, stagedHandle: input.privateStageHandle }),
       artifact: qualifiedRuntimeArtifactFromJonesStage(staged, scratch),
       consumePayload: true,
       options,

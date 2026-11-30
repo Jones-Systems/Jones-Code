@@ -639,28 +639,16 @@ export const layer: Layer.Layer<
                 }) as Event,
             );
           const events: Array<OrchestrationV2DomainEvent> = [];
-          // First, so a client that sees the runs rolled back already knows what was left.
-          if (input.requestId !== undefined && unrestorable.length > 0) {
-            const thread = yield* projections.getThread(input.threadId);
-            events.push(
-              yield* makeEvent({
-                type: "thread.metadata-updated",
-                threadId: input.threadId,
-                providerInstanceId: thread.providerInstanceId,
-                occurredAt: now,
-                payload: {
-                  ...thread,
-                  rollbackUnrestored: {
-                    requestId: input.requestId,
-                    repositories: unrestorable.map(
-                      (repository) => repository.label ?? path.basename(repository.cwd),
-                    ),
-                  },
-                  updatedAt: now,
-                },
-              }),
-            );
-          }
+          const thread = yield* projections.getThread(input.threadId);
+          const rollbackUnrestored =
+            input.requestId !== undefined && unrestorable.length > 0
+              ? {
+                  requestId: input.requestId,
+                  repositories: unrestorable.map(
+                    (repository) => repository.label ?? path.basename(repository.cwd),
+                  ),
+                }
+              : undefined;
           events.push(
             yield* makeEvent({
               type: "provider-thread.updated",
@@ -675,6 +663,26 @@ export const layer: Layer.Layer<
               },
             }),
           );
+          // Updating the old writer normally activates it. Preserve a successor
+          // selected while the provider's revert reply was outstanding.
+          if (
+            thread.activeProviderThreadId !== providerThread.id ||
+            rollbackUnrestored !== undefined
+          ) {
+            events.push(
+              yield* makeEvent({
+                type: "thread.metadata-updated",
+                threadId: input.threadId,
+                providerInstanceId: thread.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...thread,
+                  ...(rollbackUnrestored === undefined ? {} : { rollbackUnrestored }),
+                  updatedAt: now,
+                },
+              }),
+            );
+          }
           for (const staleCheckpoint of staleCheckpoints) {
             events.push(
               yield* makeEvent({

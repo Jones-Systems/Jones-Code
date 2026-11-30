@@ -679,6 +679,21 @@ export function preparedVerificationOptions(
   return {
     mode: "receipt",
     eventLoop: "shared",
+    fullStageVerification: async ({ stage, host }) => {
+      if (
+        preparation === undefined ||
+        (host.platform !== "linux" && host.platform !== "darwin") ||
+        (host.architecture !== "x64" && host.architecture !== "arm64")
+      )
+        throw new PreparationWorkerError("spawn-failed");
+      const outcome = await preparation.run({
+        kind: "verify",
+        activeVersion: stage.binding.activeVersion,
+        stagedHandle: stage.stagedHandle,
+        host: { platform: host.platform, architecture: host.architecture },
+      });
+      return outcome.staged;
+    },
     fullVerification: async ({ baseDir, version, host }) => {
       if (
         preparation === undefined ||

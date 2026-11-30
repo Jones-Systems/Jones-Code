@@ -155,6 +155,7 @@ export class ServiceLauncherClient extends Context.Service<
       witness: QualifiedTrialRuntimeWitness,
     ) => Effect.Effect<ServerSelfUpdateOutcome, ServiceLauncherClientError>;
     readonly qualifiedUpdates?: boolean;
+    readonly qualifiedPrivateStaging?: boolean;
     readonly qualifiedStaging?: boolean;
     readonly qualifiedRecovery?: boolean;
     readonly stateRecoveryPolicy?: boolean;
@@ -793,6 +794,8 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     prepareQualifiedTrial,
     qualifiedUpdates: context?.qualifiedUpdatesProtocol === 1 && context.startupGateProtocol === 1,
     qualifiedStaging: context?.qualifiedUpdatesProtocol === 1,
+    qualifiedPrivateStaging:
+      context?.privateStageProtocol === 1 && context.startupGateProtocol === 1,
     qualifiedRecovery: context?.qualifiedRecoveryProtocol === 1,
     stateRecoveryPolicy,
     withStateRecoveryPolicy,

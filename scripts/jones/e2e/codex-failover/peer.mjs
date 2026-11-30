@@ -9,13 +9,28 @@ const options = {};
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
   if (arg === "app-server") continue;
-  if (arg === "-c" && args[i + 1] === "thread_unload_delay_secs=0") {
+  if (
+    arg === "-c" &&
+    ["thread_unload_delay_secs=0", 'experimental_thread_store={type="local"}'].includes(args[i + 1])
+  ) {
     i++;
     continue;
   }
-  if (["--hold", "--version", "--defer-close", "--shared-producer"].includes(arg))
+  if (
+    [
+      "--hold",
+      "--version",
+      "--defer-close",
+      "--shared-producer",
+      "--reject-first-unsubscribe",
+      "--archive",
+    ].includes(arg)
+  )
     options[arg] = true;
-  else if (["--state-dir", "--account", "--mode", "--outcome"].includes(arg) && args[i + 1])
+  else if (
+    ["--state-dir", "--account", "--mode", "--outcome", "--hold-marker"].includes(arg) &&
+    args[i + 1]
+  )
     options[arg] = args[++i];
   else throw new Error("Unsupported synthetic CLI argument");
 }
@@ -24,6 +39,7 @@ if (options["--version"]) {
   process.exit(0);
 }
 const instance = options["--account"];
+let rejectUnsubscribe = options["--reject-first-unsubscribe"] === true;
 const mode = options["--mode"] ?? "chain";
 if (options["--outcome"] !== undefined && options["--outcome"] !== "success")
   throw new Error("Unsupported synthetic outcome");
@@ -257,7 +273,7 @@ const finish = (status) => {
   active = undefined;
 };
 const release = () => {
-  if (!active || !options["--hold"]) return;
+  if (!active) return;
   try {
     if (read(`release-${active.id}`) === "SYNTHETIC_RELEASE\n") finish("completed");
   } catch (error) {
@@ -371,11 +387,30 @@ const handle = ({ id, method, params = {} }) => {
   if (method === "thread/read") {
     const snapshot = load(params.threadId);
     trace(method, { nativeThreadId: snapshot.id });
-    return respond({ thread: snapshot });
+    return respond({ thread: { ...snapshot, historyMode: "paginated" } });
+  }
+  if (method === "thread/turns/list") {
+    const snapshot = load(params.threadId);
+    return respond({ data: snapshot.turns.toReversed().slice(0, params.limit), nextCursor: null });
+  }
+  if (method === "thread/revert") {
+    if (active || thread?.id !== params.threadId) throw new Error("Invalid synthetic revert");
+    const index = thread.turns.findIndex(({ id }) => id === params.beforeTurnId);
+    if (index < 0) throw new Error("Unknown synthetic revert target");
+    thread.turns.splice(index);
+    persist();
+    return respond({ thread });
   }
   if (method === "thread/resume") {
+    trace("synthetic/resume-request", {
+      nativeThreadId: params.threadId,
+      historyOverride: params.history != null,
+    });
     if (active) throw new Error("Turn already active");
     const resumed = load(params.threadId);
+    if (resumed.syntheticArchived) {
+      return write({ id, error: { code: -32600, message: `session ${resumed.id} is archived` } });
+    }
     if (!takeWriter(resumed.id)) {
       trace("synthetic/writer-refused", { nativeThreadId: resumed.id });
       return write({
@@ -426,10 +461,11 @@ const handle = ({ id, method, params = {} }) => {
       serviceTier: selection(params.serviceTier),
       inputMarker: currentInputMarker(input[0].text),
       recoveredContext: input[0].text.startsWith("Context handoff ("),
+      textLength: input[0].text.length,
     });
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
-    if (options["--hold"]) {
+    if (options["--hold"] || currentInputMarker(input[0].text) === options["--hold-marker"]) {
       trace("synthetic/held");
       timer = setTimeout(fail, 30000);
       release();
@@ -449,11 +485,35 @@ const handle = ({ id, method, params = {} }) => {
       nextCursor: null,
     });
   if (method === "thread/backgroundTerminals/list") return respond({ data: [], nextCursor: null });
+  if (method === "thread/archive" && options["--archive"]) {
+    if (!ownedLocks.has(params.threadId)) throw new Error("Unknown synthetic thread");
+    const archived = load(params.threadId);
+    save(`thread-${archived.id}.json`, { ...archived, syntheticArchived: true });
+    releaseWriter(params.threadId);
+    trace("synthetic/archived", { nativeThreadId: params.threadId });
+    respond({});
+    notify("thread/archived", { threadId: params.threadId });
+    return;
+  }
+  if (method === "thread/unarchive") {
+    const archived = load(params.threadId);
+    if (archived.syntheticArchived) {
+      const unarchived = { ...archived, syntheticArchived: false };
+      save(`thread-${archived.id}.json`, unarchived);
+      trace("synthetic/unarchived", { nativeThreadId: archived.id });
+      return respond({ thread: unarchived });
+    }
+  }
   if (method === "thread/unsubscribe") {
-    if (!thread || params.threadId !== thread.id) throw new Error("Unknown synthetic thread");
-    trace("synthetic/unsubscribe");
+    trace(method, { nativeThreadId: params.threadId });
+    if (rejectUnsubscribe) {
+      rejectUnsubscribe = false;
+      return write({ id, error: { code: -32600, message: "Synthetic pre-application rejection" } });
+    }
+    if (!ownedLocks.has(params.threadId)) return respond({ status: "notLoaded" });
+    trace("synthetic/unsubscribe", { nativeThreadId: params.threadId });
     respond({ status: "unsubscribed" });
-    closing = thread.id;
+    closing = params.threadId;
     if (options["--defer-close"]) closeTimer = setTimeout(fail, 60000);
     closeThread();
     return;

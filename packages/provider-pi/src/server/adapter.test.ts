@@ -7574,9 +7574,11 @@ describe("PiAdapterV2", () => {
   );
 
   it.effect.each([
-    { outcome: "Pi reads it", status: "completed" },
-    { outcome: "Stop clears it unread", status: "cancelled" },
-  ] as const)("reports a queued steer unread until $outcome", ({ status }) =>
+    { outcome: "Pi reads it", status: "completed", witness: false },
+    { outcome: "Stop clears it unread", status: "cancelled", witness: false },
+    { outcome: "Pi echoes it", status: "completed", witness: true },
+    { outcome: "Stop clears the unconfirmed offer", status: "cancelled", witness: true },
+  ] as const)("reports a queued steer unread until $outcome", ({ status, witness }) =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       fake.setClearQueue({ steering: ["Steer behind a command"], followUp: [] });
@@ -7600,11 +7602,20 @@ describe("PiAdapterV2", () => {
       yield* fake.emit({ type: "agent_start" });
 
       const messageId = "message:thread-pi-test:queued-steer" as never;
-      yield* runtime.steerTurn({
+      const outcomes: Array<{ outcome: string; offerId: string }> = [];
+      const disposition = yield* runtime.steerTurn({
         threadId: THREAD_ID,
         runId: RunId.make("run:thread-pi-test:1"),
         providerThread,
         providerTurnId: providerTurnId!,
+        ...(witness
+          ? {
+              onNativeSteerOutcome: (outcome, offerId) =>
+                Effect.sync(() => {
+                  outcomes.push({ outcome, offerId });
+                }),
+            }
+          : {}),
         message: {
           messageId,
           text: "Steer behind a command",
@@ -7613,11 +7624,20 @@ describe("PiAdapterV2", () => {
           creationSource: "web",
         },
       });
+      const request = yield* fake.takeRequest("prompt");
+      assert.equal(disposition, witness ? "awaiting_native_delivery" : undefined);
       const queued = yield* takeEvent((event) => event.type === "steer.updated");
       assert.deepInclude(queued, { messageId, status: "pending" });
 
+      assert.deepEqual(outcomes, []);
       if (status === "completed") {
-        yield* fake.emit({ type: "message_start", message: { role: "user" } });
+        yield* fake.emit({
+          type: "message_start",
+          message: {
+            role: "user",
+            ...(witness ? { content: "Steer behind a command" } : {}),
+          },
+        });
       } else {
         yield* runtime.interruptTurn({ providerThread, providerTurnId: providerTurnId! });
         yield* fake.takeRequest("abort");
@@ -7626,6 +7646,10 @@ describe("PiAdapterV2", () => {
       }
       const settled = yield* takeEvent((event) => event.type === "steer.updated");
       assert.deepInclude(settled, { messageId, status });
+      assert.deepEqual(
+        outcomes,
+        witness && status === "completed" ? [{ outcome: "accepted", offerId: request["id"] }] : [],
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

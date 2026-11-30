@@ -73,14 +73,17 @@ decisions after native runtime recovery and before delegated-result recovery and
 evidence older than 24 hours cannot start an automatic continuation. Rejected command receipts
 are terminal and never become retry permission.
 
-Loaded Codex account transfers must retain the previous writer until its exact producer exits
+Loaded Codex account transfers retain the previous writer until its exact producer exits
 or its thread closes; an unsubscribe acknowledgement alone does not prove release. The detach
 outbox effect finishes after capturing that obligation, so unrelated destinations can proceed;
 normal preparation and manager admission still fence destinations sharing the native history
 (and unknown destinations). A retired runtime remains unusable for that thread even after
 cancellation, so returning to that account requires a fresh logical session behind the same
-proof barrier. Sources already idle-unloaded keep the existing ordinary rejoin behavior; this
-mechanism neither identifies nor clears a foreign writer.
+proof barrier. If idle unload clears the manager's load slot first, transfer checks each captured
+writer against the attached Codex producer, including earlier conversations in the same pool.
+It can join the exact idle retirement or retire a writer still attached after a rejected unload.
+The destination still waits for exact retirement proof. Foreign writers remain subject to native
+writer exclusion.
 
 Codex control and startup uncertainty belongs to the affected conversation.
 Known native conversations remain fenced across account and runtime changes;
@@ -191,6 +194,17 @@ command returns its receipt without posting the answer twice. The normal message
 resumes a run, queues behind active work, or steers when the adapter supports it. Blocking questions
 retain the provider's live response path. Do not infer that a request has disappeared merely because
 it is outside the recent history window.
+
+When restart retires a live response effect, the answer stays resolved. The
+timeline distinguishes callbacks that were never claimed from callbacks whose
+delivery remains unconfirmed. Startup does not replay a callback owned by a
+lost provider session.
+
+A delegated completion wake carries a reference to a saved task result. For
+providers with deferred Steer delivery, the wake stays claimed until the exact
+offer is acknowledged. Recovery can send a replacement after an explicit
+refusal or a proved unclaimed effect. When delivery is uncertain, the result
+remains available through `task_status` and the timeline records the uncertainty.
 
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the

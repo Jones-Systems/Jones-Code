@@ -67,6 +67,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   commandId: CommandId,
   text: Schema.String,
   restoreToDraft: Schema.optional(Schema.Boolean),
+  fromOrchestrator: Schema.optionalKey(Schema.Literal(true)),
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
@@ -107,6 +108,7 @@ export interface QueuedThreadMessage {
   readonly commandId: CommandId;
   readonly text: string;
   readonly restoreToDraft?: boolean;
+  readonly fromOrchestrator?: true;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;
@@ -160,7 +162,7 @@ export function resolveQueuedThreadSettings(
     modelSelection,
     runtimeMode: message.runtimeMode ?? thread.runtimeMode,
     interactionMode: resolveProviderInteractionMode(
-      provider,
+      message.fromOrchestrator ? undefined : provider,
       message.interactionMode ?? thread.interactionMode,
     ),
   };

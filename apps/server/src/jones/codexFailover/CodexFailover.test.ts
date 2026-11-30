@@ -859,6 +859,12 @@ it.effect(
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, earlier));
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, failed));
       assert.isFalse(
+        yield* ctx.service.holdsChildResult(threadId, earlier, undefined, new Set([earlier.id])),
+      );
+      assert.isTrue(
+        yield* ctx.service.holdsChildResult(threadId, failed, undefined, new Set([failed.id])),
+      );
+      assert.isFalse(
         yield* ctx.service.holdsChildResult(threadId, earlier, earlier.delegatedTaskId),
       );
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, earlier, failed.delegatedTaskId));

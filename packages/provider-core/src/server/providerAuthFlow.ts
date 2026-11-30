@@ -69,6 +69,8 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
     context: ProviderAuthFlowContext,
   ) => Effect.Effect<void, ProviderSetupError, Scope.Scope>;
   readonly logout: Effect.Effect<void | string, ProviderSetupError>;
+  /** Synchronous notification at admission and release, before any credential teardown. */
+  readonly onCredentialChange?: (pending: boolean) => void;
   readonly removeMethod?: (methodId: string) => Effect.Effect<void, ProviderSetupError>;
   readonly timeoutMs?: number;
 }) {
@@ -89,6 +91,12 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   const snapshot = yield* SubscriptionRef.make({ owner: null as string | null, state: empty });
   let active: Flow | undefined;
   let operation: "idle" | "auth" | "stopping" | "closed" = "idle";
+  const setOperation = (next: typeof operation) => {
+    const pending = operation === "auth" || operation === "stopping";
+    const nextPending = next === "auth" || next === "stopping";
+    operation = next;
+    if (pending !== nextPending) options.onCredentialChange?.(nextPending);
+  };
   const sessions = new Set<Scope.Closeable>();
   const stopOwnedSessions = Effect.suspend(() =>
     Effect.forEach(Array.from(sessions), (session) => Scope.close(session, Exit.void), {
@@ -153,7 +161,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
               operation: "import",
               detail: "Finish or cancel the existing sign-in first.",
             });
-          operation = "stopping";
+          setOperation("stopping");
         }),
       );
       const result = yield* Effect.gen(function* () {
@@ -171,7 +179,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
       yield* lock.withPermit(
         Effect.gen(function* () {
           yield* SubscriptionRef.set(snapshot, { owner: null, state });
-          operation = "idle";
+          setOperation("idle");
         }),
       );
       if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
@@ -277,7 +285,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
             respond: undefined,
           };
           active = flow;
-          operation = "auth";
+          setOperation("auth");
           const state: ProviderAuthState = {
             ...empty,
             methods: snapshot.value.state.methods ?? [],
@@ -348,7 +356,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                 const finishing = yield* lock.withPermit(
                   Effect.sync(() => {
                     if (active !== flow) return false;
-                    operation = "stopping";
+                    setOperation("stopping");
                     return true;
                   }),
                 );
@@ -368,7 +376,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                         : failureMessage(result.cause),
                     });
                     active = undefined;
-                    operation = "idle";
+                    setOperation("idle");
                   }),
                 );
               }),
@@ -460,13 +468,13 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
             message: "Sign-in cancelled.",
           });
           active = undefined;
-          operation = "stopping";
+          setOperation("stopping");
           return flow;
         }),
       );
       if (flow.responseFiber) yield* Fiber.interrupt(flow.responseFiber);
       if (flow.fiber) yield* Fiber.interrupt(flow.fiber);
-      operation = "idle";
+      setOperation("idle");
       return snapshot.value.state;
     }, Effect.uninterruptible),
     logout: Effect.fn("providerAuthFlow.logout")(function* (stopSessions) {
@@ -478,7 +486,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
               operation: "logout",
               detail: "Provider setup is already stopping.",
             });
-          operation = "stopping";
+          setOperation("stopping");
           const flow = active;
           active = undefined;
           return flow;
@@ -503,7 +511,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
       yield* lock.withPermit(
         Effect.gen(function* () {
           yield* SubscriptionRef.set(snapshot, { owner: null, state });
-          operation = "idle";
+          setOperation("idle");
         }),
       );
       if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
@@ -529,7 +537,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   };
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
-      operation = "closed";
+      setOperation("closed");
       const flow = active;
       active = undefined;
       if (flow?.responseFiber) yield* Fiber.interrupt(flow.responseFiber);

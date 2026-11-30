@@ -19,7 +19,8 @@
     "packages/provider-core/src/server/textGenerationOperations.ts",
     "apps/server/src/peer/RemoteDelegation.ts",
     "apps/server/src/peer/PeerForwarding.ts",
-    "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.ts"
+    "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.ts",
+    "apps/server/src/orchestration-v2/RestartBackgroundNote.ts"
   ],
   "tombstones": [
     "apps/server/src/persistence/Migrations/064_PeerLinks.ts",
@@ -105,6 +106,10 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/remoteDelegation/ObservationHooks.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/remoteDelegation/BlockingQuestions.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",

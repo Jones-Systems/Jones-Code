@@ -2,6 +2,8 @@ import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
+  OrchestratorMcpCapabilitiesInput,
+  OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
@@ -9,6 +11,7 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -60,11 +63,12 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadInterruptInput,
     ) => Effect.Effect<OrchestratorMcpThreadInterruptResult, OrchestratorMcpFailure>;
-    /** `t3_thread_wait` there, bounded like a local wait. */
+    /** `t3_thread_wait` there, bounded like a local wait. Followers can require named settlement. */
     readonly waitForThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
+      options?: { readonly namedSettlementOnly: true },
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -148,7 +152,24 @@ const make = Effect.gen(function* () {
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = Effect.fn(
     "PeerForwarding.waitForThread",
-  )(function* (scope, environmentId, input) {
+  )(function* (scope, environmentId, input, options) {
+    let untilDelegatedWorkSettled = input.untilDelegatedWorkSettled;
+    if (options?.namedSettlementOnly && untilDelegatedWorkSettled === true) {
+      // Existing followers keep polling even when new linked work is disabled.
+      const { features } = yield* forward<OrchestratorMcpCapabilitiesResult>(
+        scope,
+        "orchestrator_capabilities",
+        OrchestratorMcpCapabilitiesInput,
+        OrchestratorMcpCapabilitiesResult,
+        environmentId,
+        {},
+        true,
+      );
+      // Older peers apply this flag to the whole thread. Their explicit-run
+      // wait still follows the original run's restart chain.
+      if (features.remoteTaskNamedSettlementVersion !== REMOTE_TASK_NAMED_SETTLEMENT_VERSION)
+        untilDelegatedWorkSettled = undefined;
+    }
     let remaining = Math.min(
       MAX_WAIT_TIMEOUT_MS,
       Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
@@ -166,9 +187,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(runId === undefined ? {} : { runId }),
           timeoutMs: chunk,
-          ...(input.untilDelegatedWorkSettled === undefined
-            ? {}
-            : { untilDelegatedWorkSettled: input.untilDelegatedWorkSettled }),
+          ...(untilDelegatedWorkSettled === undefined ? {} : { untilDelegatedWorkSettled }),
           ...(input.observeBlockingQuestions === undefined
             ? {}
             : { observeBlockingQuestions: input.observeBlockingQuestions }),
@@ -184,7 +203,7 @@ const make = Effect.gen(function* () {
       remaining -= chunk;
       if (!result.timedOut || remaining <= 0) return result;
       // Later pieces wait for the run the first one picked, not a newer one.
-      runId = result.runId ?? undefined;
+      runId = input.runId ?? result.runId ?? undefined;
     }
   });
 

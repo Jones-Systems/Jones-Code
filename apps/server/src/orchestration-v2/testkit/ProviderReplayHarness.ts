@@ -8,6 +8,8 @@ import * as StartRefusalProbe from "../../jones/startRefusal/Probe.ts";
 import * as GoalContinuityRuntime from "../../jones/goals/continuity/RuntimeIntegration.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import type * as CheckoutIntent from "../../jones/ordinaryCheckout/CheckoutIntent.ts";
+import * as RecoveryStartDenial from "../../jones/provider/RecoveryStartDenial.ts";
+import type { PreparedStartCheckout } from "../../jones/workspaceLifecycle/PreparedStartCheckout.ts";
 import * as RuntimeLayer from "../runtimeLayer.ts";
 import { resolveServerParallelismProfile } from "../../jones/serverParallelism/config.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
@@ -587,6 +589,8 @@ export function layerWithRegistryAndServices<Error>(
     readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
     readonly databaseLayer?: Layer.Layer<SqlClient.SqlClient, ReplayDatabaseError>;
     readonly runEffectWorker?: boolean;
+    readonly useProductionThreadManagement?: boolean;
+    readonly idleTimeoutMs?: number;
     readonly mcpSessionRegistryLayer?: Layer.Layer<McpSessionRegistry.McpSessionRegistry>;
     readonly startRefusalProbeLayer?: Layer.Layer<StartRefusalProbe.Probe> | false;
     readonly isMcpCallerAttached?: ProviderSessionManager.ProviderSessionManagerV2["Service"]["isMcpCallerAttached"];
@@ -606,6 +610,11 @@ export function layerWithRegistryAndServices<Error>(
     readonly wrapProjectionStore?: (
       store: ProjectionStore.ProjectionStoreV2Shape,
     ) => ProjectionStore.ProjectionStoreV2Shape;
+    readonly wrapEventSink?: (sink: EventSink.EventSinkV2Shape) => EventSink.EventSinkV2Shape;
+    readonly preparedStartCheckoutLayer?: Layer.Layer<
+      PreparedStartCheckout,
+      ReplayInfrastructureError
+    >;
     readonly managedPolicy?: ManagedPolicyDocument;
     /** The instances the ingestor reads snapshots from, such as an endpoint behind a hub. */
     readonly providerInstances?: Partial<
@@ -723,11 +732,23 @@ export function layerWithRegistryAndServices<Error>(
             ),
           ),
         ));
-  const layerEventSinkProvided = EventSink.layerFromStores.pipe(
+  const layerEventSink = EventSink.layerFromStores.pipe(
     Layer.provide(
-      Layer.mergeAll(layerStores, layerStartRefusals, options.checkoutIntentLayer ?? Layer.empty),
+      Layer.mergeAll(
+        layerStores,
+        layerStartRefusals,
+        options.checkoutIntentLayer ?? Layer.empty,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
+      ),
     ),
   );
+  const wrapEventSink = options.wrapEventSink;
+  const layerEventSinkProvided =
+    wrapEventSink === undefined
+      ? layerEventSink
+      : Layer.effect(EventSink.EventSinkV2, Effect.map(EventSink.EventSinkV2, wrapEventSink)).pipe(
+          Layer.provide(layerEventSink),
+        );
   const layerRuntime = RuntimePolicy.layerEnforcingCeiling.pipe(
     Layer.provide(Layer.merge(layerRuntimeBase, layerServerSettings)),
   );
@@ -789,6 +810,7 @@ export function layerWithRegistryAndServices<Error>(
   );
   const layerProviderSessionManagerBase = ProviderSessionManager.layerWithOptions({
     configureMcp: options.configureMcp ?? false,
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -860,6 +882,7 @@ export function layerWithRegistryAndServices<Error>(
         layerEventSinkProvided,
         layerControlAdmission,
         layerStartRefusals,
+        options.preparedStartCheckoutLayer ?? Layer.empty,
       ),
     ),
   );
@@ -967,7 +990,7 @@ export function layerWithRegistryAndServices<Error>(
       ),
     ),
   );
-  const layerThreadManagementProvided = Layer.unwrap(
+  const layerThreadManagementStub = Layer.unwrap(
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
@@ -997,6 +1020,20 @@ export function layerWithRegistryAndServices<Error>(
       });
     }),
   ).pipe(Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandReceiptStoreProvided)));
+  const layerThreadManagementProvided =
+    options.useProductionThreadManagement === true
+      ? ThreadManagementService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerOrchestratorProvided,
+              layerProviderSessionManagerProvided,
+              layerCommandReceiptStoreProvided,
+              layerServerSettings,
+              layerDatabase,
+            ),
+          ),
+        )
+      : layerThreadManagementStub;
   const layerContinuationWorkerProvided =
     options.runContinuationWorker === true
       ? ProviderContinuationService.layer.pipe(
@@ -1056,6 +1093,11 @@ export function layerWithRegistryAndServices<Error>(
     }),
   ).pipe(Layer.provide(Layer.merge(layerEffectExecutorBase, layerCurrentRuntimeStop)));
   const layerEffectWorkerProvided = EffectWorker.layer.pipe(
+    Layer.provide(
+      RecoveryStartDenial.layer.pipe(
+        Layer.provide(Layer.mergeAll(layerStores, layerEventSinkProvided, IdAllocator.layer)),
+      ),
+    ),
     Layer.provide(Layer.merge(layerStores, layerEffectExecutorProvided)),
   );
   const layerReplayRuntime = Layer.mergeAll(
@@ -1079,7 +1121,7 @@ export function layerWithRegistryAndServices<Error>(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 
-  if (options.runEffectWorker === false) {
+  if (options.runEffectWorker === false && options.recoverOnStartup !== true) {
     return layerReplayRuntime;
   }
   // Build recovery before runtime so it commits before the effect worker claims work.
@@ -1112,7 +1154,7 @@ export function layerWithRegistryAndServices<Error>(
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       yield* orchestrator.recoverDelegatedTasks;
-      yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
+      if (options.runEffectWorker !== false) yield* EffectWorker.runDaemon.pipe(Effect.forkScoped);
       return orchestrator;
     }),
   ).pipe(Layer.provideMerge(layerReplayRuntime), Layer.provide(layerStartupRecovery));

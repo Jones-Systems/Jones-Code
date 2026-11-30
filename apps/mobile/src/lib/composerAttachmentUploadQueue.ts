@@ -4,6 +4,7 @@ import type { AttachmentUploadStatus } from "@t3tools/client-runtime/state/attac
 import { msg } from "gt-react-native";
 import { m, type MessageResolver } from "../i18n/messages";
 
+import { readOrchestratorDraftKey } from "../jones/mobileOrchestrator/draft";
 import { parseLegacyNewTaskDraftKey } from "../state/new-task-draft-key";
 import type { DraftComposerAttachment } from "./composerImages";
 
@@ -44,6 +45,8 @@ export function composerDraftEnvironmentId(
     const legacy = parseLegacyNewTaskDraftKey(draftKey);
     return legacy === null ? null : EnvironmentId.make(legacy.environmentId);
   }
+  const dispatcher = readOrchestratorDraftKey(draftKey);
+  if (dispatcher) return dispatcher.environmentId;
   let match: EnvironmentId | null = null;
   for (const environmentId of environmentIds) {
     if (

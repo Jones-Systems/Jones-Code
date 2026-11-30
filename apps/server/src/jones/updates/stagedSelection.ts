@@ -273,6 +273,43 @@ function decodeReplacementIntent(value: unknown): ReplacementIntent | undefined 
   return undefined;
 }
 
+/** Keep both sides of an interrupted replacement. Invalid evidence blocks reclamation. */
+export async function referencedStageHandles(baseDir: string): Promise<ReadonlySet<string>> {
+  const directory = NodePath.join(baseDir, "runtime", "jones-updates", "selections");
+  const stat = await NodeFSP.lstat(directory).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return undefined;
+    throw cause;
+  });
+  if (stat === undefined) return new Set();
+  if (
+    !stat.isDirectory() ||
+    stat.uid !== NodeOS.userInfo().uid ||
+    (stat.mode & 0o022) !== 0 ||
+    (await NodeFSP.realpath(directory)) !== directory
+  )
+    throw new Error("Unknown staged selection directory. Update storage cleanup is held.");
+  const entries = await NodeFSP.readdir(directory);
+  const handles = new Set<string>();
+  for (const name of entries) {
+    const file = NodePath.join(directory, name);
+    if (/^[a-f0-9]{64}\.json$/.test(name)) {
+      const selection = await readSelection(file);
+      if (selection !== undefined) handles.add(selection.stagedHandle);
+    } else if (/^[a-f0-9]{64}\.json\.replacement$/.test(name)) {
+      const intent = await readSelectionFile(file, decodeReplacementIntent);
+      if (intent !== undefined) {
+        handles.add(intent.previous.stagedHandle);
+        handles.add(intent.next.stagedHandle);
+      }
+    } else if (!/^[a-f0-9]{64}\.json(?:\.replacement)?\.[a-f0-9-]{36}\.tmp$/.test(name)) {
+      throw new Error("Unknown staged selection evidence. Update storage cleanup is held.");
+    }
+  }
+  // Establish durability if a previous pointer unlink lost its fsync acknowledgement.
+  await syncSelectionHierarchy(directory);
+  return handles;
+}
+
 function assertReplacementBinding(binding: QualifiedRuntimeBinding, intent: ReplacementIntent) {
   if (
     JSON.stringify(binding) !== JSON.stringify(intent.previous.binding) ||

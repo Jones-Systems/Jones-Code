@@ -1242,6 +1242,104 @@ const optionValues = (question: OrchestrationV2UserInputQuestion | undefined) =>
 describe("AcpAdapterV2", () => {
   beforeAll(() => bundleAgents);
 
+  it.live("keeps an ACP wake unconfirmed after its injection deadline", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-wake-steer");
+      const threadId = ThreadId.make("thread-acp-wake-steer");
+      const finishPrompt = yield* Deferred.make<void>();
+      let notify: Parameters<
+        AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]
+      >[0];
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          steering: {
+            send: () => Effect.succeed("steer-1"),
+            injectedSteerId: ({ update }) =>
+              update.sessionUpdate === "session_info_update"
+                ? (update.title ?? undefined)
+                : undefined,
+          },
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  notify = handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+              prompt: () =>
+                Deferred.await(finishPrompt).pipe(Effect.as({ stopReason: "end_turn" as const })),
+            }),
+          }),
+        },
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-wake-steer"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const input = makeTurnInput({
+        threadId,
+        providerThread,
+        instanceId,
+        runtimePolicy,
+        now: yield* DateTime.now,
+        ordinal: 1,
+      });
+      const running = yield* runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "running",
+        ),
+        Stream.runHead,
+        Effect.forkScoped,
+      );
+      yield* runtime.startTurn(input);
+      const event = Option.getOrThrow(yield* Fiber.join(running));
+      if (event.type !== "provider_turn.updated") return assert.fail("expected a running turn");
+      const outcomes: Array<readonly [string, string]> = [];
+      const result = yield* runtime.steerTurn({
+        threadId,
+        runId: input.runId,
+        providerThread,
+        providerTurnId: event.providerTurn.id,
+        message: { ...input.message, messageId: MessageId.make("delegated-wake") },
+        onNativeSteerOutcome: (outcome, id) => Effect.sync(() => void outcomes.push([outcome, id])),
+      });
+      assert.equal(result, "awaiting_native_delivery");
+      assert.deepEqual(outcomes, []);
+      yield* notify!({
+        sessionId: "mock-session-1",
+        update: { sessionUpdate: "session_info_update", title: "steer-other" },
+      });
+      assert.deepEqual(outcomes, []);
+      for (const _ of [1, 2])
+        yield* notify!({
+          sessionId: "mock-session-1",
+          update: { sessionUpdate: "session_info_update", title: "steer-1" },
+        });
+      assert.deepEqual(outcomes, [["accepted", "steer-1"]]);
+      yield* Deferred.succeed(finishPrompt, undefined);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live("keeps a completed tool's status when its linked ACP terminal streams output", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-terminal-linked-tool");
