@@ -6,7 +6,6 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - models the service manager reading disk through the launcher's Promise callback.
 import * as NodeFSP from "node:fs/promises";
-import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -257,9 +256,9 @@ const writeFakeRuntime = (
   });
 
 // These fixtures bind real launcher receipts, whose home path must be canonical.
-const runLauncher = async (root: string) => {
+const runLauncher = async (root: string, path: Path.Path) => {
   // The production launcher verifies directory custody before retracting a receipt.
-  const runtimeDir = NodePath.join(root, "runtime");
+  const runtimeDir = path.join(root, "runtime");
   await NodeFSP.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
   await NodeFSP.chmod(runtimeDir, 0o700);
   vi.stubEnv("T3CODE_HOME", root);
@@ -635,7 +634,7 @@ setInterval(() => {}, 1_000);
       vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.plist");
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       assert.equal(yield* fs.readFileString(unitPath), render("1.1.0"));
@@ -700,7 +699,7 @@ setInterval(() => {}, 1_000);
         vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.service");
 
         yield* Effect.promise(() =>
-          expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+          expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
         );
 
         assert.equal(yield* fs.readFileString(unitPath), render("1.1.0"));
@@ -743,7 +742,7 @@ setInterval(() => {}, 1_000);
       vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.plist");
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       const { size } = yield* fs.stat(plan.logPath);
@@ -777,7 +776,7 @@ process.exit(0);
       yield* fs.writeFileString(restartPending, `${activeVersion}\n`);
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       assert.isTrue(yield* fs.exists(path.join(versionDir, "started")));
@@ -811,7 +810,7 @@ process.exit(0);
       );
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       assert.isTrue(yield* fs.exists(path.join(versionDir, "started")));
@@ -839,7 +838,7 @@ process.exit(0);
       vi.stubEnv("T3_BOOT_SERVICE_UNIT", undefined);
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       assert.isTrue(yield* fs.exists(path.join(versionDir, "started")));
@@ -889,7 +888,7 @@ process.exit(0);
       vi.stubEnv("T3_BOOT_SERVICE_UNIT", "t3code.plist");
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow("Active child exited unexpectedly (0)."),
+        expect(runLauncher(root, path)).rejects.toThrow("Active child exited unexpectedly (0)."),
       );
 
       assert.deepEqual(
@@ -931,7 +930,7 @@ process.exit(0);
       const childCount = spawnedChildren.length;
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow(
+        expect(runLauncher(root, path)).rejects.toThrow(
           "Service state is missing and retained runtime or recovery evidence requires reconciliation.",
         ),
       );
@@ -978,7 +977,9 @@ process.exit(0);
       ]) {
         yield* fs.writeFileString(statePath, contents);
         yield* Effect.promise(() =>
-          expect(runLauncher(root)).rejects.toThrow("Service state is invalid or unsupported."),
+          expect(runLauncher(root, path)).rejects.toThrow(
+            "Service state is invalid or unsupported.",
+          ),
         );
         assert.equal(yield* fs.readFileString(statePath), contents);
         assert.equal(spawnedChildren.length, childCount);
@@ -998,7 +999,7 @@ process.exit(0);
       const childCount = spawnedChildren.length;
 
       yield* Effect.promise(() =>
-        expect(runLauncher(root)).rejects.toThrow(
+        expect(runLauncher(root, path)).rejects.toThrow(
           "Selected t3@1.0.0 runtime is missing or incomplete.",
         ),
       );
