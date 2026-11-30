@@ -519,7 +519,6 @@ export interface ChatComposerProps {
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
   ) => void;
-  onSteerNextQueuedMessage: () => boolean;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -643,7 +642,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onCompactContext,
     onSteerNextQueuedMessage,
     onSend,
-    onSteerNextQueuedMessage,
     captureDetachedSend,
     onResume,
     onInterrupt,

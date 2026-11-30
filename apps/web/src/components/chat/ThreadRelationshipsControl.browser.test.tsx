@@ -500,11 +500,11 @@ it("shows the full title and reads a remote subagent through its linked source",
   );
 
   await row.click();
-  const panel = selectThreadRightPanelState(
+  const openedPanel = selectThreadRightPanelState(
     useRightPanelStore.getState().byThreadKey,
     scopeThreadRef(environmentId, threadId),
   );
-  expect(panel).toMatchObject({
+  expect(openedPanel).toMatchObject({
     isOpen: true,
     activeSurfaceId: "linked-thread:environment:remote-env:remote-thread",
     surfaces: [

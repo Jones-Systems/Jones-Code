@@ -12,7 +12,6 @@ import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
-  ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,

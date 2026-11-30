@@ -28,8 +28,6 @@ import {
   shellStreamItemFromThreadShell,
   shellStreamItemsFromInitialSnapshot,
   shellSnapshotForSubscriber,
-  shellStreamItemFromThreadShell,
-  toShellApplicationEvent,
   shouldPublishShellApplicationEvent,
   skipUnchangedThreadShells,
   toShellApplicationEvent,

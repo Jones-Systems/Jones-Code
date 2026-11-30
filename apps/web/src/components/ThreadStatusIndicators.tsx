@@ -68,7 +68,6 @@ import {
 } from "./pullRequest/pullRequestIcons";
 import { resolvePullRequestState } from "./pullRequest/pullRequestPresentation";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
-import { FolderGit2Icon } from "lucide-react";
 
 export interface PrStatusIndicator {
   label: string;

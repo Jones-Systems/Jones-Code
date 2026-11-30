@@ -23,7 +23,6 @@ import {
   deleteSelectedThreadEntries,
   filterSidebarOperatingThreads,
   isSidebarThreadOperating,
-  filterSidebarV2VisibleThreads,
   getFallbackThreadIdAfterDelete,
   hasUnseenCompletion,
   orderItemsByPreferredIds,

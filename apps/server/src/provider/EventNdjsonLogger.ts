@@ -494,35 +494,31 @@ async function enforceRetention(input: {
     }
   }
 
-  let totalBytes = files.reduce((total, file) => total + file.size, 0);
-  const remove = async (file: (typeof files)[number]) => {
+  const removalOrder = (path: string) =>
+    path.endsWith(".rotating.json") ? 2 : path.endsWith(".rotating") ? 1 : 0;
+  const remove = async (file: RetentionEntry) => {
+    if (unreadable.has(file.name)) return false;
     // Reserve the whole rotating family against both current and newly admitted writers.
-    const release = input.reserveRemoval(file.filePath);
+    const release = input.reserveRemoval(NodePath.join(input.directory, file.name));
     if (!release) return false;
     try {
-      await NodeFS.promises.rm(file.filePath, { force: true });
-      totalBytes -= file.size;
+      // Keep the staged file and journal until the other payload files have been removed.
+      file.members.sort((left, right) => removalOrder(left.path) - removalOrder(right.path));
+      while (file.members.length > 0) {
+        const { path: filePath, size } = file.members[0]!;
+        try {
+          await NodeFS.promises.rm(filePath, { force: true });
+        } catch (cause) {
+          failures.push({ filePath, cause });
+          return false;
+        }
+        file.members.shift();
+        totalBytes -= size;
+      }
       return true;
-    } catch (cause) {
-      failures.push({ filePath: file.filePath, cause });
-      return false;
     } finally {
       release();
     }
-    // Keep the staged file and journal until the other payload files have been removed.
-    file.members.sort((left, right) => removalOrder(left.path) - removalOrder(right.path));
-    while (file.members.length > 0) {
-      const { path: filePath, size } = file.members[0]!;
-      try {
-        await NodeFS.promises.rm(filePath, { force: true });
-      } catch (cause) {
-        failures.push({ filePath, cause });
-        return false;
-      }
-      file.members.shift();
-      totalBytes -= size;
-    }
-    return true;
   };
 
   const retained: RetentionEntry[] = [];
