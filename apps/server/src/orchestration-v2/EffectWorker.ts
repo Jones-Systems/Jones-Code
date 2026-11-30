@@ -139,8 +139,10 @@ class SteerBatchRestoreError extends Schema.TaggedError<
 const isSteerBatchRestoreError = Schema.is(SteerBatchRestoreError);
 
 // Keep an owner for starting runs when persistence or restart cleanup fails.
-const ownsStartingRun = (effectType: EffectOutbox.OrchestrationEffectV2["request"]["type"]) =>
-  effectType === "provider-turn.start" || effectType === "provider-turn.restart";
+const ownsStartingRun = (request: EffectOutbox.OrchestrationEffectV2["request"]) =>
+  request.type === "provider-turn.start" ||
+  request.type === "provider-turn.restart" ||
+  (request.type === "provider-session.detach" && request.handoffRunId !== undefined);
 
 const cannotSettleRun = (cause: Cause.Cause<unknown>) =>
   Cause.findErrorOption(cause).pipe(
@@ -360,7 +362,7 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
             }
-            return isAccountTransferDetach(effect, commandReceipts).pipe(
+            const detach = isAccountTransferDetach(effect, commandReceipts).pipe(
               Effect.flatMap((retireOnAccountTransfer) =>
                 providerSessions.detach({
                   providerSessionId: request.providerSessionId,
@@ -370,8 +372,51 @@ export const layerExecutor: Layer.Layer<
                     ? {}
                     : { revokeMcpCredential: request.revokeMcpCredential }),
                   ...(retireOnAccountTransfer ? { retireOnAccountTransfer: true as const } : {}),
+                  ...(request.handoffProviderThread === undefined
+                    ? {}
+                    : { handoffProviderThread: request.handoffProviderThread }),
                 }),
               ),
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: request.type,
+                    cause,
+                  }),
+              ),
+            );
+            const { handoffRunId } = request;
+            if (handoffRunId === undefined) return detach;
+            return Effect.gen(function* () {
+              const run = yield* projectionStore.getRun(effect.threadId, handoffRunId);
+              if (
+                run?.status !== "starting" ||
+                run.activeAttemptId == null ||
+                run.rootNodeId == null
+              )
+                return;
+              const { activeAttemptId: attemptId, rootNodeId } = run;
+              yield* detach.pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Provider handoff could not release the source", {
+                    runId: handoffRunId,
+                    cause,
+                  }).pipe(
+                    Effect.andThen(
+                      providerTurnStart.failStartingRun({
+                        threadId: effect.threadId,
+                        runId: handoffRunId,
+                        attemptId,
+                        rootNodeId,
+                        message:
+                          "The previous provider did not confirm releasing this conversation.",
+                      }),
+                    ),
+                  ),
+                ),
+              );
+            }).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -1746,7 +1791,7 @@ export const layerWithOptions = (
                   : notificationDeliveryUnknown ||
                       terminalFailure ||
                       (effect.attemptCount >= maxAttempts &&
-                        (!ownsStartingRun(effect.request.type) || cannotSettleRun(exit.cause)))
+                        (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))
                     ? yield* settleClaim(
                         effect,
                         (current) =>

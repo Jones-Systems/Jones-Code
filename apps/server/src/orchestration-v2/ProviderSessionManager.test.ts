@@ -5113,7 +5113,13 @@ it.effect(
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
-        const open = manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const open = manager.open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
         const latestStatus = projectionStore
           .getThreadProjection(threadId)
           .pipe(Effect.map((projection) => projection.providerSessions.at(-1)?.status));
@@ -5124,12 +5130,10 @@ it.effect(
         yield* Deferred.await(pause.paused);
         assert.isFalse(yield* manager.isLive(providerSessionId));
 
-        // ...when the same id reopens and records ready.
-        yield* open;
-        assert.isTrue(yield* manager.isLive(providerSessionId));
-        assert.equal(yield* latestStatus, "ready");
-
+        // Reopening the same id may start, but its status is serialized after the release.
+        const reopening = yield* open.pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.succeed(pause.resume, undefined);
+        yield* Fiber.join(reopening);
         yield* Fiber.join(closing);
 
         assert.equal((yield* Ref.get(state)).openCount, 2);
@@ -5167,14 +5171,21 @@ it.effect(
         const latestStatus = projectionStore
           .getThreadProjection(threadId)
           .pipe(Effect.map((projection) => projection.providerSessions.at(-1)?.status));
-        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        const open = manager.open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* open;
 
         // The old runtime is still shutting down after it left the live map...
         const closing = yield* manager.close(providerSessionId).pipe(Effect.forkChild);
         yield* Deferred.await(scopeCloseReached);
 
         // ...while a replacement opens and fails, leaving the live map empty again.
-        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* open;
         yield* manager.release({
           providerSessionId,
           reason: "runtime_error",
@@ -5773,9 +5784,8 @@ it.effect.each([
           idAllocator,
           threadId: secondThreadId,
           providerSessionId,
-          nativeThreadId: "native-thread:second",
-          now,
           nativeThreadId: "native-thread-second",
+          now,
         });
         const firstRunId = idAllocator.derive.run({ threadId: firstThreadId, ordinal: 1 });
         yield* eventSink.write({
@@ -5918,7 +5928,7 @@ it.effect.each([
         yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
         yield* resumeSecondThread;
         assert.equal((yield* Ref.get(state)).resumeCount, ++resumeCount);
-        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread:second"]);
+        assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread-second"]);
         const subscribe = firstRuntime.subscribeEvents;
         assert.isDefined(subscribe);
         if (subscribe === undefined) return;
@@ -6496,7 +6506,145 @@ it.effect.each([
 );
 
 it.effect(
-  "account transfer retires the parent writer when its projection includes an attached native child",
+  "ProviderSessionManagerV2 archives a delivered delegated child when a settle detaches it before its idle unload",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const unloads = yield* Queue.unbounded<string>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const parentThreadId = ThreadId.make("thread-provider-session-manager-settle-parent");
+        const parentRunId = idAllocator.derive.run({ threadId: parentThreadId, ordinal: 1 });
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const threadId = ThreadId.make("thread-provider-session-manager-settle-child");
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const taskId = idAllocator.derive.rootNode({ runId });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-settled",
+        });
+        const created = yield* makeThreadCreatedEvent({
+          idAllocator,
+          threadId,
+          now,
+          delegatedBy: parentThreadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId: parentThreadId, now }),
+            {
+              ...created,
+              payload: { ...created.payload, forkedFrom: { type: "node", nodeId: taskId } },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: parentThreadId }),
+              type: "subagent.updated",
+              threadId: parentThreadId,
+              nodeId: taskId,
+              providerInstanceId: modelSelection.instanceId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId: parentThreadId,
+                runId: parentRunId,
+                parentNodeId: idAllocator.derive.rootNode({ runId: parentRunId }),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: CODEX_DRIVER,
+                providerInstanceId: modelSelection.instanceId,
+                providerThreadId: null,
+                childThreadId: threadId,
+                nativeTaskRef: null,
+                prompt: "Delegated work",
+                title: null,
+                model: null,
+                completionDelivery: { state: "delivered", observedByRunId: null },
+                status: "completed",
+                result: "Done.",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            } satisfies OrchestrationV2DomainEvent,
+          ],
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* runtime.startTurn({
+          appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+          threadId,
+          runId,
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+          rootNodeId: idAllocator.derive.rootNode({ runId }),
+          providerThread,
+          message: {
+            createdBy: "agent",
+            creationSource: "server",
+            messageId: yield* idAllocator.allocate.message({ threadId, ordinal: 1 }),
+            text: "Delegated work",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        const subscription = yield* runtime.subscribeEvents!;
+        yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: CODEX_DRIVER,
+            nativeTurnId: "native-turn-settled",
+          }),
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+        yield* subscription.events.pipe(Stream.runHead);
+
+        // Auto-settle detaches the finished child before its idle unload fires.
+        yield* manager.detach({ providerSessionId, threadId });
+        assert.equal(yield* Queue.take(unloads), "archive:native-settled");
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            unloads,
+            hasPendingBackgroundWork: Effect.succeed(true),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 unloads each idle native thread a fresh session replaced in the same app thread",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
@@ -6608,7 +6756,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
-        const { manager, parent } = yield* makeNativeChildFixture();
+        const { manager, parent, resumeChild, runtime } = yield* makeNativeChildFixture();
         const now = yield* DateTime.now;
         const { threadId, providerSessionId } = parent;
         const providerThread = makeProviderThread({
@@ -6629,13 +6777,8 @@ it.effect(
             },
           ],
         });
-        const runtime = yield* manager.open({
-          threadId,
-          providerSessionId,
-          modelSelection,
-          runtimePolicy,
-        });
         yield* runtime.resumeThread({ providerThread, threadId, modelSelection, runtimePolicy });
+        yield* resumeChild;
 
         // A restart_and_resume switch moves the same row to the other instance's session.
         const otherInstanceId = ProviderInstanceId.make("codex-other");
@@ -6660,6 +6803,7 @@ it.effect(
         yield* manager.detach({ ...parent, handoffProviderThread: providerThread });
 
         assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-thread"]);
+        assert.isTrue(yield* manager.isLive(providerSessionId));
       }).pipe(
         Effect.provide(
           layerTest({

@@ -31,6 +31,11 @@ const KNOWN_SHARED_DIRECTORIES = [
 
 // auth.lock guards the shadow home's private auth.json.
 const PRIVATE_ENTRY_NAMES = new Set(["auth.json", "auth.lock", "models_cache.json"]);
+const PARTITIONED_MODELS_CACHE_PATTERN = /^models_cache\.[^.]+\.json$/;
+
+function isPrivateEntryName(entryName: string): boolean {
+  return PRIVATE_ENTRY_NAMES.has(entryName) || PARTITIONED_MODELS_CACHE_PATTERN.test(entryName);
+}
 // Entries each shadow home keeps for itself. SQLite maintenance stays per account, so an account
 // home never links the shared `.sqlite-maintenance.lock` and one account's maintenance cannot
 // block another's. Finder keeps its metadata separately for each directory.

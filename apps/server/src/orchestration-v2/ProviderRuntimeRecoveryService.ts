@@ -862,6 +862,8 @@ export const make = Effect.gen(function* () {
             // So does a feedback card, answered from what it recorded.
             candidate.type !== "feedback_request" &&
             // The orchestrator checks pending steers against their delivery evidence.
+            candidate.type !== "handoff_request" &&
+            // The orchestrator queues a steer the provider never reported reading.
             !(
               candidate.type === "user_message" &&
               candidate.status === "pending" &&
