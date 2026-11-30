@@ -228,6 +228,51 @@ test("cache reuse is limited to exact same-repository ordinary PR diffs", () => 
   assert.notEqual(evaluate(pr, pr, null), true);
 });
 
+test("same-head reruns with a moved canonical main base retain cache eligibility and full selection", () => {
+  const repo = { ...event.repository, id: 123 };
+  const pr = {
+    ...event.pull_request,
+    state: "open",
+    base: { ...event.pull_request.base, repo },
+    head: { ...event.pull_request.head, repo },
+  };
+  const moved = { ...pr, base: { ...pr.base, sha: "c".repeat(40) } };
+  const classify = (metadata, attempt, runRepository = repo.full_name) =>
+    changedPaths(
+      "pull_request",
+      { repository: repo, pull_request: pr },
+      (command) => {
+        assert.equal(command, "gh");
+        return JSON.stringify(metadata);
+      },
+      runRepository,
+      attempt,
+    );
+
+  const rerun = classify(moved, "2");
+  assert.equal(rerun.files, null);
+  assert.equal(rerun.serverCacheEligible, true);
+  assert.notEqual(rerun.serverCachePilot, true);
+  assert.equal(select(rerun.files, packages).test_server, true);
+  assert.equal(select(rerun.files, packages).test_web, true);
+  for (const [metadata, attempt, runRepository] of [
+    [moved, undefined],
+    [moved, "1"],
+    [moved, "2x"],
+    [moved, "2", "other/repo"],
+    [{ ...moved, state: "closed" }, "2"],
+    [{ ...moved, stack: {} }, "2"],
+    [{ ...moved, base: { ...moved.base, ref: "other" } }, "2"],
+    [{ ...moved, base: { ...moved.base, repo: { ...repo, id: 456 } } }, "2"],
+    [{ ...moved, head: { ...moved.head, repo: { ...repo, id: 456 } } }, "2"],
+    [{ ...moved, head: { ...moved.head, sha: "d".repeat(40) } }, "2"],
+  ]) {
+    const unqualified = classify(metadata, attempt, runRepository);
+    assert.equal(unqualified.files, null);
+    assert.notEqual(unqualified.serverCacheEligible, true);
+  }
+});
+
 test("a depth-two merge checkout recovers the missing event base and keeps the merge HEAD", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "jones-ci-pr-objects-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
