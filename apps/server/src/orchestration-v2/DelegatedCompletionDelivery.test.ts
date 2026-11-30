@@ -2324,9 +2324,34 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
               taskIds: [child.task.id],
             },
           });
-          const wakeRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-            (run) => run.userMessageId === delivery.messageId,
-          )!;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          const wakeRun = projection.runs.find((run) => run.userMessageId === delivery.messageId)!;
+          const attempt = projection.attempts.find((row) => row.id === wakeRun.activeAttemptId)!;
+          const providerTurnId = ProviderTurnId.make(`turn:${delivery.messageId}`);
+          const ordinal = 1 + Math.max(0, ...projection.providerTurns.map((turn) => turn.ordinal));
+          yield* sink.write({
+            events: [
+              {
+                type: "provider-turn.updated",
+                id: EventId.make(`event:${providerTurnId}`),
+                threadId,
+                runId: wakeRun.id,
+                nodeId: attempt.rootNodeId,
+                occurredAt: now,
+                payload: {
+                  id: providerTurnId,
+                  providerThreadId: attempt.providerThreadId,
+                  nodeId: attempt.rootNodeId,
+                  runAttemptId: attempt.id,
+                  nativeTurnRef: { driver, nativeId: providerTurnId, strength: "strong" },
+                  ordinal,
+                  status: "completed",
+                  startedAt: now,
+                  completedAt: now,
+                },
+              },
+            ],
+          });
           const afterSequence = yield* sink.latestSequence();
           yield* complete(wakeRun);
           yield* sink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(

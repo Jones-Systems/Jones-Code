@@ -1120,7 +1120,13 @@ it("readThread prefers waiting activity status over a newer cancelled queued run
           getThreadShell: (threadId) =>
             Effect.succeed(
               threadId === parentThreadId
-                ? (projection.thread as unknown as OrchestrationV2ThreadShell)
+                ? ({
+                    ...projection.thread,
+                    status: "cancelled",
+                    latestRunId: cancelledRunId,
+                    activeRunId: null,
+                    activityRunStatus: "waiting",
+                  } as OrchestrationV2ThreadShell)
                 : null,
             ),
           getRunCount: () => Effect.succeed(projection.runs.length),
@@ -1554,7 +1560,13 @@ it("readThread prefers activity-run status over a newer cancelled queued run", a
           getThreadShell: (threadId) =>
             Effect.succeed(
               threadId === parentThreadId
-                ? (projection.thread as unknown as OrchestrationV2ThreadShell)
+                ? ({
+                    ...projection.thread,
+                    status: "cancelled",
+                    latestRunId: cancelledRunId,
+                    activeRunId: activeRunId,
+                    activityRunStatus: "running",
+                  } as OrchestrationV2ThreadShell)
                 : null,
             ),
           getRunCount: () => Effect.succeed(projection.runs.length),

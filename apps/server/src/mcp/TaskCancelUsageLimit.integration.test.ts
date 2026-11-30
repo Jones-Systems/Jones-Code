@@ -68,7 +68,7 @@ const makeAdapter = (
       Effect.gen(function* () {
         const now = yield* DateTime.now;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-        return {
+        return yield* ProviderReplayHarness.withReplayThreadPublication(input, {
           instanceId,
           driver,
           providerSessionId: input.providerSessionId,
@@ -129,7 +129,7 @@ const makeAdapter = (
           readThreadSnapshot: () => Effect.die("unused"),
           rollbackThread: () => Effect.die("unused"),
           forkThread: () => Effect.die("unused"),
-        };
+        });
       }),
   };
   return adapter;
