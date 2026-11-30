@@ -52,7 +52,10 @@ import {
   isCompletedRestartContinuation,
   restartHoldsEndedBy,
 } from "../jones/orchestration/QueueHold.ts";
-import { readAutomaticQueueHolds } from "../jones/orchestration/QueueHoldProvenance.ts";
+import {
+  readAutomaticQueueHolds,
+  WORKSPACE_PREPARATION_INPUT,
+} from "../jones/orchestration/QueueHoldProvenance.ts";
 import {
   makeQueueHoldStore,
   providerFailureQueueHold,
@@ -1146,7 +1149,6 @@ function delegatedTasksStopEffect(command: {
   };
 }
 
-const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 /** How long automatic settlement waits for a queued turn to start. */
 export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
 const RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE =
@@ -4270,6 +4272,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               type: "provider-session.detach" as const,
               providerSessionId: session.id,
               detail: detachReason,
+              ...(canResumeAcrossInstances && activeProviderThread.providerSessionId === session.id
+                ? { handoffProviderThread: activeProviderThread, handoffRunId: queuedRun.id }
+                : {}),
             },
           })),
           {
@@ -12044,6 +12049,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "provider-session.detach",
             providerSessionId: session.id,
             detail: detachDetail,
+            ...(canResumeAcrossInstances && activeProviderThread.providerSessionId === session.id
+              ? { handoffProviderThread: activeProviderThread, handoffRunId: runId }
+              : {}),
           },
         } satisfies PendingOrchestrationEffectV2,
       ]);

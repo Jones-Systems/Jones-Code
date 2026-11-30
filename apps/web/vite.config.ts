@@ -437,6 +437,7 @@ export default defineConfig(({ command }) => {
       rolldownOptions: {
         input: {
           app: new URL("./index.html", import.meta.url).pathname,
+          epubPreview: new URL("./epub-preview.html", import.meta.url).pathname,
           threadMonitor: new URL("./thread-monitor.html", import.meta.url).pathname,
         },
         output: {

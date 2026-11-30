@@ -1,3 +1,4 @@
+import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
 import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -192,6 +193,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
     ),
     FileSystem.layerNoop({ exists: () => Effect.succeed(false) }),
     Path.layer,
+    PendingSettleScripts.layer,
   );
 
   // Runs the first periodic sweep to completion and returns what it dispatched.

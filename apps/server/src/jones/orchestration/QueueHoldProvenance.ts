@@ -16,6 +16,7 @@ import { RecordedEventJson } from "../../orchestration-v2/RecordedTypes.ts";
 // new hold reason, timestamp ordering, or writes to upstream storage are used.
 const MAX_EVENTS = 4096;
 const MAX_BYTES = 8 * 1024 * 1024;
+export const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
 interface Receipt {
   readonly command_id: string;
   readonly command_type: string;
@@ -26,6 +27,7 @@ interface Hold {
   readonly ownerId?: RunId;
   readonly ownerAttempt?: OrchestrationV2Run["activeAttemptId"];
   readonly failureSequence?: number | undefined;
+  readonly preparationInterrupt?: string;
 }
 interface Trace {
   run: OrchestrationV2Run;
@@ -35,6 +37,7 @@ interface Trace {
   executed?: number;
   failure?: number | undefined;
   completed?: { readonly sequence: number; readonly id: string };
+  interruptCommandId?: CommandId | null;
   hold?: Hold | undefined;
 }
 const active = (run: OrchestrationV2Run) =>
@@ -72,6 +75,7 @@ export function classifyAutomaticQueueHolds(input: {
     }
   >();
   const stopped = new Set<RunId>();
+  const interruptedPreparations = new Map<RunId, { commandId: string; nodeId: string }>();
   let sequence = -1;
   for (const stored of input.events) {
     if (
@@ -87,6 +91,19 @@ export function classifyAutomaticQueueHolds(input: {
         errors.set(event.payload.id, { sequence, item: event.payload });
       if (event.payload.type === "run_interrupt_request" && event.payload.runId !== null)
         stopped.add(event.payload.runId);
+      if (
+        stored.commandId !== null &&
+        event.payload.type === "command_execution" &&
+        event.payload.input === WORKSPACE_PREPARATION_INPUT &&
+        event.payload.status === "interrupted" &&
+        event.payload.runId !== null &&
+        event.payload.nodeId !== null
+      ) {
+        interruptedPreparations.set(event.payload.runId, {
+          commandId: stored.commandId,
+          nodeId: event.payload.nodeId,
+        });
+      }
       continue;
     }
     if (event.type !== "run.updated" && event.type !== "run.created") continue;
@@ -145,26 +162,46 @@ export function classifyAutomaticQueueHolds(input: {
         const preparation =
           owner?.run.workspacePreparation !== undefined &&
           rootError?.code === "workspace_preparation_failed";
-        const automatic =
-          trace.ordinary &&
-          stored.commandId === null &&
+        const interrupt =
+          owner === undefined ? undefined : interruptedPreparations.get(owner.run.id);
+        const receipt = stored.commandId === null ? undefined : receipts.get(stored.commandId);
+        const preparationInterrupt =
           owner !== undefined &&
-          owner.run.status === "failed" &&
+          owner.run.status === "interrupted" &&
+          owner.run.startedAt === null &&
+          owner.run.workspacePreparation?.type === "worktree" &&
+          stopped.has(owner.run.id) &&
+          interrupt !== undefined &&
+          interrupt.nodeId === owner.run.rootNodeId &&
+          receipt?.command_type === "run.interrupt" &&
+          receipt.command_id === interrupt.commandId &&
+          receipt.command_id === owner.interruptCommandId &&
+          receipt.result_sequence >= sequence
+            ? receipt.command_id
+            : undefined;
+        const failureHold =
+          stored.commandId === null &&
+          owner?.run.status === "failed" &&
           owner.failure !== undefined &&
-          owner.run.activeAttemptId !== null &&
-          owner === latestExecuted &&
-          ![...traces.values()].some((candidate) => active(candidate.run)) &&
           !stopped.has(owner.run.id) &&
           rootError !== undefined &&
           (preparation ||
             (rootError.class !== "validation_error" &&
               owner.run.providerInstanceId === run.providerInstanceId));
+        const automatic =
+          trace.ordinary &&
+          owner !== undefined &&
+          owner.run.activeAttemptId !== null &&
+          owner === latestExecuted &&
+          ![...traces.values()].some((candidate) => active(candidate.run)) &&
+          (failureHold || preparationInterrupt !== undefined);
         trace.hold = automatic
           ? {
               sequence,
               ownerId: owner!.run.id,
               ownerAttempt: owner!.run.activeAttemptId,
               failureSequence: owner!.failure,
+              ...(preparationInterrupt === undefined ? {} : { preparationInterrupt }),
             }
           : { sequence };
       } else if (run.status !== "queued" || run.queueHeld !== true) {
@@ -176,6 +213,7 @@ export function classifyAutomaticQueueHolds(input: {
       trace.run = run;
     }
     if (run.status === "failed" && trace.failure === undefined) trace.failure = sequence;
+    if (run.status === "interrupted") trace.interruptCommandId = stored.commandId;
     if (run.status === "completed" && trace.completed === undefined)
       trace.completed = { sequence, id: event.id };
   }
@@ -200,7 +238,7 @@ export function classifyAutomaticQueueHolds(input: {
     if (
       trace === undefined ||
       hold?.ownerId === undefined ||
-      hold.failureSequence === undefined ||
+      (hold.failureSequence === undefined && hold.preparationInterrupt === undefined) ||
       !sameIdentity(trace.run, current) ||
       trace.run.status !== "queued" ||
       trace.run.queueHeld !== true ||
@@ -215,6 +253,7 @@ export function classifyAutomaticQueueHolds(input: {
       input.receipts.some(
         (receipt) =>
           ["thread.stop", "run.interrupt"].includes(receipt.command_type) &&
+          receipt.command_id !== hold.preparationInterrupt &&
           (receipt.result_sequence === 0 || receipt.result_sequence >= trace.birth),
       )
     )
@@ -224,18 +263,22 @@ export function classifyAutomaticQueueHolds(input: {
       owner === undefined ||
       owner.run.activeAttemptId !== hold.ownerAttempt ||
       owner.failure !== hold.failureSequence ||
-      stopped.has(hold.ownerId)
+      (hold.preparationInterrupt !== undefined &&
+        owner.interruptCommandId !== hold.preparationInterrupt) ||
+      (hold.preparationInterrupt === undefined && stopped.has(hold.ownerId))
     )
       continue;
     if (recovery.type === "preparation") {
       if (
         recovery.current.id !== hold.ownerId ||
-        recovery.current.status !== "failed" ||
+        recovery.current.status !==
+          (hold.preparationInterrupt === undefined ? "failed" : "interrupted") ||
         recovery.current.workspacePreparation === undefined ||
         recovery.current.activeAttemptId !== hold.ownerAttempt
       )
         continue;
     } else if (
+      hold.preparationInterrupt !== undefined ||
       recovered.executed === undefined ||
       recovered.executed <= hold.sequence ||
       recovery.stored.sequence <= hold.sequence

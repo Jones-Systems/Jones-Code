@@ -29,6 +29,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -56,6 +57,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { PendingSettleScripts } from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 import { settleProjectScript, resolveProjectScripts } from "@t3tools/shared/projectScripts";
@@ -374,6 +376,9 @@ export const make = Effect.gen(function* () {
   });
   const terminals = yield* TerminalManager.TerminalManager;
   const projectScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+  const pendingSettleScripts = yield* PendingSettleScripts;
+  const settleScriptRuns = yield* FiberSet.make<void>();
+  const settleScriptSlot = yield* Semaphore.make(1);
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
@@ -843,7 +848,7 @@ export const make = Effect.gen(function* () {
     });
 
   // Skip settle scripts in shared checkouts where other threads may still work.
-  const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
+  const runSettleScript = Effect.fn("ThreadSettlementServiceV2.runSettleScript")(
     function* ({
       threadId,
       expected,
@@ -860,17 +865,6 @@ export const make = Effect.gen(function* () {
           DateTime.formatIso(settled.settledAt) !== expected.settled_at)
       )
         return;
-      yield* terminals.closeOnSettle({ threadId });
-      const conversations = yield* Effect.serviceOption(ConversationPolicy.ConversationPolicy);
-      const afterClose = yield* projections.getThread(threadId);
-      if (
-        afterClose.deletedAt !== null ||
-        afterClose.settledOverride !== "settled" ||
-        toMillis(afterClose.settledAt) !== toMillis(settled.settledAt) ||
-        toMillis(afterClose.updatedAt) !== toMillis(settled.updatedAt)
-      )
-        return;
-      if (Option.isSome(conversations)) yield* conversations.value.dispose(threadId, false);
       const worktreePath = settled.worktreePath;
       if (worktreePath === null) return;
       if (!(yield* fileSystem.exists(worktreePath))) {
@@ -887,7 +881,7 @@ export const make = Effect.gen(function* () {
         }
         return;
       }
-      // Recheck after closing and worktree I/O; only live, settled threads may run scripts.
+      // Recheck after worktree I/O; only live, settled threads may run scripts.
       const thread = yield* projections.getThread(threadId);
       if (
         thread.deletedAt !== null ||
@@ -901,10 +895,7 @@ export const make = Effect.gen(function* () {
       const settledAtMs = toMillis(thread.settledAt);
       // The parent's worktree belongs to the parent; shared-worktree children
       // skip duplicate cleanup there.
-      if (
-        thread.lineage.relationshipToParent === "subagent" &&
-        thread.lineage.parentThreadId !== null
-      ) {
+      if (thread.lineage.parentThreadId !== null) {
         const parent = yield* projections.getThread(thread.lineage.parentThreadId).pipe(
           Effect.catchTags({
             ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
@@ -1024,7 +1015,7 @@ export const make = Effect.gen(function* () {
               .pipe(Effect.andThen(recordRetirementProposal(thread, worktreePath)))
           : Effect.void;
       if (run.status === "started" && run.completion) {
-        yield* run.completion.pipe(
+        const completion = yield* run.completion.pipe(
           Effect.orElseSucceed(() => ({ exitCode: null })),
           Effect.flatMap((result) => {
             if (result.exitCode !== null) return complete(result.exitCode);
@@ -1043,9 +1034,52 @@ export const make = Effect.gen(function* () {
           Effect.catch((cause) =>
             Effect.logWarning("Durable settle-script completion held", { threadId, cause }),
           ),
-          Effect.forkIn(retirementScope),
+          pendingSettleScripts.track(threadId),
+          Effect.forkIn(retirementScope, { startImmediately: true }),
         );
+        // Expiring the slot leaves the completion observer and its storage hold alive.
+        const finished = yield* Fiber.await(completion).pipe(Effect.timeoutOption("5 minutes"));
+        if (Option.isNone(finished)) {
+          yield* Effect.logWarning("settle script still running; starting the next one", {
+            threadId,
+            worktreePath,
+            terminalId: run.terminalId,
+          });
+        }
       } else if (run.status !== "started") yield* complete(0);
+    },
+    (effect) => settleScriptSlot.withPermits(1)(effect),
+  );
+
+  const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
+    function* (input: { threadId: ThreadId; expected?: RetirementReceipts.SettlementIntent }) {
+      const { threadId } = input;
+      const settled = yield* projections.getThread(threadId);
+      if (settled.deletedAt !== null || settled.settledOverride !== "settled") return;
+      yield* terminals.closeOnSettle({ threadId });
+      const afterClose = yield* projections.getThread(threadId);
+      if (
+        afterClose.deletedAt !== null ||
+        afterClose.settledOverride !== "settled" ||
+        toMillis(afterClose.settledAt) !== toMillis(settled.settledAt) ||
+        toMillis(afterClose.updatedAt) !== toMillis(settled.updatedAt)
+      )
+        return;
+      const conversations = yield* Effect.serviceOption(ConversationPolicy.ConversationPolicy);
+      if (Option.isSome(conversations)) yield* conversations.value.dispose(threadId, false);
+      if (afterClose.worktreePath === null) return;
+      yield* runSettleScript(input).pipe(
+        pendingSettleScripts.track(threadId),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("running a settle script failed", {
+              threadId,
+              cause: Cause.pretty(cause),
+            }),
+        ),
+        FiberSet.run(settleScriptRuns),
+      );
     },
     (effect, { threadId }) =>
       effect.pipe(

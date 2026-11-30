@@ -42,6 +42,18 @@ export interface AgentScopeShape {
   readonly clear: (threadId: string) => Effect.Effect<void>;
 }
 
+export interface AgentControlGroups {
+  /** Relative to the cgroup root, such as `/user.slice/.../app-t3code-agents.slice`. */
+  readonly slice: string;
+  readonly scopes: ReadonlyArray<{
+    readonly path: string;
+    /** Undefined for a process several threads share. */
+    readonly threadId: string | undefined;
+    /** What launched it, such as `claude` or `codex`. */
+    readonly agent: string;
+  }>;
+}
+
 export class AgentScopeStopError extends Schema.TaggedError<AgentScopeStopError>()(
   "AgentScopeStopError",
   {

@@ -886,7 +886,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       });
       assert.deepStrictEqual(planned.patchedDependencies, {
         "node-pty@1.2.0-beta.15": "patches/node-pty@1.2.0-beta.15.patch",
-        "@cursor/sdk@1.5.0": "patches/@cursor__sdk@1.5.0.patch",
+        "@cursor/sdk@1.5.2": "patches/@cursor__sdk@1.5.2.patch",
         "@ff-labs/fff-node@0.11.0": "patches/@ff-labs__fff-node@0.11.0.patch",
       });
       for (const [name, spec] of Object.entries(input.desktopDependencies)) {
@@ -901,8 +901,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }
       assert.notProperty(planned.dependencies, "effect");
       assert.equal(
-        input.workspace.patchedDependencies?.["effect@4.1.5"],
-        "patches/effect@4.1.5.patch",
+        input.workspace.patchedDependencies?.["effect@4.1.6"],
+        "patches/effect@4.1.6.patch",
+      );
+      assert.match(
+        input.lockfile,
+        /'@cursor\/sdk@1\.5\.2': 38c103d5c83bd2276fa1b8788747df0b9aedb5ae0006aeb5bc351cd4cd32f95a\b/,
       );
       const overrides = resolveCatalogDependencies(
         input.workspace.overrides ?? {},

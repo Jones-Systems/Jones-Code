@@ -66,6 +66,25 @@ export const makeCapturingCodexAdapter = (
           updatedAt: now,
           lastError: null,
         };
+        const publishBinding = Effect.fn("CapturingCodexAdapter.publishBinding")(function* (
+          threadId: ThreadId,
+          providerThread: OrchestrationV2ProviderThread,
+          selection: ModelSelection,
+        ) {
+          const lifecycle = sessionInput.runtimeLifecycle;
+          if (lifecycle?.prepareBindingPublication === undefined) {
+            return yield* unimplemented("The test runtime needs native binding publication");
+          }
+          const runtimeGeneration = yield* lifecycle.reserve(threadId);
+          yield* lifecycle.admit({ runtimeGeneration, threadId });
+          const publication = yield* lifecycle.prepareBindingPublication({
+            providerThread,
+            runtimeGeneration,
+            requested: ProviderAdapter.requestedRuntimeIdentity(selection, driver),
+            observed: ProviderAdapter.unobservedRuntimeIdentity(),
+          });
+          return yield* publication.complete;
+        });
         const providerTurnUpdate = (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           status: "running" | "completed",
@@ -148,8 +167,10 @@ export const makeCapturingCodexAdapter = (
             Effect.gen(function* () {
               const createdAt = yield* DateTime.now;
               const nativeThreadId = `${driver}:${threadInput.threadId}`;
-              return {
-                id: ProviderThreadId.make(`provider-thread:${nativeThreadId}`),
+              const providerThread = {
+                id:
+                  threadInput.existingProviderThread?.id ??
+                  ProviderThreadId.make(`provider-thread:${nativeThreadId}`),
                 driver,
                 providerInstanceId: instanceId,
                 providerSessionId: sessionInput.providerSessionId,
@@ -169,8 +190,22 @@ export const makeCapturingCodexAdapter = (
                 createdAt,
                 updatedAt: createdAt,
               } satisfies OrchestrationV2ProviderThread;
+              return yield* publishBinding(
+                threadInput.threadId,
+                providerThread,
+                threadInput.modelSelection,
+              );
             }),
-          resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+          resumeThread: ({ providerThread, threadId, modelSelection }) => {
+            const owner = threadId ?? providerThread.appThreadId;
+            return owner === null
+              ? unimplemented("The test runtime needs a thread owner")
+              : publishBinding(
+                  owner,
+                  providerThread,
+                  modelSelection ?? sessionInput.modelSelection,
+                );
+          },
           startTurn: (turnInput) =>
             Effect.gen(function* () {
               yield* Ref.update(capturedTurns, (turns) => [
