@@ -3722,18 +3722,26 @@ export const layer: Layer.Layer<
                   : "resume_failed",
           errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
+        // A successful resume may have published this turn's admitted successor.
+        // Keep that generation when recording the abandoned native conversation.
+        const abandonedThread = resumed._tag === "Success" ? resumed.success : providerThread;
         const previousNativeId =
           admittedSuccessors.get(providerThread.id)?.nativeThreadId ??
-          providerThread.nativeThreadRef?.nativeId;
+          abandonedThread.nativeThreadRef?.nativeId;
         // Until a replacement starts, a retry must not resume or prompt the abandoned native
         // session, even when opening the replacement fails (an initialize timeout).
-        if (providerThread.status !== "error") {
+        if (abandonedThread.status !== "error") {
           const abandonedAt = yield* DateTime.now;
-          const abandoned = yield* eventSink.writeIfRunCurrent({
+          const abandoned = yield* writeWithStartClaim({
             threadId: projection.thread.id,
             runId: run.id,
             activeAttemptId: attempt.id,
             expectedStatus: "starting",
+            runtimeIdentityBoundary: {
+              expectedGeneration: abandonedThread.runtimeIdentity?.runtimeGeneration ?? null,
+              expectedActiveProviderThreadId: abandonedThread.id,
+              expectedProviderThreadIdentity: abandonedThread,
+            },
             events: [
               {
                 id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
@@ -3742,7 +3750,7 @@ export const layer: Layer.Layer<
                 driver: session.driver,
                 providerInstanceId: providerThread.providerInstanceId,
                 occurredAt: abandonedAt,
-                payload: { ...providerThread, status: "error", updatedAt: abandonedAt },
+                payload: { ...abandonedThread, status: "error", updatedAt: abandonedAt },
               },
             ],
           });
@@ -3751,7 +3759,7 @@ export const layer: Layer.Layer<
         yield* providerSessions.forgetLoadedProviderThread({
           providerSessionId: session.providerSessionId,
           threadId: projection.thread.id,
-          providerThread,
+          providerThread: abandonedThread,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
         });
@@ -3763,7 +3771,7 @@ export const layer: Layer.Layer<
               modelSelection: run.modelSelection,
               runtimePolicy: resolvedRuntimePolicy,
               providerSessionId,
-              existingProviderThread: { ...providerThread, nativeThreadRef: null },
+              existingProviderThread: { ...abandonedThread, nativeThreadRef: null },
               // A fresh session that never loaded the broken history needs no replacement.
               ...(opensFreshSession && resumed._tag === "Failure"
                 ? {}
@@ -3787,8 +3795,8 @@ export const layer: Layer.Layer<
         if (replacement === undefined) return undefined;
         if (
           replacement.nativeThreadRef?.nativeId != null &&
-          replacement.nativeThreadRef.driver === providerThread.nativeThreadRef?.driver &&
-          replacement.nativeThreadRef.nativeId === providerThread.nativeThreadRef.nativeId
+          replacement.nativeThreadRef.driver === abandonedThread.nativeThreadRef?.driver &&
+          replacement.nativeThreadRef.nativeId === abandonedThread.nativeThreadRef?.nativeId
         ) {
           // Never retried. Forget the load first, or the next turn would skip resume and start on
           // the reused session without this error or the recovery handoff.
@@ -3882,22 +3890,13 @@ export const layer: Layer.Layer<
           startedAt: now,
           providerInstanceId: run.providerInstanceId,
           itemProviderThreadId: providerThread.id,
+          requireStartClaim: true,
           item: {
             type: "compaction",
             title: "Nothing to compact yet",
             driver: session.driver,
             summary:
               "This thread's earlier conversation reaches the agent with your next message. Send a message before compacting.",
-          },
-          providerThreadUpdate: {
-            ...providerThread,
-            status:
-              providerThread.status === "error"
-                ? "error"
-                : providerThread.nativeThreadRef === null
-                  ? "not_loaded"
-                  : "idle",
-            updatedAt: now,
           },
         });
         return;

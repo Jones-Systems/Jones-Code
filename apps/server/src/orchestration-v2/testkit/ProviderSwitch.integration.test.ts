@@ -153,7 +153,9 @@ function makeTestAdapter(input: {
   // ACP cannot truncate, so its rollback answers with a fresh, empty native session.
   readonly rollback?: "truncates" | "replaces_native_thread";
   readonly beforeForcedNativeThread?: Effect.Effect<void>;
-  readonly unloadThread?: ProviderAdapter.ProviderAdapterV2SessionRuntime["unloadThread"];
+  readonly beforeWriterRetirement?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error>;
 }): ProviderAdapter.ProviderAdapterV2["Service"] {
   return {
     instanceId: input.instanceId,
@@ -196,7 +198,6 @@ function makeTestAdapter(input: {
           providerSessionId: sessionInput.providerSessionId,
           providerSession,
           events: Stream.fromPubSub(events),
-          ...(input.unloadThread === undefined ? {} : { unloadThread: input.unloadThread }),
           ...(input.backgroundTasksEndWithProcess === undefined
             ? {}
             : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
@@ -587,7 +588,16 @@ function makeTestAdapter(input: {
           forkThread: () =>
             unimplemented(input.driver, "forkThread unused in provider switch test"),
         };
-        return yield* ProviderReplayHarness.withReplayThreadPublication(sessionInput, runtime);
+        const managed = yield* ProviderReplayHarness.withReplayThreadPublication(
+          sessionInput,
+          runtime,
+        );
+        const beforeRetirement = input.beforeWriterRetirement;
+        const retire = managed.retireThreadForTransfer;
+        if (beforeRetirement === undefined || retire === undefined) return managed;
+        const retireThreadForTransfer: typeof retire = (request) =>
+          beforeRetirement(request.providerThread).pipe(Effect.andThen(retire(request)));
+        return { ...managed, retireThreadForTransfer };
       }),
   };
 }
@@ -1060,7 +1070,7 @@ describe("orchestration v2 provider switching", () => {
         }
         assert.equal(
           projection.runs.at(-1)?.status,
-          "completed",
+          scenario === "compact-legacy" ? "failed" : "completed",
           JSON.stringify(projection.turnItems.filter((item) => item.type === "error")),
         );
         if (exhaustedTarget) {
@@ -1165,6 +1175,14 @@ describe("orchestration v2 provider switching", () => {
           assert.deepEqual((yield* Ref.get(capturedTurns)).at(-1)!.attachments, screenshots);
         }
         if (scenario === "compact-legacy") {
+          assert.isTrue(
+            projection.turnItems.some(
+              (item) => item.type === "compaction" && item.title === "Nothing to compact yet",
+            ),
+          );
+          assert.isFalse(
+            (yield* Ref.get(capturedTurns)).some((turn) => turn.driver === CLAUDE_DRIVER),
+          );
           const { history: _history, ...legacyHandoff } = handoff;
           yield* eventSink.write({
             events: [
@@ -1181,15 +1199,13 @@ describe("orchestration v2 provider switching", () => {
           assert.isUndefined(handoff.delivery);
           yield* dispatch(3, "Continue after compact", CLAUDE_MODEL_SELECTION);
           yield* wait(3);
+          const afterCompact = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(afterCompact.runs.at(-1)?.status, "completed");
           assert.include(
             (yield* Ref.get(capturedTurns)).at(-1)!.text,
             "Original request with constraints",
           );
-          assert.equal(
-            (yield* orchestrator.getThreadProjection(threadId)).contextHandoffs.at(-1)?.delivery
-              ?.status,
-            "inline",
-          );
+          assert.equal(afterCompact.contextHandoffs.at(-1)?.delivery?.status, "inline");
         } else if (
           scenario === "delivery-write-failure" ||
           (scenario.startsWith("screenshot") && scenario.endsWith("fallback"))
@@ -4246,6 +4262,9 @@ describe("orchestration v2 provider switching", () => {
       const cwd = yield* checkpointWorkspace("queued-account-switch");
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const destinationSessions = yield* Ref.make<ReadonlyArray<string>>([]);
+      const retiredSources = yield* Ref.make<
+        ReadonlyArray<OrchestrationV2ProviderThread["nativeThreadRef"]>
+      >([]);
       const started = yield* Deferred.make<void>();
       const alternateSelection: ModelSelection = {
         ...CODEX_MODEL_SELECTION,
@@ -4264,15 +4283,17 @@ describe("orchestration v2 provider switching", () => {
           responseByRunOrdinal: {},
           capturedTurns,
           holdFirstTurn: started,
-          unloadThread: ({ awaitClosed }) =>
-            !released && awaitClosed
-              ? Effect.fail(
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CODEX_DRIVER,
-                    detail: "The source thread never closed.",
-                  }),
-                )
-              : Effect.void,
+          beforeWriterRetirement: (source) =>
+            Ref.update(retiredSources, (seen) => [...seen, source.nativeThreadRef]).pipe(
+              Effect.andThen(
+                released
+                  ? Effect.void
+                  : new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CODEX_DRIVER,
+                      detail: "The source thread never closed.",
+                    }),
+              ),
+            ),
         }),
         makeTestAdapter({
           instanceId: alternateSelection.instanceId,
@@ -4370,9 +4391,10 @@ describe("orchestration v2 provider switching", () => {
         assert.deepEqual(queued.thread.modelSelection, alternateSelection);
         assert.deepEqual(queued.runs[0]?.modelSelection, CODEX_MODEL_SELECTION);
         assert.equal(queued.thread.activeProviderThreadId, queued.runs[0]?.providerThreadId);
-        const sourceNativeRef = queued.providerThreads.find(
-          (providerThread) => providerThread.id === queued.runs[0]?.providerThreadId,
-        )?.nativeThreadRef;
+        const sourceNativeRef =
+          queued.providerThreads.find(
+            (providerThread) => providerThread.id === queued.runs[0]?.providerThreadId,
+          )?.nativeThreadRef ?? null;
         assert.isNotNull(sourceNativeRef);
         const now = yield* DateTime.now;
         yield* eventSink.write({
@@ -4399,16 +4421,13 @@ describe("orchestration v2 provider switching", () => {
           Stream.runHead,
         );
         yield* worker.drain();
-        const effects = yield* outbox.listByCommandId(
-          CommandId.make(`command:system:start-queued:${queued.runs[1]!.id}`),
+        const startEffects = (yield* outbox.listByThreadId(queuedThreadId)).filter(
+          (effect) =>
+            effect.request.type === "provider-turn.start" &&
+            effect.request.runId === queued.runs[1]!.id,
         );
-        const detach = effects.find((effect) => effect.request.type === "provider-session.detach");
-        assert.deepEqual(
-          detach?.request.type === "provider-session.detach"
-            ? detach.request.handoffProviderThread?.nativeThreadRef
-            : undefined,
-          sourceNativeRef,
-        );
+        assert.lengthOf(startEffects, 1);
+        assert.deepEqual(yield* Ref.get(retiredSources), [sourceNativeRef]);
         const delivered = yield* orchestrator.getThreadProjection(queuedThreadId);
         const targetNativeRef = delivered.providerThreads.find(
           (providerThread) => providerThread.id === delivered.runs[1]?.providerThreadId,
