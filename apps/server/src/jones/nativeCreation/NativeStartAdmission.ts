@@ -297,7 +297,7 @@ export const layer = Layer.effect(
               replacement.attemptId !== input.attemptId ||
               replacement.providerThreadId !== provider.id ||
               replacement.previousNativeId !== nativeThreadId ||
-              run.status !== "starting" ||
+              run.status !== replacement.expectedStatus ||
               nativeCreationGuard !== undefined ||
               continuation !== undefined)
           )

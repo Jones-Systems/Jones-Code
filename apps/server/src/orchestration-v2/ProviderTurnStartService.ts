@@ -372,9 +372,11 @@ const NATIVE_SESSION_LOAD_METHODS: ReadonlySet<unknown> = new Set([
 ]);
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+const isAcpTransportError = Schema.is(EffectAcpErrors.AcpTransportError);
 
 const nativeSessionLoadFailed = (error: unknown): boolean =>
-  (isAcpRequestError(error) && NATIVE_SESSION_LOAD_METHODS.has(error.method)) ||
+  ((isAcpRequestError(error) || isAcpTransportError(error)) &&
+    NATIVE_SESSION_LOAD_METHODS.has(error.method)) ||
   (Predicate.hasProperty(error, "cause") && nativeSessionLoadFailed(error.cause));
 
 /**
@@ -1370,6 +1372,7 @@ export const layer: Layer.Layer<
               replacement.runId === runId &&
               replacement.attemptId === attempt.id &&
               replacement.providerThreadId === expected.id &&
+              replacement.expectedStatus === currentRun?.status &&
               replacement.previousNativeId ===
                 (retainedSuccessor?.nativeThreadId ?? expected.nativeThreadRef?.nativeId);
             const previousGeneration =
@@ -3776,6 +3779,7 @@ export const layer: Layer.Layer<
                       attemptId: attempt.id,
                       providerThreadId: providerThread.id,
                       previousNativeId,
+                      expectedStatus: "starting",
                     },
               ),
             ),
@@ -4647,34 +4651,46 @@ export const layer: Layer.Layer<
             reason: "native_session_lost_on_start",
             errorTag: error._tag,
           });
-          yield* assertAdmission(runningProviderThread);
           const previousNativeId = runningProviderThread.nativeThreadRef?.nativeId;
           if (previousNativeId === undefined) return undefined;
-          const replacement = yield* session
-            .ensureThread({
-              threadId: projection.thread.id,
-              title: projection.thread.title,
-              modelSelection: run.modelSelection,
-              runtimePolicy: resolvedRuntimePolicy,
-              providerSessionId,
-              existingProviderThread: { ...runningProviderThread, nativeThreadRef: null },
-              forceNewNativeThread: true,
-            })
-            .pipe(
-              Effect.provideService(
-                StartAdmission.CurrentRevalidation,
-                assertAdmission(runningProviderThread),
-              ),
-              Effect.provideService(StartAdmission.CurrentHandoffReplacement, {
-                runId,
-                attemptId: attempt.id,
-                providerThreadId: runningProviderThread.id,
-                previousNativeId,
+          const admitReplacement = revalidatePreparedCheckout().pipe(
+            Effect.andThen(assertAdmission(runningProviderThread)),
+          );
+          const replacement = yield* admitReplacement.pipe(
+            Effect.andThen(
+              rawSession.ensureThread({
+                threadId: projection.thread.id,
+                title: projection.thread.title,
+                modelSelection: run.modelSelection,
+                runtimePolicy: resolvedRuntimePolicy,
+                providerSessionId,
+                existingProviderThread: { ...runningProviderThread, nativeThreadRef: null },
+                forceNewNativeThread: true,
               }),
-            );
+            ),
+            Effect.provideService(StartAdmission.CurrentRevalidation, admitReplacement),
+            Effect.provideService(StartAdmission.CurrentHandoffReplacement, {
+              runId,
+              attemptId: attempt.id,
+              providerThreadId: runningProviderThread.id,
+              previousNativeId,
+              expectedStatus: "running",
+            }),
+          );
+          const replacementNativeId = replacement.nativeThreadRef?.nativeId;
           if (
-            replacement.nativeThreadRef?.nativeId == null ||
-            replacement.nativeThreadRef.nativeId === runningProviderThread.nativeThreadRef?.nativeId
+            replacement.id !== runningProviderThread.id ||
+            replacement.appThreadId !== runningProviderThread.appThreadId ||
+            replacement.ownerNodeId !== runningProviderThread.ownerNodeId ||
+            replacement.providerInstanceId !== runningProviderThread.providerInstanceId ||
+            replacement.providerSessionId !== runningProviderThread.providerSessionId ||
+            replacement.driver !== runningProviderThread.driver ||
+            replacement.nativeThreadRef?.driver !== runningProviderThread.driver ||
+            replacement.nativeThreadRef.strength !== "strong" ||
+            replacementNativeId == null ||
+            replacementNativeId === previousNativeId ||
+            (runningProviderThread.runtimeIdentity !== undefined &&
+              replacement.runtimeIdentity === undefined)
           )
             return undefined;
           const freshContext = handoffContextForThread(replacement);
@@ -4697,43 +4713,61 @@ export const layer: Layer.Layer<
             updatedAt: yield* DateTime.now,
           };
           const { handoff, turnItem, events: recoveryEventList } = yield* recoveryRecords();
-          const recoveryWrite = yield* eventSink.writeIfRunCurrent({
-            threadId: projection.thread.id,
-            runId: run.id,
-            activeAttemptId: attempt.id,
-            expectedStatus: "running",
-            events: [
-              ...recoveryEventList,
-              ...(yield* Effect.forEach(
-                [
-                  { type: "turn-item.updated" as const, payload: turnItem },
-                  { type: "provider-thread.updated" as const, payload: recoveredThread },
-                  {
-                    type: "run-attempt.updated" as const,
-                    payload: {
-                      ...runningAttempt,
-                      nativeThreadId: replacement.nativeThreadRef.nativeId,
+          const recoveryWrite = yield* writeWithStartClaim(
+            {
+              threadId: projection.thread.id,
+              runId: run.id,
+              activeAttemptId: attempt.id,
+              expectedStatus: "running",
+              runtimeIdentityBoundary: {
+                expectedGeneration: replacement.runtimeIdentity?.runtimeGeneration ?? null,
+                expectedActiveProviderThreadId: runningProviderThread.id,
+                expectedProviderThreadIdentity:
+                  replacement.runtimeIdentity === undefined ? runningProviderThread : replacement,
+              },
+              events: [
+                ...recoveryEventList,
+                ...(yield* Effect.forEach(
+                  [
+                    { type: "turn-item.updated" as const, payload: turnItem },
+                    { type: "provider-thread.updated" as const, payload: recoveredThread },
+                    {
+                      type: "run-attempt.updated" as const,
+                      payload: {
+                        ...runningAttempt,
+                        nativeThreadId: replacementNativeId,
+                      },
                     },
-                  },
-                ],
-                (event) =>
-                  Effect.map(
-                    idAllocator.allocate.event({ threadId: projection.thread.id }),
-                    (id): OrchestrationV2DomainEvent => ({
-                      id,
-                      threadId: projection.thread.id,
-                      runId: run.id,
-                      nodeId: rootNode.id,
-                      driver: session.driver,
-                      providerInstanceId: run.providerInstanceId,
-                      occurredAt: recoveredThread.updatedAt,
-                      ...event,
-                    }),
-                  ),
-              )),
-            ],
-          });
+                  ],
+                  (event) =>
+                    Effect.map(
+                      idAllocator.allocate.event({ threadId: projection.thread.id }),
+                      (id): OrchestrationV2DomainEvent => ({
+                        id,
+                        threadId: projection.thread.id,
+                        runId: run.id,
+                        nodeId: rootNode.id,
+                        driver: session.driver,
+                        providerInstanceId: run.providerInstanceId,
+                        occurredAt: recoveredThread.updatedAt,
+                        ...event,
+                      }),
+                    ),
+                )),
+              ],
+            },
+            true,
+          );
           if (!recoveryWrite.committed) return undefined;
+          const recoveredAdmission = yield* admissionService.value.capture({
+            threadId: projection.thread.id,
+            run,
+            attemptId: attempt.id,
+            providerThread: recoveredThread,
+          });
+          if (recoveredAdmission.nativeCreationGuard !== capturedAdmission.nativeCreationGuard)
+            return yield* admissionError("The recovered native binding changed the start guard.");
+          capturedAdmission = recoveredAdmission;
           resumeFellBack = true;
           effectiveHandoffs = withRecoveryHandoff(handoff);
           deliveryTarget = {
@@ -4741,7 +4775,13 @@ export const layer: Layer.Layer<
             handoffContext: freshContext,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
-          yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
+          yield* startWithHandoffs({
+            ...turnInput,
+            providerThread: recoveredThread,
+            revalidateStartAdmission: revalidateDispatch.pipe(
+              Effect.andThen(turnInput.revalidateStartAdmission ?? Effect.void),
+            ),
+          });
           return recoveredThread;
         },
         Effect.mapError((cause) =>

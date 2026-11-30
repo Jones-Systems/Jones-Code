@@ -1435,6 +1435,18 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const logRequest = (event: AcpSessionRequestLogEvent) =>
     options.requestLogger ? options.requestLogger(event) : Effect.void;
 
+  const sessionActivationError =
+    (method: "session/load" | "session/resume") => (cause: EffectAcpErrors.AcpError) =>
+      cause._tag === "AcpTransportError" && cause.method === undefined
+        ? new EffectAcpErrors.AcpTransportError({
+            operation: cause.operation,
+            method,
+            detail: cause.detail,
+            ...(cause.pid === undefined ? {} : { pid: cause.pid }),
+            cause: cause.cause,
+          })
+        : cause;
+
   const runLoggedSessionWrite = <A>(
     method: string,
     payload: unknown,
@@ -2801,7 +2813,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
-          return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult);
+          return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult).pipe(
+            Effect.mapError(sessionActivationError("session/load")),
+          );
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
         Effect.tap((started) => followLateSessionLoad(started)),
@@ -2820,7 +2834,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             "session/resume",
             requestPayload,
             acp.agent.resumeSession(requestPayload),
-          );
+          ).pipe(Effect.mapError(sessionActivationError("session/resume")));
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
       ),

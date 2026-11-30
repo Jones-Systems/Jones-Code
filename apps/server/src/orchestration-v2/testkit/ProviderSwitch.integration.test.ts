@@ -2360,6 +2360,8 @@ describe("orchestration v2 provider switching", () => {
               capturedTurns,
               loseNativeSessionOnce,
               lostNativeSessionCause: new EffectAcpErrors.AcpTransportError({
+                operation: "read-input-stream",
+                method: "session/load",
                 detail: "Antigravity sent a protocol line that is too large.",
                 cause: new Error("protocol line too large"),
               }),
@@ -2391,8 +2393,8 @@ describe("orchestration v2 provider switching", () => {
       }),
   );
 
-  // regression: #44152 a retry after the replacement failed to open prompted the lost session.
-  it.live("keeps recovering after the replacement session fails to open", () =>
+  // A generic open failure provides no proof that the attempted replacement was unapplied.
+  it.live("holds an unverified replacement after its session fails to open", () =>
     Effect.gen(function* () {
       const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const failResumeOnce = yield* Ref.make(false);
@@ -2432,16 +2434,14 @@ describe("orchestration v2 provider switching", () => {
             yield* Ref.set(failForcedNativeThreadOnce, true);
             yield* dispatchRequest(2, GROK_MODEL_SELECTION);
             yield* awaitSettled(2);
+            yield* dispatchRequest(3, GROK_MODEL_SELECTION);
+            yield* awaitSettled(3);
             const projection = yield* orchestrator.getThreadProjection(threadId);
-            if (projection.runs.at(-1)!.status !== "completed") {
-              yield* dispatchRequest(3, GROK_MODEL_SELECTION);
-              yield* awaitSettled(3);
-            }
-
             const turns = yield* Ref.get(capturedTurns);
-            assert.isAbove(turns.length, 1);
-            for (const turn of turns.slice(1)) {
-              assert.notEqual(turn.nativeThreadId, turns[0]!.nativeThreadId);
+            assert.lengthOf(turns, 1);
+            for (const run of projection.runs.slice(1)) {
+              assert.equal(run.status, "failed");
+              assert.deepEqual(replacementRecordsFor(projection, run.id), []);
             }
           }),
       );

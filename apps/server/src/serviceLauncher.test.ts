@@ -6,6 +6,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - models the service manager reading disk through the launcher's Promise callback.
 import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -244,18 +245,23 @@ const writeFakeRuntime = (
 ) =>
   Effect.gen(function* () {
     const entryPath = path.join(versionDir, "t3");
-    yield* fs.makeDirectory(versionDir, { recursive: true });
+    yield* fs.makeDirectory(versionDir, { recursive: true, mode: 0o755 });
     yield* fs.writeFileString(entryPath, `#!${process.execPath}\n${childSource}`);
     yield* fs.chmod(entryPath, 0o755);
     yield* fs.writeFileString(
       path.join(versionDir, ".install-complete"),
       `${path.basename(versionDir)}\n`,
+      { mode: 0o600 },
     );
     return entryPath;
   });
 
 // These fixtures bind real launcher receipts, whose home path must be canonical.
 const runLauncher = async (root: string) => {
+  // The production launcher verifies directory custody before retracting a receipt.
+  const runtimeDir = NodePath.join(root, "runtime");
+  await NodeFSP.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
+  await NodeFSP.chmod(runtimeDir, 0o700);
   vi.stubEnv("T3CODE_HOME", root);
   try {
     await main();
