@@ -272,37 +272,54 @@ export function OrchestratorComposer(props: {
 
   return (
     <View className="gap-3">
-      <View className="flex-row flex-wrap items-center gap-2">
-        <Button
-          label={target ? target.title : gt("Choose dispatcher")}
-          accessibilityLabel={
-            target
-              ? gt("Change dispatcher, currently {thread}", { thread: target.title })
-              : undefined
-          }
-          icon="point.3.connected.trianglepath.dotted"
-          size="compact"
-          onPress={chooseThread}
-          disabled={saving}
-        />
-        {target ? (
-          <Button
-            label={gt("Open dispatcher")}
-            tone="text"
-            size="compact"
-            onPress={() =>
-              navigation.dispatch(
-                StackActions.push("ThreadInspectorFullscreen", orchestratorThreadRef(target)),
-              )
-            }
-          />
+      <View className="flex-row items-center gap-2">
+        <View className="min-w-0 flex-1 gap-2">
+          <View className="flex-row flex-wrap items-center gap-2">
+            <Button
+              label={target ? target.title : gt("Choose dispatcher")}
+              accessibilityLabel={
+                target
+                  ? gt("Change dispatcher, currently {thread}", { thread: target.title })
+                  : undefined
+              }
+              icon="point.3.connected.trianglepath.dotted"
+              size="compact"
+              onPress={chooseThread}
+              disabled={saving}
+            />
+            {target ? (
+              <Button
+                label={gt("Open dispatcher")}
+                tone="text"
+                size="compact"
+                onPress={() =>
+                  navigation.dispatch(
+                    StackActions.push("ThreadInspectorFullscreen", orchestratorThreadRef(target)),
+                  )
+                }
+              />
+            ) : null}
+          </View>
+          {target ? (
+            <Text className="text-sm text-foreground-muted">
+              {[props.environmentLabel, project?.title].filter(Boolean).join(" · ")}
+            </Text>
+          ) : null}
+        </View>
+        {!showsDictation ? (
+          <View className="w-32 shrink-0">
+            <Button
+              label={gt("Send")}
+              icon="arrow.up"
+              tone="primary"
+              fullWidth
+              loading={saving}
+              disabled={draftBlocked || !canQueue || voice.blocksSubmission || text.trim() === ""}
+              onPress={() => void send()}
+            />
+          </View>
         ) : null}
       </View>
-      {target ? (
-        <Text className="text-sm text-foreground-muted">
-          {[props.environmentLabel, project?.title].filter(Boolean).join(" · ")}
-        </Text>
-      ) : null}
       {limitedRouting && !blockedReason ? (
         <Text className="text-sm text-foreground-muted">
           {gt(
@@ -387,21 +404,13 @@ export function OrchestratorComposer(props: {
                 onPress={openModelPicker}
               />
             ) : null}
-            <View className="ml-auto flex-row items-center gap-2">
+            <View className="ml-auto">
               <ComposerDictationStartAction
                 state={voice.state}
                 isAvailable={voice.isAvailable}
                 disabled={saving}
                 onStart={voice.start}
                 onCancel={voice.cancel}
-              />
-              <Button
-                label={gt("Send")}
-                icon="arrow.up"
-                tone="primary"
-                loading={saving}
-                disabled={draftBlocked || !canQueue || voice.blocksSubmission || text.trim() === ""}
-                onPress={() => void send()}
               />
             </View>
           </View>

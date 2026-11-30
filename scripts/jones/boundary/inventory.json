@@ -10,6 +10,7 @@
     "apps/mobile/app.config.test.ts": "jones-tests-in-upstream",
     "apps/mobile/eas.json": "accepted-shared",
     "apps/mobile/modules/t3-native-controls/android/src/main/java/expo/modules/t3nativecontrols/T3WorkspaceNavigationModule.kt": "accepted-shared",
+    "apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift": "hook",
     "apps/mobile/src/features/layout/workspace/AndroidWorkspaceSidebar.android.tsx": "accepted-shared",
     "apps/mobile/src/features/layout/workspace/WorkspaceExtraTab.tsx": "hook",
     "apps/mobile/src/features/layout/workspace/WorkspaceRootScreen.android.tsx": "accepted-shared",
