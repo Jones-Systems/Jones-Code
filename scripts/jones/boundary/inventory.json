@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "7380d2a73eebe36260fc05053d2bb97bc3b14c9e"
+    "commit": "102d382c006be39f89d5c6d0aa66c8b09c0ac528"
   },
-  "baseline": "7380d2a73eebe36260fc05053d2bb97bc3b14c9e",
+  "baseline": "102d382c006be39f89d5c6d0aa66c8b09c0ac528",
   "paths": {
     "apps/mobile/app.config.test.ts": "jones-tests-in-upstream",
     "apps/mobile/eas.json": "accepted-shared",
@@ -2951,6 +2951,7 @@
     "scripts/jones/updates/recover-qualified-stage.ts": "jones-owned",
     "scripts/jones/updates/recover-staged-selection.test.ts": "jones-owned",
     "scripts/jones/updates/recover-staged-selection.ts": "jones-owned",
+    "scripts/knip-check.test.ts": "jones-tests-in-upstream",
     "scripts/knip-schemas.ts": "accepted-shared",
     "scripts/lib/brand-assets.ts": "accepted-shared",
     "scripts/mobile-behavior/device.ts": "accepted-shared",

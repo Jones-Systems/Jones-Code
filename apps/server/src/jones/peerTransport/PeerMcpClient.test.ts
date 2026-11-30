@@ -904,7 +904,7 @@ it.effect.each([
   {
     name: "an HTTP failure",
     respond: () => new Response(null, { status: 503 }),
-    message: "The linked environment answered HTTP 503.",
+    message: "The linked environment's address answered HTTP 503 instead of T3 Code.",
   },
   {
     name: "a revoked link",

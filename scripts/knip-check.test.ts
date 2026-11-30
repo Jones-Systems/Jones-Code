@@ -5,7 +5,15 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { expect, it } from "vite-plus/test";
 
-it("agrees with an uncached run after a new file takes over an import or an imported type changes", () => {
+type KnipResult = { status: number | null; output: string };
+
+function withKnipProject(
+  verify: (fixture: {
+    write(file: string, content: string): void;
+    run(): KnipResult;
+    uncached(): KnipResult;
+  }) => void,
+) {
   // Keeping the disposable project here gives it the same Effect installation as the scripts.
   const cwd = NodeFS.mkdtempSync(NodePath.join(import.meta.dirname, ".knip-test-"));
   const write = (file: string, content: string) => {
@@ -16,8 +24,9 @@ it("agrees with an uncached run after a new file takes over an import or an impo
     const result = NodeChildProcess.spawnSync(
       NodeProcess.execPath,
       [NodePath.join(import.meta.dirname, "knip-check.ts"), "--cwd", cwd],
-      { encoding: "utf8" },
+      { encoding: "utf8", timeout: 30_000 },
     );
+    if (result.error) throw result.error;
     return { status: result.status, output: result.stdout + result.stderr };
   };
   const uncached = () => {
@@ -55,21 +64,37 @@ it("agrees with an uncached run after a new file takes over an import or an impo
       "apps/web/shape/index.ts",
       `import * as S from "effect/Schema"; export type Shape = typeof S.String;`,
     );
+    verify({ write, run, uncached });
+  } finally {
+    NodeFS.rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
+const plainShape = `export type Shape = { id: number };`;
+
+it("matches uncached Knip results after a new file takes over an import", () => {
+  withKnipProject(({ write, run, uncached }) => {
     const first = run();
     expect(first.status, first.output).toBe(0);
-    // A second run answers from both caches.
     expect(run()).toEqual(first);
 
     // "./shape" now resolves here; entry.ts and shape/index.ts are untouched.
-    write("apps/web/shape.ts", `export type Shape = { id: number };`);
+    write("apps/web/shape.ts", plainShape);
     const takenOver = run();
     expect(takenOver.status, takenOver.output).toBe(1);
     expect(takenOver.output).toContain("Value");
     expect(takenOver.output).not.toContain("shape.ts");
     expect(takenOver).toEqual(uncached());
+  });
+});
 
-    // Only a file that entry.ts imports changes.
-    run();
+it("matches uncached Knip results after an imported type changes", () => {
+  withKnipProject(({ write, run, uncached }) => {
+    write("apps/web/shape.ts", plainShape);
+    const before = run();
+    expect(before.status, before.output).toBe(1);
+    expect(before.output).toContain("Value");
+
     write(
       "apps/web/shape.ts",
       `import * as S from "effect/Schema"; export type Shape = typeof S.Number;`,
@@ -77,7 +102,5 @@ it("agrees with an uncached run after a new file takes over an import or an impo
     const schemaAgain = run();
     expect(schemaAgain.status, schemaAgain.output).toBe(0);
     expect(schemaAgain).toEqual(uncached());
-  } finally {
-    NodeFS.rmSync(cwd, { recursive: true, force: true });
-  }
+  });
 });

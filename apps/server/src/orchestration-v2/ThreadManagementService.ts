@@ -648,6 +648,7 @@ export interface ThreadManagementServiceShape
   readonly delegatedTaskResultPending: Orchestrator.OrchestratorV2["Service"]["delegatedTaskResultPending"];
   readonly streamStoredEvents: Orchestrator.OrchestratorV2["Service"]["streamStoredEvents"];
   readonly streamStoredEventsFrom: Orchestrator.OrchestratorV2["Service"]["streamStoredEventsFrom"];
+  readonly acquireDomainEvents: Orchestrator.OrchestratorV2["Service"]["acquireDomainEvents"];
   readonly streamDomainEvents: Orchestrator.OrchestratorV2["Service"]["streamDomainEvents"];
 }
 
@@ -2506,6 +2507,7 @@ const make = Effect.gen(function* () {
     delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,
     streamStoredEvents: orchestrator.streamStoredEvents,
     streamStoredEventsFrom: orchestrator.streamStoredEventsFrom,
+    acquireDomainEvents: orchestrator.acquireDomainEvents,
     streamDomainEvents: orchestrator.streamDomainEvents,
   });
 });
