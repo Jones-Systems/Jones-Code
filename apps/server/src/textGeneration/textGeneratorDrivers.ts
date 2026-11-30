@@ -139,9 +139,9 @@ const readModel = (entry: { readonly id: string; readonly name?: string | undefi
 const ChatCompletion = Schema.Struct({
   choices: Schema.Array(
     Schema.Struct({
-      finish_reason: Schema.NullOr(Schema.String),
+      finish_reason: Schema.optional(Schema.NullOr(Schema.String)),
       message: Schema.Struct({
-        content: Schema.NullOr(Schema.String),
+        content: Schema.optional(Schema.NullOr(Schema.String)),
         tool_calls: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown))),
         function_call: Schema.optional(Schema.Unknown),
       }),
