@@ -5814,6 +5814,7 @@ it.effect(
           IdAllocator.layer,
           McpProviderSessions.layer,
           TestProviderHost.layer({ cwd: "/workspace" }).pipe(Layer.provide(NodeServices.layer)),
+          NodeServices.layer,
         ),
       ),
       Effect.scoped,

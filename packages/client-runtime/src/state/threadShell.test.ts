@@ -18,13 +18,11 @@ import { presentThreadShell } from "./models.ts";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
-import { threadKey } from "./entities.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
-  movedThreadCopyKeys,
   resolveListedAncestorThreadRef,
 } from "./threadShell.ts";
 

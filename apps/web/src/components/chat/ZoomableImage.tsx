@@ -18,7 +18,6 @@ import {
   windowControlsOverlayHeight,
 } from "../../lib/windowControlsOverlay";
 
-import { cn } from "~/lib/utils";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { useGT } from "gt-react";
 

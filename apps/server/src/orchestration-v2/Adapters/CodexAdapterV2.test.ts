@@ -27700,13 +27700,14 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           {
             threadId: nativeThreadId,
             cursor: null,
-            limit: 1,
+            limit: 2,
             sortDirection: "desc",
             itemsView: "summary",
           },
           {
             data: [
               { id: "native-rollback-second-turn", items: [], status: "completed", error: null },
+              { id: "native-rollback-first-turn", items: [], status: "completed", error: null },
             ],
             nextCursor: null,
           },

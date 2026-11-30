@@ -261,12 +261,20 @@ export function deriveProjectGroupLabel(input: {
     member.repositoryIdentity != null &&
     input.groupKey === repositoryGroupingKeyOf(member.repositoryIdentity) &&
     Boolean(deriveRepositoryRelativeProjectPath(member));
+  const groupMembers = input.members.filter((member) => !isSubfolderOfRepositoryGroup(member));
   const renamedTitles = uniqueNonEmptyValues(
-    input.members
-      .filter((member) => member.hasCustomTitle === true && !isSubfolderOfRepositoryGroup(member))
-      .map((member) => member.title),
+    groupMembers.filter((member) => member.hasCustomTitle === true).map((member) => member.title),
   );
-  if (renamedTitles.length === 1) return renamedTitles[0]!;
+  const renamedTitle = renamedTitles[0];
+  if (
+    renamedTitles.length === 1 &&
+    renamedTitle !== undefined &&
+    groupMembers.every(
+      (member) => member.hasCustomTitle !== undefined || member.title.trim() === renamedTitle,
+    )
+  ) {
+    return renamedTitle;
+  }
   const savedTitle = sharedSavedProjectTitle(input.members);
   if (savedTitle !== null) return savedTitle;
   const sharedTitles = uniqueNonEmptyValues(input.members.map((member) => member.title));

@@ -417,7 +417,6 @@ const downloadArchive = Effect.fn("cloud.pinned_runtime.download_archive")(funct
       step: `selecting a t3 release archive for ${input.platform}-${input.arch}`,
     });
   }
-  const httpClient = input.httpClient;
   // Jones never falls back to the default T3 release source, whatever the caller passed.
   yield* requireExplicitJonesReleaseBaseUrl(input.releaseBaseUrl);
   input.onProgress?.({ stage: "download", received: 0, total: undefined });

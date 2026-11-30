@@ -3,7 +3,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { useUsage } from "../../state/usage";
 import { UsageModelDialog } from "./UsageModelDialog";
 
 const counters = {

@@ -3985,11 +3985,9 @@ export const layer: Layer.Layer<
       const {
         sameNativeThread,
         handoffUsage,
-        deliveredItemIds,
         acceptedAttempts,
         nativeInputRunIds,
         legacyInputRunIds,
-        budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
       const carriesPendingContext =

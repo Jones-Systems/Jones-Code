@@ -227,7 +227,6 @@ export class TaskFolders extends Context.Service<
 >()("t3/workspace/TaskFolders") {}
 
 const isTaskFolderError = Schema.is(TaskFolderError);
-const isTaskFolderCheckoutBlockedError = Schema.is(TaskFolderCheckoutBlockedError);
 const isGitCommandError = Schema.is(GitCommandError);
 
 /** A checkout that is not the thread's worktree sits where one of its worktrees belongs. */
@@ -244,6 +243,7 @@ export class TaskFolderCheckoutBlockedError extends Schema.TaggedError<TaskFolde
     return `${folder} holds a separate checkout instead of the thread's worktree. Move it away and try again.`;
   }
 }
+const isTaskFolderCheckoutBlockedError = Schema.is(TaskFolderCheckoutBlockedError);
 
 /**
  * A caller's answer for who asked. Whether a person approved the command's text and whether

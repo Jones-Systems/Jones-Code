@@ -47,6 +47,8 @@ import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
+const encodeBoundedSnapshotEffect = Schema.encodeEffect(OrchestrationV2ThreadBoundedSnapshot);
+const encodeHistoryPage = Schema.encodeEffect(OrchestrationV2ThreadHistoryPage);
 const encodeThreadTranscript = Schema.encodeSync(OrchestrationV2ThreadTranscript);
 
 const TARGET = new RelayConnectionTarget({
@@ -365,11 +367,11 @@ describe("authenticated environment HTTP requests", () => {
           sourceThreadId: base.threadId,
           sourceItemId: base.id,
         };
-        const bounded = yield* Schema.encodeEffect(OrchestrationV2ThreadBoundedSnapshot)({
+        const bounded = yield* encodeBoundedSnapshotEffect({
           ...BOUNDED_THREAD,
           projection: { ...v2Projection, turnItems: [item], visibleTurnItems: [projected] },
         });
-        const history = yield* Schema.encodeEffect(OrchestrationV2ThreadHistoryPage)({
+        const history = yield* encodeHistoryPage({
           ...THREAD_HISTORY,
           items: [projected],
         });

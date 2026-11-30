@@ -283,22 +283,6 @@ it.effect.each([
             });
           }),
       };
-      const layerAdapters = ProviderAdapterRegistry.layerSingle(adapter);
-      const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
-        { name: "task-cancel-usage-limit" },
-        layerAdapters,
-        { runEffectWorker: false },
-      );
-      const layerOrchestration = Layer.merge(
-        layerOrchestrator,
-        ThreadManagementService.layer.pipe(
-          Layer.provide(layerOrchestrator),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(
-            CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-          ),
-        ),
-      );
       const sweeps = new Map<string, Effect.Effect<void>>();
       const layerTest = makeLayer(adapter, sweeps);
 

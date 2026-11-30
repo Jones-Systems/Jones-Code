@@ -497,11 +497,12 @@ export const make = Effect.gen(function* () {
       const encryptedCatalog = yield* readEncryptedCatalog(snapshot.document);
       return yield* safeStorage.decryptString(encryptedCatalog).pipe(
         Effect.asSome,
-        Effect.catchTag("ElectronSafeStorageDecryptError", (error) =>
-          preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
-            Effect.as(Option.none<string>()),
-          ),
-        ),
+        Effect.catchTags({
+          ElectronSafeStorageDecryptError: (error) =>
+            preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
+              Effect.as(Option.none<string>()),
+            ),
+        }),
       );
     },
   );

@@ -710,6 +710,8 @@ it.effect.each([
   ["waiting", ProjectId.make("restart-project"), backgroundSubagent, true, "none"],
   ["completed", ProjectId.make("restart-project"), devServer, false, "none"],
   ["waiting", scratchProjectId, devServer, false, "none"],
+  ["completed", ProjectId.make("restart-project"), awaitedBuild, true, "none"],
+  ["completed", ProjectId.make("restart-project"), awaitedTaskBuild, true, "none"],
   ["completed", ProjectId.make("restart-project"), backgroundSubagent, true, "queued"],
   ["completed", ProjectId.make("restart-project"), backgroundSubagent, false, "running"],
 ] as const)(

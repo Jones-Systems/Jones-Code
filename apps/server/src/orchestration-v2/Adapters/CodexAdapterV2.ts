@@ -14981,7 +14981,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         return yield* toProtocolError(
                           "Codex start has no confirmed current producer binding.",
                         );
-                      dispatchInput = { ...dispatchInput, providerThread: bound };
+                      // The persisted wake marker is a hint to verify native goal state.
+                      // The current producer still owns the binding used for the turn.
+                      const projectedGoal = dispatchInput.providerThread.goal;
+                      dispatchInput = {
+                        ...dispatchInput,
+                        providerThread:
+                          projectedGoal === undefined ? bound : { ...bound, goal: projectedGoal },
+                      };
                       yield* startup.complete;
                       yield* withProducer(runtime.startTurn(dispatchInput));
                     }),

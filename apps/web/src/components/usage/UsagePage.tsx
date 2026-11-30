@@ -557,7 +557,9 @@ export function UsagePage() {
                 Custom range: {windowLabel} ({shownWindow.timeZone}; end exclusive)
               </p>
             ) : null}
-            {selectedEnvironments.length === 0 ? (
+            {accessPrompts.length > 0 ? (
+              <UsageAccessQuestion prompts={accessPrompts} />
+            ) : selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {environments.length === 0
                   ? showingLimits
