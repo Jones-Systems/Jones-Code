@@ -65,6 +65,13 @@ import {
   readSecretFieldValues,
   sourceControlHostSecretName,
 } from "./sourceControl/sourceControlHostSecrets.ts";
+import {
+  forgetMissingMcpServerSecrets,
+  materializeMcpServerSecrets,
+  mcpServerSecretNames,
+  planMcpServerSecrets,
+  redactMcpServerSecrets,
+} from "./mcpServerSecrets.ts";
 import { decodePersistedServerSettings } from "./ServerSettingsPersistence.ts";
 
 import {
@@ -412,8 +419,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
         patch,
       ),
     updateProjectMcpServer: (projectId, name, server) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+      updateTestSettings(
+        (currentSettings) =>
+          Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+        {},
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),

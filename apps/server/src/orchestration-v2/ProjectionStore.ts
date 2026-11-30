@@ -20,6 +20,7 @@ import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwarene
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -406,6 +407,7 @@ const PROMPT_NARROWING_BLOCKING_FILTERS = [
 ] as const satisfies ReadonlyArray<keyof ProjectionRecordFilter>;
 
 export interface ProjectionRecordFilter {
+  readonly checkpointIds?: ReadonlyArray<CheckpointId>;
   readonly providerThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly providerTurnIds?: ReadonlyArray<ProviderTurnId>;
   readonly providerTurnAttemptIds?: ReadonlyArray<RunAttemptId>;
@@ -2546,12 +2548,11 @@ const isInlineWorkOutput = (payloadJson: string) => {
   );
 };
 
-type ProjectionStoreServices = SqlClient.SqlClient | Digest.Digest;
-
-export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreServices> = Layer.effect(
+export const layer = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const digests = yield* Digest.Digest;
     const legacyStorage = LegacyStorage.make(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const jonesTables = makeJonesTablePresence(sql);
@@ -9340,9 +9341,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
           `;
 
-    const selectShellPendingTurnItemRows = (
+    const selectShellPendingTurnItemRowsWithDelivery = (
       threadIds?: ReadonlyArray<ThreadId>,
       activeRunIds: ReadonlyArray<string> = [],
+      includeDelegatedDelivery = true,
     ) => sql<ShellPendingTurnItemRow>`
       SELECT i.thread_id, i.payload_json, p.provider_instance_id AS owning_provider_instance_id
       FROM orchestration_v2_projection_turn_items i
@@ -9355,6 +9357,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
         AND (i.run_id IS NULL OR r.status <> 'rolled_back')
         ${threadIds === undefined ? sql`` : sql`AND i.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
+      ${
+        includeDelegatedDelivery
+          ? sql`
       -- A finished delegate's result commits before its wake run exists, and a delivery run ends
       -- before the next delivery is claimed, so an owed task holds the parent while its open
       -- cohort has a delivery reserved. Without an owning instance it holds completion, not
@@ -9377,6 +9382,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND i.status IN ('completed', 'interrupted', 'failed', 'cancelled')
         AND json_extract(r.payload_json, '$.delegatedCompletion.disposition') = 'open'
         AND json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') IS NOT NULL
+      `
+          : sql``
+      }
       ${
         activeRunIds.length === 0
           ? sql``
@@ -9391,6 +9399,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       `
       }
     `;
+
+    const selectShellPendingTurnItemRows = (
+      threadIds?: ReadonlyArray<ThreadId>,
+      activeRunIds: ReadonlyArray<string> = [],
+    ) =>
+      selectShellPendingTurnItemRowsWithDelivery(threadIds, activeRunIds).pipe(
+        // A full shell read can show real items without the optional delivery roster.
+        // Trimmed reads still fail closed in their independent retention query.
+        Effect.catchIf(
+          (error) => {
+            const cause = error.reason.cause;
+            return (
+              cause instanceof Error &&
+              cause.message === "no such table: orchestration_v2_projection_subagents"
+            );
+          },
+          () => selectShellPendingTurnItemRowsWithDelivery(threadIds, activeRunIds, false),
+        ),
+      );
 
     const runMapsByThreadId = (input: {
       readonly runRows: ReadonlyArray<ShellRunRow>;
@@ -10904,7 +10931,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getThreadAttachmentIds: readOnReader(getThreadAttachmentIds),
     } satisfies ProjectionStoreV2Shape;
   }),
-);
+).pipe(Layer.provide(NodeCrypto.layerDigest));
 
 export const memoryProjectionInternals = {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,

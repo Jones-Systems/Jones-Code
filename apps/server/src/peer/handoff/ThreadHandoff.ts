@@ -28,6 +28,7 @@ import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "../../assets/AttachmentUpload.ts";
 
 import { runtimeModeRank } from "../../mcp/delegatedTaskModes.ts";
 import type * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -36,6 +37,7 @@ import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { ServerConfig } from "../../config.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../../serverActivation.ts";
@@ -127,6 +129,7 @@ const make = Effect.gen(function* () {
   const git = yield* HandoffGit.HandoffGit;
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
+  const { stateDir } = yield* ServerConfig;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
@@ -305,6 +308,18 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     packed: HandoffGit.HandoffPackage,
   ) {
+    const resolved = yield* links
+      .resolve(environmentId)
+      .pipe(
+        Effect.mapError(
+          (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
+        ),
+      );
+    if (resolved.link.access !== "full-access")
+      return yield* new ThreadHandoffError({
+        reason: "refused",
+        message: "Moving a checkout requires a full-access environment link.",
+      });
     const prepared = yield* forwarding
       .call(scope, AttachmentToolkit.tools.t3_attachment_prepare_upload, environmentId, {
         upload: {
@@ -315,13 +330,13 @@ const make = Effect.gen(function* () {
         },
       })
       .pipe(Effect.mapError(fromRemote));
-    const resolved = yield* links
-      .resolve(environmentId)
-      .pipe(
-        Effect.mapError(
-          (error) => new ThreadHandoffError({ reason: "failed", message: error.message }),
-        ),
-      );
+    const prefix = `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`;
+    if (!prepared.relativeUrl.startsWith(prefix))
+      return yield* new ThreadHandoffError({
+        reason: "failed",
+        message: "The linked environment returned an invalid bundle upload address.",
+      });
+    const uploadToken = prepared.relativeUrl.slice(prefix.length);
     const bytes = yield* fileSystem.readFile(packed.bundlePath).pipe(
       Effect.mapError(
         () =>
@@ -356,7 +371,7 @@ const make = Effect.gen(function* () {
         }`,
       });
     }
-    return prepared.attachmentId;
+    return { attachmentId: prepared.attachmentId, uploadToken };
   });
 
   /** The move itself, from `departing`: package, send, import, then mark departed. */
@@ -384,15 +399,20 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const cwd = thread.worktreePath ?? project?.workspaceRoot;
-      const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }).pipe(
-        Effect.mapError(
-          () =>
-            new ThreadHandoffError({
-              reason: "failed",
-              message: "No temp space for the move.",
-            }),
-        ),
-      );
+      const tempDir = yield* fileSystem
+        .makeTempDirectoryScoped({
+          directory: stateDir,
+          prefix: "t3-handoff-",
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              new ThreadHandoffError({
+                reason: "failed",
+                message: "No temp space for the move.",
+              }),
+          ),
+        );
       const packed =
         cwd === undefined
           ? undefined
@@ -405,7 +425,7 @@ const make = Effect.gen(function* () {
                 (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
               ),
             );
-      const attachmentId =
+      const uploaded =
         packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
       const importThere = forwarding.call(
         scope,
@@ -428,11 +448,11 @@ const make = Effect.gen(function* () {
             (packed === undefined
               ? "This thread was moved here with its conversation. Continue where it left off."
               : DEFAULT_CONTINUATION),
-          ...(packed === undefined || attachmentId === undefined
+          ...(packed === undefined || uploaded === undefined
             ? {}
             : {
                 bundle: {
-                  attachmentId,
+                  ...uploaded,
                   branch: packed.branch,
                   tip: packed.tip,
                   snapshot: packed.snapshot,

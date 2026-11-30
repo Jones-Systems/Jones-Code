@@ -351,6 +351,57 @@ function projectRecordedRunForWire(run: RecordedRun): OrchestrationV2Run {
   return publicRun;
 }
 
+export function legacyThreadMoveItem(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+  if (item.type !== "handoff_request") return item;
+  const {
+    environmentId: _environmentId,
+    projectId: _projectId,
+    continuationPrompt: _continuationPrompt,
+    acceptedEnvironmentId: _acceptedEnvironmentId,
+    label,
+    acceptedLabel,
+    handoffStatus,
+    ...base
+  } = item;
+  const destination = acceptedLabel ?? label;
+  return {
+    ...base,
+    type: "notification",
+    source: { kind: "system" },
+    outcome: "updated",
+    summary: `Thread move ${handoffStatus}${destination === undefined ? "" : ` · ${destination}`}`,
+  };
+}
+
+export function legacyThreadMoveProjection(
+  projection: OrchestrationV2ThreadProjection,
+): OrchestrationV2ThreadProjection {
+  return {
+    ...projection,
+    turnItems: projection.turnItems.map(legacyThreadMoveItem),
+    visibleTurnItems: projection.visibleTurnItems.map((row) =>
+      row.item.type === "handoff_request" ? { ...row, item: legacyThreadMoveItem(row.item) } : row,
+    ),
+  };
+}
+
+export function legacyThreadMoveStreamItem(
+  item: OrchestrationV2ThreadStreamItem,
+): OrchestrationV2ThreadStreamItem {
+  switch (item.kind) {
+    case "snapshot":
+      return { ...item, projection: legacyThreadMoveProjection(item.projection) };
+    case "event": {
+      const { event } = item;
+      return event.type === "turn-item.updated" && event.payload.type === "handoff_request"
+        ? { ...item, event: { ...event, payload: legacyThreadMoveItem(event.payload) } }
+        : item;
+    }
+    default:
+      return item;
+  }
+}
+
 export function projectThreadProjectionForWire(
   projection: RecordedThreadProjection,
 ): OrchestrationV2ThreadProjection {
@@ -381,6 +432,12 @@ export function projectDomainEventForWire(
   event: RecordedLifecycleEvent,
 ): OrchestrationV2DomainEvent {
   switch (event.type) {
+    case "thread.tool-overrides-updated":
+      return {
+        ...event,
+        type: "thread.metadata-updated",
+        payload: projectRecordedThreadForWire(event.payload),
+      };
     case "thread.created":
     case "thread.archived":
     case "thread.unarchived":

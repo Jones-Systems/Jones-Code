@@ -6,7 +6,11 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { deletePendingAttachment } from "../../assets/AttachmentUpload.ts";
+import {
+  deletePendingAttachment,
+  validateAttachmentUploadToken,
+} from "../../assets/AttachmentUpload.ts";
+import { AssetSigner } from "../../assets/AssetSigner.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   resolveAttachmentPathById,
@@ -30,6 +34,7 @@ export class HandoffImport extends Context.Service<
       readonly handoffId: string;
       readonly bundle: {
         readonly attachmentId: string;
+        readonly uploadToken: string;
         readonly branch: string | null;
         readonly tip: string;
         readonly snapshot: string;
@@ -40,6 +45,7 @@ export class HandoffImport extends Context.Service<
 
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
+  const signer = yield* AssetSigner;
   const settings = yield* ServerSettings.ServerSettingsService;
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -52,6 +58,25 @@ const make = Effect.gen(function* () {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
+      });
+    }
+    const claims = yield* validateAttachmentUploadToken(input.bundle.uploadToken).pipe(
+      Effect.provideService(AssetSigner, signer),
+    );
+    if (
+      claims?.attachmentId !== input.bundle.attachmentId ||
+      claims.type !== "file" ||
+      claims.mimeType !== "application/x-git-bundle"
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The move needs the signed upload token for its checkout bundle.",
+      });
+    }
+    if (!/^[a-f0-9]{32}$/u.test(input.handoffId)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The checkout bundle has an invalid move ID.",
       });
     }
     const bundlePath = resolveAttachmentPathById({
@@ -81,18 +106,18 @@ const make = Effect.gen(function* () {
           "This environment's worktree location is not usable. Fix it in Settings → Storage.",
       });
     }
-    const name = (input.bundle.branch ?? `handoff-${input.handoffId}`).replace(/\//g, "-");
+    const name = `handoff-${input.handoffId}`;
     const preferred = path.join(parent, path.basename(input.repoRoot), name);
-    // An earlier move of the same branch may still have its checkout there.
-    const worktreePath = (yield* fileSystem
-      .exists(preferred)
-      .pipe(Effect.orElseSucceed(() => true)))
-      ? `${preferred}-${input.handoffId.slice(0, 8)}`
-      : preferred;
+    if (yield* fileSystem.exists(preferred).pipe(Effect.orElseSucceed(() => true))) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "A checkout already sits where this one would go.",
+      });
+    }
     const applied = yield* git
       .apply({
         repoRoot: input.repoRoot,
-        worktreePath,
+        worktreePath: preferred,
         handoffId: input.handoffId,
         bundlePath,
         branch: input.bundle.branch,
@@ -117,7 +142,7 @@ const make = Effect.gen(function* () {
         ),
       );
     return {
-      worktreePath,
+      worktreePath: preferred,
       branch: applied.branch,
       undo: applied.undo,
     } satisfies ThreadImportService.ImportedWorkspace;

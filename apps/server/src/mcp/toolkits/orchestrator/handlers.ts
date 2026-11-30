@@ -249,7 +249,7 @@ export const handlers = {
       return yield* service.waitForThread(scope, input);
     }),
   ),
-  t3_thread_handoff: McpToolAccess.writesThreads(
+  t3_thread_request_move: McpToolAccess.writesThreads(
     () => [],
     (input) =>
       Effect.gen(function* () {

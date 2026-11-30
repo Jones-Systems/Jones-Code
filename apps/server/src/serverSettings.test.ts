@@ -2460,7 +2460,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             transport: {
               type: "http",
               url: "https://mcp.linear.app/mcp",
-              headers: [{ name: "Authorization", value: "Bearer hand-edited", sensitive: false }],
+              headers: [{ name: "Authorization", value: "Bearer hand-edited", sensitive: true }],
             },
           },
           docs: {
@@ -2469,7 +2469,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               type: "stdio",
               command: "npx",
               args: ["-y", "docs-mcp"],
-              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: false }],
+              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: true }],
             },
           },
         });
@@ -2483,6 +2483,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         );
         // Even a key typed into the file is left where it is.
         assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), file);
+        for (const secretReferences of [true, false]) {
+          const client = ServerSettingsModule.redactServerSettingsForClient(settings, {
+            secretReferences,
+          });
+          assert.notInclude(JSON.stringify(client.mcpServers), "Bearer hand-edited");
+          assert.notInclude(JSON.stringify(client.mcpServers), "${DOCS_TOKEN}");
+        }
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 

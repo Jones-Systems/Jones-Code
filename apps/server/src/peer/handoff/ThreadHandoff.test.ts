@@ -646,16 +646,22 @@ it.live("a move offers every checkout there that has the thread's repository", (
 it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const { root, boxRepo } = yield* makeRepos;
+      const conversationFolder = path.join(root, "conversation-only");
+      yield* fileSystem.makeDirectory(conversationFolder);
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(laptopRepo, turns);
+      const a = yield* makeLaptop(conversationFolder, turns);
       yield* linkTo(a.links, b, "auto");
-      yield* seedThread(a, laptopRepo);
-      yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+      yield* seedThread(a, conversationFolder);
 
-      const moved = yield* a.handoff.start({ threadId, environmentId: box.environmentId });
+      const moved = yield* a.handoff.start({
+        threadId,
+        environmentId: box.environmentId,
+        projectId: ProjectId.make("project:box"),
+      });
       if (moved.state !== "departed") return yield* Effect.die("not departed");
       const origin = b.orchestrator
         .getThreadProjection(moved.threadId)

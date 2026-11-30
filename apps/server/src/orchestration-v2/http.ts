@@ -44,7 +44,11 @@ import {
 } from "./ShellStream.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
-import { projectThreadProjectionForWire } from "./WireProjection.ts";
+import {
+  legacyThreadMoveItem,
+  legacyThreadMoveProjection,
+  projectThreadProjectionForWire,
+} from "./WireProjection.ts";
 
 const isInvalidThreadHistoryCursorError = Schema.is(InvalidThreadHistoryCursorError);
 
@@ -245,7 +249,7 @@ export const layer = HttpApiBuilder.group(
             Effect.flatMap((snapshot) =>
               encodeThreadSnapshotBody({
                 snapshotSequence: snapshot.snapshotSequence,
-                projection: snapshot.projection,
+                projection: legacyThreadMoveProjection(snapshot.projection),
               }).pipe(
                 // The same defect, and the same empty 500, as a failed response encoding.
                 Effect.catch((cause) =>
@@ -310,7 +314,10 @@ export const layer = HttpApiBuilder.group(
             args.query.deferWork === "1",
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
-            projection: snapshot.projection,
+            projection:
+              args.query.threadMoveEvents === "1"
+                ? snapshot.projection
+                : legacyThreadMoveProjection(snapshot.projection),
             snapshotSequence: snapshot.snapshotSequence,
           });
           return {
@@ -351,6 +358,17 @@ export const layer = HttpApiBuilder.group(
             .pipe(
               Effect.map((page) =>
                 args.query.compactIds === "1" ? { ...page, idTable: true as const } : page,
+              ),
+              Effect.map((page) =>
+                args.query.threadMoveEvents === "1"
+                  ? page
+                  : {
+                      ...page,
+                      items: page.items.map((row) => ({
+                        ...row,
+                        item: legacyThreadMoveItem(row.item),
+                      })),
+                    },
               ),
               traceLocalHandlerWork,
               Effect.catch(

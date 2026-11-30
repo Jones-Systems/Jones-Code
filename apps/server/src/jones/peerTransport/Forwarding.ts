@@ -382,6 +382,7 @@ export const make = Effect.gen(function* () {
     }
     if (
       toolName === "t3_thread_launch" ||
+      toolName === "t3_thread_import" ||
       toolName === "t3_thread_link" ||
       toolName === "t3_thread_request_observe"
     )
