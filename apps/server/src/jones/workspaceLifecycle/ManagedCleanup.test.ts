@@ -28,6 +28,7 @@ import * as GitManager from "../../git/GitManager.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Settlement from "../../orchestration-v2/ThreadSettlementService.ts";
+import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectScripts from "../../project/ProjectSetupScriptRunner.ts";
 import * as PullRequests from "../../pullRequest/PullRequestService.ts";
 import * as Settings from "../../serverSettings.ts";
@@ -142,9 +143,11 @@ it.effect("settlement records exact native output duties with retirement disable
           Effect.provide(
             Layer.mergeAll(
               Settings.layerTest(cleanupSettings),
+              PendingSettleScripts.layer,
               Layer.mock(GitManager.GitManager)({}),
               Layer.mock(PullRequests.PullRequestService)({
                 subscribeMerges: Effect.succeed(Stream.empty),
+                subscribeRefreshes: Stream.empty,
               }),
               Layer.mock(Terminals.TerminalManager)({
                 closeIdle: () => Effect.void,
@@ -403,9 +406,11 @@ it.effect.each([
             Effect.provide(
               Layer.mergeAll(
                 Settings.layerTest(),
+                PendingSettleScripts.layer,
                 Layer.mock(GitManager.GitManager)({}),
                 Layer.mock(PullRequests.PullRequestService)({
                   subscribeMerges: Effect.succeed(Stream.empty),
+                  subscribeRefreshes: Stream.empty,
                 }),
                 Layer.mock(Terminals.TerminalManager)({
                   closeIdle: () => Effect.void,
@@ -570,6 +575,7 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
           }).pipe(
             Effect.provide(
               Storage.layer.pipe(
+                Layer.provide(PendingSettleScripts.layer),
                 Layer.provide(f.configured),
                 Layer.provide(Layer.succeed(Git.GitVcsDriver, f.git)),
                 Layer.provide(Settings.layerTest(cleanupSettings)),
@@ -585,6 +591,7 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
                 ),
                 Layer.provide(
                   Layer.mock(Terminals.TerminalManager)({
+                    listMetadata: Effect.succeed([]),
                     subscribeMetadata: () => Effect.succeed(() => {}),
                   }),
                 ),

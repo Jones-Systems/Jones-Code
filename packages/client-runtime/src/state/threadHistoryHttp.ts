@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
+import { THREAD_MOVE_EVENTS_CAPABILITY } from "../connection/compatibility.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -18,6 +19,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
   readonly prepared: PreparedConnection;
   readonly threadId: ThreadId;
   readonly cursor: string;
+  readonly threadMoveEvents?: boolean;
   readonly throughEntryId?: string | undefined;
   readonly view?: "conversation" | "activity" | "work" | undefined;
   readonly signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>;
@@ -38,6 +40,9 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
     ...input,
     group: "orchestration",
     method: "GET",
+    ...(input.threadMoveEvents === true && {
+      extraQueryParameter: [THREAD_MOVE_EVENTS_CAPABILITY, "1"],
+    }),
     url: (urls) => urls.threadHistoryPage(endpoint),
     timeoutMs: input.timeoutMs ?? DEFAULT_THREAD_HISTORY_TIMEOUT_MS,
     request: ({ client, headers }) =>

@@ -75,9 +75,9 @@ export const makeSearchWorkerProxy = Effect.fn("WorkspaceSearchIndex.proxy")(fun
   );
   const refresh: WorkspaceSearchIndex["Service"]["refresh"] = Effect.fn(
     "WorkspaceSearchIndex.refresh",
-  )(() =>
+  )((mode) =>
     compute
-      .run(handle, "refresh", undefined)
+      .run(handle, "refresh", mode)
       .pipe(
         Effect.mapError((cause) =>
           cause.scanTimedOut

@@ -40,6 +40,10 @@ vi.mock(import("../../state/session"), async (original) => ({
   useEnvironmentScope: (() => true) as never,
   readEnvironmentScope: (() => true) as never,
 }));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironment: () => null,
+}));
 
 import { TerminalViewport } from "../../components/ThreadTerminalDrawer";
 

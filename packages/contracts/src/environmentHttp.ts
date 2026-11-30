@@ -774,6 +774,7 @@ export const EnvironmentOrchestrationShellSnapshotQuery = Schema.Struct({
 });
 
 export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct({
+  threadMoveEvents: Schema.optionalKey(Schema.String),
   deferWork: Schema.optionalKey(Schema.String),
   compactTurnItems: Schema.optionalKey(Schema.String),
   dedupeBodies: Schema.optionalKey(Schema.String),
@@ -782,6 +783,7 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
 
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({
   cursor: TrimmedNonEmptyString,
+  threadMoveEvents: Schema.optionalKey(Schema.String),
   throughEntryId: Schema.optional(TrimmedNonEmptyString),
   view: Schema.optional(Schema.Literals(["conversation", "activity", "work"])),
   deferWork: Schema.optionalKey(Schema.String),

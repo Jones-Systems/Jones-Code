@@ -55,6 +55,7 @@ import * as PeerForwarding from "../../src/peer/PeerForwarding.ts";
 import * as PeerLinks from "../../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../src/peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../../src/peer/RemoteDelegation.ts";
+import * as HandoffTestkit from "../../src/peer/handoff/ThreadHandoff.testkit.ts";
 import { descriptorOf } from "../../src/peer/PeerLinks.testkit.ts";
 import * as Sqlite from "../../src/persistence/Sqlite.ts";
 import * as ProcessRunner from "../../src/processRunner.ts";
@@ -217,6 +218,7 @@ export const startServer = (
         }),
       ),
       Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
+      Layer.provide(HandoffTestkit.layerUnused),
       Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
       Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
       Layer.provide(Layer.mock(ScheduledTasks.ScheduledTaskService)({})),

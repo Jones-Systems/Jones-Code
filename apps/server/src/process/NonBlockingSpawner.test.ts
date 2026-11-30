@@ -11,10 +11,12 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
+import * as ProcessLauncher from "./ProcessLauncher.ts";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -29,9 +31,27 @@ const outcome = (command: ChildProcess.Command) =>
       onSuccess: (output) => ({ output }),
       onFailure: (error) => ({ reason: error.reason._tag, message: error.message }),
     }),
+    Effect.catchDefect((defect) =>
+      Effect.succeed({
+        defect: defect instanceof Error ? { ...defect, message: defect.message } : defect,
+      }),
+    ),
   );
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpawner", () => {
+  it.live("runs commands through the active Linux proxy", () =>
+    Effect.gen(function* () {
+      const launcher = yield* ProcessLauncher.ProcessLauncher;
+      const proxyPid = yield* launcher.currentPid;
+      expect(proxyPid).toBeTypeOf("number");
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const parentPid = yield* spawner.string(
+        ChildProcess.make(process.execPath, ["-p", "process.ppid"], { env: { NODE_OPTIONS: "" } }),
+      );
+      expect(Number(parentPid)).toBe(proxyPid);
+    }).pipe(Effect.provide(ProcessLauncher.layerServer.pipe(Layer.provide(NodeServices.layer)))),
+  );
+
   it.live("gives callers what the native spawner gives them", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -51,8 +71,24 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         yield* fileSystem.chmod(`${root}/${file}`, mode);
       }
       yield* fileSystem.makeDirectory(`${root}/target/subdir`);
+      yield* fileSystem.makeDirectory(`${root}/dironly/tool`, { recursive: true });
       yield* fileSystem.symlink(`${root}/target/subdir`, `${root}/link`);
       const PATH = `${root}/stale:${root}/fresh`;
+      const directory = ChildProcess.make(`${root}/dironly/tool`, []);
+      // Kernels refuse to exec a directory with EACCES, which the spawner mirrors, or with
+      // EISDIR, which no access check can predict.
+      const directoryCases =
+        "reason" in (yield* outcome(directory).pipe(Effect.provide(NodeServices.layer)))
+          ? {
+              "a directory in PATH": ChildProcess.make("tool", [], {
+                env: { PATH: `${root}/dironly` },
+              }),
+              "a directory before an executable in PATH": ChildProcess.make("tool", [], {
+                env: { PATH: `${root}/dironly:${root}/fresh` },
+              }),
+              "an explicit path to a directory": directory,
+            }
+          : {};
 
       const commands = {
         "enters the cwd": ChildProcess.make("pwd", ["-P"], { cwd: root }),
@@ -81,6 +117,20 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
           ChildProcess.pipeTo(ChildProcess.make("tail", ["-n", "1"])),
         ),
         "a missing command": ChildProcess.make("t3code-missing-command", ["--version"]),
+        "a missing command with a regular file in PATH": ChildProcess.make("tool", [], {
+          env: { PATH: `${root}/fresh/tool:${root}/target` },
+        }),
+        "a missing command with a regular file last in PATH": ChildProcess.make("tool", [], {
+          env: { PATH: `${root}/target:${root}/fresh/tool` },
+        }),
+        "an explicit path through a regular file": ChildProcess.make(`${root}/fresh/tool/x`, []),
+        "a NUL argument takes precedence over ENOTDIR": ChildProcess.make(`${root}/fresh/tool/x`, [
+          "invalid\0argument",
+        ]),
+        "a redacted NUL argument takes precedence over ENOTDIR": ChildProcess.make(
+          `${root}/fresh/tool/x`,
+          [Redacted.make("invalid\0argument")],
+        ),
         "a missing command in a cwd": ChildProcess.make("t3code-missing-command", [], {
           cwd: root,
         }),
@@ -94,6 +144,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("NonBlockingSpa
         "a cwd through a missing directory": ChildProcess.make("true", [], {
           cwd: `${root}/missing/..`,
         }),
+        ...directoryCases,
       };
       for (const [name, command] of Object.entries(commands)) {
         const native = yield* outcome(command).pipe(Effect.provide(NodeServices.layer));

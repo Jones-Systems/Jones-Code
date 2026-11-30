@@ -48,6 +48,7 @@ export const CurrentHandoffReplacement = Context.Reference<
       readonly attemptId: RunAttemptId;
       readonly providerThreadId: ProviderRuntimeBinding["providerThreadId"];
       readonly previousNativeId: string;
+      readonly expectedStatus: "starting" | "running";
     }
   | undefined
 >("jones/provider/CurrentHandoffReplacement", { defaultValue: () => undefined });

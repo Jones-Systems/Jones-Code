@@ -744,6 +744,26 @@ describe("durable compatibility hints", () => {
       }),
   );
 
+  it.effect("persists an SSH registration with its claim on the catalog write", () =>
+    Effect.gen(function* () {
+      const write = vi.fn(async (_raw: string, _claim?: string) => true);
+      vi.stubGlobal("window", {
+        desktopBridge: {
+          getConnectionCatalog: async () => encodeCatalog(emptyCatalog),
+          setConnectionCatalog: write,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const registrations = yield* Persistence.ConnectionRegistrationStore;
+        yield* registrations.register(registration, [target], "ssh-tunnel-claim");
+        expect(write).toHaveBeenCalledTimes(1);
+        const [raw, claim] = write.mock.calls[0]!;
+        expect(decodeCatalog(raw).targets).toEqual([target]);
+        expect(claim).toBe("ssh-tunnel-claim");
+      }).pipe(Effect.provide(ConnectionStorage.layer));
+    }),
+  );
+
   it.effect("does not publish a hint in memory when its durable write fails", () =>
     Effect.gen(function* () {
       const raw = encodeCatalog({

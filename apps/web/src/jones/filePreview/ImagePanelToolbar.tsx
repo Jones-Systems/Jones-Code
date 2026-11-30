@@ -3,6 +3,7 @@ import { MaximizeIcon, MinusIcon, PlusIcon, ScanIcon } from "lucide-react";
 import type { ZoomableImageHandle } from "~/components/chat/ZoomableImage";
 import { Input } from "~/components/ui/input";
 import { FileSurfaceAction } from "~/components/files/fileSurfaceChrome";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { clampImageZoom, type ImageView } from "./imageView";
 
 export function ImagePanelToolbar({
@@ -14,6 +15,7 @@ export function ImagePanelToolbar({
   readonly viewer: RefObject<ZoomableImageHandle | null>;
   readonly onExpand: () => void;
 }) {
+  const locale = useFormattingLocale();
   const [percent, setPercent] = useState("100");
   const [displayedView, setDisplayedView] = useState(view);
   if (
@@ -40,7 +42,7 @@ export function ImagePanelToolbar({
     >
       <span className="tabular-nums">
         {view.width
-          ? `${view.width.toLocaleString()} × ${view.height.toLocaleString()}`
+          ? `${view.width.toLocaleString(locale)} × ${view.height.toLocaleString(locale)}`
           : "Loading image…"}
       </span>
       <div className="flex items-center gap-1">

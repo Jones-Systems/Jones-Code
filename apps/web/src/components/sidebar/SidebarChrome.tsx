@@ -30,6 +30,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarFooter, SidebarTrigger } from "../ui/sidebar";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 export { JonesSidebarUtilityMenu as SidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
@@ -215,6 +216,7 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
+      <SidebarHostPressureWarning />
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <InstallStatusPanel />

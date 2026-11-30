@@ -80,6 +80,76 @@ const manifest = {
     [105, "UpstreamReferenceIsolation"],
   ] as const,
 };
+it.effect("preflights upstream migration 120 independently of Jones migration 120", () =>
+  Effect.gen(function* () {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-peer-migration-plan-"));
+    const databasePath = NodePath.join(root, "statev2.sqlite");
+    const jones = jonesMigrationEntries.filter(([id]) => id <= 120);
+    const manifests = {
+      upstream: migrationManifest,
+      jones: jones.map(([id, name]) => [id, name] as const),
+    };
+    const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+      effect.pipe(
+        Effect.provide(
+          NodeSqliteClient.layer({
+            filename: databasePath,
+            readerWorker: false,
+            checkpointWorker: false,
+          }),
+        ),
+        Effect.scoped,
+      );
+    try {
+      yield* run(
+        Effect.gen(function* () {
+          yield* runMigrations({ toMigrationInclusive: 119 });
+          yield* runJonesMigrations(jones.filter(([id]) => id < 120));
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`
+            INSERT INTO peer_environment_links (
+              environment_id, secret_name, label, urls_json, access, linked_at, expires_at, last_error
+            ) VALUES
+              ('unreachable', 'unreachable-secret', 'Box', '[]', 'auto',
+               '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'Transport: closed'),
+              ('refused', 'refused-secret', 'Box', '[]', 'auto',
+               '2026-11-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'No such thread.')
+          `;
+        }),
+      );
+      expect(readMigrationPlan({ databasePath, ...manifests })).toEqual({
+        status: "ready",
+        migrationPlan: { pendingUpstream: upstreamFrom(120), pendingJones: [120] },
+      });
+      yield* run(runMigrations({ toMigrationInclusive: 120 }));
+      expect(readMigrationPlan({ databasePath, ...manifests })).toEqual({
+        status: "ready",
+        migrationPlan: { pendingUpstream: upstreamFrom(121), pendingJones: [120] },
+      });
+      yield* run(
+        Effect.gen(function* () {
+          yield* runJonesMigrations(jones);
+          const sql = yield* SqlClient.SqlClient;
+          expect(
+            yield* sql`SELECT environment_id, last_error FROM peer_environment_links ORDER BY environment_id`,
+          ).toEqual([
+            { environment_id: "refused", last_error: "No such thread." },
+            { environment_id: "unreachable", last_error: null },
+          ]);
+          expect(
+            yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 120`,
+          ).toEqual([{ name: "PeerLinkReachabilityErrors" }]);
+          expect(
+            yield* sql`SELECT name FROM jones_sql_migrations WHERE migration_id = 120`,
+          ).toEqual([{ name: "SettlementRestores" }]);
+        }),
+      );
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  }),
+);
+
 function withDatabase(run: (databasePath: string, root: string) => void) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-migration-plan-"));
   try {

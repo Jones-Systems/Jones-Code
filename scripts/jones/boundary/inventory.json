@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "36816d26be2d862440d6412d62332a10c4d896ff"
+    "commit": "7380d2a73eebe36260fc05053d2bb97bc3b14c9e"
   },
-  "baseline": "36816d26be2d862440d6412d62332a10c4d896ff",
+  "baseline": "7380d2a73eebe36260fc05053d2bb97bc3b14c9e",
   "paths": {
     "apps/mobile/app.config.test.ts": "jones-tests-in-upstream",
     "apps/mobile/eas.json": "accepted-shared",
@@ -73,6 +73,7 @@
     "apps/desktop/src/backend/DesktopBackendPool.test.ts": "jones-tests-in-upstream",
     "apps/desktop/src/backend/DesktopHomeOwner.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/ChatView.queuedEdit.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.handoffCompaction.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/chat/ThreadRelationshipsControl.remote-parent.browser.test.tsx": "jones-tests-in-upstream",
@@ -1487,6 +1488,7 @@
     "apps/server/src/textGeneration/ClaudeTextGeneration.test.ts": "jones-tests-in-upstream",
     "apps/server/src/textGeneration/ClaudeTextGeneration.ts": "hook",
     "apps/server/src/textGeneration/CodexTextGeneration.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/textGeneration/CodexTextGeneration.ts": "accepted-shared",
     "apps/server/src/textGeneration/TextGeneration.test.ts": "upstream-deleted",
     "apps/server/src/textGeneration/TextGeneration.ts": "accepted-shared",
     "apps/server/src/textGeneration/jones/claudeCommandFailure.ts": "jones-owned",
@@ -1700,6 +1702,7 @@
     "apps/web/src/components/files/AttachmentFilePreview.tsx": "accepted-shared",
     "apps/web/src/components/files/BrowserDocumentFrame.tsx": "accepted-shared",
     "apps/web/src/components/files/FilePreviewPanel.tsx": "accepted-shared",
+    "apps/web/src/components/files/FilePreviewPanel.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/files/PdfPreview.browser.test.tsx": "jones-owned",
     "apps/web/src/components/files/PdfPreview.tsx": "jones-owned",
     "apps/web/src/components/files/PreviewImageContent.tsx": "hook",
@@ -2237,6 +2240,7 @@
     "packages/client-runtime/src/connection/catalog.ts": "accepted-shared",
     "packages/client-runtime/src/connection/driver.ts": "hook",
     "packages/client-runtime/src/connection/onboarding.test.ts": "jones-tests-in-upstream",
+    "packages/client-runtime/src/connection/onboarding.ssh.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/connection/registry.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/connection/registry.ts": "accepted-shared",
     "packages/client-runtime/src/connection/resolver.ts": "accepted-shared",
@@ -2509,7 +2513,7 @@
     "packages/contracts/src/queueDispatch.ts": "jones-owned",
     "packages/contracts/src/queueProtocol.test.ts": "jones-owned",
     "packages/contracts/src/queueProtocol.ts": "jones-owned",
-    "packages/contracts/src/resourceTelemetry.test.ts": "jones-owned",
+    "packages/contracts/src/resourceTelemetry.test.ts": "jones-tests-in-upstream",
     "packages/contracts/src/resourceTelemetry.ts": "accepted-shared",
     "packages/contracts/src/rpc.test.ts": "jones-tests-in-upstream",
     "packages/contracts/src/rpc.ts": "accepted-shared",
@@ -3973,7 +3977,26 @@
     ".github/workflows/mobile-eas-preview-build.yml": "upstream-deleted",
     ".github/workflows/mobile-eas-production-build.yml": "upstream-deleted",
     "SECURITY.md": "upstream-deleted",
-    "TRADEMARK.md": "upstream-deleted"
+    "TRADEMARK.md": "upstream-deleted",
+    "apps/desktop/src/app/DesktopAppActivation.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/testkit/CapturingCodexAdapter.ts": "jones-tests-in-upstream",
+    "apps/server/src/peer/handoff/HandoffImport.ts": "hook",
+    "apps/server/src/peer/handoff/ThreadHandoff.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/peer/handoff/ThreadHandoff.ts": "hook",
+    "apps/server/src/peer/linkThreadHttp.ts": "hook",
+    "apps/server/src/process/NonBlockingSpawner.test.ts": "jones-tests-in-upstream",
+    "apps/web/src/components/chat/composerCommandKey.test.ts": "jones-tests-in-upstream",
+    "apps/web/src/components/settings/EnvironmentsMap.browser.test.tsx": "jones-tests-in-upstream",
+    "packages/client-runtime/src/connection/compatibility.test.ts": "jones-tests-in-upstream",
+    "packages/client-runtime/src/connection/compatibility.ts": "accepted-shared",
+    "packages/client-runtime/src/connection/resolver.test.ts": "jones-tests-in-upstream",
+    "packages/client-runtime/src/state/boundedThreadSnapshotHttp.ts": "accepted-shared",
+    "packages/client-runtime/src/state/environmentHttpAuth.test.ts": "jones-tests-in-upstream",
+    "packages/client-runtime/src/state/environmentHttpAuth.ts": "hook",
+    "packages/client-runtime/src/state/threadHistoryHttp.ts": "hook",
+    "packages/issue-tracker-jira/package.json": "accepted-shared",
+    "packages/issue-tracker-jira/vite.config.ts": "hook",
+    "patches/effect@4.1.6.patch": "accepted-shared"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -4064,6 +4087,22 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "packages/issue-tracker-jira/vite.config.ts",
+      "to": "scripts/jones/tsrs/task-cache.ts"
+    },
+    {
+      "from": "apps/desktop/src/app/DesktopAppActivation.test.ts",
+      "to": "apps/desktop/src/updates/DesktopUpdatesService.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/threadListV2.ts",
+      "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.browser.test.tsx",
+      "to": "apps/web/src/jones/sidebarAppearance/model.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
       "to": "apps/server/src/jones/orchestration/OrphanedRunRecords.testkit.ts"
@@ -4410,6 +4449,10 @@
     },
     {
       "from": "apps/web/src/components/files/BrowserDocumentFrame.tsx",
+      "to": "apps/web/src/components/files/PdfPreview.tsx"
+    },
+    {
+      "from": "apps/web/src/components/files/FilePreviewPanel.browser.test.tsx",
       "to": "apps/web/src/components/files/PdfPreview.tsx"
     },
     {

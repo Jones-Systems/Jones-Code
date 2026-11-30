@@ -23,6 +23,7 @@ import * as AdmissionIntake from "../jones/remoteAdmissionIntegration/RemoteAdmi
 import * as AdmissionCancel from "../jones/remoteAdmissionIntegration/cancelTool.ts";
 import { syntheticReceiverLayers } from "../jones/remoteAdmissionIntegration/receiver.testkit.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -53,6 +54,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -81,6 +83,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -723,6 +726,12 @@ const boxToolkitLayer = (thread: BoxThread) => {
       Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
       Layer.provide(NodeCrypto.layer),
       Layer.provide(layerBoxThreads),
+      Layer.provide(
+        Layer.merge(
+          Layer.mock(ThreadImportService.ThreadImportService)({}),
+          Layer.mock(ThreadSearch.ThreadSearch)({}),
+        ),
+      ),
       Layer.provide(layerBoxLaunches),
       Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
       Layer.provide(
@@ -869,7 +878,7 @@ const makeLaptop = (
     const layerDatabase = Layer.succeedContext(database);
     const layerOrchestrator = Layer.mergeAll(
       layerDatabase,
-      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+      ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layer), Layer.provide(layerDatabase)),
       ProviderReplayHarness.layerWithRegistry(
         { name: "remote-delegation-laptop" },
         ProviderAdapterRegistry.layerFromAdapters([adapter]),
@@ -1019,6 +1028,12 @@ const makeLaptop = (
       ),
       Layer.provide(Layer.succeedContext(linking)),
       Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+      Layer.provide(
+        Layer.merge(
+          Layer.mock(ThreadImportService.ThreadImportService)({}),
+          HandoffTestkit.layerUnused,
+        ),
+      ),
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
       Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
@@ -1406,9 +1421,10 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder and every observed query.
-      const shellDigest = "be3ab2e2fd44cfb1c617f0cfbe8bb3404dde9a4edaaf0b3206d4aefdd9759f00";
+      const shellDigest = "8ed1c45688f27dac8977a6706ccd3de0abc82d9cebb053f44d366050ce9bb98f";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
+        "/compact",
         "/compact",
         "/compact",
         "/compact",

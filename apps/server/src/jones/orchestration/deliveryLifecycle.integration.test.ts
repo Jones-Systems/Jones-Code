@@ -74,6 +74,10 @@ const switched: ModelSelection = {
 };
 const nativeId = "native-delivery-lifecycle";
 const owner = { managesProviders: true };
+const nativeThreadConfig = {
+  ...Codex.CODEX_THREAD_CONFIG,
+  "shell_environment_policy.set.T3CODE_THREAD_ID": "thread:spine",
+};
 
 function initialize(home: string): Array<Replay.CodexAppServerReplayEntry> {
   return [
@@ -270,7 +274,12 @@ const fixture = (runEffectWorker: boolean) =>
           frame: {
             id: 3,
             method: "thread/start",
-            params: { cwd, model: selection.model, config: Codex.CODEX_THREAD_CONFIG },
+            params: {
+              cwd,
+              model: selection.model,
+              config: { ...nativeThreadConfig, model_reasoning_effort: "low" },
+              threadSource: "user",
+            },
           },
         },
         {
@@ -311,7 +320,7 @@ const fixture = (runEffectWorker: boolean) =>
               excludeTurns: true,
               cwd,
               model: switched.model,
-              config: Codex.CODEX_THREAD_CONFIG,
+              config: nativeThreadConfig,
             },
           },
         },
@@ -344,8 +353,8 @@ const fixture = (runEffectWorker: boolean) =>
         ? Effect.gen(function* () {
             yield* Effect.logError("Delivery lifecycle failed", {
               requests,
-              replayA: yield* Ref.get(replayA.state),
-              replayB: yield* Ref.get(replayB.state),
+              replayA: (yield* Ref.get(replayA.state)).failure?.message,
+              replayB: (yield* Ref.get(replayB.state)).failure?.message,
             });
           })
         : Effect.void,

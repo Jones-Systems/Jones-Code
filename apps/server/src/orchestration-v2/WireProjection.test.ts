@@ -10,6 +10,7 @@ import {
   ProviderThreadId,
   NodeId,
   EventId,
+  EnvironmentId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -28,6 +29,7 @@ import * as Schema from "effect/Schema";
 
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
+  legacyThreadMoveStreamItem,
   makeLiveBodyDeduper,
   projectTurnItemForWire,
   projectTurnItemForDetail,
@@ -62,6 +64,48 @@ const base = {
 };
 
 describe("orchestration V2 wire projection", () => {
+  it("keeps retained move requests decodable and preserves their position for older clients", () => {
+    const move = decodeTurnItem({
+      ...base,
+      type: "handoff_request",
+      handoffStatus: "accepted",
+      acceptedEnvironmentId: EnvironmentId.make("environment-fixture"),
+      acceptedLabel: "Box",
+      continuationPrompt: "Continue synthetic work",
+    });
+    expect(decodeTurnItemJson(encodeTurnItemJson(move))).toEqual(move);
+    const streamItem: OrchestrationV2ThreadStreamItem = {
+      kind: "event",
+      sequence: 42,
+      event: {
+        type: "turn-item.updated",
+        id: EventId.make("move-fixture"),
+        threadId: move.threadId,
+        occurredAt: move.updatedAt,
+        payload: move,
+      },
+    };
+    const legacy = legacyThreadMoveStreamItem(streamItem);
+    expect(legacy).toMatchObject({
+      kind: "event",
+      sequence: 42,
+      event: {
+        payload: {
+          id: move.id,
+          ordinal: move.ordinal,
+          type: "notification",
+          summary: "Thread move accepted · Box",
+        },
+      },
+    });
+    if (legacy.kind !== "event" || legacy.event.type !== "turn-item.updated") {
+      throw new Error("Expected a turn item update");
+    }
+    expect(decodeTurnItem(legacy.event.payload)).toEqual(legacy.event.payload);
+    expect(legacy.event.payload).not.toHaveProperty("continuationPrompt");
+    expect(legacy.event.payload).not.toHaveProperty("acceptedEnvironmentId");
+  });
+
   it("omits server-only bootstrap run correlation from wire events while retaining the stored source", () => {
     const now = base.updatedAt;
     const policy = {
@@ -299,6 +343,24 @@ describe("orchestration V2 wire projection", () => {
     expect(item.output).toEqual({ ok: true });
   });
 
+  it("keeps a thread read's title and link beside a large omitted result", () => {
+    const thread = {
+      threadId: "thread-1",
+      title: "Recorded title",
+      link: "[Recorded title](t3-thread://v2/linked-environment/thread-1)",
+    };
+    const item = {
+      ...base,
+      toolName: "mcp__t3-code__t3_thread_read",
+      output: [{ type: "text", text: JSON.stringify({ thread, items: ["x".repeat(24_000)] }) }],
+    };
+    expect(projectTurnItemForWire(item)).toEqual({
+      ...item,
+      output: { thread },
+      outputOmitted: true,
+    });
+  });
+
   it("uses encoded JSON bytes for strings near the dynamic-value limit", () => {
     const small = '"'.repeat(8_191);
     const large = '"'.repeat(8_192);
@@ -318,6 +380,30 @@ describe("orchestration V2 wire projection", () => {
       summary: '{"text":"' + "a".repeat(149) + "…",
       truncated: true,
     });
+  });
+
+  it("marks truncated command notices while preserving their detail on demand", () => {
+    const detail = `printf '${"é".repeat(20_000)}'`;
+    const item = {
+      ...base,
+      type: "notification",
+      source: { kind: "command" },
+      outcome: "completed",
+      summary: "Command finished",
+      detail,
+    } satisfies OrchestrationV2TurnItem;
+    const projected = decodeTurnItem(
+      decodeTurnItemJson(encodeTurnItemJson(projectTurnItemForWire(item))),
+    );
+
+    expect(projected).toMatchObject({
+      detailTruncated: true,
+      detail: expect.stringContaining("… output truncated for transport"),
+    });
+    expect(projectTurnItemForWire(projected)).toEqual(projected);
+    expect(projectTurnItemForDetail(item)).toEqual(item);
+    const short = { ...item, detail: "printf ok" };
+    expect(projectTurnItemForWire(short)).toBe(short);
   });
 
   it("truncates detail at a UTF-8 boundary without changing the source", () => {
