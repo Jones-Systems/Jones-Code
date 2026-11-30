@@ -301,6 +301,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     delegatedTaskResultPending: unused,
     streamStoredEvents: Stream.empty,
     streamStoredEventsFrom: () => Stream.empty,
+    acquireDomainEvents: Effect.succeed(options.domainEvents ?? Stream.empty),
     streamDomainEvents: options.domainEvents ?? Stream.empty,
   });
   const publications: Array<{

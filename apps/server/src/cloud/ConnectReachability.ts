@@ -385,7 +385,7 @@ const make = Effect.gen(function* () {
       yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG).pipe(Effect.orElseSucceed(Option.none)),
     );
     const connector = managedTunnelConfigured ? yield* runtime.inspectConnector : null;
-    const endpoint =
+    const endpoint: EndpointProbe | null =
       connector?.hostname && connector.readyConnections !== 0
         ? yield* probeEndpoint(connector.hostname)
         : null;
