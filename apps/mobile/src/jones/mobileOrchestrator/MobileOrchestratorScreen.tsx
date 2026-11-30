@@ -17,7 +17,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, TextInput, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -31,7 +31,6 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
@@ -407,53 +406,56 @@ function RoutingThreadPicker(props: {
       presentationStyle="pageSheet"
       onRequestClose={props.onClose}
     >
-      <SafeAreaView className="flex-1 bg-screen">
-        <View className="gap-3 px-4 py-3">
-          <View className="flex-row flex-wrap items-center justify-between gap-2">
-            <Text accessibilityRole="header" className="text-xl font-t3-semibold text-foreground">
-              {gt("Choose dispatcher")}
-            </Text>
-            <Button
-              label={gt("Close")}
-              size="compact"
-              onPress={props.onClose}
-              disabled={props.saving}
+      <SafeAreaProvider style={{ flex: 1 }}>
+        <SafeAreaView className="bg-screen" style={{ flex: 1 }}>
+          <View className="gap-3 px-4 py-3">
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <Text accessibilityRole="header" className="text-xl font-t3-semibold text-foreground">
+                {gt("Choose dispatcher")}
+              </Text>
+              <Button
+                label={gt("Close")}
+                size="compact"
+                onPress={props.onClose}
+                disabled={props.saving}
+              />
+            </View>
+            <TextInput
+              accessibilityLabel={gt("Search threads")}
+              placeholder={gt("Search threads")}
+              placeholderTextColor={colors["--color-foreground-muted"]}
+              value={query}
+              onChangeText={setQuery}
+              className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
             />
+            {props.error ? <Notice message={props.error} tone="danger" /> : null}
           </View>
-          <TextInput
-            accessibilityLabel={gt("Search threads")}
-            placeholder={gt("Search threads")}
-            placeholderTextColor={colors["--color-foreground-muted"]}
-            value={query}
-            onChangeText={setQuery}
-            className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
+          {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The modal uses an inline header. */}
+          <LegendList
+            style={{ flex: 1 }}
+            data={candidates}
+            estimatedItemSize={58}
+            extraData={props.saving}
+            keyExtractor={threadKey}
+            keyboardShouldPersistTaps="handled"
+            renderItem={({ item }) => (
+              <OrchestratorThreadRow
+                title={item.title}
+                detail={props.environmentLabel(item)}
+                disabled={props.saving}
+                onPress={() => props.onSelect(item)}
+              />
+            )}
+            ListEmptyComponent={
+              <Text className="px-6 py-4 text-foreground-muted">
+                {search
+                  ? gt("No matching threads.")
+                  : gt("Choose an environment with send access and create a chat.")}
+              </Text>
+            }
           />
-          {props.error ? <Notice message={props.error} tone="danger" /> : null}
-        </View>
-        <LegendList
-          data={candidates}
-          estimatedItemSize={58}
-          extraData={props.saving}
-          keyExtractor={threadKey}
-          keyboardShouldPersistTaps="handled"
-          renderScrollComponent={NativeScrollView}
-          renderItem={({ item }) => (
-            <OrchestratorThreadRow
-              title={item.title}
-              detail={props.environmentLabel(item)}
-              disabled={props.saving}
-              onPress={() => props.onSelect(item)}
-            />
-          )}
-          ListEmptyComponent={
-            <Text className="px-6 py-4 text-foreground-muted">
-              {search
-                ? gt("No matching threads.")
-                : gt("Choose an environment with send access and create a chat.")}
-            </Text>
-          }
-        />
-      </SafeAreaView>
+        </SafeAreaView>
+      </SafeAreaProvider>
     </Modal>
   );
 }
