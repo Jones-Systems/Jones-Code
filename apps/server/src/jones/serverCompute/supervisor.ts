@@ -241,6 +241,15 @@ export class ComputeSupervisor {
       const key = registration.key,
         wireInput = operation === "open" ? key.key : (input ?? null);
       if (!validInput(operation, wireInput)) throw computeFailure("protocol");
+      if (operation === "refresh" && wireInput === "passive") {
+        const resident = key.physical;
+        if (
+          !resident ||
+          resident.state !== "ready" ||
+          this.slots[resident.token.slotId]!.state !== "ready"
+        )
+          return Promise.resolve(undefined);
+      }
       // Snapshot inputs at admission; later caller mutation cannot bypass bounds or change an admitted operation.
       const encoded = JSON.stringify(wireInput);
       if (Buffer.byteLength(encoded) + 2048 > LIMITS.requestBytes) throw computeFailure("oversize");
@@ -486,6 +495,16 @@ export class ComputeSupervisor {
         if (job.key.running) continue;
         // FIFO per key, oldest dispatchable globally; busy keys do not block unrelated slots.
         if (this.queue.slice(0, i).some((prior) => prior.key === job.key)) continue;
+        if (
+          job.operation === "refresh" &&
+          job.input === "passive" &&
+          (!job.binding || !job.key.physical || !sameToken(job.binding, job.key.physical.token))
+        ) {
+          this.settle(job);
+          this.removeQueued(job);
+          i--;
+          continue;
+        }
         const slot = this.slotFor(job);
         if (!slot) continue;
         if (job.key.physical && !job.binding) {
@@ -508,6 +527,7 @@ export class ComputeSupervisor {
             if (member.key !== job.key) continue;
             if (
               member.operation !== "refresh" ||
+              member.input !== job.input ||
               !member.binding ||
               !sameToken(member.binding, job.binding) ||
               member.residencyEpoch !== job.residencyEpoch ||

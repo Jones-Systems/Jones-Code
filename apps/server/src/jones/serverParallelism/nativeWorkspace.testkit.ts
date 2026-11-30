@@ -16,7 +16,7 @@ import type { WorkspaceJobs } from "./computeContract.ts";
 
 /** In-process algorithm fixture only. It uses fixed real Git operations but
  * supplies no FD4/native-custody evidence; those gates use the actual worker. */
-export const nativeSearchProbeTestLayer = (cwd: string) =>
+export const nativeSearchProbeTestLayer = (cwd: string, wholeWord = false) =>
   Layer.effect(
     WorkspaceSearchProbe,
     Effect.gen(function* () {
@@ -32,6 +32,7 @@ export const nativeSearchProbeTestLayer = (cwd: string) =>
                   ? `${cwd}${input.repository ? `/${input.repository}` : ""}`
                   : cwd,
                 30_000,
+                wholeWord,
               ),
             )
             .pipe(
@@ -119,7 +120,7 @@ export const nativeWorkspaceTestLayer = Layer.effect(
             list: () => index.list(),
             search: (value) => index.search(value.query, value.limit, value.kind, value.imageOnly),
             searchContents: (value) => index.searchContents(value),
-            refresh: () => index.refresh(),
+            refresh: (mode) => index.refresh(mode),
             refreshContent: () => index.refreshContent(),
           };
           return handlers[operation](input).pipe(

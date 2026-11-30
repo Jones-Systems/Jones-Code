@@ -55,6 +55,7 @@ export type SearchGitProbeInput =
       readonly regexMode: boolean;
       readonly ignoreCase: boolean;
       readonly onlyMatching: boolean;
+      readonly reincludedPaths?: ReadonlyArray<string>;
     }
   | {
       readonly kind: "ignoredCandidates";
@@ -207,9 +208,21 @@ export function validateInput(v: unknown): asserts v is SearchGitProbeInput {
       break;
     case "grep":
       if (
-        keys(v, ["kind", "pattern", "regexMode", "ignoreCase", "onlyMatching"]) &&
+        keys(
+          v,
+          ["kind", "pattern", "regexMode", "ignoreCase", "onlyMatching"],
+          ["reincludedPaths"],
+        ) &&
         byteString(v.pattern, PROBE_LIMITS.frameBytes) &&
-        [v.regexMode, v.ignoreCase, v.onlyMatching].every((x) => typeof x === "boolean")
+        [v.regexMode, v.ignoreCase, v.onlyMatching].every((x) => typeof x === "boolean") &&
+        (v.reincludedPaths === undefined ||
+          (Array.isArray(v.reincludedPaths) &&
+            v.reincludedPaths.length > 0 &&
+            v.reincludedPaths.length <= 64 &&
+            v.reincludedPaths.every(
+              (path) => candidatePath(path) && path.split("/").length <= 32,
+            ) &&
+            Buffer.byteLength(JSON.stringify(v.reincludedPaths)) <= PROBE_LIMITS.headerBytes))
       )
         return;
   }

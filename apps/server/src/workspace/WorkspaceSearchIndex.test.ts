@@ -666,7 +666,9 @@ it.live.each(["needle", "wörld"])(
         } as unknown as FileFinder,
       });
 
-      const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
+      const searchIndex = yield* NativeRuntime.make(cwd, "content").pipe(
+        Effect.provide(nativeSearchProbeTestLayer(cwd, true)),
+      );
       const result = yield* searchIndex.searchContents({
         query: word,
         limit: 10,

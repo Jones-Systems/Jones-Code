@@ -142,7 +142,7 @@ const makeHarness = Effect.fn(function* (options: {
     Effect.suspend(() =>
       Effect.forEach([...listeners], (listener) => listener(terminalEvent), { discard: true }),
     );
-  return { start, listeners, opens, openedSessions, writes, outputLines, emit };
+  return { start, listeners, opens, openedSessions, writes, outputLines, emit, closed };
 });
 
 const setup = Effect.fn(function* (

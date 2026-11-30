@@ -214,7 +214,7 @@ export class TaskFolders extends Context.Service<
       /** The thread's branch, for a project that lays its folder out with its own command. */
       readonly branch: string;
       readonly recreate: (checkout: TaskFolderCheckout) => Effect.Effect<void, E>;
-    }) => Effect.Effect<void, TaskFolderError | E>;
+    }) => Effect.Effect<void, TaskFolderError | TaskFolderCheckoutBlockedError | E>;
     readonly assertReady: (input: {
       readonly taskFolder: TaskFolder;
       readonly branch: string;
@@ -228,6 +228,21 @@ export class TaskFolders extends Context.Service<
 
 const isTaskFolderError = Schema.is(TaskFolderError);
 const isGitCommandError = Schema.is(GitCommandError);
+
+/** A checkout that is not the thread's worktree sits where one of its worktrees belongs. */
+export class TaskFolderCheckoutBlockedError extends Schema.TaggedError<TaskFolderCheckoutBlockedError>()(
+  "TaskFolderCheckoutBlockedError",
+  {
+    worktreePath: Schema.String,
+    /** The folder as the user knows it: relative to the thread's folder, empty for that folder itself. */
+    folder: Schema.String,
+  },
+) {
+  override get message(): string {
+    const folder = this.folder === "" ? "The thread's folder" : `The ${this.folder} folder`;
+    return `${folder} holds a separate checkout instead of the thread's worktree. Move it away and try again.`;
+  }
+}
 
 /**
  * A caller's answer for who asked. Whether a person approved the command's text and whether
@@ -579,8 +594,11 @@ const make = Effect.gen(function* () {
     const pointer = yield* fileSystem
       .readFileString(path.join(folder, ".git"))
       .pipe(Effect.orElseSucceed(() => ""));
-    const gitDir = /^gitdir:\s*(.+?)\s*$/m.exec(pointer)?.[1];
-    return gitDir === undefined ? null : path.resolve(folder, gitDir);
+    const prefix = "gitdir: ";
+    const gitDir = pointer.startsWith(prefix)
+      ? pointer.slice(prefix.length).replace(/[\r\n]+$/u, "")
+      : "";
+    return gitDir === "" ? null : path.resolve(folder, gitDir);
   });
   // A repository that is itself a linked worktree registers worktrees under the Git dir it shares.
   const commonGitDir = Effect.fnUntraced(function* (repositoryPath: string) {
@@ -626,12 +644,11 @@ const make = Effect.gen(function* () {
     const resolved = yield* linkedGitDir(checkout);
     if (resolved === null)
       return `${checkout.worktreePath} is not a Git worktree of ${checkout.repositoryPath}`;
-    const head = (yield* fileSystem
-      .readFileString(path.join(resolved, "HEAD"))
-      .pipe(Effect.orElseSucceed(() => ""))).trim();
-    return head === `ref: refs/heads/${branch}`
-      ? null
-      : `${checkout.worktreePath} is not on the branch ${branch}`;
+    // Asked of Git: a reftable repository's HEAD file names no branch.
+    const head = yield* git
+      .currentBranch(checkout.worktreePath)
+      .pipe(Effect.orElseSucceed(() => null));
+    return head === branch ? null : `${checkout.worktreePath} is not on the branch ${branch}`;
   });
 
   const mapped = (taskFolder: Pick<TaskFolder, "root" | "anchor">, source: string) =>
@@ -892,14 +909,13 @@ const make = Effect.gen(function* () {
     source: string,
     target: string,
     trackedRepositories: ReadonlyArray<string>,
-    skip?: string,
   ) => Effect.Effect<void, PlatformError.PlatformError> = Effect.fnUntraced(
-    function* (source, target, trackedRepositories, skip) {
+    function* (source, target, trackedRepositories) {
       yield* fileSystem.makeDirectory(target, { recursive: true });
       for (const name of yield* fileSystem.readDirectory(source)) {
         const entry = path.join(source, name);
         const link = path.join(target, name);
-        if (name === ".git" || name === skip || trackedRepositories.includes(entry)) continue;
+        if (name === ".git" || trackedRepositories.includes(entry)) continue;
         // A repository discovered since the plan must not become a writable link to its source.
         if (yield* isRepository(entry)) continue;
         if (yield* exists(link)) continue;
@@ -921,6 +937,7 @@ const make = Effect.gen(function* () {
     target: string,
     relative: string,
   ) {
+    const destination = path.join(source, relative);
     const segments = relative.split(path.sep);
     for (const [index, segment] of segments.entries()) {
       source = path.join(source, segment);
@@ -930,7 +947,7 @@ const make = Effect.gen(function* () {
       if (Option.isSome(link)) {
         if (path.resolve(path.dirname(target), link.value) !== source) return false;
         yield* fileSystem.remove(target);
-        if (!last) yield* linkFolder(source, target, [], segments[index + 1]);
+        if (!last) yield* linkFolder(source, target, [destination]);
       } else if (!last) {
         yield* fileSystem.makeDirectory(target, { recursive: true });
       }
@@ -1792,9 +1809,14 @@ const make = Effect.gen(function* () {
           !taskFolder.projectIsWorktree &&
           isWithinRoot(path, repositoryPath, taskFolder.projectRoot) &&
           repositoryPath !== taskFolder.projectRoot;
+        // The link can be the path itself or a folder above it.
+        const linkedTo = insideLinkedProject
+          ? yield* fileSystem.realPath(worktreePath).pipe(Effect.orElseSucceed(() => null))
+          : null;
         const wasLinked =
-          insideLinkedProject &&
-          Option.isSome(yield* fileSystem.readLink(worktreePath).pipe(Effect.option));
+          linkedTo !== null &&
+          linkedTo ===
+            (yield* fileSystem.realPath(repositoryPath).pipe(Effect.orElseSucceed(() => null)));
         const opened = insideLinkedProject
           ? yield* openLinkedPath(
               taskFolder.projectRoot,
@@ -2009,56 +2031,76 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const assertReady: TaskFolders["Service"]["assertReady"] = Effect.fn("TaskFolders.assertReady")(
-    function* ({ taskFolder: expected, branch }) {
-      yield* locked(
-        expected,
-        Effect.gen(function* () {
-          const taskFolder = yield* requireTaskFolder("create", expected.root);
-          const refuse = (detail: string) => new TaskFolderError({ operation: "create", detail });
-          if (
-            taskFolder.root !== expected.root ||
-            taskFolder.projectId !== expected.projectId ||
-            taskFolder.projectPath !== expected.projectPath ||
-            taskFolder.projectRoot !== expected.projectRoot ||
-            taskFolder.projectIsWorktree !== expected.projectIsWorktree ||
-            taskFolder.repositories.length !== expected.repositories.length ||
-            taskFolder.repositories.some(
-              (repository, index) =>
-                repository.worktreePath !== expected.repositories[index]?.worktreePath ||
-                repository.repositoryPath !== expected.repositories[index]?.repositoryPath,
-            )
+  const verifyReady = Effect.fn("TaskFolders.verifyReady")(function* (
+    { taskFolder: expected, branch }: Parameters<TaskFolders["Service"]["assertReady"]>[0],
+    classifyBlocker: boolean,
+  ) {
+    yield* locked(
+      expected,
+      Effect.gen(function* () {
+        const taskFolder = yield* requireTaskFolder("create", expected.root);
+        const refuse = (detail: string) => new TaskFolderError({ operation: "create", detail });
+        if (
+          taskFolder.root !== expected.root ||
+          taskFolder.projectId !== expected.projectId ||
+          taskFolder.projectPath !== expected.projectPath ||
+          taskFolder.projectRoot !== expected.projectRoot ||
+          taskFolder.projectIsWorktree !== expected.projectIsWorktree ||
+          taskFolder.repositories.length !== expected.repositories.length ||
+          taskFolder.repositories.some(
+            (repository, index) =>
+              repository.worktreePath !== expected.repositories[index]?.worktreePath ||
+              repository.repositoryPath !== expected.repositories[index]?.repositoryPath,
           )
-            return yield* refuse("The task folder binding changed during recovery.");
-          const project = yield* readProject("create", taskFolder.projectId);
-          if (!samePath(project.workspaceRoot, taskFolder.projectRoot))
-            return yield* refuse("The task folder's project checkout changed during recovery.");
-          yield* assertDestination(taskFolder.root, taskFolder.projectPath, "create");
-          if ((yield* lstatIfPresent(taskFolder.projectPath)) === null)
-            return yield* refuse(
-              "Task folder recovery is held because the project folder is missing.",
-            );
-          const checkouts = [
-            ...taskFolder.repositories,
-            ...(taskFolder.projectIsWorktree
-              ? [{ repositoryPath: taskFolder.projectRoot, worktreePath: taskFolder.projectPath }]
-              : []),
-          ];
-          for (const checkout of checkouts) {
-            yield* assertDestination(taskFolder.root, checkout.worktreePath, "create");
-            const reason = yield* unadoptable(checkout, branch);
-            if (reason !== null) return yield* refuse(`Task folder recovery is held: ${reason}.`);
+        )
+          return yield* refuse("The task folder binding changed during recovery.");
+        const project = yield* readProject("create", taskFolder.projectId);
+        if (!samePath(project.workspaceRoot, taskFolder.projectRoot))
+          return yield* refuse("The task folder's project checkout changed during recovery.");
+        yield* assertDestination(taskFolder.root, taskFolder.projectPath, "create");
+        if ((yield* lstatIfPresent(taskFolder.projectPath)) === null)
+          return yield* refuse(
+            "Task folder recovery is held because the project folder is missing.",
+          );
+        const checkouts = [
+          ...taskFolder.repositories,
+          ...(taskFolder.projectIsWorktree
+            ? [{ repositoryPath: taskFolder.projectRoot, worktreePath: taskFolder.projectPath }]
+            : []),
+        ];
+        for (const checkout of checkouts) {
+          yield* assertDestination(taskFolder.root, checkout.worktreePath, "create");
+          const reason = yield* unadoptable(checkout, branch);
+          if (
+            reason !== null &&
+            classifyBlocker &&
+            (yield* isRepository(checkout.worktreePath)) &&
+            (yield* linkedGitDir(checkout)) === null
+          ) {
+            return yield* new TaskFolderCheckoutBlockedError({
+              worktreePath: checkout.worktreePath,
+              folder: isWithinRoot(path, checkout.worktreePath, taskFolder.projectPath)
+                ? path.relative(taskFolder.projectPath, checkout.worktreePath)
+                : checkout.worktreePath,
+            });
           }
-        }).pipe(
-          Effect.mapError((cause) =>
-            isTaskFolderError(cause)
-              ? cause
-              : fail("create", "Could not verify task folder recovery")(cause),
-          ),
+          if (reason !== null) return yield* refuse(`Task folder recovery is held: ${reason}.`);
+        }
+      }).pipe(
+        Effect.mapError((cause) =>
+          isTaskFolderError(cause) || cause instanceof TaskFolderCheckoutBlockedError
+            ? cause
+            : fail("create", "Could not verify task folder recovery")(cause),
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
+  const assertReady: TaskFolders["Service"]["assertReady"] = (input) =>
+    verifyReady(input, false).pipe(
+      Effect.catchTag("TaskFolderCheckoutBlockedError", (cause) =>
+        Effect.fail(new TaskFolderError({ operation: "create", detail: cause.message })),
+      ),
+    );
 
   const layoutCommands: TaskFolders["Service"]["layoutCommands"] = Effect.fn(
     "TaskFolders.layoutCommands",
@@ -2089,7 +2131,7 @@ const make = Effect.gen(function* () {
     removeForProjectFolder,
     registeredPathReason,
     renameBranch,
-    restore: assertReady,
+    restore: (input) => verifyReady(input, true),
     assertReady,
     layoutCommands,
   });

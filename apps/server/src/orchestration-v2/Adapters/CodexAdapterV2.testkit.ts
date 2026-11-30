@@ -321,6 +321,7 @@ export function codexReplayPreamble(input: {
   readonly cwd?: string;
   readonly sentPrompt?: string;
   readonly effort?: string;
+  readonly interactionMode?: "default" | "plan";
   readonly turnPolicy?: Pick<
     typeof CodexClient.V2TurnStartParams.Type,
     "approvalPolicy" | "sandboxPolicy"
@@ -426,7 +427,7 @@ export function codexReplayPreamble(input: {
           summary: "auto",
           ...(input.effort === undefined ? {} : { effort: input.effort }),
           collaborationMode: {
-            mode: "default",
+            mode: input.interactionMode ?? "default",
             settings: {
               model: "gpt-5.4",
               ...(input.effort === undefined ? {} : { reasoning_effort: input.effort }),

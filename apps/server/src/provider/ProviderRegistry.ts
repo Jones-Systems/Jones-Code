@@ -1530,7 +1530,7 @@ export const layer = Layer.effect(
         return;
       }
       yield* correlateSnapshotWithSource(providerSource, result.value).pipe(
-        Effect.flatMap(syncProvider),
+        Effect.flatMap((provider) => syncProvider(instance, provider)),
       );
     });
 
