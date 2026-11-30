@@ -141,17 +141,26 @@ const OUTCOME_UNKNOWN =
 
 const transportFailure = (message: string) =>
   new OrchestratorMcpFailure({ code: "orchestration_error", message });
-const sessionNotStarted = () =>
-  transportFailure(
-    `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOTHING_SENT}`,
-  );
+/** Shared by live peer calls and the linked-environment eval fixtures. */
+export const peerTransportFailures = {
+  unreachable: (detail: string) =>
+    transportFailure(
+      `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
+    ),
+  sessionNotStarted: () =>
+    transportFailure(
+      `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOTHING_SENT}`,
+    ),
+  replyLost: () =>
+    transportFailure(
+      `The connection to the linked environment dropped before its reply arrived. ${OUTCOME_UNKNOWN}`,
+    ),
+};
 
 /** A peer link problem, as the agent that asked hears it. */
 const fromLinkError = (error: PeerLinkError) =>
   error.reason === "unreachable"
-    ? transportFailure(
-        `${error.message} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
-      )
+    ? peerTransportFailures.unreachable(error.message)
     : new OrchestratorMcpFailure({
         code:
           error.reason === "unknown_link"
@@ -274,10 +283,8 @@ export const make = Effect.gen(function* () {
           HttpClientError: () =>
             Effect.fail(
               phase === "handshake"
-                ? sessionNotStarted()
-                : transportFailure(
-                    `The connection to the linked environment dropped before its reply arrived. ${OUTCOME_UNKNOWN}`,
-                  ),
+                ? peerTransportFailures.sessionNotStarted()
+                : peerTransportFailures.replyLost(),
             ),
         }),
         // Only the handshake can establish that a tool timeout happened before dispatch.
@@ -286,7 +293,7 @@ export const make = Effect.gen(function* () {
           orElse: () =>
             Effect.fail(
               phase === "handshake"
-                ? sessionNotStarted()
+                ? peerTransportFailures.sessionNotStarted()
                 : transportFailure(`The linked environment timed out. ${OUTCOME_UNKNOWN}`),
             ),
         }),
@@ -368,7 +375,7 @@ export const make = Effect.gen(function* () {
     (effect, url) =>
       Effect.timeoutOrElse(effect, {
         duration: PeerLinks.probeTimeout(url),
-        orElse: () => Effect.fail(sessionNotStarted()),
+        orElse: () => Effect.fail(peerTransportFailures.sessionNotStarted()),
       }),
   );
 
