@@ -572,9 +572,7 @@ it.effect("requires access management to answer a link request", () =>
 
 it.effect.each([
   WS_METHODS.agentFeedbackAnswerRequest,
-  WS_METHODS.threadHandoffStart,
   WS_METHODS.threadHandoffCancel,
-  WS_METHODS.threadHandoffAdopt,
 ] as const)("requires thread operation for %s", (tag) =>
   Effect.gen(function* () {
     const registry = yield* setup;
@@ -588,6 +586,34 @@ it.effect.each([
     expect(registry.get(answer.permissionAtom(env))).toBe(true);
     yield* answer.authorize(registry, env);
   }),
+);
+
+it.effect.each([WS_METHODS.threadHandoffStart, WS_METHODS.threadHandoffAdopt] as const)(
+  "requires both thread operation and access management for %s",
+  (tag) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const action = createCommandPermissions(runtime, tag);
+      const setPermissions = (permissions: NonNullable<AuthSessionState["permissions"]>) =>
+        registry.set(
+          sessions(env),
+          AsyncResult.success({ ...grant(false), scopes: permissions, permissions }),
+        );
+
+      for (const [held, missing] of [
+        [AuthOrchestrationOperateScope, AuthAccessWriteScope],
+        [AuthAccessWriteScope, AuthOrchestrationOperateScope],
+      ] as const) {
+        setPermissions([held]);
+        expect(registry.get(action.permissionAtom(env))).toBe(false);
+        expect((yield* action.authorize(registry, env).pipe(Effect.flip)).requiredPermission).toBe(
+          missing,
+        );
+      }
+      setPermissions([AuthOrchestrationOperateScope, AuthAccessWriteScope]);
+      expect(registry.get(action.permissionAtom(env))).toBe(true);
+      yield* action.authorize(registry, env);
+    }),
 );
 
 it.effect("honors exact empty permissions and preserves legacy parent grants", () =>
