@@ -1,9 +1,13 @@
 import { resolveNavigationAttentionPill } from "../jones/threadStatusFilter/attention";
-import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
+import {
+  resolveThreadConnectionStatus,
+  resolveThreadWorkingStartedAt,
+  threadRuntimeIsActive,
+} from "@t3tools/client-runtime/state/models";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
-import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { threadKey as threadEntityKey } from "@t3tools/client-runtime/state/entities";
+import { isShownUnderParent, movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
 import * as React from "react";
 import { msg } from "gt-react";
@@ -1004,7 +1008,11 @@ export function shouldRecedeSidebarThread(input: {
 type SidebarThreadStatusInput = Pick<
   SidebarThreadSummary,
   "hasPendingApprovals" | "hasPendingUserInput" | "pendingSubagentRequest" | "runtime"
-> & { blockedOnThreadWait?: boolean | undefined; pendingGuestMessageCount?: number | undefined };
+> & {
+  blockedOnThreadWait?: boolean | undefined;
+  pendingGuestMessageCount?: number | undefined;
+  connectionPhase?: SidebarThreadSummary["connectionPhase"];
+};
 
 export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarThreadStatus {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {

@@ -149,6 +149,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(resolveSshHost);
   yield* ipc.handle(ensureSshEnvironment);
+  yield* ipc.handle(releaseSshTunnelClaim);
   yield* ipc.handle(disconnectSshEnvironment);
   yield* ipc.handle(openDeviceMediaTunnel);
   yield* ipc.handle(closeDeviceMediaTunnel);

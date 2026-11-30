@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import { HttpClient } from "effect/http";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
+import { THREAD_MOVE_EVENTS_CAPABILITY } from "../connection/compatibility.ts";
 import type { PreparedConnection } from "../connection/model.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -22,6 +23,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
 )(function* (input: {
   readonly prepared: PreparedConnection;
   readonly threadId: ThreadId;
+  readonly threadMoveEvents?: boolean;
   readonly signer: Option.Option<ManagedRelay.ManagedRelayDpopSigner["Service"]>;
   readonly remoteAuthorization?: Option.Option<
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]
@@ -41,6 +43,9 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
     ...input,
     group: "orchestration",
     method: "GET",
+    ...(input.threadMoveEvents === true && {
+      extraQueryParameter: [THREAD_MOVE_EVENTS_CAPABILITY, "1"],
+    }),
     url: (urls) => urls.threadBoundedSnapshot(endpoint),
     timeoutMs: input.timeoutMs ?? DEFAULT_BOUNDED_THREAD_SNAPSHOT_TIMEOUT_MS,
     request: ({ client, headers }) =>
@@ -80,6 +85,7 @@ export const layer: Layer.Layer<
         return fetchEnvironmentBoundedThreadSnapshot({
           prepared,
           threadId,
+          threadMoveEvents: true,
           signer,
           remoteAuthorization,
         }).pipe(

@@ -23,6 +23,7 @@ import {
   threadSearchSubject,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import {
   createInboxReturnTracker,
   isThreadWorking,
@@ -332,7 +333,10 @@ export function resolveThreadListV2Status(
   ) {
     return "working";
   }
-  if (thread.runtime?.status === "idle") {
+  if (
+    thread.runtime?.status === "idle" &&
+    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks)
+  ) {
     return "waiting";
   }
   if (thread.runtime?.status === "failed") {

@@ -761,7 +761,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     lease.prepared.target._tag === "RelayConnectionTarget";
 
   const connectedLeaseEnd = Effect.fnUntraced(function* (
-    next: SupervisorSignal,
+    next: ConnectedLeaseSignal,
     lease: ConnectedLease,
   ) {
     if (next._tag === "DisconnectRequested") {

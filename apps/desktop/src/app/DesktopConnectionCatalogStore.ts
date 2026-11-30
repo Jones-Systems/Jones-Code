@@ -73,6 +73,7 @@ const DesktopConnectionCatalogStoreMigrationOperation = Schema.Literals([
 const DesktopConnectionCatalogStoreProtectionOperation = Schema.Literals([
   "check-encryption-availability",
   "encrypt-catalog",
+  "decrypt-catalog",
 ]);
 
 export class DesktopConnectionCatalogStoreWriteError extends Schema.TaggedError<DesktopConnectionCatalogStoreWriteError>()(
@@ -486,23 +487,21 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const readEncryptedCatalog = (document: EncryptedConnectionCatalogDocument) =>
+    decodeSecretBytes(catalogPath, document.encryptedCatalog);
   const decryptDocument = Effect.fn("desktop.connectionCatalogStore.decryptDocument")(
     function* (snapshot: {
       readonly document: EncryptedConnectionCatalogDocument;
       readonly raw: string;
     }) {
-      const encryptedCatalog = yield* decodeSecretBytes(
-        catalogPath,
-        snapshot.document.encryptedCatalog,
-      );
+      const encryptedCatalog = yield* readEncryptedCatalog(snapshot.document);
       return yield* safeStorage.decryptString(encryptedCatalog).pipe(
         Effect.asSome,
-        Effect.catchTags({
-          ElectronSafeStorageDecryptError: (error) =>
-            preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
-              Effect.as(Option.none<string>()),
-            ),
-        }),
+        Effect.catchTag("ElectronSafeStorageDecryptError", (error) =>
+          preserveUndecryptableCatalog(snapshot.raw, encryptedCatalog, error).pipe(
+            Effect.as(Option.none<string>()),
+          ),
+        ),
       );
     },
   );
@@ -570,7 +569,18 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(document) || !(yield* encryptionAvailable)) {
       return Option.none<string>();
     }
-    return Option.some(yield* decryptDocument(document.value));
+    const encryptedCatalog = yield* readEncryptedCatalog(document.value.document);
+    return yield* safeStorage.decryptString(encryptedCatalog).pipe(
+      Effect.asSome,
+      Effect.mapError(
+        (cause) =>
+          new DesktopConnectionCatalogStoreProtectionError({
+            operation: "decrypt-catalog",
+            catalogPath,
+            cause,
+          }),
+      ),
+    );
   }).pipe(Effect.withSpan("desktop.connectionCatalogStore.snapshot"));
 
   return DesktopConnectionCatalogStore.of({

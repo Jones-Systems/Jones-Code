@@ -1376,7 +1376,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const stayOnRouteThread = (threadKey: string) =>
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
-  const rowLayout = resolveSidebarRowLayout(storedRowLayout);
+  const rowLayout =
+    Object.keys(storedRowLayout).length === 0
+      ? undefined
+      : resolveSidebarRowLayout(storedRowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
   const projectScopeItems = useOrderWhileOpen(
     lookupProjectScopeItems,
@@ -4166,6 +4169,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               thread={thread}
                               variant={rowVariant}
+                              layout={rowLayout}
                               navigationParent={
                                 folderRow ??
                                 (section === "working" ||
@@ -4259,6 +4263,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onUnsettle={attemptUnsettle}
                               onSnooze={attemptSnooze}
                               onUnsnooze={attemptUnsnooze}
+                              onPin={attemptPinStable}
                               onUnpin={attemptUnpin}
                               onAcknowledgeWoke={acknowledgeWoke}
                               onFileDropThreads={handleThreadFileDrop}
@@ -4277,6 +4282,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               projectByKey={projectByKey}
                               projectDisplayNameByKey={projectDisplayNameByKey}
                               routeDraftId={routeDraftIdForRows}
+                              layout={rowLayout}
                               onNavigateToDraft={navigateToDraft}
                               onDraftContextMenu={handleDraftContextMenu}
                             />

@@ -570,13 +570,7 @@ function remarkLinkAbsoluteFilePaths(): Transformer<Root> {
     const visit = (node: Root | RootContent) => {
       if (!("children" in node) || node.type === "link" || node.type === "linkReference") return;
       node.children = node.children.flatMap((child, childIndex, siblings): typeof node.children => {
-        if (child.type === "html") {
-          for (const [tag] of child.value.matchAll(RAW_HTML_TAG_PATTERN)) {
-            if (/^<a[\s/>]/i.test(tag)) rawAnchorDepth += 1;
-            else if (/^<\/a[\s>]/i.test(tag)) rawAnchorDepth = Math.max(0, rawAnchorDepth - 1);
-          }
-        }
-        if (child.type !== "text" || rawAnchorDepth > 0) {
+        if (child.type !== "text" || insideAnchor(child)) {
           visit(child);
           return [child];
         }

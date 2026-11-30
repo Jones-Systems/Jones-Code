@@ -23,6 +23,8 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
+const emptyCatalog =
+  '{"schemaVersion":1,"targets":[],"profiles":[],"credentials":[],"remoteDpopTokens":[],"disabledEnvironmentIds":[]}';
 const decodeConnectionCatalog = Schema.decodeEffect(
   Schema.fromJsonString(ConnectionCatalogDocument),
 );
@@ -305,6 +307,14 @@ describe("DesktopConnectionCatalogStore", () => {
       const original = yield* fileSystem.readFileString(catalogPath);
       yield* Ref.set(key, "regenerated-key");
 
+      const diagnostic = yield* store.snapshot.pipe(Effect.flip);
+      assert.instanceOf(
+        diagnostic,
+        DesktopConnectionCatalogStore.DesktopConnectionCatalogStoreProtectionError,
+      );
+      assert.deepStrictEqual(yield* fileSystem.readDirectory(stateDir), [
+        "connection-catalog.json",
+      ]);
       const results = yield* Effect.all([store.get, store.get], { concurrency: "unbounded" });
       assert.deepStrictEqual(results, [Option.none(), Option.none()]);
       const findBackups = Effect.gen(function* () {
@@ -322,7 +332,7 @@ describe("DesktopConnectionCatalogStore", () => {
       });
       assert.equal((yield* findBackups).length, 1);
 
-      const fresh = '{"schemaVersion":1,"targets":[],"profiles":[]}';
+      const fresh = emptyCatalog;
       assert.isTrue(yield* store.set(fresh));
       assert.deepStrictEqual(yield* store.get, Option.some(fresh));
       assert.equal((yield* findBackups).length, 1);

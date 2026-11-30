@@ -1913,6 +1913,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       diffThemeName,
       expandMedia,
       isStreaming,
+      previewMarkdownFences,
       onRunShellCommand,
       threadRef,
       messageId,

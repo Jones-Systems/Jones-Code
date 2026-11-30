@@ -135,17 +135,7 @@ function WorkspaceRoot() {
         {!layout.usesSplitView ? (
           <NativeStackScreenOptions options={{ headerShown: false }} />
         ) : null}
-        <SafeAreaInsetsContext
-          value={
-            layout.usesSplitView
-              ? insets
-              : floatingTabsEnabled
-                ? !workspaceUsesColumns(tab)
-                  ? { ...insets, bottom: context.bottomClearance }
-                  : insets
-                : { ...insets, bottom: 0 }
-          }
-        >
+        <SafeAreaInsetsContext value={panes[tab].insets}>
           {enabled.length === 0 ? (
             layout.usesSplitView ? (
               <View className="flex-1 bg-screen" />

@@ -74,9 +74,9 @@ export const layerReporter = Layer.effectDiscard(
             environmentId: environmentId as EnvironmentId,
             clientId,
             clientKind: "mobile",
-            visible: active,
-            focused: active,
-            recentlyInteracted: active,
+            visible: foreground,
+            focused: foreground,
+            recentlyInteracted: foreground,
             appState: normalizeAppState(appState),
             scopes: [
               ...BASELINE_SCOPES,
@@ -117,7 +117,12 @@ export const layerReporter = Layer.effectDiscard(
       Effect.forkScoped,
     );
     yield* Effect.sync(() => {
-      if (isForeground(appState)) requestReport();
+      const entries = SubscriptionRef.getUnsafe(registry.entries);
+      const hasRetainedScopes = [...entries.keys()].some(
+        (environmentId) =>
+          retainedMobileBackgroundScopes(environmentId as EnvironmentId).length > 0,
+      );
+      if (isForeground(appState) || hasRetainedScopes) requestReport();
     }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
   }),
 );

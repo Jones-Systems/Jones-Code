@@ -32,12 +32,20 @@ import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import {
+  ORIGINAL_SIDEBAR_APPEARANCE,
+  SIDEBAR_APPEARANCE_STORAGE_KEY,
+} from "../jones/sidebarAppearance/model";
+import {
   readThreadShell,
   useProjects,
   useServerConfigs,
   useQuietThreadShells,
 } from "../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import {
   ensureEnvironmentScope,
   readEnvironmentScope,
@@ -612,6 +620,13 @@ describe("sidebar thread menu on a phone", () => {
     const threadRef = { environmentId: activeProject.environmentId, threadId: thread.id };
     const show = vi.fn().mockResolvedValue("new-thread-on-branch");
     const startThread = vi.fn().mockResolvedValue(null);
+    using fixtures = new DisposableStack();
+    fixtures.defer(() => vi.mocked(readThreadShell).mockReset());
+    fixtures.defer(() => vi.mocked(ensureEnvironmentScope).mockReset());
+    fixtures.defer(() => vi.mocked(readEnvironmentScope).mockReset());
+    vi.mocked(readThreadShell).mockReturnValue(thread);
+    vi.mocked(ensureEnvironmentScope).mockResolvedValue({ status: "granted" });
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
     vi.mocked(readLocalApi).mockReturnValue({ contextMenu: { show } } as unknown as LocalApi);
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue([thread]);
@@ -636,7 +651,7 @@ describe("sidebar thread menu on a phone", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "Sheet closed" }));
     await expect.element(screen.getByRole("button", { name: "Sheet open" })).toBeInTheDocument();
-    await userEvent.click(screen.getByText("Branch thread").first(), { button: "right" });
+    await userEvent.click(page.getByText("Branch thread").first(), { button: "right" });
     await vi.waitFor(() => expect(startThread).toHaveBeenCalledTimes(1));
     expect(startThread.mock.lastCall?.[1]).toMatchObject({ branch: "feature/login" });
     await expect.element(screen.getByRole("button", { name: "Sheet closed" })).toBeInTheDocument();
@@ -664,7 +679,7 @@ describe("sidebar thread menu on a phone", () => {
       </SidebarProvider>,
     );
     await userEvent.click(screen.getByRole("button", { name: "Sheet closed" }));
-    await userEvent.click(screen.getByRole("button", { name: "Add project" }));
+    await userEvent.click(page.getByRole("button", { name: "Add project", exact: true }));
     expect(openCommandPalette).toHaveBeenCalledExactlyOnceWith({ open: "add-project" });
     await expect.element(screen.getByRole("button", { name: "Sheet closed" })).toBeInTheDocument();
   });
@@ -672,6 +687,7 @@ describe("sidebar thread menu on a phone", () => {
 
 describe("sidebar selection menu", () => {
   it("counts only the selected threads Settle will settle", async () => {
+    await using _viewport = await useDesktopViewport();
     const activeProject = project("active");
     const activeThread = threadShell(activeProject.id, 0);
     const settledThread = makeThreadFixture({
@@ -712,7 +728,9 @@ describe("sidebar selection menu", () => {
       scopedThreadKey(scopeThreadRef(activeProject.environmentId, activeThread.id)),
     );
     selection.toggleThread(scopedThreadKey(settledRef));
-    await userEvent.click(screen.getByText("Thread 0").first(), { button: "right" });
+    await userEvent.click(screen.getByRole("button", { name: /^Thread 0(?:,|$)/ }).first(), {
+      button: "right",
+    });
     await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
     const settleItem = show.mock.lastCall?.[0].find((item: { id: string }) => item.id === "settle");
     expect(settleItem?.label).toBe("Settle (1)");
@@ -1059,13 +1077,25 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => {
       root.style.fontSize = previousFontSize;
     });
+    const previousAppearance = localStorage.getItem(SIDEBAR_APPEARANCE_STORAGE_KEY);
+    localStorage.setItem(
+      SIDEBAR_APPEARANCE_STORAGE_KEY,
+      JSON.stringify(ORIGINAL_SIDEBAR_APPEARANCE),
+    );
+    stack.defer(() => {
+      if (previousAppearance === null) localStorage.removeItem(SIDEBAR_APPEARANCE_STORAGE_KEY);
+      else localStorage.setItem(SIDEBAR_APPEARANCE_STORAGE_KEY, previousAppearance);
+    });
     const style = document.createElement("style");
     style.textContent = appCss;
     document.head.append(style);
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarRowLayout: Object.keys(layout).length > 0 ? layout : { hidden: [] },
+    });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
     const remoteId = EnvironmentId.make("remote");
@@ -1183,6 +1213,7 @@ describe("sidebar thread card layout", () => {
         `[data-thread-item$="thread-${state}"]`,
       )!;
       const card = item.querySelector<HTMLElement>("[data-testid=sidebar-row-card] > div")!;
+      item.scrollIntoView({ block: "nearest" });
       const reserved =
         Number.parseFloat(getComputedStyle(item).containIntrinsicSize.replace("auto ", "")) / scale;
       expect(Math.round(item.getBoundingClientRect().height / scale), state).toBe(heights[index]);

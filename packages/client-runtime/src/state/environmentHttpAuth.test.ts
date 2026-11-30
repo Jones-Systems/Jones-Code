@@ -5,12 +5,13 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   ProjectId,
   ThreadId,
+  TurnItemId,
   type AuthSessionState,
   type OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadBoundedSnapshot,
+  OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadTranscript,
-  type OrchestrationV2ThreadHistoryPage,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -322,8 +323,80 @@ describe("authenticated environment HTTP requests", () => {
       if (loader.name === "older thread history") {
         expect(url.searchParams.get("cursor")).toBe("older-page");
       }
+      expect(url.searchParams.has("threadMoveEvents")).toBe(false);
       expect(PREPARED.httpAuthorization).toMatchObject({ accessToken: "expired-token" });
     }),
+  );
+
+  it.effect.each(["handoff_request", "notification"] as const)(
+    "opts in on timeline reads and still decodes a %s from the server",
+    (type) =>
+      Effect.gen(function* () {
+        const base = {
+          id: TurnItemId.make("move-card"),
+          threadId: v2Projection.thread.id,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: null,
+          startedAt: null,
+          completedAt: v2Projection.updatedAt,
+          updatedAt: v2Projection.updatedAt,
+        };
+        const item =
+          type === "handoff_request"
+            ? { ...base, type, handoffStatus: "accepted" as const, acceptedLabel: "Destination" }
+            : {
+                ...base,
+                type,
+                source: { kind: "system" as const },
+                outcome: "updated" as const,
+                summary: "Thread move accepted · Destination",
+              };
+        const projected = {
+          item,
+          position: 0,
+          visibility: "local" as const,
+          sourceThreadId: base.threadId,
+          sourceItemId: base.id,
+        };
+        const bounded = yield* Schema.encodeEffect(OrchestrationV2ThreadBoundedSnapshot)({
+          ...BOUNDED_THREAD,
+          projection: { ...v2Projection, turnItems: [item], visibleTurnItems: [projected] },
+        });
+        const history = yield* Schema.encodeEffect(OrchestrationV2ThreadHistoryPage)({
+          ...THREAD_HISTORY,
+          items: [projected],
+        });
+        const harness = makeHarness((number) => Response.json(number === 1 ? bounded : history));
+        const input = {
+          ...harness.input,
+          threadId: v2Projection.thread.id,
+          threadMoveEvents: true,
+        };
+        const snapshot = yield* fetchEnvironmentBoundedThreadSnapshot(input).pipe(
+          Effect.provide(harness.httpLayer),
+        );
+        const page = yield* fetchEnvironmentThreadHistoryPage({
+          ...input,
+          cursor: "older-page",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(snapshot.projection.visibleTurnItems[0]?.item).toMatchObject({
+          type,
+          id: base.id,
+          ordinal: base.ordinal,
+        });
+        expect(page.items[0]?.item).toMatchObject({ type, id: base.id, ordinal: base.ordinal });
+        expect(
+          harness.calls.map(({ url }) => new URL(url).searchParams.get("threadMoveEvents")),
+        ).toEqual(["1", "1"]);
+        expect(harness.proofs.map(({ url }) => url)).toEqual(harness.calls.map(({ url }) => url));
+      }),
   );
 
   // MCP-created thread ids contain ":", which the request path percent-encodes.

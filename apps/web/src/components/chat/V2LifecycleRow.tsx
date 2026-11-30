@@ -1,4 +1,5 @@
 import { ProviderAccountGlyph } from "../../jones/composer/ProviderShortcutIcon";
+import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { subagentAccountDisplayName } from "../../jones/subagents/accountDisplayName";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";

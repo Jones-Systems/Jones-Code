@@ -22,8 +22,15 @@ import {
   PendingApprovalStack,
   descendantApprovalStackHeight,
 } from "../../jones/descendantApproval/PendingApprovalStack";
-import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
+import {
+  useChildThreadInputs,
+  useEnvironmentServerConfig,
+  useThreadReportedModelSelection,
+} from "../../state/entities";
+import { useAppActive } from "../../lib/appState";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
+import { ThreadHandoffCard } from "./ThreadHandoffCard";
+import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
 import {
   effectiveSnoozed,
@@ -1074,7 +1081,9 @@ function ThreadDetailBody(
   } | null>(null);
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
-  const composerSlotHidden = props.creationState?.kind === "failed";
+  const composerSlotHidden =
+    props.creationState?.kind === "failed" ||
+    threadHandoffClosesComposer(props.selectedThread.handoff);
   const pendingMessageEditBlocked =
     composerSlotHidden ||
     queuedRunEditBlockedReason(

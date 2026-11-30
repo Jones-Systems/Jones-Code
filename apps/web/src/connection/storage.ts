@@ -592,7 +592,10 @@ const encodeCatalog = Effect.fn("web.connectionStorage.encodeCatalog")(function*
 
 export interface CatalogBackend {
   readonly read: Effect.Effect<string | null, ConnectionTransientError>;
-  readonly write: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
+  readonly write: (
+    raw: string,
+    sshTunnelClaim?: string,
+  ) => Effect.Effect<void, ConnectionTransientError>;
   readonly snapshot?: Effect.Effect<string | null, ConnectionTransientError>;
   readonly quarantine?: (raw: string) => Effect.Effect<void, ConnectionTransientError>;
 }
@@ -923,7 +926,7 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
           const previous = yield* loadUnlocked();
           const next = transform(previous);
           if (beforeWrite !== undefined) yield* beforeWrite(previous, next);
-          yield* backend.write(yield* encodeCatalog(next));
+          yield* backend.write(yield* encodeCatalog(next), sshTunnelClaim);
           yield* Ref.set(state, Option.some(next));
         }),
       );

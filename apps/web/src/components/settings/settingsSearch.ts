@@ -1840,12 +1840,20 @@ export function searchSettings(
   return settingsForThisPlatform(items)
     .flatMap((item, index) => {
       const title = normalizeSearchText(decodeMsg(item.title));
+      const displayedTitle = normalizeSearchText(translate(item.title));
       const category = settingsSectionCategoryLabel(item.to);
+      const sectionLabels = new Set([
+        SETTINGS_SECTION_LABELS[item.to],
+        SETTINGS_NAV_LABELS[item.to],
+      ]);
       const fields = [
         title,
-        normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
         displayedTitle,
-        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
+        ...[...sectionLabels].flatMap((label) => {
+          const translated = translate(label);
+          const source = normalizeSearchText(decodeMsg(label));
+          return translated === label ? [source] : [source, normalizeSearchText(translated)];
+        }),
         ...(category
           ? [normalizeSearchText(category), normalizeSearchText(translate(category))]
           : []),

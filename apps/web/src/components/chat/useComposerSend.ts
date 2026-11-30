@@ -1089,6 +1089,37 @@ export function useComposerSend(input: ComposerSendInput) {
         .conversationWorkspace === true;
     const effectiveSendEnvMode =
       sendEnvMode === "auto" && !conversationAvailable ? "worktree" : sendEnvMode;
+    // A plain folder can start a worktree without a Git base branch.
+    let projectIsGitRepo = knownIsGitRepo ?? true;
+    if (
+      knownIsGitRepo === undefined &&
+      effectiveSendEnvMode === "worktree" &&
+      !activeThreadBranch &&
+      !activeThread.worktreePath &&
+      !activeProjectIsScratch
+    ) {
+      const draftBeforeStatus = useComposerDraftStore
+        .getState()
+        .getComposerDraft(composerDraftTarget);
+      sendInFlightRef.current = true;
+      const status = await refreshLocalStatus({
+        environmentId,
+        input: { cwd: activeProject.workspaceRoot },
+      }).finally(() => {
+        sendInFlightRef.current = false;
+      });
+      if (!isCurrentRouteThread()) return;
+      if (
+        composerDraftContentChanged(
+          draftBeforeStatus,
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        )
+      ) {
+        reportDraftChangedBeforeSend();
+        return;
+      }
+      if (status._tag === "Success" && !status.value.isRepo) projectIsGitRepo = false;
+    }
     const {
       shouldStartConversation,
       missingWorktreeBaseBranch,
@@ -1180,7 +1211,7 @@ export function useComposerSend(input: ComposerSendInput) {
       sendEnvMode: effectiveSendEnvMode,
       worktreePath: activeThread.worktreePath,
       projectCwd: activeProject.workspaceRoot,
-      projectIsGitRepo: isGitRepo,
+      projectIsGitRepo,
       tracksGitRepositories,
       hasCustomLayout,
       repositories: worktreeRepositories,
@@ -1512,6 +1543,7 @@ export function useComposerSend(input: ComposerSendInput) {
       setSetupQueueSendThreadKey(activeThreadKey);
     } else if (isCurrentRouteThread()) {
       beginLocalDispatch({
+        providerInstanceId: ctxSelectedModelSelection.instanceId,
         preparingWorktree: multipleModelSelections !== null || shouldCreateWorktree,
         submissionIntent:
           submissionIntent === "background" && !isLocalDraftThread
@@ -1948,6 +1980,16 @@ export function useComposerSend(input: ComposerSendInput) {
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       pendingSends.whenAccepted(environmentId, threadIdForSend, messageIdForSend, () => {
         turnStartSucceeded = true;
+        if (isSkillReloadCommand(trimmed)) {
+          void refreshProviders({
+            environmentId,
+            input: {
+              instanceId: ctxSelectedModelSelection.instanceId,
+              cwd: activeThread.worktreePath ?? activeProject.workspaceRoot,
+              fresh: true,
+            },
+          });
+        }
         if (sentDraftThreadRef) input.onNewThreadAccepted?.(sentDraftThreadRef);
         acknowledgeComposerSelection(recoveryTarget(), submittedComposerDraft);
         if (checkoutPullRequestUrl)

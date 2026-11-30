@@ -13,10 +13,17 @@ import {
   T3_PROJECT_FILE_NAME,
   WS_METHODS,
   type HostStatusSnapshot,
+  type OrchestrationV2ProviderThread,
   type ProjectReadFileInput,
+  type ProviderUploadFeedbackInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  compileResolvedKeybindingsConfig,
+  mergeWithDefaultKeybindings,
+} from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
@@ -838,6 +845,7 @@ it("a stashed prompt ending in a file chip restores with the chip", async () => 
   });
   const draftId = DraftId.make("draft-28338");
   const drafts = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => drafts.clearDraftThread(draftId) };
   drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
     threadId: ThreadId.make("thread-28338"),
   });
@@ -1544,6 +1552,7 @@ it("/clear with a still-compressing image offers to steer or queue during a runn
 });
 
 it("the alternate steer shortcut sends the first queued message from an empty composer", async () => {
+  await using _viewport = await chatViewport();
   const history = threadWithHistory("steer-first-queued", 3);
   const [active, first, second] = history.runs;
   const thread = {
@@ -1573,7 +1582,9 @@ it("the alternate steer shortcut sends the first queued message from an empty co
     // AppRoot brings its own router.
     router: false,
   });
-  await expect.element(page.getByRole("button", { name: "Send now" }).first()).toBeEnabled();
+  await expect
+    .element(page.getByRole("button", { name: "Steer", exact: true }).first())
+    .toBeEnabled();
   await page.getByTestId("composer-editor").click();
   await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
 

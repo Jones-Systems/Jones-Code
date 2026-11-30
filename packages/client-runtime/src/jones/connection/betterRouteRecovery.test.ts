@@ -123,6 +123,7 @@ const makeHarness = Effect.fn("ConnectRecoveryTest.makeHarness")(function* (opti
                 ready: Effect.void,
                 probe: Effect.void,
                 inboundFrames: Effect.succeed(0),
+                awaitingReply: Effect.succeed(false),
                 closed: Deferred.await(closed),
               } satisfies RpcSession.RpcSession;
             }),

@@ -22,6 +22,7 @@ import { afterEach, describe, expect } from "vite-plus/test";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { DESKTOP_APP_ACTIVATION_REQUEST_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import { DesktopUpdates } from "../updates/DesktopUpdatesService.ts";
 import * as DesktopAppActivation from "./DesktopAppActivation.ts";
 import { startDesktopAppControlServer } from "./DesktopAppActivation.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -212,6 +213,7 @@ describe("desktop app control server", () => {
           } as unknown as ElectronWindow.ElectronWindow["Service"]),
         ),
         Layer.provide(NodeServices.layer),
+        Layer.provide(Layer.mock(DesktopUpdates, {})),
       );
 
       yield* Effect.gen(function* () {

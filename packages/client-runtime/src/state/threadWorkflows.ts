@@ -235,12 +235,13 @@ export function deriveThreadQueueWorkflowState(
       projection.thread.archivedAt == null &&
       projection.thread.deletedAt == null,
     canReorder: capabilities?.supportsQueuedMessages === true,
+    // A captured Stop blocks promotion while it is in flight. A recorded Stop uses the row guard.
     canPromoteToSteer:
       (promoteSkipsCompaction ||
         ((activeRun?.status === "preparing" || activeRun?.status === "starting") &&
           (capabilities === undefined || canSteer)) ||
         (hasSteerableProviderTurn && canSteer)) &&
-      !runStopRequested(projection, activeRun?.id),
+      (activeRun == null || projection.capturedRuntimeStopRunId !== activeRun.id),
     promoteSkipsCompaction,
   };
 }

@@ -1286,9 +1286,7 @@ function ComposerPromptEditorTiptapInner(
     }
     const importFragment = readCallbacks().importContextFragment;
     let text =
-      !literalText && importFragment
-        ? importPastedComposerText(clipboardData, importFragment)
-        : pastedText;
+      !literalText && importFragment ? importPastedComposerText(paste, importFragment) : pastedText;
     const tokens = literalText ? [] : collectComposerPromptInlineTokens(`${text}\n`, text.length);
     const isChip = (token: (typeof tokens)[number] | undefined) =>
       token?.type === "mention" ||
