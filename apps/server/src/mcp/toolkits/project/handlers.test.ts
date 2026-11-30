@@ -1439,17 +1439,16 @@ it.effect("a launch binds only an existing checkout that is one of the project's
       messages: [],
       worktreePath: alias,
     };
-    const encodeImport = Schema.encodeSync(Schema.toCodecJson(OrchestratorMcpThreadImportInput));
+    const encodeImport = Schema.encodeEffect(Schema.toCodecJson(OrchestratorMcpThreadImportInput));
     const importThroughLink = (input: OrchestratorMcpThreadImportInput) =>
-      toolkit
-        .handle("t3_thread_import", encodeImport(input))
-        .pipe(
-          Stream.unwrap,
-          Stream.runCollect,
-          Effect.provide(
-            Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
-          ),
-        );
+      encodeImport(input).pipe(
+        Effect.flatMap((encoded) =>
+          toolkit.handle("t3_thread_import", encoded).pipe(Stream.unwrap, Stream.runCollect),
+        ),
+        Effect.provide(
+          Layer.mergeAll(dependencies, imports, Layer.mock(HandoffImport.HandoffImport)({})),
+        ),
+      );
     expect((yield* importThroughLink(importInput)).at(-1)?.result).toMatchObject({
       projectId,
       created: true,
