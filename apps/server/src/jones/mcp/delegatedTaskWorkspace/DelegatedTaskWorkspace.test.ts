@@ -317,6 +317,8 @@ const projectRecord = {
   deletedAt: null,
 } as const;
 
+const laneBranch = "work/lane";
+
 // A second registered repository, as in the HQ lanes delegated from another project.
 const hqProjectId = ProjectId.make("project:delegated-workspace-hq");
 const hqProjectRecord = {
@@ -441,6 +443,10 @@ function makeHarness(
       removeWorktree,
       hasCommit,
       repositoryRoot: (cwd) => Effect.succeed(cwd),
+      currentBranch: (cwd) =>
+        cwd === "/repo-worktrees/lane"
+          ? Effect.succeed(laneBranch)
+          : Effect.die(`Unexpected branch lookup for ${cwd}`),
       listLocalBranchNames: () => Effect.succeed([]),
       deleteLocalBranch: () => Effect.void,
       renameBranch,
@@ -1164,6 +1170,7 @@ describe("delegated existing-worktree setup", () => {
       const harness = makeHarness(hqWorktrees);
       return Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
         if (seedHq) yield* seedProject(hqProjectRecord, 1);
         const { scope } = yield* startParent;
         const delegated = yield* service.delegateTask(scope, {
@@ -1176,6 +1183,8 @@ describe("delegated existing-worktree setup", () => {
           return yield* Effect.die("Local delegation must return a child thread");
         yield* Deferred.await(harness.setupEntered);
         yield* assertHeldInSetup(harness, delegated.childThreadId);
+        const child = yield* threads.getThreadProjection(delegated.childThreadId);
+        assert.equal(child.thread.branch, request.workspaceStrategy.branch ?? laneBranch);
 
         yield* Deferred.succeed(harness.allowSetup, undefined);
         yield* awaitReleased(delegated.childThreadId);
