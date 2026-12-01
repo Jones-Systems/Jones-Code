@@ -150,7 +150,11 @@ describe("DesktopWslBackend", () => {
 
       yield* recordOwnershipFailure();
       const refusal = yield* backend.lastPreflightError;
-      assert.include(Option.getOrThrow(refusal), "Another T3 Code server");
+      const message = Option.getOrThrow(refusal);
+      assert.include(message, "Another Jones Code server");
+      assert.include(message, "Windows and WSL are unsupported for Jones Code");
+      assert.notInclude(message, "t3 update");
+      assert.notInclude(message, "npx t3@latest");
       yield* backend.reconcile;
       assert.equal(startCount, 1);
       assert.deepEqual(yield* backend.lastPreflightError, refusal);
