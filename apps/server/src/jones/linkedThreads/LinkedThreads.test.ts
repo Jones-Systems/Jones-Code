@@ -23,6 +23,13 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { linkedThreadIdentity } from "./identity.ts";
+import { actorFromCaller } from "./authorization.ts";
+import type * as Invocation from "../../mcp/McpInvocationContext.ts";
+import type { Caller } from "../../mcp/threadAccess.ts";
+import {
+  encodeLinkedMessageOrigin,
+  withLinkedMessageOrigin,
+} from "../peerTransport/LinkedMessageOrigin.ts";
 
 const here = EnvironmentId.make("env:local");
 const away = EnvironmentId.make("env:remote");
@@ -496,4 +503,44 @@ it.effect(
         );
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a linked caller with a bound origin lists links for its own thread", () =>
+  run(
+    Effect.gen(function* () {
+      const service = yield* LinkedThreads.LinkedThreads;
+      const origin = endpoint("origin", away);
+      yield* service.link(user, { kind: "peer", from: origin, to: a, basis: "manual" });
+      const linked: Invocation.McpInvocationScope = {
+        environmentId: here,
+        issuedAt: 1,
+        requestNamespace: "client:link-session",
+        capabilities: new Set(["orchestration"]),
+        thread: undefined,
+        client: { sessionId: "link-session", label: "Peer", access: "full-access", linked: true },
+      };
+      const callerFor = (scope: Invocation.McpInvocationScope) =>
+        ({ scope, caller: undefined }) as unknown as Caller;
+      // The origin the forwarding side attaches is what binds the caller's own thread here.
+      const bound = withLinkedMessageOrigin(
+        linked,
+        encodeLinkedMessageOrigin({
+          schemaVersion: "t3.linked-message-origin/v1",
+          environmentId: away,
+          thread: { threadId: origin.threadId, title: "Origin" },
+        }),
+      );
+      expect(bound).toBeDefined();
+      const listed = yield* service.list(actorFromCaller(callerFor(bound!)), { thread: origin });
+      expect(listed.links).toHaveLength(1);
+      expect([listed.links[0]!.from, listed.links[0]!.to]).toEqual(
+        expect.arrayContaining([origin, a]),
+      );
+      // Without the origin header the same caller is refused.
+      const refused = yield* service
+        .list(actorFromCaller(callerFor(linked)), { thread: origin })
+        .pipe(Effect.flip);
+      expect(refused.message).toBe("A linked caller needs a bound origin thread.");
+    }),
+  ),
 );

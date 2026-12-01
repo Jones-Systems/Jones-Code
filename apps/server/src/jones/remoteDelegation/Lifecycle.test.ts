@@ -1082,3 +1082,80 @@ it.effect(
       yield* later.close;
     }).pipe(Effect.provide(layer)),
 );
+
+// A provider restart re-issues the parent's credential: the same thread and key arrive under a new
+// command id and request namespace, which would forward under a different peer key.
+const reissuedId = CommandId.make("remote:intent:reissued");
+const reissuedEnvelope: Store.IntentEnvelope = {
+  ...envelope,
+  scope: {
+    ...envelope.scope,
+    requestNamespace: "provider:source:session-2",
+    thread: { ...envelope.scope.thread, providerSessionId: "session-2" },
+  },
+  request: { ...envelope.request, commandId: reissuedId },
+};
+
+it.effect(
+  "a same-key delegate after credential re-issue returns the original task and sends no second launch",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      const sql = yield* SqlClient.SqlClient;
+      // The remote child starts, but its reply is lost before it is recorded here.
+      yield* sql`CREATE TRIGGER simulated_crash BEFORE UPDATE OF launched_json ON jones_remote_delegation_intents BEGIN SELECT RAISE(ABORT, 'synthetic crash after remote launch'); END`;
+      const first = yield* fixture.create();
+      const original = yield* first.lifecycle.submit(
+        commandId,
+        { task: "Inspect fixture" },
+        envelope,
+      );
+      yield* first.close;
+      yield* sql`DROP TRIGGER simulated_crash`;
+      assert.equal((yield* fixture.store.get(commandId))?.launched, null);
+      const restarted = yield* fixture.create();
+      const retried = yield* restarted.lifecycle.submit(
+        reissuedId,
+        { task: "Inspect fixture" },
+        reissuedEnvelope,
+      );
+      assert.equal(retried.taskId, original.taskId);
+      assert.isUndefined(yield* fixture.store.get(reissuedId));
+      // The retry resumes the original intent rather than leaving it for the next startup.
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      assert.equal(fixture.getCounts().remoteExecutions, 1);
+      // Only the original intent's identity ever reaches the peer.
+      assert.deepEqual(new Set(fixture.namespaces), new Set([envelope.scope.requestNamespace]));
+      assert.deepEqual(new Set(fixture.keys), new Set([envelope.launch.clientRequestId]));
+      yield* restarted.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a same-key delegate after credential re-issue returns the recorded task without launching",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      const first = yield* fixture.create();
+      const original = yield* first.lifecycle.submit(
+        commandId,
+        { task: "Inspect fixture" },
+        envelope,
+      );
+      yield* Deferred.await(fixture.bound);
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      yield* first.close;
+      const launches = fixture.getCounts().launches;
+      const restarted = yield* fixture.create();
+      const retried = yield* restarted.lifecycle.submit(
+        reissuedId,
+        { task: "Inspect fixture" },
+        reissuedEnvelope,
+      );
+      assert.equal(retried.taskId, original.taskId);
+      assert.equal(fixture.getCounts().launches, launches);
+      assert.isUndefined(yield* fixture.store.get(reissuedId));
+      assert.deepEqual(new Set(fixture.namespaces), new Set([envelope.scope.requestNamespace]));
+      yield* restarted.close;
+    }).pipe(Effect.provide(layer)),
+);
