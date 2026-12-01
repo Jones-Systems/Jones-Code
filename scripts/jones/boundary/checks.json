@@ -2,6 +2,13 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-antigravity-global-rules",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/provider/antigravityAuthSupport.test.ts --maxWorkers=1"
+      ]
+    },
+    {
       "id": "jones-linked-task-stop",
       "tests": [
         "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
