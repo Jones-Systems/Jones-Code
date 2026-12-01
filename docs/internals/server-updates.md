@@ -365,6 +365,17 @@ admission hold and defers shared cleanup. Once release is proved, sweep can remo
 unpublished Actions attempts and abandoned `.jones-stage-*` runtime copies, keeping
 the two newest completed downloads.
 
+A Darwin stage whose DMG detach cannot be proved stays `cleanup-unconfirmed`, and
+that hold refuses the download of any build that could recover it.
+[Native-effects recovery](../../apps/server/src/jones/updates/preparation/nativeEffectsRecovery.ts)
+therefore accepts holds from its own stamped `jonesSource` as well as from listed
+earlier sources. A build cannot list its own commit, and same-build acceptance is
+sound only because producer and recovery ship together. The
+[parity test](../../apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts)
+must keep driving the producer into the held state that recovery proves. Add a
+source to the list only after its producer is shown to meet that contract. An
+unstamped build accepts listed sources only.
+
 ### Verification cost evidence
 
 [Verification receipts](../../apps/server/src/jones/cloud/qualifiedRuntime.ts)

@@ -5,17 +5,20 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { readJonesBuildSource } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import {
   jonesCandidateHandle,
   requireJonesStageDirectory,
   validateJonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
+import packageJson from "../../../../package.json" with { type: "json" };
 
 const HASH = /^[a-f0-9]{64}$/;
 const LIMIT = 1024 * 1024;
 const COMMAND = "__jones-reconcile-preparation";
-// These revisions use the same fixed, read-only, whole-image attachment contract.
+// Earlier builds whose producers used the fixed, read-only, whole-image attachment contract below.
+// The running build qualifies its own stamped source separately; see `qualifiedProducer`.
 const QUALIFIED_PRODUCER_SOURCES = new Set([
   "317c4df82c77d06922a6723e318e09b0de20ff99",
   "8dd90ff9e3d41e7ba9ac1c81bceb4f973734314b",
@@ -25,7 +28,51 @@ const QUALIFIED_PRODUCER_SOURCES = new Set([
   "db27743d342b3b25c1e64bb5d2f85ca084d26a62",
   "24a8fddb1adcc0eac2785394218253621bc26727",
   "02f2dc63e2b216dbf5f9033afec52de380b02585",
+  "7c92ecf0944474e96e823dcc357b4188be82b47c",
+  "16d685c4c81f6b90aa098659e369eb0fa1a89e09",
 ]);
+/** The build-job stamp, inlined at bundle time. Unstamped development builds have none. */
+const BUILD_SOURCE = readJonesBuildSource(packageJson)?.sha;
+// The six original stage-request fields, plus the optional storage mode added by later
+// producers. Storage reservations are released by the sweep only after this job is released.
+const STAGE_REQUEST_KEYS = ["activeVersion", "cacheRoot", "candidate", "dbPath", "host", "kind"];
+const STAGE_REQUEST_KEYS_WITH_STORAGE = [...STAGE_REQUEST_KEYS, "storage"].sort();
+
+/**
+ * The held geometry this recovery proves disjoint. The running build shares one commit with
+ * its producer, `extractQualifiedDarwinRuntime`, so it can recover holds from its own source.
+ * A parity test drives that producer into this held state; it must fail if they diverge.
+ */
+export const NATIVE_EFFECTS_PRODUCER_CONTRACT = {
+  command: "/usr/bin/hdiutil",
+  attachArguments: (mountPath: string, payload: string) => [
+    "attach",
+    "-readonly",
+    "-nobrowse",
+    "-noautoopen",
+    "-mountpoint",
+    mountPath,
+    payload,
+  ],
+  /** `<baseDir>/runtime/.jones-dmg-mount-<suffix>/volume`, the retained mount point. */
+  ownsMountPath: (runtime: string, mountPath: string) => {
+    const owner = NodePath.dirname(mountPath);
+    return (
+      NodePath.dirname(owner) === runtime &&
+      /^\.jones-dmg-mount-[a-zA-Z0-9]+$/.test(NodePath.basename(owner)) &&
+      NodePath.basename(mountPath) === "volume"
+    );
+  },
+  /** The mount path named by the producer's `busy` refusal, if that refusal is the held one. */
+  heldMountPath: (message: string) =>
+    /^DMG mount ownership needs reconciliation at (.+); its directory was retained\.(?: |$)/.exec(
+      message,
+    )?.[1],
+} as const;
+
+/** A listed earlier producer, or this exact build when it carries a valid source stamp. */
+const qualifiedProducer = (source: string, buildSource: string | undefined) =>
+  QUALIFIED_PRODUCER_SOURCES.has(source) || (buildSource !== undefined && source === buildSource);
 const digest = (value: string | Buffer) =>
   NodeCrypto.createHash("sha256").update(value).digest("hex");
 const fail = (): never => {
@@ -201,6 +248,8 @@ export interface NativeEffectsRecoveryDependencies {
   readonly absent?: (pid: number) => boolean;
   readonly plist?: typeof plist;
   readonly validateArtifact?: typeof validateJonesStagedArtifact;
+  /** Overrides this build's stamped source; `null` models an unstamped build. */
+  readonly buildSource?: string | null;
   readonly syncFile?: (file: string, descriptor: NodeFSP.FileHandle) => Promise<void>;
   readonly syncLifecycleDirectory?: (directory: string) => Promise<void>;
   readonly beforeApply?: () => void;
@@ -364,12 +413,16 @@ export async function recoverNativeEffects(
         native.phase !== "native-effects"
       )
         return fail();
-      const requestKeys = Object.keys(record(record(request.value).job)).sort();
+      const requestKeys = JSON.stringify(Object.keys(record(record(request.value).job)).sort());
+      const buildSource =
+        dependencies.buildSource === undefined
+          ? BUILD_SOURCE
+          : (dependencies.buildSource ?? undefined);
       if (
         job.job.cacheRoot !== NodePath.join(runtime, "jones-actions") ||
-        !QUALIFIED_PRODUCER_SOURCES.has(job.job.candidate.installedSource) ||
-        JSON.stringify(requestKeys) !==
-          JSON.stringify(["activeVersion", "cacheRoot", "candidate", "dbPath", "host", "kind"])
+        !qualifiedProducer(job.job.candidate.installedSource, buildSource) ||
+        (requestKeys !== JSON.stringify(STAGE_REQUEST_KEYS) &&
+          requestKeys !== JSON.stringify(STAGE_REQUEST_KEYS_WITH_STORAGE))
       )
         return fail();
       const handle = jonesCandidateHandle(job.job.candidate);
@@ -431,12 +484,7 @@ export async function recoverNativeEffects(
       )
         return fail();
       const mountOwner = NodePath.dirname(input.mountPath);
-      if (
-        NodePath.dirname(mountOwner) !== runtime ||
-        !/^\.jones-dmg-mount-[a-zA-Z0-9]+$/.test(NodePath.basename(mountOwner)) ||
-        NodePath.basename(input.mountPath) !== "volume"
-      )
-        return fail();
+      if (!NATIVE_EFFECTS_PRODUCER_CONTRACT.ownsMountPath(runtime, input.mountPath)) return fail();
       await directory(mountOwner);
       await directory(input.mountPath);
       const nativePlist = dependencies.plist ?? plist;
@@ -563,16 +611,11 @@ export async function recoverNativeEffects(
         inventory: first,
         producerContract: {
           source: job.job.candidate.installedSource,
-          command: "/usr/bin/hdiutil",
-          attachArguments: [
-            "attach",
-            "-readonly",
-            "-nobrowse",
-            "-noautoopen",
-            "-mountpoint",
+          command: NATIVE_EFFECTS_PRODUCER_CONTRACT.command,
+          attachArguments: NATIVE_EFFECTS_PRODUCER_CONTRACT.attachArguments(
             input.mountPath,
             payload,
-          ],
+          ),
         },
         original: { request: job, result: outcome, lifecycle: launch, effects: native },
         files: snapshots.map(([path, snapshot]) => ({
@@ -686,10 +729,7 @@ export async function inspectHeldPreparationCleanup(
       (action.kind === "download" && candidate.artifactId !== action.artifactId)
     )
       return undefined;
-    const mountPath =
-      /^DMG mount ownership needs reconciliation at (.+); its directory was retained\.(?: |$)/.exec(
-        outcome.error.message,
-      )?.[1];
+    const mountPath = NATIVE_EFFECTS_PRODUCER_CONTRACT.heldMountPath(outcome.error.message);
     if (mountPath === undefined) return undefined;
     const handle = jonesCandidateHandle(candidate);
     await directory(cacheRoot);
