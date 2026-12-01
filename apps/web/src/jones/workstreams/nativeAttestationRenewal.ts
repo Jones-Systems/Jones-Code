@@ -161,6 +161,13 @@ function validateReceipt(
     throw new WorkstreamActionError("unknown");
 }
 
+export interface NativeRenewalReconciliation {
+  /** False while any matching intent remains pending, unresolved, invalid or unread. */
+  readonly settled: boolean;
+  /** Highest registry version among intents newly settled as committed; a receipt is not proof. */
+  readonly committedRegistryVersion: number | null;
+}
+
 /** Settle durable intent by ID even when its thread or membership is no longer visible. */
 export async function reconcileNativeRenewalJournal(input: {
   readonly snapshot: Pick<RenewalSnapshot, "data" | "context">;
@@ -168,7 +175,7 @@ export async function reconcileNativeRenewalJournal(input: {
   readonly observe: (id: string) => Promise<WorkstreamReceipt>;
   readonly check: () => void;
   readonly commandPending?: (id: string, pending: boolean) => void;
-}): Promise<boolean> {
+}): Promise<NativeRenewalReconciliation> {
   const { data, context } = input.snapshot;
   assertWorkstreamReadContext(data, context);
   if (
@@ -179,6 +186,7 @@ export async function reconcileNativeRenewalJournal(input: {
     throw new WorkstreamActionError("stale");
   const authority = authorityKey(input.snapshot);
   let settled = true;
+  let committedRegistryVersion: number | null = null;
   for (const record of journal(input.storage)) {
     if (record.authority !== authority || record.terminal) continue;
     input.check();
@@ -193,12 +201,15 @@ export async function reconcileNativeRenewalJournal(input: {
       }
       save(input.storage, { ...record, terminal: true });
       input.commandPending?.(record.commandId, false);
+      // Committed verification may have failed; callers must still read back current proof.
+      if (receipt.state === "committed")
+        committedRegistryVersion = Math.max(committedRegistryVersion ?? 0, receipt.registry_version);
     } catch {
       input.check();
       settled = false;
     }
   }
-  return settled;
+  return { settled, committedRegistryVersion };
 }
 
 function validate(snapshot: RenewalSnapshot, authority: string): void {
@@ -303,25 +314,35 @@ export async function runNativeAttestationRenewal(
   const authority = authorityKey(input.initial);
   validate(input.initial, authority);
   const check = () => input.signal.throwIfAborted();
-  if (
-    !(await reconcileNativeRenewalJournal({
-      snapshot: input.initial,
-      storage: input.storage,
-      observe: input.observe,
-      check,
-      ...(input.commandPending ? { commandPending: input.commandPending } : {}),
-    }))
-  )
-    input.unavailable();
+  const reconciliation = await reconcileNativeRenewalJournal({
+    snapshot: input.initial,
+    storage: input.storage,
+    observe: input.observe,
+    check,
+    ...(input.commandPending ? { commandPending: input.commandPending } : {}),
+  });
+  if (!reconciliation.settled) input.unavailable();
+  // A settled commit can advance proof beyond the captured snapshot; schedule from fresh readback.
+  let base = input.initial;
+  if (reconciliation.committedRegistryVersion !== null) {
+    check();
+    const fresh = await input.load();
+    check();
+    validate(fresh, authority);
+    if (fresh.data.binding.registryVersion < reconciliation.committedRegistryVersion)
+      throw new WorkstreamActionError("stale");
+    input.publish(fresh);
+    base = fresh;
+  }
   const candidates = new Map<string, Candidate>();
   const identities = new Set(
     input.identities.map((item) =>
       JSON.stringify([item.source_instance_id, item.native_thread_id]),
     ),
   );
-  for (const item of input.initial.placements.items) {
+  for (const item of base.placements.items) {
     if (
-      !localSource(input.initial, item.source_instance_id) ||
+      !localSource(base, item.source_instance_id) ||
       !identities.has(JSON.stringify([item.source_instance_id, item.native_thread_id]))
     )
       continue;
@@ -362,7 +383,7 @@ export async function runNativeAttestationRenewal(
   // One bounded discovery pass per load/reconnect, never a scan of native stores.
   if (
     candidates.size < input.identities.length &&
-    input.initial.context.sources.some((source) => source.provider === "t3")
+    base.context.sources.some((source) => source.provider === "t3")
   ) {
     const references: NativeReference[] = [];
     let cursor: string | undefined;
@@ -371,7 +392,7 @@ export async function runNativeAttestationRenewal(
       check();
       const page = await input.references(cursor);
       check();
-      assertWorkstreamReadContext(input.initial.data, page.context);
+      assertWorkstreamReadContext(base.data, page.context);
       references.push(...page.items);
       if (references.length > MAX_REFERENCES) throw new WorkstreamActionError("stale");
       if (page.next_cursor === null) break;
@@ -386,7 +407,7 @@ export async function runNativeAttestationRenewal(
         !candidates.has(reference.native_reference_id) &&
         reference.registration.attestation_version > 0 &&
         identities.has(JSON.stringify([identity.source_instance_id, identity.native_id])) &&
-        localSource(input.initial, identity.source_instance_id) &&
+        localSource(base, identity.source_instance_id) &&
         matches(
           reference,
           {
@@ -394,14 +415,14 @@ export async function runNativeAttestationRenewal(
             environmentId: identity.source_instance_id,
             threadId: identity.native_id,
           },
-          input.initial.data.binding.ownerId,
+          base.data.binding.ownerId,
         )
       );
     });
     if (eligible.length) {
-      if (input.initial.data.items.length > MAX_WORKSTREAMS) input.unavailable();
-      for (const workstream of input.initial.data.items.slice(0, MAX_WORKSTREAMS)) {
-        const open = await memberships(input.initial, workstream.workstreamId);
+      if (base.data.items.length > MAX_WORKSTREAMS) input.unavailable();
+      for (const workstream of base.data.items.slice(0, MAX_WORKSTREAMS)) {
+        const open = await memberships(base, workstream.workstreamId);
         for (const member of open) {
           const reference = eligible.find(
             (entry) => entry.native_reference_id === member.native_reference_id,

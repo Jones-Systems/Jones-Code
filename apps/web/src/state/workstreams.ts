@@ -1173,7 +1173,8 @@ export function useWorkstreams(
     check();
     const storage = nativeRenewalStorage();
     if (storage && initial.registrationContext?.state === "ready") {
-      const settled = await reconcileNativeRenewalJournal({
+      // The fresh reads and refresh below own readback; a committed receipt is never placement proof.
+      const { settled } = await reconcileNativeRenewalJournal({
         snapshot: { data: initial.data, context: initial.registrationContext },
         storage,
         observe,
