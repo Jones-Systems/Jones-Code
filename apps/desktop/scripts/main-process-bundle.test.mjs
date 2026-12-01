@@ -442,9 +442,15 @@ export const startBackend = startJonesColdBackend;
     // process-global slot rather than a module-local value the bundler can fold away.
     assert.equal(defaults.main().currentJonesDesktopOwner(), undefined);
     const bootAdmittedOwner = () => "boot-admitted-owner";
-    const owned = runBoot(undefined, undefined, undefined, {}, {
-      [Symbol.for("jones.desktop-owner-resolver.v1")]: bootAdmittedOwner,
-    });
+    const owned = runBoot(
+      undefined,
+      undefined,
+      undefined,
+      {},
+      {
+        [Symbol.for("jones.desktop-owner-resolver.v1")]: bootAdmittedOwner,
+      },
+    );
     owned.load();
     assert.equal(owned.main().currentJonesDesktopOwner(), bootAdmittedOwner);
     assert.throws(() =>

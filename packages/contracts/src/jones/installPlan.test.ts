@@ -520,9 +520,9 @@ describe("install-plan persisted and native output contracts", () => {
     };
     expect(decodeIncomingRecovery2(unproved)).toEqual(unproved);
     for (const ordinaryRecoveryUnproved of ["", "Readiness", "x".repeat(65), "bad code"])
-      expect(
-        compiledIs1({ ...state, laptop: { ...state.laptop, ordinaryRecoveryUnproved } }),
-      ).toBe(false);
+      expect(compiledIs1({ ...state, laptop: { ...state.laptop, ordinaryRecoveryUnproved } })).toBe(
+        false,
+      );
     expect(
       compiledIs1({
         ...observed,
