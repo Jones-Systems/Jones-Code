@@ -1432,6 +1432,8 @@
     "apps/server/src/provider/ProviderRegistry.test.ts": "jones-tests-in-upstream",
     "apps/server/src/provider/ProviderRegistry.ts": "accepted-shared",
     "apps/server/src/provider/acp/AcpSessionRuntime.processTree.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/provider/antigravityAuthSupport.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/provider/antigravityAuthSupport.ts": "accepted-shared",
     "apps/server/src/provider/documentTextWorker.ts": "accepted-shared",
     "apps/server/src/provider/providerCompatibility.test.ts": "jones-tests-in-upstream",
     "apps/server/src/provider/providerGoal.test.ts": "jones-owned",

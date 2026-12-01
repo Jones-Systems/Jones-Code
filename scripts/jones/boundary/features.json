@@ -4,6 +4,11 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "antigravity-global-rules",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "scope": "The existing Antigravity profile preparation shares the user's global rule files and modular rules directory while keeping hooks, MCP servers, and credentials private to each profile. The shared helper and its existing integration tests cover profile creation and refresh."
+    },
+    {
       "id": "linked-task-stop",
       "tests": [
         "apps/server/src/mcp/OrchestratorMcpService.test.ts",
