@@ -9,12 +9,20 @@ import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
+import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
 import { prepareAndStopAllPoolInstances } from "../../app/DesktopApp.ts";
 import { prepareLocalBackendsForQuit } from "./jonesQuitPreparation.ts";
 
-// Quit preparation derives the backend credential through `Mac`.
+// The primary backend reuses the desktop's local session; others derive a credential through `Mac`.
 const layerTest = (instances: Parameters<typeof DesktopBackendPool.layerTest>[0]) =>
-  Layer.mergeAll(DesktopBackendPool.layerTest(instances), NodeCrypto.layerMac);
+  Layer.mergeAll(
+    DesktopBackendPool.layerTest(instances),
+    NodeCrypto.layerMac,
+    Layer.succeed(DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth, {
+      getBearerToken: Effect.succeed("fixture-local-session"),
+      getCurrentBearerToken: Effect.succeed("fixture-local-session"),
+    }),
+  );
 
 function makeInstance(input: {
   readonly id: string;
@@ -112,6 +120,8 @@ it.live("prepares every ready owned loopback backend without requiring installer
       const instances = ["primary", "wsl"].map((id) => makeInstance({ id, listener }));
       yield* prepareLocalBackendsForQuit().pipe(Effect.provide(layerTest(instances)));
       expect(paths.filter((path) => path === "/api/jones-updates/prepare-quit")).toHaveLength(2);
+      // Only the non-primary backend mints a session; the primary keeps the renderer's.
+      expect(paths.filter((path) => path === "/oauth/token")).toHaveLength(1);
     }),
   ),
 );
@@ -140,7 +150,7 @@ it.live.each([200, 404, 500])("prepares before stop and still stops after HTTP %
         stop: (options) =>
           Effect.sync(() => {
             expect(options).toBeUndefined();
-            expect(paths).toEqual(["/oauth/token", "/api/jones-updates/prepare-quit"]);
+            expect(paths).toEqual(["/api/jones-updates/prepare-quit"]);
             paths.push("stop");
           }),
       });

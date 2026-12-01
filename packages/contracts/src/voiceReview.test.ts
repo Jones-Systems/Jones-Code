@@ -108,6 +108,13 @@ describe("versioned reviewed send wires", () => {
     }
     expect(() => decodeRevision(unassigned)).toThrow();
   });
+
+  it("accepts a reviewed-send edit handle up to the 4096-character mutation limit", () => {
+    const decode = Schema.decodeUnknownSync(VoiceReviewSendReviewedPayload);
+    const longest = { expected_revision: 1, workstream_id: null, edit_handle: "h".repeat(4096) };
+    expect(decode(longest)).toEqual(longest);
+    expect(() => decode({ ...longest, edit_handle: "h".repeat(4097) })).toThrow();
+  });
 });
 
 describe("voice queue delivery links", () => {

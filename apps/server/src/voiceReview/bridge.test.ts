@@ -363,6 +363,20 @@ describe("voice review server bridge", () => {
       expect(calls).toHaveLength(2);
       expect(fetcher.mock.calls.every(([, init]) => init?.method === "GET")).toBe(true);
     }));
+  it("requests pending drafts for the configured source and still filters foreign drafts", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          server_now: draft.server_now,
+          drafts: [draft, { ...draft, id: "foreign", source_id: "other" }],
+        }),
+      );
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
+      expect((await bridge.list(principal, "pending", 50)).drafts).toEqual([draft]);
+      expect(fetcher.mock.calls.map(([url]) => String(url))).toEqual([
+        "http://127.0.0.1:7000/v1/prompt-review/drafts?scope=pending&limit=50&source_id=microphone",
+      ]);
+    }));
   it("rejects nonprivate and symlinked credentials without contacting the broker", async () =>
     withFixture(async (tokenFile) => {
       const fetcher = vi.fn<typeof fetch>();

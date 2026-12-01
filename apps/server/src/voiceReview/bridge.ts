@@ -606,7 +606,7 @@ export const makeVoiceReviewBridge = (
       const list = decodeVoiceReviewDraftList(
         await request(
           trusted,
-          `/v1/prompt-review/drafts?scope=${scope}&limit=${checkedLimit(limit)}`,
+          `/v1/prompt-review/drafts?scope=${scope}&limit=${checkedLimit(limit)}&source_id=${encodeURIComponent(trusted.source_id)}`,
         ),
       );
       return {

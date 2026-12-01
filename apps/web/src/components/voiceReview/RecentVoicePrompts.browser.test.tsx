@@ -1,4 +1,4 @@
-import { act, render as renderTest, type Screen } from "../../../test/render";
+import { act, fakeTimers, render as renderTest, type Screen } from "../../../test/render";
 
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -6,13 +6,45 @@ import {
   threadRegistrySnapshotFixture,
   threadRegistryWorkstreamsFixture,
 } from "@t3tools/client-runtime/voice-review/fixtures";
-import type { VoiceReviewRecentEntry } from "@t3tools/contracts";
+import { EnvironmentId, type VoiceReviewRecentEntry } from "@t3tools/contracts";
 import type { ThreadRegistryComposedSnapshot, ThreadRegistryWorkstreams } from "@t3tools/contracts";
 import {
   recentThread,
   recentThreadPurpose,
   VoiceWorkstreamCorrections,
 } from "./RecentVoicePrompts";
+import { useVoiceReviewMetadata } from "./VoiceReviewPage";
+
+const metadata = vi.hoisted(() => ({
+  recent: vi.fn(),
+  registry: vi.fn(),
+  workstreams: vi.fn(),
+}));
+vi.mock("./useVoiceReview", () => ({
+  useVoiceReview: () => ({ review: metadata }),
+}));
+
+/** Corrections fed by the polled metadata hook, as the Prompts detail wires them. */
+function PolledCorrections({
+  entry,
+  correctAssociation,
+}: {
+  entry: VoiceReviewRecentEntry;
+  correctAssociation: (...args: never[]) => unknown;
+}) {
+  const voice = useVoiceReviewMetadata(EnvironmentId.make("fixture"), true);
+  return (
+    <VoiceWorkstreamCorrections
+      entry={entry}
+      thread={recentThread(entry, voice.registry?.threads ?? [])}
+      registry={voice.registry}
+      workstreams={voice.workstreams}
+      transport={{ correctAssociation } as never}
+      onRefresh={voice.refresh}
+      unavailable={false}
+    />
+  );
+}
 
 // Prompt text, provenance and delivery identities moved to the Prompts detail evidence
 // (PromptDetail.browser.test.tsx). This file covers the Workstream corrections block.
@@ -287,5 +319,56 @@ describe("recent voice prompt interactions", () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(correctAssociation).toHaveBeenCalledTimes(1);
     expect(onRefresh).toHaveBeenCalledTimes(2);
+  });
+  it("a correction refresh during a poll is not reported as failed", async () => {
+    await using _fixture = await setupTest();
+    using _timers = fakeTimers();
+    // Each read stays in flight until the test finishes it.
+    const inFlight: (() => void)[] = [];
+    const held = <T,>(value: T) =>
+      new Promise<T>((resolve) => {
+        inFlight.push(() => resolve(value));
+      });
+    const finishReads = () => act(() => inFlight.splice(0).forEach((finish) => finish()));
+    metadata.recent.mockReset().mockResolvedValue(voiceReviewRecentFixture);
+    metadata.registry.mockReset().mockResolvedValue(threadRegistrySnapshotFixture);
+    metadata.workstreams.mockReset().mockResolvedValue(threadRegistryWorkstreamsFixture);
+    const correctAssociation = vi.fn().mockRejectedValue(new Error("Lost receipt"));
+    await act(
+      async () =>
+        await root.rerender(
+          <PolledCorrections
+            entry={voiceReviewRecentFixture.entries[0]!}
+            correctAssociation={correctAssociation}
+          />,
+        ),
+    );
+    const remove = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove Voice review workstream"]',
+      )!;
+    await act(() => remove().click());
+    expect(container.textContent).toContain("Correction is unconfirmed");
+    // Reads now outlast the 10 s poll interval.
+    metadata.recent.mockImplementation(() => held(voiceReviewRecentFixture));
+    metadata.registry.mockImplementation(() => held(threadRegistrySnapshotFixture));
+    metadata.workstreams.mockImplementation(() => held(threadRegistryWorkstreamsFixture));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(metadata.recent).toHaveBeenCalledTimes(2);
+    // The poll read started before this check, so the check waits for one read after it.
+    await act(() => button("Check current workstreams").click());
+    expect(metadata.recent).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(metadata.recent).toHaveBeenCalledTimes(2);
+    await finishReads();
+    expect(metadata.recent).toHaveBeenCalledTimes(3);
+    expect(remove().getAttribute("aria-disabled")).toBe("true");
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(metadata.recent).toHaveBeenCalledTimes(3);
+    await finishReads();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(remove().getAttribute("aria-disabled")).toBe("false");
+    expect(metadata.recent).toHaveBeenCalledTimes(3);
+    expect(correctAssociation).toHaveBeenCalledOnce();
   });
 });

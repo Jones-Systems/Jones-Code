@@ -17,14 +17,10 @@ import {
   JonesDesktopUpdateController,
   jonesNativeProcessRoles,
 } from "../jones/updates/JonesDesktopUpdates.ts";
-import {
-  jonesNativeBootstrapCredential,
-  prepareJonesNativeInstall,
-} from "../jones/updates/jonesNativePreparation.ts";
+import { jonesPrimaryNativeInstallPreparation } from "../jones/updates/jonesNativePreparation.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
-import type * as Mac from "effect/crypto/Mac";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -41,6 +37,7 @@ import * as Stream from "effect/Stream";
 
 import * as DesktopBackendManager from "../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
+import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
 import { makeCompanionProductUpdates } from "../jones/previewCompanion/CompanionProductUpdates.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -425,8 +422,12 @@ export const make = Effect.gen(function* () {
     !mockUpdates &&
     /-preview\.\d{8}\.\d+(?:\.\d+)?$/.test(environment.appVersion)
   ) {
-    // The native preparation credential derives its rotating token through `Mac`.
-    const context = yield* Effect.context<Mac.Mac>();
+    const context = yield* Effect.context<never>();
+    // Native preparation authenticates with the desktop's own local session. main.ts provides
+    // it; looking it up optionally keeps it out of this layer's requirements for upstream tests.
+    const localAuth = yield* Effect.serviceOption(
+      DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth,
+    );
     const processEnv = yield* HostProcess.Environment;
     const executablePath = yield* HostProcess.ExecutablePath;
     const profile = yield* DesktopUserData.resolveUserDataPath(environment);
@@ -484,23 +485,7 @@ export const make = Effect.gen(function* () {
           owner.assertCurrent();
           return { owner, backendPid: after.activePid.value, run: config.value };
         },
-        prepareNative: async (handle, transactionId, active) => {
-          const primary = await Effect.runPromiseWith(context)(pool.primary);
-          const backend = await Effect.runPromiseWith(context)(primary.currentConfig);
-          if (Option.isNone(backend)) throw new Error("Native backend preparation is unavailable.");
-          const token = await Effect.runPromiseWith(context)(
-            jonesNativeBootstrapCredential(backend.value.bootstrap),
-          );
-          if (typeof token !== "string")
-            throw new Error("Native backend preparation is unavailable.");
-          return prepareJonesNativeInstall({
-            listener: backend.value.httpBaseUrl.toString(),
-            bootstrapToken: token,
-            stagedHandle: handle,
-            transactionId,
-            active,
-          });
-        },
+        prepareNative: jonesPrimaryNativeInstallPreparation({ pool, localAuth }),
         processProofs: async () => {
           const instances = await Effect.runPromiseWith(context)(pool.list);
           const pids: number[] = [];

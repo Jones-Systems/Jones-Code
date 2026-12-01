@@ -5,12 +5,18 @@ import type {
   WorkQueueMetadata,
 } from "@t3tools/contracts";
 import { classifySentPrompts } from "./classifySentPrompts";
+import {
+  promptStageSource,
+  promptTextRetained,
+  type PromptStageMemory,
+  type RememberedDelivery,
+} from "./promptStageMemory";
 import type { ConfirmedSentPrompt } from "./SentPrompts";
 
 /**
- * The Prompts item model. One item is one prompt in one stage: a voice draft, the queue
- * requests it produced and the handoff evidence for each, or a queue request with no voice
- * link. Stage placement reuses `classifySentPrompts`; nothing reaches Sent on weaker evidence.
+ * The Prompts item model: one prompt in one stage. Placement reuses `classifySentPrompts`, so
+ * nothing reaches Sent on weaker evidence. Deleted and expired voice entries never enter
+ * Queued, and a remembered pairing keeps a proved voice row in Sent when links are lost.
  */
 
 export type PromptStage = "pending" | "queued" | "sent";
@@ -55,6 +61,8 @@ export interface PromptItemsInput {
   readonly recent: readonly VoiceReviewRecentEntry[];
   readonly snapshot: WorkQueueMetadata | null;
   readonly nativeEnvironmentId: string | null;
+  /** Pairings proved Sent by earlier samples in this session; see `promptStageMemory`. */
+  readonly memory?: PromptStageMemory | undefined;
 }
 
 export interface PromptItemsResult {
@@ -108,8 +116,26 @@ function payloadDigest(item: WorkQueueItem) {
   return "payload_sha256" in item ? item.payload_sha256 : null;
 }
 
+type LinkedDelivery = Pick<
+  VoiceReviewQueueDelivery,
+  "delivery_id" | "queue_request_id" | "destination"
+>;
+
+function rememberedDelivery(remembered: RememberedDelivery): LinkedDelivery {
+  return {
+    delivery_id: remembered.deliveryId,
+    queue_request_id: remembered.queueRequestId,
+    destination: {
+      backend: remembered.backend ?? "",
+      instance: remembered.instance ?? "",
+      thread_id: remembered.threadId,
+      project_id: null,
+    },
+  };
+}
+
 function deliveryDestination(
-  delivery: VoiceReviewQueueDelivery,
+  delivery: LinkedDelivery,
   queueItem: WorkQueueItem | null,
   handoff: ConfirmedSentPrompt | null,
 ): PromptDestination {
@@ -120,8 +146,8 @@ function deliveryDestination(
     threadId: delivery.destination.thread_id,
     targetEnvironmentRef: queueItem?.target?.environment_ref ?? null,
     targetHostId: queueItem?.target?.host_id ?? null,
-    backend: delivery.destination.backend,
-    instance: delivery.destination.instance,
+    backend: delivery.destination.backend || null,
+    instance: delivery.destination.instance || null,
     queueItem,
     handoff,
   };
@@ -214,7 +240,7 @@ export function pendingPromptItem(draft: VoiceReviewDraft): PromptItem {
 }
 
 export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
-  const { drafts, recent, snapshot, nativeEnvironmentId } = input;
+  const { drafts, recent, snapshot, nativeEnvironmentId, memory } = input;
   const pending = drafts
     .filter((draft) => !terminalDraftStates.has(draft.state))
     .map(pendingPromptItem);
@@ -233,7 +259,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
   }
   const voiceForRequest = new Map<
     string,
-    { entry: VoiceReviewRecentEntry; delivery: VoiceReviewQueueDelivery }
+    { entry: VoiceReviewRecentEntry; delivery: LinkedDelivery }
   >();
   for (const entry of recent) {
     const links = entry.queue_delivery_links;
@@ -252,6 +278,47 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
 
   const confirmedEntries = classified.sent.filter(hasConfirmedHandoff);
   const sentOmitted = confirmedEntries.length !== classified.sent.length;
+
+  // A prompt whose links went missing while its text is still retained keeps the pairing an
+  // earlier sample proved, but only for requests this sample still confirms on the same
+  // thread, environment and host. Memory alone never places a row in Sent.
+  const heldInSent = new Set<string>();
+  if (
+    memory &&
+    snapshot &&
+    classified.sourceBound &&
+    memory.source !== null &&
+    memory.source === promptStageSource(snapshot, nativeEnvironmentId)
+  ) {
+    const confirmedIds = new Set(confirmedEntries.map((handoff) => handoff.id));
+    for (const entry of classified.remainingVoice) {
+      const remembered = memory.prompts.get(entry.draft.id);
+      if (
+        !remembered ||
+        duplicateIds.has(entry.draft.id) ||
+        entry.queue_delivery_links?.status === "ready" ||
+        !promptTextRetained(entry)
+      )
+        continue;
+      const confirmed = remembered.deliveries.filter((delivery) => {
+        const item = requests.get(delivery.queueRequestId);
+        return (
+          confirmedIds.has(delivery.queueRequestId) &&
+          !voiceForRequest.has(delivery.queueRequestId) &&
+          item?.target?.thread_id === delivery.threadId &&
+          item.target.environment_ref === nativeEnvironmentId &&
+          item.target.host_id === snapshot.source.host_id
+        );
+      });
+      for (const delivery of confirmed)
+        voiceForRequest.set(delivery.queueRequestId, {
+          entry,
+          delivery: rememberedDelivery(delivery),
+        });
+      if (remembered.complete && confirmed.length === remembered.deliveries.length)
+        heldInSent.add(entry.draft.id);
+    }
+  }
   const sentByVoice = new Map<
     string,
     { entry: VoiceReviewRecentEntry; destinations: PromptDestination[] }
@@ -320,9 +387,36 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
   );
   const absorbed = new Set<string>();
   const queued: PromptItem[] = [];
+  const listedDeliveries = new Map(
+    recent.map((entry) => [
+      entry.draft.id,
+      entry.queue_delivery_links?.status === "ready"
+        ? entry.queue_delivery_links.deliveries.length
+        : 0,
+    ]),
+  );
   for (const entry of classified.remainingVoice) {
     if (entry.draft.state !== "released" && entry.command_id === null) continue;
+    // Deleted and expired prompts are not waiting. Any queue request they produced is shown
+    // once below, in the stage its sample proves.
+    if (
+      entry.draft.state === "deleted" ||
+      entry.draft.state === "expired" ||
+      entry.text_state === "deleted" ||
+      entry.text_state === "expired"
+    )
+      continue;
+    if (heldInSent.has(entry.draft.id)) continue;
     const links = entry.queue_delivery_links;
+    // An older voice source omits the unlinked count. When every delivery it listed was
+    // proved Sent, nothing is left to wait in Queued.
+    if (
+      links?.status === "ready" &&
+      links.deliveries.length === 0 &&
+      links.unlinked_delivery_count === undefined &&
+      (listedDeliveries.get(entry.draft.id) ?? 0) > 0
+    )
+      continue;
     const deliveries = links?.status === "ready" ? links.deliveries : [];
     const destinations = deliveries.map((delivery) => {
       const queueItem = linked.get(`${entry.draft.id}\0${delivery.delivery_id}`) ?? null;

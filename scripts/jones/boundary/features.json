@@ -628,6 +628,14 @@
       "scope": "Client guidance for unequal Jones preview sources includes an explicit download and confirmed install toward the full source baked into the running client. Exact-source capability and endpoint preserve legacy offered-build fallback only for a matching source. Stale, disconnected, unprivileged and mismatched staged states refuse actions. Existing source-scoped dismissal remains. Synthetic production-controller fixtures and browser interactions cover download, confirmation, refusal and lost-response reconciliation; no mobile comparison or native host installation is claimed."
     },
     {
+      "id": "running-agents",
+      "tests": [
+        "apps/web/src/jones/runningAgents/model.test.ts",
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+      ],
+      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine marks the total with a question mark. Hover and keyboard focus show a per-machine breakdown. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill. The only shared edit is one pill render and import in SidebarChrome."
+    },
+    {
       "id": "thread-status-filter",
       "tests": [
         "apps/web/src/components/Sidebar.statusFilter.test.tsx",
@@ -935,6 +943,7 @@
         "apps/web/src/jones/workQueue/promptItems.test.ts",
         "apps/web/src/jones/workQueue/promptOrganize.test.ts",
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
+        "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts"
@@ -3211,6 +3220,7 @@
         "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
+        "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts"
@@ -3691,7 +3701,7 @@
         "apps/server/src/jones/storageCleanup/RetirementReport.test.ts",
         "apps/server/src/jones/mcp/storageCleanup/handlers.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
-        "apps/web/src/jones/storageCleanupResults/runStatus.test.ts",
+        "apps/web/src/jones/storageCleanupResults/runStatus.node-test.mjs",
         "packages/contracts/src/jones/storageCleanupReportStatus.test.ts"
       ],
       "scope": "Storage cleanup results initially render five rows total across selected environments, expand by ten, and preserve retirement guards. A read-only MCP adapter pages the same session report with exact filters, snapshot consistency, explicit omissions and a serialized response budget; it cannot evaluate or execute cleanup. The Last run header preserves per-machine completion times, distinguishes proposal and cleanup reports, and separates active or unconfirmed requests from completed results. Optional operation metadata preserves legacy report decoding; report retention remains server-session-only. An owner retire is folded into the retained manual proposal report by one small storageCleanup.ts hook, keeping every other reviewed entry, reporting measured bytes only as freed when the entry was removed, and naming stale-binding refusals as held entries. Accepted shared edits keep the cleanup timestamp in the folded header without duplicating the fold, and use an erased type import in the existing timestamp formatter so native focused checks need no runtime contracts package."
@@ -3813,6 +3823,14 @@
         "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
       ],
       "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
+    },
+    {
+      "id": "desktop-local-session",
+      "tests": [
+        "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
+        "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
+      ],
+      "scope": "The desktop keeps one bearer session for its local backend. Install and quit preparation for the primary backend reuse it instead of minting a desktop-bootstrap session, which the server would let revoke the renderer's. When the server reports the cached session unauthenticated (revoked from another device or expired), the desktop exchanges once more; the renderer asks again for each connection attempt so it picks up the replacement. Intended consequence: revoking the desktop session from another device no longer locks out the local desktop, which mints a new session on its next connection attempt, as a relaunch already did. Quit preparation uses the cached token without the check to stay within its 3 s budget."
     }
   ]
 }

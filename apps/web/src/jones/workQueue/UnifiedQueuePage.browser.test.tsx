@@ -6,6 +6,8 @@ import "../../index.css";
 import {
   EnvironmentId,
   ThreadId,
+  type VoiceReviewDraft,
+  type VoiceReviewRecentEntry,
   type WorkQueueMetadataResult,
   type VoiceReviewRecentList,
 } from "@t3tools/contracts";
@@ -57,6 +59,11 @@ const fixture = vi.hoisted(() => ({
   reset: vi.fn(),
   proceed: vi.fn(),
   load: vi.fn<() => Promise<WorkQueueMetadataResult>>(),
+  recentRead: vi.fn<() => Promise<VoiceReviewRecentList>>(),
+  registryRead: vi.fn<() => Promise<unknown>>(),
+  workstreamsRead: vi.fn<() => Promise<unknown>>(),
+  // Render the real Pending stage instead of the stand-in below.
+  realPending: false,
 }));
 
 vi.mock("../../state/environments", async (importOriginal) => ({
@@ -94,38 +101,27 @@ vi.mock("../../components/voiceReview/useVoiceReview", async (importOriginal) =>
       sendReviewed: vi.fn(),
     },
     review: {
-      recent: async () => {
-        if (fixture.recent === null) throw new Error("Recent prompts unavailable");
-        return fixture.recent;
-      },
-      registry: async () => ({ threads: [], partial: false, unavailable: [] }),
-      workstreams: async () => ({ workstreams: [] }),
+      recent: () => fixture.recentRead(),
+      registry: () => fixture.registryRead(),
+      workstreams: () => fixture.workstreamsRead(),
       diagnostics: vi.fn(),
       correctAssociation: vi.fn(),
     },
   }),
 }));
-vi.mock("../../components/voiceReview/VoiceReviewPage", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../components/voiceReview/VoiceReviewPage")>()),
-  EnvironmentVoiceReview: ({
-    environmentId,
-    pane,
-    unavailable,
-    onDirtyChange,
-  }: {
-    environmentId: string;
-    pane: string;
-    unavailable: boolean;
-    onDirtyChange: (dirty: boolean) => void;
-  }) => {
+vi.mock("../../components/voiceReview/VoiceReviewPage", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../components/voiceReview/VoiceReviewPage")>();
+  type Props = Parameters<typeof actual.EnvironmentVoiceReview>[0];
+  const StandIn = ({ environmentId, pane, unavailable, onDirtyChange, onReleased }: Props) => {
     const [text, setText] = useState("");
     const [uncertain, setUncertain] = useState(false);
     useEffect(() => {
       fixture.mounts.set(environmentId, (fixture.mounts.get(environmentId) ?? 0) + 1);
     }, [environmentId]);
     useEffect(() => {
-      onDirtyChange(text !== "" || uncertain);
-      return () => onDirtyChange(false);
+      onDirtyChange?.(text !== "" || uncertain);
+      return () => onDirtyChange?.(false);
     }, [onDirtyChange, text, uncertain]);
     return (
       <div hidden={pane !== "pending"}>
@@ -141,13 +137,25 @@ vi.mock("../../components/voiceReview/VoiceReviewPage", async (importOriginal) =
         <button type="button" onClick={() => setUncertain(true)}>
           Uncertain {environmentId}
         </button>
+        <button type="button" onClick={() => onReleased?.()}>
+          Release {environmentId}
+        </button>
         {uncertain ? <p>Action outcome unknown for {environmentId}</p> : null}
       </div>
     );
-  },
-}));
+  };
+  return {
+    ...actual,
+    EnvironmentVoiceReview: (props: Props) =>
+      fixture.realPending ? <actual.EnvironmentVoiceReview {...props} /> : <StandIn {...props} />,
+  };
+});
 
-import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
+import {
+  threadRegistrySnapshotFixture,
+  threadRegistryWorkstreamsFixture,
+  voiceReviewRecentFixture,
+} from "@t3tools/client-runtime/voice-review/fixtures";
 import { UnifiedQueuePage } from "./UnifiedQueuePage";
 
 describe("Prompts environment composition", () => {
@@ -169,6 +177,15 @@ describe("Prompts environment composition", () => {
       originals = structuredClone(fixture.environments);
       fixture.mounts.clear();
       fixture.recent = null;
+      fixture.realPending = false;
+      fixture.recentRead.mockReset().mockImplementation(async () => {
+        if (fixture.recent === null) throw new Error("Recent prompts unavailable");
+        return fixture.recent;
+      });
+      fixture.registryRead
+        .mockReset()
+        .mockResolvedValue({ threads: [], partial: false, unavailable: [] });
+      fixture.workstreamsRead.mockReset().mockResolvedValue({ workstreams: [] });
       fixture.selfIdentity.mockReset();
       fixture.voiceList.mockReset().mockResolvedValue({ drafts: [] });
       fixture.voiceGet.mockReset();
@@ -1069,5 +1086,350 @@ describe("Prompts environment composition", () => {
     expect(container.textContent).toContain("No prompt sources configured.");
     expect(groups()).toEqual([]);
     expect(fixture.load).not.toHaveBeenCalled();
+  });
+
+  function alphaOnly() {
+    fixture.environments = [
+      {
+        ...fixture.environments[0]!,
+        serverConfig: {
+          environment: { environmentId: "alpha", capabilities: { workQueueMetadata: true } },
+        },
+      } as (typeof fixture.environments)[number],
+    ];
+  }
+  const linkedDelivery = {
+    delivery_id: "delivery",
+    queue_request_id: "request",
+    payload_sha256: "b".repeat(64),
+    destination: {
+      backend: "t3",
+      instance: "opaque-instance",
+      thread_id: "thread",
+      project_id: null,
+    },
+  };
+  function releasedEntry(overrides: Partial<VoiceReviewRecentEntry> = {}): VoiceReviewRecentEntry {
+    return {
+      ...voiceReviewRecentFixture.entries[0]!,
+      text: "Linked prompt text",
+      queue_delivery_links: {
+        status: "ready",
+        reason: null,
+        unlinked_delivery_count: 0,
+        deliveries: [linkedDelivery],
+      },
+      ...overrides,
+    };
+  }
+  function recentList(entries: VoiceReviewRecentEntry[]): VoiceReviewRecentList {
+    return { ...voiceReviewRecentFixture, entries };
+  }
+  /** A queue sample read now, under fake timers; `request` is absent, waiting, or handed off. */
+  function queueSample(request: "absent" | "waiting" | "confirmed"): WorkQueueMetadataResult {
+    const now = vi.getMockedSystemTime()!.getTime();
+    return {
+      status: "ready",
+      expires_at_ms: now + 60_000,
+      snapshot: {
+        schema: "codex.t3-work-queue-metadata/v2",
+        source: {
+          queue_id: "queue",
+          host_id: "host",
+          environment_ref: "alpha",
+          exporter_instance_id: "exporter",
+        },
+        observed_at_ms: now,
+        snapshot_token: "a".repeat(64),
+        coverage: "complete",
+        authority_effect: "none",
+        items:
+          request === "absent"
+            ? []
+            : [
+                {
+                  request_id: "request",
+                  workstream_id: "workstream",
+                  canonical_binding: null,
+                  entry_kind: "ordinary",
+                  request_kind: "initial",
+                  lane: "normal",
+                  queue_state: "waiting_remote",
+                  submitted_at_ms: now,
+                  target: { host_id: "host", environment_ref: "alpha", thread_id: "thread" },
+                  dispatch_status: "accepted",
+                  native_command_status: "accepted",
+                  finish_line: "not_tracked",
+                  payload_sha256: "b".repeat(64),
+                  native_handoff:
+                    request === "confirmed"
+                      ? {
+                          command_id: "command",
+                          message_id: "message",
+                          command_status: "accepted",
+                          correlation_status: "exact",
+                          receipt_sequence: 0,
+                          turn_id: "turn",
+                          turn_state: "pending",
+                          observed_at_ms: now - 1,
+                        }
+                      : null,
+                },
+              ],
+      },
+    };
+  }
+  function tabCount(stage: "pending" | "queued") {
+    const text = container.querySelector(`#queue-${stage}-tab`)?.textContent ?? "";
+    const match = / · (\d+)/.exec(text);
+    return match ? Number(match[1]) : null;
+  }
+  function rowsIn(list: "Pending prompts" | "Queued prompts" | "Sent prompts list") {
+    return [...container.querySelectorAll(`ul[aria-label^="${list}:"] li`)];
+  }
+  async function advance(ms: number) {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  it("moves a released prompt from Queued to Sent on the next automatic queue read", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    fixture.recent = recentList([releasedEntry()]);
+    let request: "waiting" | "confirmed" = "waiting";
+    fixture.load.mockImplementation(async () => queueSample(request));
+    await render();
+    await click("Queued");
+    expect(rowsIn("Queued prompts").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Linked prompt text"),
+    ]);
+    expect(tabCount("queued")).toBe(1);
+    const reads = fixture.load.mock.calls.length;
+    request = "confirmed";
+    await advance(60_000);
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    expect(rowsIn("Queued prompts")).toHaveLength(0);
+    expect(tabCount("queued")).toBe(0);
+    await click("Sent");
+    expect(rowsIn("Sent prompts list").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Linked prompt text"),
+    ]);
+  });
+
+  it("offers Refresh queue on the Sent pane", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _timers = fakeTimers();
+    fixture.load.mockImplementation(async () => queueSample("confirmed"));
+    await render();
+    const refresh = () =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Refresh queue",
+      );
+    expect(refresh()?.closest("[hidden]")).not.toBeNull();
+    await click("Sent");
+    expect(refresh()?.closest("[hidden]")).toBeNull();
+    const status = refresh()!.closest('section[aria-label="Queue metadata"]')!;
+    expect(status.querySelector('[role="status"]')!.textContent).toContain("Ready sample");
+    const reads = fixture.load.mock.calls.length;
+    await act(() => refresh()!.click());
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    await click("Queued");
+    expect(refresh()?.closest("[hidden]")).toBeNull();
+  });
+
+  it("commits a recent read that takes longer than the poll interval", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    let finishRead!: () => void;
+    fixture.recentRead.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishRead = () => resolve(recentList([releasedEntry()]));
+        }),
+    );
+    await render();
+    await click("Queued");
+    expect(rowsIn("Queued prompts")).toHaveLength(0);
+    await advance(10_000);
+    // The poll tick does not start a second read or discard the first.
+    expect(fixture.recentRead).toHaveBeenCalledTimes(1);
+    await advance(2_000);
+    await act(() => finishRead());
+    expect(fixture.recentRead).toHaveBeenCalledTimes(1);
+    expect(rowsIn("Queued prompts").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Linked prompt text"),
+    ]);
+    expect(tabCount("queued")).toBe(1);
+  });
+
+  it("keeps Queued titles and grouping through one failed registry read", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    const thread = threadRegistrySnapshotFixture.threads[0]!;
+    fixture.recent = recentList([releasedEntry({ thread_key: thread.thread_key })]);
+    fixture.registryRead.mockResolvedValue(threadRegistrySnapshotFixture);
+    fixture.workstreamsRead.mockResolvedValue(threadRegistryWorkstreamsFixture);
+    await render();
+    await click("Queued");
+    const groupsShown = () =>
+      [...container.querySelectorAll('ul[aria-label^="Queued prompts:"]')].map((list) =>
+        list.getAttribute("aria-label"),
+      );
+    const before = groupsShown();
+    expect(rowsIn("Queued prompts")[0]!.textContent).toContain("Voice review bridge");
+    fixture.registryRead.mockRejectedValueOnce(new Error("Registry offline"));
+    fixture.workstreamsRead.mockRejectedValueOnce(new Error("Labels offline"));
+    await advance(10_000);
+    expect(fixture.registryRead).toHaveBeenCalledTimes(2);
+    expect(rowsIn("Queued prompts")[0]!.textContent).toContain("Voice review bridge");
+    expect(groupsShown()).toEqual(before);
+  });
+
+  it("a released prompt appears under Queued without waiting a full recent interval", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    fixture.recent = recentList([]);
+    await render();
+    expect(tabCount("queued")).toBe(0);
+    fixture.recent = recentList([releasedEntry()]);
+    await advance(1_000);
+    expect(tabCount("queued")).toBe(0);
+    await click("Release alpha");
+    expect(fixture.recentRead).toHaveBeenCalledTimes(2);
+    expect(tabCount("queued")).toBe(1);
+  });
+
+  it("a queued deep link offers Sent after its last delivery is confirmed", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _timers = fakeTimers();
+    fixture.recent = recentList([releasedEntry()]);
+    fixture.load.mockImplementation(async () => queueSample("confirmed"));
+    const replace = vi.fn();
+    await act(() =>
+      root.rerender(
+        <UnifiedQueuePage
+          navigation={{
+            search: { source: "alpha", stage: "queued", prompt: "voice:released-1" },
+            replace,
+          }}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Now under Sent.");
+    expect(container.textContent).not.toContain("This prompt is not in the current sample.");
+    await click("Open in Sent");
+    expect(replace).toHaveBeenLastCalledWith({
+      source: "alpha",
+      stage: "sent",
+      prompt: "voice:released-1",
+      filter: undefined,
+      group: undefined,
+    });
+  });
+
+  it("moves a sent prompt Pending → Queued → Sent with one count and no click after Send", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    fixture.realPending = true;
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    const held: VoiceReviewDraft = {
+      ...voiceReviewRecentFixture.entries[1]!.draft,
+      id: "sequence-1",
+      state: "held",
+      remaining_ms: 180_000,
+      routing_target: "Sequence fixture",
+      command_id: null,
+    };
+    const released: VoiceReviewDraft = {
+      ...held,
+      state: "released",
+      revision: held.revision + 1,
+      command_id: "sequence-command",
+    };
+    fixture.voiceList.mockResolvedValue({ drafts: [held] });
+    fixture.voiceMutation.mockResolvedValue({ draft: released, edit_handle: null });
+    fixture.recent = recentList([]);
+    let request: "absent" | "waiting" | "confirmed" = "absent";
+    fixture.load.mockImplementation(async () => queueSample(request));
+    await render();
+
+    /** Visits each tab without refreshing anything and reports where the prompt is shown. */
+    const observe = async () => {
+      const reads = [
+        fixture.voiceList.mock.calls.length,
+        fixture.recentRead.mock.calls.length,
+        fixture.load.mock.calls.length,
+      ];
+      const shown: string[] = [];
+      const lists = {
+        Pending: "Pending prompts",
+        Queued: "Queued prompts",
+        Sent: "Sent prompts list",
+      } as const;
+      for (const [tab, list] of Object.entries(lists)) {
+        await click(tab);
+        if (rowsIn(list).some((row) => row.textContent?.includes("Sequence fixture")))
+          shown.push(tab);
+      }
+      await click("Pending");
+      expect([
+        fixture.voiceList.mock.calls.length,
+        fixture.recentRead.mock.calls.length,
+        fixture.load.mock.calls.length,
+      ]).toEqual(reads);
+      const counted = (tabCount("pending") ?? 0) + (tabCount("queued") ?? 0);
+      return { shown, counted };
+    };
+
+    expect(await observe()).toEqual({ shown: ["Pending"], counted: 1 });
+    await act(() => rowsIn("Pending prompts")[0]!.querySelector("button")!.click());
+    const send = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Send now to Sequence fixture"]',
+    );
+    expect(send).not.toBeNull();
+    await act(() => send!.click());
+    expect(fixture.voiceMutation).toHaveBeenCalledExactlyOnceWith(held.id, "send-now", {
+      expected_revision: held.revision,
+    });
+    // Focus inside the list pins a departing row as "Moved"; the owner moves on instead.
+    await act(() => (document.activeElement as HTMLElement | null)?.blur());
+    // Released, but neither read has caught up: it stays visible in Pending, uncounted.
+    expect(await observe()).toEqual({ shown: ["Pending"], counted: 0 });
+    expect(rowsIn("Pending prompts")[0]!.textContent).toContain(
+      "Released · waiting for the Queued read",
+    );
+
+    // The next Pending read no longer lists it.
+    fixture.voiceList.mockResolvedValue({ drafts: [] });
+    await advance(3_000);
+    expect(await observe()).toEqual({ shown: ["Pending"], counted: 0 });
+
+    // The recent read lists it with its queue link; the queue sample does not have it yet.
+    fixture.recent = recentList([
+      releasedEntry({
+        draft: { ...released, routing_target: "Sequence fixture" },
+        text: "Sequence prompt text",
+        command_id: "sequence-command",
+      }),
+    ]);
+    request = "waiting";
+    await advance(10_000);
+    expect(await observe()).toEqual({ shown: ["Queued"], counted: 1 });
+
+    // The automatic queue read at sample expiry proves the handoff.
+    request = "confirmed";
+    await advance(50_000);
+    expect(await observe()).toEqual({ shown: ["Sent"], counted: 0 });
+    expect(fixture.voiceMutation).toHaveBeenCalledOnce();
   });
 });

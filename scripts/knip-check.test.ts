@@ -49,7 +49,9 @@ function withKnipProject(
     );
     write(
       "apps/web/tsconfig.json",
-      JSON.stringify({ compilerOptions: { module: "ESNext", moduleResolution: "Bundler" } }),
+      JSON.stringify({
+        compilerOptions: { module: "ESNext", moduleResolution: "Bundler", types: [] },
+      }),
     );
     write(
       "apps/web/main.ts",

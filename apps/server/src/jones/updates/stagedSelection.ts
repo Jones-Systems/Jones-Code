@@ -273,14 +273,29 @@ function decodeReplacementIntent(value: unknown): ReplacementIntent | undefined 
   return undefined;
 }
 
-/** Keep both sides of an interrupted replacement. Invalid evidence blocks reclamation. */
-export async function referencedStageHandles(baseDir: string): Promise<ReadonlySet<string>> {
+export interface StageSelectionReferences {
+  /** Handles the current binding's pointer or any replacement intent can still select. */
+  readonly referenced: ReadonlySet<string>;
+  /** Pointer files, by handle, whose binding can no longer become current. */
+  readonly stale: ReadonlyMap<string, ReadonlyArray<string>>;
+}
+
+/**
+ * Keep both sides of an interrupted replacement. Invalid evidence blocks reclamation.
+ * Pointers are keyed by their full binding, including the active version, and an install does not
+ * remove them, so every version change leaves the old binding's pointer behind. Only pointers whose
+ * binding `current` accepts hold their handle; replacement intents always hold both sides.
+ */
+export async function stageSelectionReferences(
+  baseDir: string,
+  current: (binding: QualifiedRuntimeBinding) => boolean,
+): Promise<StageSelectionReferences> {
   const directory = NodePath.join(baseDir, "runtime", "jones-updates", "selections");
   const stat = await NodeFSP.lstat(directory).catch((cause: NodeJS.ErrnoException) => {
     if (cause.code === "ENOENT") return undefined;
     throw cause;
   });
-  if (stat === undefined) return new Set();
+  if (stat === undefined) return { referenced: new Set(), stale: new Map() };
   if (
     !stat.isDirectory() ||
     stat.uid !== NodeOS.userInfo().uid ||
@@ -290,11 +305,14 @@ export async function referencedStageHandles(baseDir: string): Promise<ReadonlyS
     throw new Error("Unknown staged selection directory. Update storage cleanup is held.");
   const entries = await NodeFSP.readdir(directory);
   const handles = new Set<string>();
+  const stale = new Map<string, string[]>();
   for (const name of entries) {
     const file = NodePath.join(directory, name);
     if (/^[a-f0-9]{64}\.json$/.test(name)) {
       const selection = await readSelection(file);
-      if (selection !== undefined) handles.add(selection.stagedHandle);
+      if (selection === undefined) continue;
+      if (current(selection.binding)) handles.add(selection.stagedHandle);
+      else stale.set(selection.stagedHandle, [...(stale.get(selection.stagedHandle) ?? []), file]);
     } else if (/^[a-f0-9]{64}\.json\.replacement$/.test(name)) {
       const intent = await readSelectionFile(file, decodeReplacementIntent);
       if (intent !== undefined) {
@@ -307,7 +325,27 @@ export async function referencedStageHandles(baseDir: string): Promise<ReadonlyS
   }
   // Establish durability if a previous pointer unlink lost its fsync acknowledgement.
   await syncSelectionHierarchy(directory);
-  return handles;
+  return { referenced: handles, stale };
+}
+
+/**
+ * Unlinks pointers reported stale for `handle` before its private payload is removed, so a later
+ * return to that binding finds no selection instead of a pointer to deleted bytes. The caller
+ * holds the qualified runtime lock; writers only publish the current binding's pointer.
+ */
+export async function retireStaleStagedSelections(
+  handle: string,
+  paths: ReadonlyArray<string>,
+): Promise<void> {
+  for (const path of paths) {
+    const stored = await readSelection(path);
+    if (stored === undefined) continue;
+    if (stored.stagedHandle !== handle)
+      throw new Error("A stale staged selection changed during cleanup; it was preserved.");
+    await NodeFSP.unlink(path);
+  }
+  const [first] = paths;
+  if (first !== undefined) await syncSelectionHierarchy(NodePath.dirname(first));
 }
 
 function assertReplacementBinding(binding: QualifiedRuntimeBinding, intent: ReplacementIntent) {
