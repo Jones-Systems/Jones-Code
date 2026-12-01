@@ -48,6 +48,7 @@ import * as RemoteLifecycle from "./Lifecycle.ts";
 import { delegateLaunchKey } from "./IntentStore.ts";
 import * as PeerMonitor from "./PeerMonitor.ts";
 import * as FinalText from "./FinalText.ts";
+import { goalStopNote } from "./BlockingQuestions.ts";
 import * as ObservationSupport from "./ObservationSupport.ts";
 import { DELEGATED_TASK_STOP_VERSION, StopDelegatedTaskTool } from "./StopIngress.ts";
 import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
@@ -56,6 +57,8 @@ import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule } from "./retrySchedule.ts";
 const FOLLOW_WAIT_MS = 50_000;
+/** How often, and after what age, a send with no answer has its receipt looked up. */
+const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
 /** A follower that hits this many defects in a row ends instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
@@ -959,7 +962,7 @@ export const make = Effect.gen(function* () {
       parentThreadId,
       taskId,
       terminalStatus(resultRun.status),
-      result.text ?? noReply,
+      `${result.text ?? noReply}${goalStopNote(waited.remoteObservation?.blockingQuestions)}`,
       "ran-out",
       undefined,
       result.executedModel,
@@ -1074,6 +1077,27 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* durableFollowUps.start;
         yield* FollowerSupervision.retry(lifecycle.start, { operation: "startup" });
+        // Startup is otherwise the only time an unanswered send is read back.
+        yield* Effect.sleep(UNCERTAIN_SEND_RECONCILE_MS).pipe(
+          Effect.andThen(durableFollowUps.reconcileUncertain(UNCERTAIN_SEND_RECONCILE_MS)),
+          Effect.flatMap((bound) =>
+            Effect.forEach(
+              bound,
+              ({ parentThreadId, taskId }) =>
+                followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers)),
+              { discard: true },
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Remote follow-up reconciliation failed; it runs again.", {
+                  cause,
+                }),
+          ),
+          Effect.forever,
+          Effect.forkIn(followers),
+        );
         if (threads.recoverRemoteTaskQuestions !== undefined)
           yield* threads.recoverRemoteTaskQuestions.pipe(
             (operation) => FollowerSupervision.retry(operation, { operation: "questions" }),

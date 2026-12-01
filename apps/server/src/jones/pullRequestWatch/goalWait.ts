@@ -4,9 +4,21 @@ import type {
   ThreadPullRequestWatch,
 } from "@t3tools/contracts";
 
+import { baselineIsNews } from "./checkObservation.ts";
+
 export function watchAwaitsChecks(watch: ThreadPullRequestWatch): boolean {
   // An unanswered watch will get a baseline or a fresh read after a push.
   return watch.checksPending !== false;
+}
+
+/**
+ * A check wait that ended without check news owes its thread a wake whatever the provider. A
+ * native goal is one way a thread waits; a thread without one (a provider with no goal controls)
+ * ended its turn on the watch's promise to wake it, and is just as stuck if the wait ends quietly.
+ * The watch must have known checks were running, or have read too late to see them run.
+ */
+export function checkWaitEndsWithoutGoal(watch: ThreadPullRequestWatch, now: number): boolean {
+  return watchAwaitsChecks(watch) && baselineIsNews(watch, now);
 }
 
 export function threadHasWaitingGoal(records: {

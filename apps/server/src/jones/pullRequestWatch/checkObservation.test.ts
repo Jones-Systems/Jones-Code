@@ -1,8 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import type { PullRequestCheck, PullRequestCheckObservation } from "@t3tools/contracts";
 import {
+  baselineIsNews,
   classifyCheckObservation,
   evaluateObservedChecks,
+  LATE_BASELINE_MS,
   observationInFlight,
 } from "./checkObservation.ts";
 
@@ -122,4 +124,89 @@ it("separates successful, skipped and neutral counts in observed-only completion
   });
   assert.deepEqual(result.pass?.observed, { successful: 1, skipped: 1, neutral: 1 });
   assert.isFalse(result.pass?.required);
+});
+
+it("hides a baseline's results unless checks ran at the start or the read came late", () => {
+  const failing = { ...initial, checks: [check("test", "failure")], baseline: true };
+  assert.deepEqual(evaluateObservedChecks(failing).changes, []);
+  assert.deepEqual(
+    evaluateObservedChecks({ ...failing, baselineIsNews: true }).changes.map(({ kind }) => kind),
+    ["checks-failed"],
+  );
+  const green = { ...initial, checks: [check("test", "success")], baseline: true };
+  assert.deepEqual(evaluateObservedChecks(green).changes, []);
+  assert.deepEqual(
+    evaluateObservedChecks({ ...green, baselineIsNews: true }).changes.map(({ kind }) => kind),
+    ["checks-passed"],
+  );
+  // A gate that passed while optional checks still run was not what the watch waited for.
+  const bound = {
+    ...observation,
+    requiredSetKnown: true,
+    requiredState: "success" as const,
+    requiredChecks: ["Check"],
+    workflowState: "pending" as const,
+  };
+  assert.deepEqual(
+    evaluateObservedChecks({
+      ...initial,
+      observation: bound,
+      checks: [check("Check", "success"), check("advisory", "pending")],
+      baseline: true,
+      baselineIsNews: true,
+    }).changes,
+    [],
+  );
+});
+
+it("reads a baseline as news only when checks ran at the start or the read was delayed", () => {
+  const startedAt = "2026-12-01T00:00:00.000Z";
+  const at = Date.parse(startedAt);
+  assert.isFalse(baselineIsNews({ startedAt }, at + 1_000));
+  assert.isTrue(baselineIsNews({ startedAt, checksPending: true }, at + 1_000));
+  assert.isTrue(baselineIsNews({ startedAt, checksPending: false }, at + LATE_BASELINE_MS));
+});
+
+it("reports a failed gate once more when every check has finished", () => {
+  const running = evaluateObservedChecks({
+    ...initial,
+    observation: { ...observation, workflowState: "pending" },
+    checks: [check("lint", "failure"), check("test", "pending")],
+  });
+  assert.deepEqual(
+    running.changes.map(({ kind }) => kind),
+    ["checks-failed"],
+  );
+  assert.deepEqual(running.owedChecks, ["lint"]);
+  // A partial read proves nothing finished, so the wake stays owed.
+  const partial = evaluateObservedChecks({
+    ...initial,
+    ...running,
+    observation: { ...observation, enumerationComplete: false },
+    checks: [check("lint", "failure"), check("test", "success")],
+  });
+  assert.deepEqual(partial.changes, []);
+  assert.deepEqual(partial.owedChecks, ["lint"]);
+  const finished = evaluateObservedChecks({
+    ...initial,
+    ...partial,
+    checks: [check("lint", "failure"), check("test", "success")],
+  });
+  assert.deepEqual(finished.changes, [
+    { kind: "checks-finished", passed: 1, failing: [check("lint", "failure")] },
+  ]);
+  assert.deepEqual(finished.owedChecks, []);
+  assert.deepEqual(evaluateObservedChecks({ ...initial, ...finished }).changes, []);
+});
+
+it("does not repeat a failure that finished in the read that first saw it", () => {
+  const result = evaluateObservedChecks({
+    ...initial,
+    checks: [check("lint", "failure"), check("test", "success")],
+  });
+  assert.deepEqual(
+    result.changes.map(({ kind }) => kind),
+    ["checks-failed"],
+  );
+  assert.deepEqual(result.owedChecks, []);
 });
