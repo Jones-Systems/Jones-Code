@@ -1,5 +1,6 @@
 import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
 import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
+import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
@@ -4412,8 +4413,19 @@ export const layer: Layer.Layer<
               yield* revalidateDispatch;
             }
             // The adapter confirms the captured continuation session at its native boundary.
+            const nativeStart = compact
+              ? session.compactThread!(dispatchInput)
+              : session.startTurn(dispatchInput);
             yield* withNativeStartContext(
-              compact ? session.compactThread!(dispatchInput) : session.startTurn(dispatchInput),
+              retryPrePromptStartRefusalOnce(nativeStart, {
+                stillCurrent: isCurrentAttemptInStatus("running").pipe(
+                  Effect.tap((running) =>
+                    running
+                      ? (dispatchInput.revalidateStartAdmission ?? revalidateDispatch)
+                      : Effect.void,
+                  ),
+                ),
+              }),
             );
             return true;
           }),

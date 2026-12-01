@@ -5998,6 +5998,24 @@
       ]
     },
     {
+      "id": "jones-claude-start-refusal",
+      "tests": [
+        "packages/provider-core/src/server/jones/startRefusal.test.ts",
+        "apps/server/src/jones/provider/prePromptStartRetry.test.ts",
+        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/provider-core/src/server/jones/startRefusal.test.ts packages/provider-core/src/server/failure.test.ts apps/server/src/jones/provider/prePromptStartRetry.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts -t \"busy continued Claude session|retains missed images\" --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint packages/provider-core/src/server/jones/startRefusal.ts apps/server/src/jones/provider/prePromptStartRetry.ts",
+        "vp run --filter @t3tools/provider-core typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-codex-undecodable-lifecycle",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",

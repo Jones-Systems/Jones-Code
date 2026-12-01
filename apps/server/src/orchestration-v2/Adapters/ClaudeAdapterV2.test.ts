@@ -3,6 +3,7 @@ import {
   findProviderControlOutcomeUnknown,
 } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import { isTransientPrePromptStartRefusal } from "@t3tools/provider-core/server/jones/startRefusal";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import {
   NativeSessionIdentityRejected,
@@ -5003,6 +5004,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.isTrue(yield* harness.hasPendingBackgroundWork);
         const rejected = yield* startGuarded(harness, yield* turnFor(harness, 2)).pipe(Effect.flip);
         assert.equal(identityError(rejected).reason, "unobserved_live_query");
+        // Jones: the refusal happened before the turn attached, so a same-attempt retry is safe.
+        assert.isTrue(isTransientPrePromptStartRefusal(rejected));
         assert.equal(closes, 0);
         assert.equal(harness.offeredMessages.length, 1);
         assert.equal(harness.processQueues.length, 1);

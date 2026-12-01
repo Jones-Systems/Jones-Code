@@ -1,0 +1,150 @@
+import { assert, describe, it } from "@effect/vitest";
+import { ProviderDriverKind, ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+
+import { makeProviderFailure } from "../failure.ts";
+import * as ProviderAdapter from "../ProviderAdapter.ts";
+import { ProviderControlOutcomeUnknown } from "./providerControlOutcome.ts";
+import {
+  CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
+  CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+  classifyStartRefusal,
+  isTransientPrePromptStartRefusal,
+} from "./startRefusal.ts";
+
+const claude = ProviderDriverKind.make("claudeAgent");
+
+const startError = (cause: unknown, refusedBeforePrompt?: boolean) =>
+  new ProviderAdapter.ProviderAdapterTurnStartError({
+    driver: claude,
+    threadId: ThreadId.make("thread:start-refusal"),
+    providerThreadId: ProviderThreadId.make("provider-thread:start-refusal"),
+    runId: RunId.make("run:start-refusal"),
+    cause,
+    ...(refusedBeforePrompt === undefined ? {} : { refusedBeforePrompt }),
+  });
+
+// Stand-ins for apps/server errors; classification reads only their tag and fields.
+const busySession = { _tag: "NativeSessionIdentityRejected", reason: "unobserved_live_query" };
+const sessionMismatch = { _tag: "NativeSessionIdentityRejected", reason: "init_mismatch" };
+
+const outcomeUnknown = new ProviderControlOutcomeUnknown({
+  driver: "claudeAgent",
+  providerSessionId: "provider-session:start-refusal",
+  nativeThreadId: "native",
+  operation: "retire",
+});
+
+describe("classifyStartRefusal", () => {
+  it("proves a busy continued session refused before the prompt only with the adapter mark", () => {
+    const marked = classifyStartRefusal(startError(startError(busySession, true)));
+    assert.equal(marked?.kind, "busy_session");
+    assert.isTrue(marked?.prePrompt);
+    assert.isTrue(isTransientPrePromptStartRefusal(startError(startError(busySession, true))));
+    assert.include(marked?.message ?? "", "background task");
+    assert.include(marked?.message ?? "", "Nothing was sent to Claude.");
+
+    const unmarked = classifyStartRefusal(startError(busySession));
+    assert.equal(unmarked?.kind, "busy_session");
+    assert.isFalse(unmarked?.prePrompt);
+    assert.notInclude(unmarked?.message ?? "", "Nothing was sent");
+    assert.isFalse(isTransientPrePromptStartRefusal(startError(busySession)));
+  });
+
+  it("does not retry a session identity mismatch", () => {
+    const refusal = classifyStartRefusal(startError(sessionMismatch, true));
+    assert.equal(refusal?.kind, "session_mismatch");
+    assert.isFalse(refusal?.transient);
+    assert.isFalse(refusal?.retryable);
+  });
+
+  it("names a query that ended before the turn and a rejected live setting", () => {
+    const ended = classifyStartRefusal(
+      startError(
+        new ProviderAdapter.ProviderAdapterProtocolError({
+          driver: claude,
+          detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+        }),
+        true,
+      ),
+    );
+    assert.equal(ended?.kind, "query_ended");
+    assert.isTrue(ended?.transient);
+
+    const setting = classifyStartRefusal(
+      startError({ _tag: "ClaudeAgentSdkQueryRunnerError", method: "setPermissionMode" }, true),
+    );
+    assert.equal(setting?.kind, "live_setting_rejected");
+    assert.include(setting?.message ?? "", "permission mode");
+    assert.isUndefined(
+      classifyStartRefusal(
+        startError({ _tag: "ClaudeAgentSdkQueryRunnerError", method: "offer" }, true),
+      ),
+    );
+  });
+
+  it("reads causes nested in an Effect cause", () => {
+    assert.equal(
+      classifyStartRefusal(
+        startError(Cause.fail({ _tag: "TaskContinuationError", reason: "witness_conflict" }), true),
+      )?.kind,
+      "continuation_unconfirmed",
+    );
+  });
+});
+
+describe("makeProviderFailure start refusals", () => {
+  it("tells the truth when no new Claude process can start", () => {
+    for (const cause of [
+      startError(
+        new ProviderAdapter.ProviderAdapterProtocolError({
+          driver: claude,
+          detail: CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
+        }),
+        true,
+      ),
+      startError(
+        new ProviderAdapter.ProviderAdapterProtocolError({
+          driver: claude,
+          detail: CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
+          cause: outcomeUnknown,
+        }),
+        true,
+      ),
+      Cause.die(outcomeUnknown),
+    ]) {
+      const failure = makeProviderFailure({ cause, class: "provider_error" });
+      assert.equal(
+        failure.message,
+        "Claude could not confirm that its previous process stopped, so this provider session starts no new process until it does. Retrying fails the same way; restart the provider session.",
+      );
+      assert.notInclude(failure.message, "Retry the turn");
+      assert.isFalse(failure.retryable);
+      assert.isFalse(isTransientPrePromptStartRefusal(cause));
+    }
+  });
+
+  it("replaces the generic start text with the refusal cause", () => {
+    const failure = makeProviderFailure({
+      cause: startError(startError(busySession, true)),
+      class: "provider_error",
+    });
+    assert.notInclude(failure.message, "The provider could not start this turn");
+    assert.include(failure.message, "still busy");
+    assert.isTrue(failure.retryable);
+  });
+
+  it("keeps an allow-listed message and an unrecognised cause unchanged", () => {
+    assert.equal(
+      makeProviderFailure({ cause: startError(new Error("opaque"), true) }).message,
+      "The provider could not start this turn. Retry the turn; if it keeps failing, check the provider setup and server logs.",
+    );
+    assert.equal(
+      makeProviderFailure({
+        cause: startError(busySession, true),
+        message: "Caller message.",
+      }).message,
+      "Caller message.",
+    );
+  });
+});
