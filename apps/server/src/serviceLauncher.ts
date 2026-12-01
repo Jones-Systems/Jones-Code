@@ -1304,14 +1304,10 @@ async function installedRuntimeVersion(
   return newest;
 }
 
-async function requireRecoveryRuntimeDirectory(baseDir: string, statePath: string): Promise<void> {
+async function requireOwnedRuntimeDirectory(statePath: string): Promise<void> {
   const runtime = await recoveryStat(NodePath.dirname(statePath));
   if (runtime === undefined) throw new Error(missingServiceStateRuntime);
-  if (
-    !runtime.isDirectory() ||
-    !isRecoveryOwned(runtime) ||
-    (await NodeFSP.realpath(baseDir)) !== baseDir
-  ) {
+  if (!runtime.isDirectory() || !isRecoveryOwned(runtime)) {
     throw new Error(missingServiceStateEvidence);
   }
 }
@@ -1321,7 +1317,10 @@ async function recoverServiceState(
   statePath: string,
   serviceUnit: ServiceUnit | undefined,
 ): Promise<string> {
-  await requireRecoveryRuntimeDirectory(baseDir, statePath);
+  await requireOwnedRuntimeDirectory(statePath);
+  if ((await NodeFSP.realpath(baseDir)) !== baseDir) {
+    throw new Error(missingServiceStateEvidence);
+  }
   // The caller holds the launcher lease. Exclude qualified cache publication before selection.
   return withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
     const release = await acquireServiceSelectionLock(statePath);
@@ -1351,6 +1350,17 @@ async function runtimeExists(baseDir: string, version: string): Promise<boolean>
   } catch {
     return false;
   }
+}
+
+async function validateLauncherState(baseDir: string, contents: string): Promise<ServiceState> {
+  const state = parseServiceState(contents);
+  if (state !== undefined) return state;
+  const legacy = adoptLegacyServiceState(contents);
+  if (legacy === undefined) throw new Error("Service state is invalid or unsupported.");
+  if (!(await runtimeExists(baseDir, legacy.activeVersion))) {
+    throw new Error(`Selected t3@${legacy.activeVersion} runtime is missing or incomplete.`);
+  }
+  return legacy;
 }
 
 function terminalUpdate<S extends TerminalStatus>(input: {
@@ -3470,7 +3480,16 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       ...(windows ? { lockPath: serviceLauncherLockPath(baseDir) } : {}),
     });
     // Validate before a launcher lease or Windows console-close handler can write to the runtime.
-    await requireRecoveryRuntimeDirectory(baseDir, statePath);
+    await requireOwnedRuntimeDirectory(statePath);
+    if ((await NodeFSP.realpath(baseDir)) !== baseDir) {
+      // A path alias (such as macOS's /var) can hide a more specific error in an existing state.
+      const stateFile = await recoveryStat(statePath);
+      if (stateFile?.isFile() && isRecoveryOwned(stateFile)) {
+        const contents = await readStateContents(statePath);
+        if (contents !== undefined) await validateLauncherState(baseDir, contents);
+      }
+      throw new Error(missingServiceStateEvidence);
+    }
     // Ending a scheduled task kills its console host without a signal; the console read fails instead.
     const watchConsole = windows && process.stdin.isTTY === true;
     const onConsoleLost = () => void launcher.stop("SIGTERM");
@@ -3489,16 +3508,7 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
           const contents =
             (await readStateContents(statePath)) ??
             (await recoverServiceState(baseDir, statePath, serviceUnit));
-          const state = parseServiceState(contents);
-          if (state !== undefined) return state;
-          const legacy = adoptLegacyServiceState(contents);
-          if (legacy === undefined) throw new Error("Service state is invalid or unsupported.");
-          if (!(await runtimeExists(baseDir, legacy.activeVersion))) {
-            throw new Error(
-              `Selected t3@${legacy.activeVersion} runtime is missing or incomplete.`,
-            );
-          }
-          return legacy;
+          return validateLauncherState(baseDir, contents);
         },
       });
       if (launcher.exitCode !== 0) process.exitCode = launcher.exitCode;
