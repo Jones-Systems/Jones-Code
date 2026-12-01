@@ -294,6 +294,8 @@ const withDesktopInstall = <A, E>(
       readonly continueRunningThreads: boolean;
     };
     readonly committed: string[];
+    /** Commits the desktop refused because they did not name its pending preparation. */
+    readonly refused: string[];
     readonly commitAttempts: () => number;
     /** Publishes the desktop's report for a request, as its remote update controller does. */
     readonly report: (
@@ -359,10 +361,14 @@ const withDesktopInstall = <A, E>(
       },
     });
     const pushed = yield* PubSub.unbounded<DesktopUpdateStatusReport>();
-    let requestId = "";
+    // The desktop holds one preparation; a matching retry is answered with that preparation's ID
+    // and only that ID can be committed.
+    let ready: { readonly requestId: string; readonly preparedRequestId?: string } | undefined;
+    let prepared: string | undefined;
     let remainingFailures = options.failCommits ?? 0;
     let attempts = 0;
     const committed: string[] = [];
+    const refused: string[] = [];
     const dependencies = Layer.mergeAll(
       ServerConfig.layer({ ...config, mode: "desktop" }),
       UpdateAdmissionFence.layer,
@@ -389,16 +395,20 @@ const withDesktopInstall = <A, E>(
           latest: Option.some(reportOf(state, {})),
           changes: Stream.merge(
             Stream.suspend(() =>
-              requestId === ""
+              ready === undefined
                 ? Stream.empty
-                : Stream.make(reportOf(state, { requestId, outcome: "ready-to-install" })),
+                : Stream.make(reportOf(state, { ...ready, outcome: "ready-to-install" })),
             ),
             Stream.fromPubSub(pushed),
           ),
         })),
         requestDesktopUpdate: (id) =>
           Effect.sync(() => {
-            requestId = id;
+            ready =
+              prepared === undefined
+                ? { requestId: id }
+                : { requestId: id, preparedRequestId: prepared };
+            prepared ??= id;
           }),
         commitDesktopUpdate: (id) =>
           Effect.suspend(() => {
@@ -413,10 +423,20 @@ const withDesktopInstall = <A, E>(
                 }),
               );
             }
+            if (prepared !== id) {
+              refused.push(id);
+              return PubSub.publish(
+                pushed,
+                reportOf(state, { requestId: id, outcome: "failed" }),
+              ).pipe(Effect.asVoid);
+            }
             committed.push(id);
             return Effect.void;
           }),
-        cancelDesktopUpdate: () => Effect.void,
+        cancelDesktopUpdate: (id) =>
+          Effect.sync(() => {
+            if (prepared === id) prepared = undefined;
+          }),
       }),
     );
     yield* Effect.gen(function* () {
@@ -433,15 +453,19 @@ const withDesktopInstall = <A, E>(
           continueRunningThreads: true,
         },
         committed,
+        refused,
         commitAttempts: () => attempts,
-        report: (id, phase, outcome) =>
-          PubSub.publish(
+        report: (id, phase, outcome) => {
+          // A refusal after commit discards the desktop's preparation.
+          if (outcome === "failed" && id === prepared) prepared = undefined;
+          return PubSub.publish(
             pushed,
             reportOf(
               { ...state, phase },
               { ...(id === undefined ? {} : { requestId: id }), ...(outcome ? { outcome } : {}) },
             ),
-          ).pipe(Effect.andThen(settle)),
+          ).pipe(Effect.andThen(settle));
+        },
         settle,
       });
     }).pipe(Effect.provide(JonesUpdates.layer.pipe(Layer.provide(dependencies))));
@@ -489,7 +513,7 @@ it.effect(
 );
 
 it.effect("resets the reservation and phase when the commit cannot be sent", () =>
-  withDesktopInstall({ failCommits: 1 }, ({ updates, input, committed, commitAttempts }) =>
+  withDesktopInstall({ failCommits: 1 }, ({ updates, input, committed, refused, commitAttempts }) =>
     Effect.gen(function* () {
       const failed = yield* updates.install(input);
       expect(failed.phase).toBe("blocked");
@@ -500,7 +524,9 @@ it.effect("resets the reservation and phase when the commit cannot be sent", () 
       const retried = yield* updates.install(input);
       expect(retried.phase).toBe("installing");
       expect(commitAttempts()).toBe(2);
+      // The retry commits the preparation the desktop still holds, so the desktop accepts it.
       expect(committed).toHaveLength(1);
+      expect(refused).toEqual([]);
     }),
   ),
 );

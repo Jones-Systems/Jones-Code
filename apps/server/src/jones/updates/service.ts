@@ -500,9 +500,9 @@ export const layer = Layer.effect(
       let state = blocked("Waiting for the desktop host's Jones updater.");
       let revision = 0;
       const tokens = new Map<string, string>();
-      // One Install at a time. The latch is held while a call runs and, once the commit is sent,
-      // until the desktop reports that request failed or the phase left "installing". A successful
-      // install stops this backend, so only a refusal can ever release it here.
+      // The Install latch is held for the call. After the commit it lasts until the desktop reports
+      // that request failed or a phase other than "installing"; its first "preparing" report does.
+      // A successful install stops this backend, so only a refusal needs to release it.
       let installPending = false;
       let committedRequestId: string | undefined;
       const releaseInstall = () => {
@@ -552,8 +552,10 @@ export const layer = Layer.effect(
               return blocked("The desktop updater did not complete this request.");
             const result = report.value.value;
             apply(result.state.jones);
+            // A retry that matches a preparation the desktop still holds is answered with that
+            // preparation's ID, and only that ID can be committed.
             if (result.outcome === "ready-to-install" && state.stagedHandle !== undefined)
-              tokens.set(state.stagedHandle, requestId);
+              tokens.set(state.stagedHandle, result.preparedRequestId ?? requestId);
             return snapshot();
           }),
         ).pipe(
@@ -682,7 +684,8 @@ export const layer = Layer.effect(
               // The desktop controller claims this selection before asking the prepare endpoint
               // to mark continuations. Committing here only hands it the selected request token.
               const before = state;
-              state = { ...state, phase: "installing" };
+              const installing = { ...state, phase: "installing" as const };
+              state = installing;
               revision += 1;
               committedRequestId = token;
               const sent = yield* receiver.commitDesktopUpdate(token).pipe(Effect.result);
@@ -690,8 +693,11 @@ export const layer = Layer.effect(
               if (sent._tag === "Failure") {
                 // Nothing reached the desktop, so nothing can report for this request.
                 committedRequestId = undefined;
-                state = before;
-                revision += 1;
+                // A desktop report that arrived during the send is newer than this state.
+                if (state === installing) {
+                  state = before;
+                  revision += 1;
+                }
                 return blocked(
                   "The desktop host did not accept the installation. Try Install again.",
                 );

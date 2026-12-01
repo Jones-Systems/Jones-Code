@@ -1709,7 +1709,9 @@ it("names the admission hold when Check, Download or Install is refused", async 
 
   f.updater.releaseHeldJob("ledger-unreadable");
   f.updater.setHeldJobs(["earlier-job"]);
-  expect((await f.updater.install(installInput)).message).toContain("not been reconciled");
+  expect((await f.updater.install(installInput)).message).toContain(
+    "earlier update operation to be reconciled",
+  );
   f.updater.releaseHeldJob("earlier-job");
 
   // A reserved check admission is transient and named as such, without touching the state.

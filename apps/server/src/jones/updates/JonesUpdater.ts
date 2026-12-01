@@ -259,7 +259,7 @@ export class JonesUpdater {
       this.heldJobs.size > 0
         ? this.heldJobs.has("ledger-unreadable")
           ? "Updates are paused because the update ledger could not be read. Restart Jones Code to read it again."
-          : "Updates are paused because an earlier update operation has not been reconciled. Restart Jones Code to reconcile it."
+          : "Waiting for an earlier update operation to be reconciled. Try again once it finishes."
         : checkAdmissionApplies && this.checkAdmissions > 0
           ? "Another update operation is starting. Try again in a moment."
           : undefined;
