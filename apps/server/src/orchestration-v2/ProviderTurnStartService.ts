@@ -20,6 +20,7 @@ import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import * as PreSessionFailure from "../jones/workspaceRecreation/PreSessionFailure.ts";
 import * as CheckoutRecreation from "../jones/workspaceRecreation/Runtime.ts";
 import * as CheckoutRecovery from "../jones/workspaceRecreation/Recovery.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
@@ -1812,6 +1813,46 @@ export const layer: Layer.Layer<
         offer.applied.branch === savedBranch;
       let recoverySourcePath = appliedRecovery ? offer.worktreePath : undefined;
       let recreatedWorkspace = appliedRecovery;
+      // Jones: a missing registered project root is recreated before any session uses it.
+      const rootProject =
+        input.nativeCreationGuard === undefined
+          ? yield* beforeSession(
+              "preflight",
+              projects.getById(projection.thread.projectId).pipe(Effect.map(Option.getOrUndefined)),
+            )
+          : undefined;
+      const rootNotice =
+        rootProject === undefined
+          ? null
+          : yield* ProjectRootRecovery.beforeTurn({
+              projectId: rootProject.id,
+              runId,
+              workspaceRoot: rootProject.workspaceRoot,
+              repositoryRemoteUrl: rootProject.repositoryIdentity?.locator.remoteUrl ?? null,
+            });
+      if (rootNotice !== null) {
+        const event = ProjectRootRecovery.noticeEvent({
+          run,
+          itemId: idAllocator.derive.runSignalTurnItem({ runId, signal: rootNotice.signal }),
+          nodeId: rootNode.id,
+          providerThreadId: providerThread.id,
+          turnItems: projection.turnItems,
+          now: yield* DateTime.now,
+          notice: rootNotice,
+        });
+        const id = yield* idAllocator.allocate.event({ threadId: input.threadId });
+        yield* eventSink.writeIfRunCurrent({
+          threadId: input.threadId,
+          runId,
+          activeAttemptId: attempt.id,
+          expectedStatus: "starting",
+          events: [{ id, ...event }],
+        });
+        projection = yield* beforeSession(
+          "preflight",
+          projectionStore.getTurnStartContext(input.threadId, runId),
+        );
+      }
       if (worktreePath !== null && !preparedCheckoutRequired) {
         if (input.nativeCreationGuard !== undefined && !(yield* fileSystem.exists(worktreePath)))
           return yield* new ProviderTurnStartError({

@@ -6013,6 +6013,24 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-project-root-recovery",
+      "tests": [
+        "apps/server/src/jones/projectRootRecovery/Checkout.test.ts",
+        "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.test.ts",
+        "apps/server/src/jones/workspaceRetirement/ProjectRootRefusal.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+      ],
+      "commands": [
+        "cd apps/server && vp test run --maxWorkers=1 src/jones/projectRootRecovery/Checkout.test.ts src/jones/projectRootRecovery/ProjectRootRecovery.test.ts src/jones/workspaceRetirement/ProjectRootRefusal.test.ts src/jones/persistence/Migrations.test.ts src/jones/persistence/UpstreamIsolation.test.ts src/jones/updates/migrationPlan.test.ts src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "git diff --check"
+      ]
     }
   ]
 }

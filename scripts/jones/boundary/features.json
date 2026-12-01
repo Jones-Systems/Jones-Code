@@ -3822,6 +3822,19 @@
         "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
       ],
       "scope": "The desktop keeps one bearer session for its local backend. Install and quit preparation for the primary backend reuse it instead of minting a desktop-bootstrap session, which the server would let revoke the renderer's. When the server reports the cached session unauthenticated (revoked from another device or expired), the desktop exchanges once more; the renderer asks again for each connection attempt so it picks up the replacement. Intended consequence: revoking the desktop session from another device no longer locks out the local desktop, which mints a new session on its next connection attempt, as a relaunch already did. Quit preparation uses the cached token without the check to stay within its 3 s budget."
+    },
+    {
+      "id": "project-root-recovery",
+      "tests": [
+        "apps/server/src/jones/projectRootRecovery/Checkout.test.ts",
+        "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.test.ts",
+        "apps/server/src/jones/workspaceRetirement/ProjectRootRefusal.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+      ],
+      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
     }
   ]
 }
