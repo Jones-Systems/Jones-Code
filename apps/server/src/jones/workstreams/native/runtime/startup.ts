@@ -259,31 +259,12 @@ import * as NativeEffects from "../registry/effectRunner.ts";
 import * as NativeSourceEnrollments from "./sourceEnrollment.ts";
 import { NativeHome as Home } from "../mode/authorityMode.ts";
 
-/** One home, SQL resource and operations instance. Authorization remains request-local. */
-export const homeServicesLayer = (
-  selection: Selection & { readonly home: NativeHome["Service"] },
-  rollupPorts: Layer.Layer<
-    | RollupEvidence.RollupEvidenceProvider
-    | RollupGeneration.RollupGenerationProvider
-    | RollupSummary.SummaryAuthorizer
-    | RollupApplication.RollupAdmission
-  > = Layer.mergeAll(
-    RollupEvidence.unconfiguredLayer,
-    RollupGeneration.unconfiguredLayer,
-    RollupSummary.unconfiguredAuthorizerLayer,
-    RollupApplication.admissionLayer,
-  ),
-) => {
-  const admission = NativeAdmission.layer.pipe(
-    Layer.provideMerge(NativeIntegration.nativeSessionLayer),
-  );
-  const enrolledSource = Layer.effect(
-    NativeAdmission.RecordedSourceEnrollment,
-    Effect.map(Effect.serviceOption(NativeSourceEnrollments.NativeSourceEnrollments), (source) => ({
+/** Lookup-only adapter; setup/reservation authority is deliberately not exposed. */
+export const recordedSourceEnrollmentLayer = (
+  source: Pick<NativeSourceEnrollments.NativeSourceEnrollments["Service"], "getValidatedBySessionId">,
+) => Layer.succeed(NativeAdmission.RecordedSourceEnrollment, {
       lookup: Effect.fn("NativeRecovery.validatedSourceEnrollment")(function* (sessionId: string) {
-        if (Option.isNone(source))
-          return yield* new Recorded.RecordedCallerFence({ code: "unavailable" });
-        const found = yield* source.value
+        const found = yield* source
           .getValidatedBySessionId(sessionId)
           .pipe(Effect.mapError(() => new Recorded.RecordedCallerFence({ code: "not_granted" })));
         if (Option.isNone(found)) return null;
@@ -314,7 +295,32 @@ export const homeServicesLayer = (
           active: true,
         };
       }),
-    })),
+});
+
+/** One home, SQL resource and operations instance. Authorization remains request-local. */
+export const homeServicesLayer = (
+  selection: Selection & { readonly home: NativeHome["Service"] },
+  rollupPorts: Layer.Layer<
+    | RollupEvidence.RollupEvidenceProvider
+    | RollupGeneration.RollupGenerationProvider
+    | RollupSummary.SummaryAuthorizer
+    | RollupApplication.RollupAdmission
+  > = Layer.mergeAll(
+    RollupEvidence.unconfiguredLayer,
+    RollupGeneration.unconfiguredLayer,
+    RollupSummary.unconfiguredAuthorizerLayer,
+    RollupApplication.admissionLayer,
+  ),
+) => {
+  const admission = NativeAdmission.layer.pipe(
+    Layer.provideMerge(NativeIntegration.nativeSessionLayer),
+  );
+  const enrolledSource = Layer.unwrap(
+    Effect.map(Effect.serviceOption(NativeSourceEnrollments.NativeSourceEnrollments), source =>
+      Option.isSome(source) ? recordedSourceEnrollmentLayer(source.value) :
+        Layer.succeed(NativeAdmission.RecordedSourceEnrollment, {
+          lookup: () => Effect.fail(new Recorded.RecordedCallerFence({ code: "unavailable" })),
+        })),
   );
   const recording = Recorded.layer.pipe(
     Layer.provideMerge(
