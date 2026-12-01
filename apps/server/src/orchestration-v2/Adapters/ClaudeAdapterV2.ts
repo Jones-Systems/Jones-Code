@@ -1,5 +1,9 @@
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import { STOP_CHILD_BUDGET_MS } from "../../jones/provider/stopBudgets.ts";
+import {
+  parseClaudeLimitNotice,
+  type ClaudeLimitNotice,
+} from "../../jones/provider/claudeLimitNotice.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { APP_IDENTITY } from "../../jones/runtimeIdentity/AppIdentity.ts";
 import {
@@ -5565,6 +5569,7 @@ function providerFailureFromResult(
   receivedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
+  limitNotice: ClaudeLimitNotice | null = null,
 ): OrchestrationV2ProviderFailure | null {
   const gatewayResetAt =
     failureHint === undefined &&
@@ -5604,7 +5609,7 @@ function providerFailureFromResult(
   const structuredError = isOverloadedResult(message)
     ? "Claude API is overloaded (529). Try again shortly."
     : message.subtype === "success" && message.api_error_status === 429
-      ? "Claude API rate limit reached. Try again later."
+      ? (limitNotice?.message ?? "Claude API rate limit reached. Try again later.")
       : terminalResultError(message.terminal_reason, failureHint ?? apiErrorMessage);
   if (message.subtype !== "success") {
     return makeProviderFailure({
@@ -13704,6 +13709,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               usageLimited && message.subtype === "success" && message.local_command === "compact"
                 ? context.compactionFailure
                 : null;
+            const resultArrivedAt = bufferedResultArrivals.get(message) ?? completedAt;
+            // Jones: Claude Code's own limit sentence names the model and its wall-clock reset.
+            const limitNotice =
+              message.subtype === "success" && message.api_error_status === 429
+                ? parseClaudeLimitNotice(message.result, DateTime.toEpochMillis(resultArrivedAt))
+                : null;
             const resultFailure = interrupted
               ? null
               : limitedCompaction !== null
@@ -13714,12 +13725,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   })
                 : providerFailureFromResult(
                     message,
-                    bufferedResultArrivals.get(message) ?? completedAt,
+                    resultArrivedAt,
                     failureHint,
                     usageLimited,
+                    limitNotice,
                   );
-            const resultResetAt =
+            const gatewayResetAt =
               resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
+            const noticeResetAt =
+              resultFailure?.class === "usage_limit" ? (limitNotice?.resetAt ?? null) : null;
+            const resultResetAt = gatewayResetAt ?? noticeResetAt;
             // An untyped rejection without a reset is the gateway's own 429; its text names the reset.
             const resetTimes = Array.from(context.rateLimitResetTimes)
               .filter(
@@ -13733,8 +13748,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ) {
               resetTimes.push(assistantLimit.resetAt);
             }
-            if (resultResetAt != null) {
-              resetTimes.push(resultResetAt);
+            if (gatewayResetAt != null) {
+              resetTimes.push(gatewayResetAt);
+            } else if (noticeResetAt != null && resetTimes.length === 0) {
+              // The sentence's reset stands in only when no structured window reported one.
+              resetTimes.push(noticeResetAt);
             }
             const resetAt =
               resetTimes.length > 0 && resetTimes.every((time) => time !== null)

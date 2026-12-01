@@ -3891,6 +3891,7 @@
     "scripts/jones/boundary/fragments/panel-find.json": "jones-owned",
     "scripts/jones/boundary/fragments/history-navigation-focus.json": "jones-owned",
     "scripts/jones/boundary/fragments/codex-undecodable-lifecycle.json": "jones-owned",
+    "scripts/jones/boundary/fragments/claude-limit-notice.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-local-session.json": "jones-owned",
     "apps/desktop/src/window/DesktopApplicationMenu.ts": "accepted-shared",
     "apps/web/src/components/AppSidebarLayout.tsx": "accepted-shared",
