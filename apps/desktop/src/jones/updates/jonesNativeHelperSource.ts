@@ -250,7 +250,8 @@ def prove_quiescence(expected):
             descriptor_open = False
         elif line: raise RuntimeError('Native file-writer output was invalid.')
     if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
-    if result.returncode == 1 and result.stdout.strip(): raise RuntimeError('Native writer inspection returned an inconsistent result.')
+    # lsof exits 1 when any requested item is unmatched, even if other items
+    # produced valid output; the parse above already accepted only read-only access.
 
 
 def preserve_restart_tunnel(expected, transaction_id):
