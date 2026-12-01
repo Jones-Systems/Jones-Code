@@ -47,6 +47,7 @@ import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "../ProviderSessionManager.ts";
 import * as CommandOutputRecorder from "./CommandOutputRecorder.ts";
+import type * as CommandOutputHub from "../CommandOutputHub.ts";
 import * as ProviderSwitchService from "../ProviderSwitchService.ts";
 import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "../ProviderTurnStartService.ts";
@@ -308,6 +309,9 @@ export function layerWithRegistryAndServices<Error>(
     McpProviderSessions.McpProviderSessions
   >,
   options: {
+    /** Test-only platform replacement shared by every inner process consumer. */
+    readonly platformLayer?: typeof NodeServices.layer;
+    readonly serverSettingsLayer?: Layer.Layer<ServerSettings.ServerSettingsService>;
     readonly eventStoreLayer?: Layer.Layer<EventStore.EventStoreV2, never, SqlClient.SqlClient>;
     readonly checkoutIntentLayer?: Layer.Layer<
       CheckoutIntent.CheckoutIntent,
@@ -336,16 +340,19 @@ export function layerWithRegistryAndServices<Error>(
   | EffectWorker.OrchestrationEffectExecutorV2
   | EffectOutbox.EffectOutboxV2
   | EventSink.EventSinkV2
+  | EventStore.EventStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
-  | CommandOutputRecorder.CommandOutputRecorder,
+  | CommandOutputRecorder.CommandOutputRecorder
+  | CommandOutputHub.CommandOutputHub,
   Error | MigrationError | PlatformError.PlatformError | SqlError
 > {
+  const layerPlatform = options.platformLayer ?? NodeServices.layer;
   const layerServerConfig =
     options.serverConfigLayer ??
     Layer.effect(
       ServerConfig.ServerConfig,
       makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
-    ).pipe(Layer.provide(NodeServices.layer));
+    ).pipe(Layer.provide(layerPlatform));
   const layerRuntime =
     scenario.runtimePolicyOverride === undefined
       ? RuntimePolicy.layer
@@ -360,12 +367,14 @@ export function layerWithRegistryAndServices<Error>(
   const layerProvidedRegistry = registryLayer.pipe(
     Layer.provide(Layer.merge(layerContinuationRequests, McpProviderSessions.layer)),
   );
-  const layerServerSettings = ServerSettings.layerTest({
-    responseStreamingMode: "turn",
-    ...(options.continueThreadsAfterServerUpdate === undefined
-      ? {}
-      : { continueThreadsAfterServerUpdate: options.continueThreadsAfterServerUpdate }),
-  }).pipe(Layer.orDie);
+  const layerServerSettings =
+    options.serverSettingsLayer ??
+    ServerSettings.layerTest({
+      responseStreamingMode: "turn",
+      ...(options.continueThreadsAfterServerUpdate === undefined
+        ? {}
+        : { continueThreadsAfterServerUpdate: options.continueThreadsAfterServerUpdate }),
+    }).pipe(Layer.orDie);
   const layerStores = Layer.mergeAll(
     options.eventStoreLayer ?? EventStore.layer,
     ProjectionStore.layer,
@@ -389,21 +398,18 @@ export function layerWithRegistryAndServices<Error>(
         layerEventSinkProvided,
         IdAllocator.layer,
         ThreadCommandExecutor.layer,
-        GitVcsDriver.layer.pipe(
-          Layer.provide(layerServerConfig),
-          Layer.provide(NodeServices.layer),
-        ),
+        GitVcsDriver.layer.pipe(Layer.provide(layerServerConfig), Layer.provide(layerPlatform)),
       ),
     ),
   );
   const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(
     Layer.provide(VcsProcess.layer),
     Layer.provide(layerServerConfig),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(layerPlatform),
   );
   const layerCheckpointStore = CheckpointStore.layer.pipe(
     Layer.provide(layerVcsDriverRegistry),
-    Layer.provide(NodeServices.layer),
+    Layer.provide(layerPlatform),
   );
   const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
     Layer.provide(Layer.mergeAll(layerCheckpointStore, IdAllocator.layer)),
@@ -604,7 +610,7 @@ export function layerWithRegistryAndServices<Error>(
     layerEventSinkProvided,
     layerContinuationWorkerProvided,
     layerCommandOutputHubProvided,
-  ).pipe(Layer.provide(ProviderTurnStartServiceTestkit.layer), Layer.provide(NodeServices.layer));
+  ).pipe(Layer.provide(ProviderTurnStartServiceTestkit.layer), Layer.provide(layerPlatform));
 
   if (options.runEffectWorker === false) {
     return layerReplayRuntime;

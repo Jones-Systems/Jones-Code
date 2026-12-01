@@ -144,6 +144,8 @@
         "src/jones/updates/fixtures/client-update-notices-entry.tsx",
         // The PR read fixture HTML loads this synthetic verification entry.
         "src/jones/pullRequestReads/fixtures/pr-read-pause-entry.tsx",
+        // The isolated responsiveness launcher imports this entry through generated HTML.
+        "src/jones/responsiveness/browserMeasurement.diagnostic.ts",
         "src/jones/workstreams/operationsPreview.tsx",
         // Evidence fixtures run under node.
         "test/fixtures/**/*.mjs",

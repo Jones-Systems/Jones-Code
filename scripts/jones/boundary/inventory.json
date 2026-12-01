@@ -1932,7 +1932,11 @@
     "packages/client-runtime/src/jones/projectGroupTitle.ts": "jones-owned",
     "packages/client-runtime/src/jones/projectGroupTitle.test.ts": "jones-owned",
     "scripts/jones/boundary/fragments/project-group-title.json": "jones-owned",
-    "packages/client-runtime/src/state/projectGrouping.ts": "hook"
+    "packages/client-runtime/src/state/projectGrouping.ts": "hook",
+    "apps/server/src/jones/orchestration/responsiveness.diagnostic.test.ts": "jones-owned",
+    "apps/server/src/jones/orchestration/responsiveness.diagnosticFixtures.ts": "jones-owned",
+    "apps/web/src/jones/responsiveness/browserMeasurement.diagnostic.ts": "jones-owned",
+    "apps/server/src/jones/orchestration/responsiveness.versionServices.diagnostic.ts": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

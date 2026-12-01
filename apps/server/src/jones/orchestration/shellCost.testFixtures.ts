@@ -1,8 +1,10 @@
+import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
 import type * as Duration from "effect/Duration";
 import * as Tracer from "effect/Tracer";
 import * as Statement from "effect/sql/Statement";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   EventId,
   MessageId,
@@ -16,8 +18,26 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 
-export type Query = { text: string; parameters?: ReadonlyArray<unknown> };
-export type Measurement = { operation: string; milliseconds: number; statements: Query[] };
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+export type Query = {
+  text: string;
+  parameters?: ReadonlyArray<unknown>;
+  spanMilliseconds?: number;
+};
+export type DatabaseSpan = {
+  name: string;
+  startedMilliseconds: number;
+  endedMilliseconds: number;
+  milliseconds: number;
+  attributes: Record<string, unknown>;
+};
+export type Measurement = {
+  operation: string;
+  milliseconds: number;
+  statements: Query[];
+  databaseSpans: DatabaseSpan[];
+};
 
 export function measure<A, E, R>(
   operation: string,
@@ -26,6 +46,7 @@ export function measure<A, E, R>(
 ): Effect.Effect<A, E, R> {
   return Effect.suspend(() => {
     const statements: Query[] = [];
+    const databaseSpans: DatabaseSpan[] = [];
     const bindings = new WeakMap<Tracer.Span, Query>();
     const capture: Statement.Transformer = (statement, _sql, _fiber, span) => {
       const [text, parameters] = statement.compile();
@@ -34,14 +55,33 @@ export function measure<A, E, R>(
     };
     const tracer = Tracer.make({
       span(options) {
+        const started = performance.now();
         const span = new Tracer.NativeSpan(options);
         const end = span.end.bind(span);
         span.end = (endTime, exit) => {
           end(endTime, exit);
+          const ended = performance.now();
+          const attributes = Object.fromEntries(
+            [...span.attributes].filter(([key]) => key.startsWith("db.")),
+          );
+          // Transaction spans may have no query text. Retain them independently;
+          // lock_wait_ms is application connection admission, not SQLite busy time.
+          if (Object.keys(attributes).length > 0 || /sql.*transaction/i.test(span.name)) {
+            databaseSpans.push({
+              name: span.name,
+              startedMilliseconds: started,
+              endedMilliseconds: ended,
+              milliseconds: ended - started,
+              attributes,
+            });
+          }
           const text = span.attributes.get("db.query.text");
           if (typeof text === "string") {
             const captured = bindings.get(span);
-            statements.push(captured?.text === text ? captured : { text });
+            statements.push({
+              ...(captured?.text === text ? captured : { text }),
+              spanMilliseconds: ended - started,
+            });
           }
         };
         return span;
@@ -53,12 +93,78 @@ export function measure<A, E, R>(
       Effect.withTracer(tracer),
       Effect.ensuring(
         Effect.sync(() => {
-          measurements.push({ operation, milliseconds: performance.now() - start, statements });
+          measurements.push({
+            operation,
+            milliseconds: performance.now() - start,
+            statements,
+            databaseSpans,
+          });
         }),
       ),
     );
   });
 }
+
+// Replays are outside all measured phases. Cardinality is returned rows, not
+// SQLite row visits; SQL spans include driver work and cannot isolate row copy.
+export const queryEvidence = Effect.fn("shellCost.queryEvidence")(function* (
+  measurements: ReadonlyArray<Measurement>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const distinct = new Map<
+    string,
+    { query: Query; occurrences: Array<{ operation: string; spanMilliseconds: number | null }> }
+  >();
+  for (const { operation, statements } of measurements) {
+    for (const query of statements) {
+      const key = encodeJson([query.text, query.parameters]);
+      const entry = distinct.get(key) ?? { query, occurrences: [] };
+      entry.occurrences.push({ operation, spanMilliseconds: query.spanMilliseconds ?? null });
+      distinct.set(key, entry);
+    }
+  }
+  return yield* Effect.forEach([...distinct.values()], ({ query, occurrences }) =>
+    Effect.gen(function* () {
+      const evidence = {
+        text: query.text,
+        parameters: query.parameters,
+        occurrences,
+        timingScope: "instrumented SQL span; admission/execution/transfer may overlap",
+        driverExecutionMilliseconds: null,
+        rowCopyMilliseconds: null,
+        unavailable: "driver execution and row-copy timing are not independently exposed",
+      };
+      if (!/^\s*SELECT\b/i.test(query.text) || query.parameters === undefined) {
+        return { ...evidence, observation: "not replayed: non-SELECT or bindings unavailable" };
+      }
+      const started = performance.now();
+      const rows = yield* sql.unsafe(query.text, query.parameters);
+      const replayMilliseconds = performance.now() - started;
+      const plan = yield* sql.unsafe(`EXPLAIN QUERY PLAN ${query.text}`, query.parameters);
+      const hypotheses = [
+        ...(query.text.includes("AS item_count") ? ["H1:item-counts"] : []),
+        ...(query.text.includes("latest_user_authored_message_at")
+          ? ["H2:latest-user-authored"]
+          : []),
+        ...(query.text.includes("completed_at IS NULL DESC") ? ["H3:blocked-run-ordering"] : []),
+        ...(query.text.includes("failure_payload_json") ? ["H4:failure-lookups"] : []),
+        ...(query.text.includes("orchestration_v2_projection_provider_session_bindings")
+          ? ["H4:own-session-bindings"]
+          : []),
+        ...(query.text.includes("owning_provider_instance_id") ? ["H6:pending-items"] : []),
+      ];
+      return {
+        ...evidence,
+        hypotheses,
+        observation:
+          "post-timing replay; replay includes SQL/driver/row transfer, excludes shell decode",
+        replayMilliseconds,
+        resultCardinality: rows.length,
+        plan,
+      };
+    }),
+  );
+});
 
 // Owns each diagnostic phase origin so observations use the same native monotonic clock.
 export class NativeTimeline {
