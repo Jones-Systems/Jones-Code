@@ -3887,6 +3887,7 @@
     "apps/server/src/jones/workspaceRetirement/ProcessCoverage.testkit.ts": "jones-owned",
     "scripts/jones/boundary/fragments/panel-find.json": "jones-owned",
     "scripts/jones/boundary/fragments/history-navigation-focus.json": "jones-owned",
+    "scripts/jones/boundary/fragments/codex-undecodable-lifecycle.json": "jones-owned",
     "apps/desktop/src/window/DesktopApplicationMenu.ts": "accepted-shared",
     "apps/web/src/components/AppSidebarLayout.tsx": "accepted-shared",
     "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx": "jones-tests-in-upstream",

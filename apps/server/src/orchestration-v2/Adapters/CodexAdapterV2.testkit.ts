@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 
 import { materializeCodexReplayAppIdentity } from "../../jones/runtimeIdentity/CodexReplayIdentity.ts";
 import { codexStartReplyObservationOptions } from "../../jones/provider/codex/CodexLateStartRecovery.ts";
+import { codexUndecodableLifecycleOptions } from "../../jones/provider/codex/CodexUndecodableLifecycle.ts";
 
 import * as ServerConfig from "../../config.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -138,6 +139,7 @@ export function makeCodexReplayClientFactory(input: {
         yield* Effect.addFinalizer(() => Deferred.succeed(processExited, undefined));
         const context = yield* Layer.build(
           replayLayer({
+            ...codexUndecodableLifecycleOptions,
             ...codexStartReplyObservationOptions(
               (frame) => {
                 openInput.observeDecodedReply?.(frame);
