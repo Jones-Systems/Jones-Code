@@ -11,6 +11,7 @@ import { msg } from "gt-i18n";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { m } from "../i18n/messages.ts";
+import { homeOwnedRemedyMessage } from "../jones/remedies.ts";
 import { BACKEND_QUIT_STOP_TIMEOUT } from "./DesktopBackendManager.ts";
 
 // The fields of the server's `server-runtime.json` that identify the owner of a T3 home.
@@ -92,6 +93,7 @@ export const readLiveHomeOwner = Effect.fn("DesktopHomeOwner.readLiveHomeOwner")
 });
 
 export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
+  homeOwnedRemedyMessage(Option.getOrUndefined(owner)) ??
   Option.match(owner, {
     onNone: () =>
       m(

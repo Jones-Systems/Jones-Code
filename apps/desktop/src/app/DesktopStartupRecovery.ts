@@ -15,12 +15,12 @@ import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
+import * as JonesRemedies from "../jones/remedies.ts";
 import type { BackendStartupFailure } from "../backend/DesktopBackendManager.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
-const RELEASES_URL = "https://github.com/pingdotgg/t3code/releases";
 const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
@@ -110,24 +110,16 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
               ),
         action: "",
       };
+    // Jones: no upstream releases link; both offers copy Jones install help instead.
     case "Reinstall":
       return {
-        text: m(
-          msg(
-            "Version {version} started correctly on this computer. Download it and install it to go back.",
-          ),
-          { version: offer.version },
-        ),
-        action: actionLink(
-          "reinstall",
-          m(msg("Download {version}"), { version: offer.version }),
-          true,
-        ),
+        text: JonesRemedies.startupRecoveryHelpSummary({ previousVersion: offer.version }),
+        action: actionLink("reinstall", "Copy install help", true),
       };
     case "Releases":
       return {
-        text: m(msg("Get a different version from the releases page.")),
-        action: actionLink("releases", m(msg("Open releases")), true),
+        text: JonesRemedies.startupRecoveryHelpSummary({}),
+        action: actionLink("releases", "Copy install help", true),
       };
     case "ManagedPolicy":
       return {
@@ -256,12 +248,13 @@ export const listen: Effect.Effect<
         return;
       }
       case "reinstall":
-        if (current._tag === "Reinstall") {
-          yield* electronShell.openExternal(`${RELEASES_URL}/tag/v${current.version}`);
-        }
-        return;
       case "releases":
-        yield* electronShell.openExternal(RELEASES_URL);
+        yield* electronShell.copyText(
+          JonesRemedies.startupRecoveryHelpDetails({
+            appVersion: environment.appVersion,
+            previousVersion: current._tag === "Reinstall" ? current.version : null,
+          }),
+        );
         return;
       case "copy": {
         const failure = yield* Ref.get(failureRef);

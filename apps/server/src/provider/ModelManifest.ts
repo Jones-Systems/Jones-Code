@@ -16,6 +16,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { ServerConfig } from "../config.ts";
+import { JONES_REMOTE_MODEL_MANIFEST_ENABLED } from "../jones/modelManifestSource.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { hasValidClaudeManifestAdapters } from "./ClaudeModelManifest.ts";
 import bundledManifestJson from "./model-manifest.json" with { type: "json" };
@@ -288,7 +289,10 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ModelManifest, make);
+// Jones: bundled manifest only; see jones/modelManifestSource.ts.
+export const layer = JONES_REMOTE_MODEL_MANIFEST_ENABLED
+  ? Layer.effect(ModelManifest, make)
+  : layerBundledOnly;
 
 export const layerTest = Layer.suspend(() =>
   layerModelCatalog.pipe(Layer.provideMerge(layerBundledOnly)),
