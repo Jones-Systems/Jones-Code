@@ -3211,6 +3211,7 @@
         "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
+        "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts"

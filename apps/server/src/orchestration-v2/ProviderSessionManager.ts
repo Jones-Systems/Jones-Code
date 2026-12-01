@@ -15,6 +15,7 @@ import type * as RuntimeObservation from "../jones/provider/observations/Provide
 import { selectTransferBindings } from "../jones/providerRetirement/transferBindings.ts";
 import { makeProviderRecoveryPublication } from "../jones/providerRetirement/providerRecoveryPublication.ts";
 import { makeProviderRecoveryRetirements } from "../jones/providerRetirement/providerRecoveryRetirement.ts";
+import { makeWriterPresence } from "../jones/providerRetirement/writerAbsence.ts";
 import * as RetirementLedger from "../jones/providerRetirement/RetirementLedger.ts";
 import * as AccountTransfer from "../jones/providerRetirement/accountTransferRetirement.ts";
 import * as PhysicalRuntimeEvidence from "../jones/runtime/PhysicalRuntimeEvidence.ts";
@@ -358,6 +359,12 @@ export interface ProviderSessionManagerV2Shape {
     ProviderAdapter.CapturedRuntimeRetirement | null,
     ProviderSessionManagerV2Error
   >;
+  /** Jones: true only when this process provably holds no writer for the recorded binding. */
+  readonly proveThreadWriterAbsent?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
+    readonly runtimeGeneration: string | undefined;
+  }) => Effect.Effect<boolean>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -746,6 +753,8 @@ export const layerWithOptions = (
           | undefined;
       };
       const lifecycleOwners = new WeakMap<Scope.Closeable, { active: boolean }>();
+      // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
+      const writerPresence = makeWriterPresence();
       const originalThreadLoads = new WeakMap<
         ProviderAdapterV2SessionRuntime,
         Map<ThreadId, OriginalThreadLoad>
@@ -1030,6 +1039,7 @@ export const layerWithOptions = (
               const generation = String(
                 yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               );
+              writerPresence.issue(generation);
               reservations.set(generation, {
                 previous: new Map(
                   rows.providerThreads
@@ -2782,6 +2792,7 @@ export const layerWithOptions = (
               ...entry,
               attachedThreadIds: new Set([...entry.attachedThreadIds, input.threadId]),
             });
+            writerPresence.attach(entry.runtime, input.threadId);
             return [entry.runtime, updated] as const;
           }),
         );
@@ -6172,6 +6183,17 @@ export const layerWithOptions = (
         ),
         captureThreadRetirement: (binding) =>
           Effect.sync(() => recoveryRetirements.capture(binding)),
+        proveThreadWriterAbsent: (input) =>
+          Ref.get(sessions).pipe(
+            Effect.map((entries) =>
+              writerPresence.provablyAbsent({
+                threadId: input.threadId,
+                runtimeGeneration: input.runtimeGeneration,
+                retirementPending: retirements.pendingFor(input),
+                runtime: entries.get(sessionKey(input.providerSessionId))?.runtime,
+              }),
+            ),
+          ),
         captureCurrentThreadRuntimeStop,
         reconcileThreadBindingPublication,
         readCurrentThreadRuntimeAttachment,
@@ -6533,6 +6555,7 @@ export const layerWithOptions = (
                   ReadonlyMap<number, ProviderSessionEventSubscriber>
                 >(new Map());
                 runtimeOwner.runtime = runtime;
+                writerPresence.attach(runtime, input.threadId);
                 const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
                 const entry: LiveSessionEntry = {
                   eventPumpSettled: yield* Deferred.make<void>(),
