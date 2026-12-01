@@ -17,6 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Links from "../../peer/PeerLinks.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
@@ -1047,5 +1048,72 @@ it.effect("one advertised version never admits SEND; both exact versions are man
       assert.isFalse((yield* f.store.get(intent.commandId))?.launchStarted);
       assert.equal(f.counts().sends, 0);
     }
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reads back an unanswered SEND while the server stays up, binds it, and never sends again",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      yield* f.service
+        .send(intent, () =>
+          f
+            .network()
+            .pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost ACK" }),
+                ),
+              ),
+            ),
+        )
+        .pipe(Effect.result);
+      assert.isNull((yield* f.store.get(intent.commandId))?.launched);
+      f.receipt(intent, "accepted");
+      const lookups = () =>
+        f.readCalls.filter((call) => call.tool === "t3_thread_send_receipt_lookup").length;
+      const before = lookups();
+      // Its own call may still be reading the answer: a recent send is left alone.
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), []);
+      assert.equal(lookups(), before);
+      yield* TestClock.adjust(120_000);
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), [
+        { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+      ]);
+      assert.equal(
+        f.tasks().find((task) => task.id === intent.taskId)?.remoteChild?.runId,
+        f.sent.runId,
+      );
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+      // Bound, it is no longer uncertain; and nothing was sent a second time.
+      assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+      assert.equal(f.counts().sends, 1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("leaves a SEND with no receipt pending and unsent on every reconciliation", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    yield* f.service
+      .send(intent, () =>
+        f
+          .network()
+          .pipe(
+            Effect.andThen(
+              Effect.fail(
+                new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost ACK" }),
+              ),
+            ),
+          ),
+      )
+      .pipe(Effect.result);
+    f.receipt(intent, "unknown");
+    assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+    assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+    assert.equal(f.counts().sends, 1);
   }).pipe(Effect.provide(layer)),
 );

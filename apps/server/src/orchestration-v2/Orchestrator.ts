@@ -3231,10 +3231,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const observation = yield* remoteObservationHooks
         .readRemoteTaskObservation(threadId, taskId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-      return !observation?.blockingQuestions.requests.some(
+      return !RemoteObservationHooks.remoteNotices(observation).some(
         ({ requestId }) =>
+          observation !== undefined &&
           messageId ===
-          `message:remote-question:${RemoteObservationHooks.questionNoticeKey(threadId, taskId, observation, requestId)}`,
+            `message:remote-question:${RemoteObservationHooks.questionNoticeKey(threadId, taskId, observation, requestId)}`,
       );
     }
     const task =

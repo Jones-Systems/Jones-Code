@@ -40,6 +40,9 @@ vi.mock("node:fs/promises", () => ({
   rename: async () => {},
   rm: async () => {},
 }));
+vi.mock("./fixtureSync.ts", () => ({
+  syncFixture: async () => ({ method: "syncfs", durationMs: 0 }),
+}));
 vi.mock("node:perf_hooks", () => ({
   monitorEventLoopDelay: () => ({ enable() {}, disable() {}, percentile: () => 0, max: 0 }),
 }));

@@ -331,7 +331,7 @@ it("shows the matching child agent details and refreshes them when the agent set
     ],
   };
   await update();
-  expect(heading()).toBe("Linked (1)");
+  expect(heading()).toBe("Linked · 1");
   expectCollapsedGroup("previous", "Previous agents", 1);
   expect(text()).not.toContain("Checker");
   await click(sectionToggle(false));
@@ -347,7 +347,7 @@ it("shows the matching child agent details and refreshes them when the agent set
   ).toBe(true);
   expect(previousRow.textContent).toContain("on VPS · Done");
   expect(previousGroup.querySelector("button")?.textContent?.trim()).toBe("Previous agents");
-  expect(heading()).toBe("Linked (1)");
+  expect(heading()).toBe("Linked · 1");
   expect(text()).toContain("Done");
   expect(text()).not.toContain("running");
   expect(text()).not.toContain("Worker");
@@ -541,7 +541,7 @@ it("combines remote and local history before collapse and pagination, then resto
     ],
   };
   await update();
-  expect(heading()).toBe("Linked · 1 running (7)");
+  expect(heading()).toBe("Linked · 1 running · 7");
   await click(sectionToggle(true));
   expectCollapsedGroup("previous", "Previous agents", 6);
   expect(container.querySelectorAll("li")).toHaveLength(1);

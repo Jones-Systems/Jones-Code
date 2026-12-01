@@ -32,7 +32,10 @@ import {
   formatLinkedMessageOrigin,
 } from "../jones/peerTransport/LinkedMessageOrigin.ts";
 import { composeAgentMessage } from "../jones/mcp/agentMessageHeader.ts";
-import { blockingQuestions } from "../jones/remoteDelegation/BlockingQuestions.ts";
+import {
+  blockingQuestions,
+  observedQuestionCount,
+} from "../jones/remoteDelegation/BlockingQuestions.ts";
 // Remote observations attribute results after the original run, unlike local restart chains.
 import { latestTerminalResultRun as latestRemoteTaskResultRun } from "../jones/remoteDelegation/ChildProgress.ts";
 import * as ObservationSupport from "../jones/remoteDelegation/ObservationSupport.ts";
@@ -2616,7 +2619,7 @@ const make = Effect.gen(function* () {
       // Admission holds and observed remote questions keep their separate identities.
       hasPendingQuestion:
         (task.result === null && task.status === "waiting") ||
-        (observation?.blockingQuestions.requests.length ?? 0) > 0,
+        observedQuestionCount(observation?.blockingQuestions) > 0,
       pendingApproval: null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;

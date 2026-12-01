@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import { GitHubRest } from "../server/GitHubRest.ts";
 import { makeCheckObservationReader } from "./pullRequestCheckObservation.ts";
 
@@ -42,8 +43,11 @@ const check = (overrides = {}) => ({
   app: { id: 1, slug: "github-actions" },
   ...overrides,
 });
+const credential = () =>
+  Effect.succeed({ token: Redacted.make("token"), fingerprint: "fingerprint" });
 const fixture = (answer: (path: string) => unknown) =>
   Layer.mock(GitHubRest)({
+    credential,
     rest: ({ path }) =>
       Effect.sync(() => ({
         status: 200,
@@ -96,6 +100,7 @@ it.effect("retains confirmed same-head GraphQL failures when a REST page is trun
     const reader = yield* makeCheckObservationReader.pipe(
       Effect.provide(
         Layer.mock(GitHubRest)({
+          credential,
           rest: ({ path }) =>
             Effect.succeed({
               status: 200,
@@ -313,5 +318,55 @@ it.effect("waits for a missing aggregator and active same-repository workflows",
     const result = yield* reader(input);
     assert.equal(result.jonesCheckObservation.workflowState, "pending");
     assert.equal(result.jonesCheckObservation.requiredState, "missing");
+  }),
+);
+
+it.effect("revalidates every page, so an unchanged pull request costs no primary quota", () =>
+  Effect.gen(function* () {
+    const requests: Array<{ path: string; ifNoneMatch: string | undefined }> = [];
+    let checkRunsEtag = '"checks-1"';
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        Layer.mock(GitHubRest)({
+          credential,
+          rest: ({ path, ifNoneMatch }) =>
+            Effect.sync(() => {
+              requests.push({ path, ifNoneMatch });
+              const etag = path.includes("/check-runs") ? checkRunsEtag : `"${path}"`;
+              return ifNoneMatch === etag
+                ? { status: 304, headers: {}, body: "", truncated: false, invalidUtf8: false }
+                : {
+                    status: 200,
+                    headers: { etag },
+                    body: JSON.stringify(defaultAnswer(path)),
+                    truncated: false,
+                    invalidUtf8: false,
+                  };
+            }),
+        }),
+      ),
+    );
+    const first = yield* reader(input);
+    const charged = requests.length;
+    // The closing head read revalidates the opening one within the same observation.
+    assert.equal(requests.filter((request) => request.ifNoneMatch === undefined).length, 4);
+
+    const second = yield* reader(input);
+    const repeated = requests.slice(charged);
+    assert.isTrue(repeated.length > 0);
+    assert.isTrue(repeated.every((request) => request.ifNoneMatch !== undefined));
+    assert.deepEqual(second, first);
+
+    // Only the page that changed is read again in full.
+    checkRunsEtag = '"checks-2"';
+    const before = requests.length;
+    yield* reader(input);
+    const changed = requests
+      .slice(before)
+      .filter((request) => request.path.includes("/check-runs"));
+    assert.deepEqual(
+      changed.map((request) => request.ifNoneMatch),
+      ['"checks-1"'],
+    );
   }),
 );

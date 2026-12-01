@@ -17,6 +17,7 @@ import {
   type OrchestrationV2ExecutionNode,
   ProjectId,
   type PullRequestDetail,
+  PullRequestOperationError,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderTurnId,
@@ -39,6 +40,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Tracer from "effect/Tracer";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
@@ -2340,6 +2343,157 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
         number: 11,
         watching: false,
       });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  const watchFixture = Effect.fn(function* (name: string, number: number) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projectId = ProjectId.make(`pr-watch-${name}-project`);
+    const threadId = ThreadId.make(`runtime-pull-request-watch-${name}`);
+    yield* seedProject({
+      projectId,
+      title: `Watch ${name}`,
+      workspaceRoot: `/workspace/watch-${name}`,
+      defaultModelSelection: null,
+      createdAt: "2026-10-01T00:00:00.000Z",
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`create:${threadId}`),
+      threadId,
+      projectId,
+      title: `Watch ${name}`,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    const watching = (watching: boolean) =>
+      orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`${watching ? "watch" : "unwatch"}:${threadId}`),
+        threadId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number,
+        watching,
+        ...(watching
+          ? { link: { url: `https://github.com/pingdotgg/t3code/pull/${number}`, source: "agent" } }
+          : {}),
+      });
+    yield* watching(true);
+    const reactor = (detail: PullRequestService.PullRequestService["Service"]["detail"]) =>
+      PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              detail,
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+            }),
+          ),
+        ),
+      );
+    return {
+      projectId,
+      reactor,
+      summaries: Effect.map(orchestrator.getThreadRecords(threadId, ["messages"]), ({ messages }) =>
+        messages.flatMap((message) => message.notification?.summary ?? []),
+      ),
+      // Later cases share this layer and count reads of every watch.
+      unwatch: watching(false),
+    };
+  });
+
+  it.effect("wakes a thread without a native goal when its check wait ends without news", () =>
+    Effect.gen(function* () {
+      const f = yield* watchFixture("goalless", 12);
+      let lint: "pending" | "skipped" = "pending";
+      const reactor = yield* f.reactor(() =>
+        Effect.sync(() => ({
+          ...watchedPullRequestDetail({
+            projectId: f.projectId,
+            number: 12,
+            at: "2026-10-02T12:00:00.000Z",
+          }),
+          checks: [{ name: "lint", status: lint, description: null, url: null }],
+        })),
+      );
+      yield* reactor.sweep;
+      assert.deepEqual(yield* f.summaries, []);
+      // Skipped checks prove neither a pass nor a failure, so no check wake reports the end.
+      lint = "skipped";
+      yield* reactor.sweep;
+      assert.deepEqual(yield* f.summaries, ["#12: check wait ended"]);
+      yield* reactor.sweep;
+      assert.deepEqual(yield* f.summaries, ["#12: check wait ended"]);
+      yield* f.unwatch;
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect("tells a waiting thread once that a rate limit delays its watch, then reports", () =>
+    Effect.gen(function* () {
+      const f = yield* watchFixture("rate-limited", 13);
+      let limited = true;
+      const provider = SourceControlProviderKind.make("github");
+      const reactor = yield* f.reactor(() =>
+        limited
+          ? Effect.fail(
+              new PullRequestOperationError({
+                operation: "detail",
+                detail: "GitHub API rate limit exceeded.",
+                reason: "rate-limited",
+                cause: new PullRequestProviderError({
+                  provider,
+                  operation: "getChangeRequest",
+                  reason: "rate-limited",
+                  detail: "GitHub API rate limit exceeded.",
+                }),
+              }),
+            )
+          : Effect.succeed({
+              ...watchedPullRequestDetail({
+                projectId: f.projectId,
+                number: 13,
+                at: "2026-10-02T12:00:00.000Z",
+              }),
+              jonesCheckObservation: {
+                headSha: "abc1234def",
+                enumerationComplete: true,
+                workflowState: "complete" as const,
+                requiredSetKnown: false,
+                requiredState: "unknown" as const,
+                requiredChecks: [],
+              },
+            }),
+      );
+      yield* reactor.sweep;
+      yield* TestClock.adjust("2 minutes");
+      yield* reactor.sweep;
+      // A short pause ends before a thread could act on hearing of it.
+      assert.deepEqual(yield* f.summaries, []);
+      yield* TestClock.adjust("10 minutes");
+      yield* reactor.sweep;
+      yield* reactor.sweep;
+      assert.deepEqual(yield* f.summaries, ["#13: watch delayed by host rate limit"]);
+      // The checks failed during the pause. The first read after it is late, so it is news.
+      limited = false;
+      yield* reactor.sweep;
+      assert.sameMembers(yield* f.summaries, [
+        "#13: watch delayed by host rate limit",
+        "#13: checks failed",
+      ]);
+      yield* f.unwatch;
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });

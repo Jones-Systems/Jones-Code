@@ -66,6 +66,10 @@ import {
   percentiles,
   summarizeComputeObservations,
 } from "./combinedQualification.ts";
+import { comparativePredicates, splitComparativePredicates } from "./qualificationComparison.ts";
+import { makeWriterPacing } from "./writerPacing.ts";
+import { syncFixture } from "./fixtureSync.ts";
+import { observerDuty } from "./observerSymmetry.ts";
 
 export interface NativeQualificationOptions {
   readonly count: 2 | 3;
@@ -739,6 +743,8 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         await NodeFSP.writeFile(NodePath.join(cwd, `file-${file}.txt`), content);
       keys.push(supervisor.register({ cwd, variant: qualificationVariant(key) }));
     }
+    // The baseline flushes its fixture at the same point, before any measured window.
+    const fixtureSync = await syncFixture(directory);
     const qualifyGeneration = (handle: LogicalFinderHandle) =>
       generationEvidence.qualify(handle, phase, async () => {
         const result = await supervisor.run(
@@ -835,6 +841,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
       const observationStart = observations.length;
       try {
         await phaseCheckpoint();
+        const pacing = makeWriterPacing(count);
         const result = await combinedReaderWriterWindow(
           NodePath.join(directory, `combined-${window}.sqlite`),
           count,
@@ -851,8 +858,10 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
               // Continuous useful work on every child; all resident keys participate.
               await Promise.all(
                 Array.from({ length: count }, async (_, lane) => {
-                  for (let round = 0; round < acquisitions; round++)
+                  for (let round = 0; round < acquisitions; round++) {
                     await request(cohorts[lane]![round % 4]!);
+                    pacing.advance();
+                  }
                 }),
               );
             } finally {
@@ -867,6 +876,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           },
           () => observations.slice(observationStart),
           options.diagnostic ? (event) => diagnosticSink({ ...event, phase }) : undefined,
+          pacing,
         );
         await phaseCheckpoint();
         windowsResult.push({
@@ -1032,23 +1042,14 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           window.loop.p99 <= 50 &&
           window.loop.max <= 100,
       );
-    const writerTarget =
-      options.baselineWriterP99Ms === undefined
-        ? "unknown"
-        : windowsResult.every(
-            (window) =>
-              (window.writer.p99 ?? Infinity) <= Math.max(50, 1.2 * options.baselineWriterP99Ms!),
-          );
-    const writerP95Target =
-      options.baselineWriterP95Ms === undefined
-        ? "unknown"
-        : windowsResult.every(
-            (window) => (window.writer.p95 ?? Infinity) <= 1.1 * options.baselineWriterP95Ms!,
-          );
-    const loopComparison =
-      options.baselineLoopP99Ms === undefined
-        ? "unknown"
-        : windowsResult.every((window) => window.loop.p99 <= options.baselineLoopP99Ms!);
+    const comparison = splitComparativePredicates(
+      comparativePredicates(windowsResult, churnWindows, {
+        writerP99Ms: options.baselineWriterP99Ms,
+        writerP95Ms: options.baselineWriterP95Ms,
+        loopP99Ms: options.baselineLoopP99Ms,
+        churn: options.baselineChurn,
+      }),
+    );
     const lifecycleSamples = observations.flatMap((event) =>
       "counts" in event ? [event.counts] : [],
     );
@@ -1091,21 +1092,6 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
       lifecycleBounds,
       observationComplete: !samplerFailure && retentionComplete && generationEvidenceComplete,
     });
-    const churnThroughput =
-      options.baselineChurn?.length === 2
-        ? churnWindows.every((window) => {
-            const baseline = options.baselineChurn!.find(
-              (item) => item.workingSet === window.workingSet,
-            );
-            return (
-              baseline &&
-              Number.isFinite(baseline.durationMs) &&
-              baseline.durationMs > 0 &&
-              window.durationMs <= 1.1 * baseline.durationMs &&
-              (window.latency.p99 ?? Infinity) <= 1.1 * (baseline.latency.p99 ?? 0)
-            );
-          })
-        : "unknown";
     return {
       ...(options.diagnostic
         ? {
@@ -1149,6 +1135,8 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         count,
       },
       cohortMapping,
+      fixtureSync,
+      observerDuty: observerDuty(resources),
       productiveOverlapSamples,
       executions,
       resourceCoverage,
@@ -1168,9 +1156,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         productiveOverlap: productiveOverlapSamples > 0,
         serializedNegativeControl,
         normalTargets,
-        writerTarget,
-        writerP95Target,
-        loopComparison,
+        ...comparison.gating,
         shutdownProved,
         lifecycleBounds,
         guardianResourcesObserved: observations.some((event) => event.phase === "resources")
@@ -1185,12 +1171,13 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           retentionComplete &&
           generationEvidenceComplete &&
           windowsResult.every((window) => !window.observationLimitReached),
-        // Resource ceilings and throughput regression need exact-host interpretation against baseline.
+        // Resource ceilings need exact-host interpretation.
         generationEvidenceComplete,
         aggregateResourceBudget: threadBudget.predicate,
         childRssWithinBudget,
-        churnThroughput,
       },
+      // Reported beside the gate; a failure here alone does not fail qualification.
+      informationalPredicates: comparison.informational,
       observations,
       computePhases: summarizeComputeObservations(observations),
       guardianRss: observations.filter((event) => event.phase === "resources"),

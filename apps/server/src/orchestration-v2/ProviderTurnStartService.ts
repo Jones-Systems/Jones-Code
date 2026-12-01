@@ -1825,7 +1825,7 @@ export const layer: Layer.Layer<
       const rootNotice =
         rootProject === undefined
           ? null
-          : yield* ProjectRootRecovery.beforeTurn({
+          : yield* ProjectRootRecovery.ensureProjectRoot({
               projectId: rootProject.id,
               runId,
               workspaceRoot: rootProject.workspaceRoot,

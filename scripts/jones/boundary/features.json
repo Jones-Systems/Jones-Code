@@ -384,6 +384,7 @@
         "packages/source-control-github/src/jones/pullRequestCheckObservation.test.ts",
         "packages/source-control-github/src/jones/pullRequestCheckExpectations.test.ts",
         "apps/server/src/jones/pullRequestWatch/checkObservation.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
         "packages/source-control-github/src/server/GitHubPullRequestApi.test.ts",
         "packages/source-control-github/src/server/GitHubPullRequestProvider.test.ts",
         "apps/server/src/pullRequest/PullRequestService.test.ts",
@@ -3187,6 +3188,9 @@
         "apps/server/src/jones/serverParallelism/qualificationFixture.test.ts",
         "apps/server/src/jones/serverParallelism/qualificationRetention.test.ts",
         "apps/server/src/jones/serverParallelism/resourceSamples.test.ts",
+        "apps/server/src/jones/serverParallelism/observerSymmetry.test.ts",
+        "apps/server/src/jones/serverParallelism/qualificationComparison.test.ts",
+        "apps/server/src/jones/serverParallelism/writerPacing.test.ts",
         "apps/server/src/jones/serverParallelism/shellCapture.integration.test.ts",
         "apps/server/src/jones/workspace/contentSearchPages.test.ts",
         "apps/server/src/jones/workspace/fileWriteSerialization.test.ts",
@@ -3210,6 +3214,7 @@
         "scripts/jones/serverParallelism/commandIdentity.node-test.mjs",
         "scripts/jones/serverParallelism/native-block-proof.node-test.mjs",
         "scripts/jones/serverParallelism/observer-diagnostic.node-test.mjs",
+        "scripts/jones/serverParallelism/calibration.node-test.mjs",
         "scripts/jones/serverParallelism/qualificationResult.node-test.mjs",
         "scripts/jones/serverParallelism/snapshotDecision.node-test.mjs"
       ],
@@ -3936,9 +3941,11 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/mcp/WorktreeMcpService.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
       ],
-      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
+      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. The same lease-protected helper (`ensureProjectRoot`) also runs before any Git read of the root by a worktree launch (delegated task, thread launch, client strategy resolution) or a worktree handoff, which happen before a turn exists; each is one call in ThreadLaunchService.ts or WorktreeMcpService.ts, discards the notice and, like a turn start, records facts for a present root. WorktreeMcpService.test.ts gains one describe block and two harness options (project root, durable handoff mock); this accepted shared-test exception reuses its large harness instead of copying it. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
     },
     {
       "id": "settings-file-health",

@@ -83,6 +83,20 @@ export function showPersonalPositionRejected() {
     ),
   });
 }
+// A sequence failure may follow writes that landed, and a lost acknowledgement can hide one.
+export function showPersonalPositionUnconfirmed(assignmentSaved: boolean) {
+  toastManager.add({
+    type: "error",
+    title: m(msg("Thread position may not have been saved")),
+    description: assignmentSaved
+      ? m(
+          msg(
+            "The Workstream assignment was saved, but the drop position may not have been saved. Refresh before retrying.",
+          ),
+        )
+      : m(msg("The drop position may not have been saved. Refresh before retrying.")),
+  });
+}
 export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
   const persistent = ["offline", "read_only", "update_required"].includes(failure.reason);
   const key = persistent

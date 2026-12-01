@@ -139,10 +139,25 @@ export function WorkQueueMetadataPanel({
     failed ||
     result?.status === "stale" ||
     (result !== null && "snapshot" in result && result.expires_at_ms <= observedAt);
+  // Announce only failures and the move to stale. Routine loads and refreshes change the
+  // visible line, but repeating them on every automatic read would be noise.
+  const announcement =
+    failed && snapshot
+      ? "Refresh failed. The queue sample below is from an earlier read."
+      : failed && result?.status !== "unavailable"
+        ? "Queue metadata unavailable. Refresh to try again."
+        : result?.status === "unavailable"
+          ? `Queue metadata unavailable: ${queueUnavailableMessage(result.reason)}.`
+          : snapshot && stale
+            ? "The queue sample is stale. Current queue may differ."
+            : "";
   return (
     <section aria-label="Queue metadata" className="min-w-0 space-y-3">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-        <div role="status" className="min-w-0 flex-1 space-y-1 text-sm text-muted-foreground">
+        <p role="status" className="sr-only">
+          {announcement}
+        </p>
+        <div className="min-w-0 flex-1 space-y-1 text-sm text-muted-foreground">
           {loading && !result ? <p>Loading queue metadata…</p> : null}
           {loading && result ? <p>Refreshing the queue sample…</p> : null}
           {failed && !snapshot && result?.status !== "unavailable" ? (

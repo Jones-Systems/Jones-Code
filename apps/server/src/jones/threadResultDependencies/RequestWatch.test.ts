@@ -1,7 +1,8 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, MessageId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, TurnItemId } from "@t3tools/contracts";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -20,10 +21,13 @@ import * as Fixture from "./testkit.ts";
 // Observation ports delegate to real EventSink streams and real SQL projections.
 // Only provider-continuation completion is synthetic: no provider process is launched.
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 const observationPorts = (continuation?: {
   pending: () => Effect.Effect<boolean>;
   await: Effect.Effect<void>;
+  /** Whether a failover or a later run may still continue the receiver's work. */
+  resultPending?: () => Effect.Effect<boolean>;
 }) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -57,6 +61,7 @@ const observationPorts = (continuation?: {
             ),
         restartContinuationPending: continuation?.pending ?? (() => Effect.succeed(false)),
         awaitRestartContinuation: () => continuation?.await ?? Effect.void,
+        delegatedTaskResultPending: () => continuation?.resultPending?.() ?? Effect.succeed(false),
       });
     }),
   );
@@ -314,4 +319,211 @@ it.effect(
       assert.equal((yield* recovered.get(input.dependencyId))?.state, "resolved");
       assert.equal((yield* recovered.duties(f.waiter.id)).outgoing, 1);
     }).pipe(Effect.provide(layer())),
+);
+
+const failReceiverRun = (
+  f: Effect.Success<typeof Fixture.seed>,
+  startedAt: typeof Fixture.time | null,
+) =>
+  f.sink.write({
+    events: [
+      f.event({
+        type: "turn-item.updated",
+        threadId: f.receiver.id,
+        runId: f.receiverRun.id,
+        payload: {
+          id: TurnItemId.make("item:receiver-failure"),
+          threadId: f.receiver.id,
+          runId: f.receiverRun.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "failed",
+          title: "Workspace preparation failed",
+          startedAt: Fixture.time,
+          completedAt: Fixture.time,
+          updatedAt: Fixture.time,
+          type: "error",
+          failure: {
+            class: "transport_error",
+            message: "The original writer has no exact captured retirement binding.",
+            code: null,
+            retryable: null,
+          },
+        },
+      }),
+      f.event({
+        type: "run.updated",
+        threadId: f.receiver.id,
+        runId: f.receiverRun.id,
+        payload: { ...f.receiverRun, status: "failed", startedAt, completedAt: Fixture.time },
+      }),
+    ],
+  });
+
+it.effect(
+  "ends a request whose receiving run failed before starting, with the reason, and resolves the waiter",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const watch = yield* Watch.RequestWatch;
+      const input = yield* f.send("failed-before-start");
+      const waiting = yield* watch
+        .observe({
+          originEnvironmentId: "local",
+          operationId: input.operationId,
+          afterToken: (yield* watch.observe({
+            originEnvironmentId: "local",
+            operationId: input.operationId,
+            timeoutMs: 0,
+          })).token,
+          timeoutMs: Infinity,
+        })
+        .pipe(Effect.forkScoped);
+      yield* failReceiverRun(f, null);
+      const observed = yield* Fiber.join(waiting);
+      assert.equal(observed.state, "answered");
+      assert.equal(observed.outcome, "dropped");
+      assert.equal(observed.request?.state, "dropped");
+      assert.include(observed.result ?? "", "failed before it started");
+      assert.include(
+        observed.result ?? "",
+        "Workspace preparation failed: The original writer has no exact captured retirement binding.",
+      );
+      assert.include(observed.result ?? "", "was not retried");
+      // The waiter's dependency is resolved in the same commit, which is what wakes it.
+      const dependency = yield* f.store.get("dependency:failed-before-start");
+      assert.equal(dependency?.state, "resolved");
+      assert.equal(dependency?.outcome, "dropped");
+      assert.equal(dependency?.result, observed.result);
+      // A repeated observation reads the same durable answer.
+      const again = yield* watch.observe({
+        originEnvironmentId: "local",
+        operationId: input.operationId,
+        timeoutMs: 0,
+      });
+      assert.equal(again.result, observed.result);
+      assert.equal(again.token, observed.token);
+    }).pipe(Effect.provide(layer())),
+);
+
+it.effect("says a run that failed after starting may have acted on the request", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const watch = yield* Watch.RequestWatch;
+    const input = yield* f.send("failed-after-start");
+    yield* failReceiverRun(f, Fixture.time);
+    const observed = yield* watch.observe({
+      originEnvironmentId: "local",
+      operationId: input.operationId,
+      timeoutMs: 0,
+    });
+    assert.equal(observed.outcome, "dropped");
+    assert.include(observed.result ?? "", "may have acted on it before failing");
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("keeps a request pending while a failed run still has a restart continuation", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const watch = yield* Watch.RequestWatch;
+    const input = yield* f.send("failed-continuing");
+    yield* failReceiverRun(f, Fixture.time);
+    const observed = yield* watch.observe({
+      originEnvironmentId: "local",
+      operationId: input.operationId,
+      timeoutMs: 0,
+    });
+    assert.equal(observed.state, "pending");
+    assert.equal(observed.observation, "receiver_working");
+    assert.equal((yield* f.store.get("dependency:failed-continuing"))?.state, "awaiting");
+  }).pipe(Effect.provide(layer({ pending: () => Effect.succeed(true), await: Effect.never }))),
+);
+
+it.effect(
+  "waits for a failover that may still answer, then ends the request when it does not",
+  () => {
+    let continuing = true;
+    return Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const watch = yield* Watch.RequestWatch;
+      const input = yield* f.send("failed-failover");
+      yield* failReceiverRun(f, Fixture.time);
+      const first = yield* watch.observe({
+        originEnvironmentId: "local",
+        operationId: input.operationId,
+        timeoutMs: 0,
+      });
+      assert.equal(first.state, "pending");
+      assert.equal((yield* f.store.get("dependency:failed-failover"))?.state, "awaiting");
+      const waiting = yield* watch
+        .observe({
+          originEnvironmentId: "local",
+          operationId: input.operationId,
+          afterToken: first.token,
+          timeoutMs: Infinity,
+        })
+        .pipe(Effect.forkScoped);
+      // The failover declines without recording an event; the watch looks again by itself.
+      continuing = false;
+      yield* TestClock.adjust("30 seconds");
+      const observed = yield* Fiber.join(waiting);
+      assert.equal(observed.outcome, "dropped");
+      assert.include(observed.result ?? "", "Workspace preparation failed");
+    }).pipe(
+      Effect.provide(
+        layer({
+          pending: () => Effect.succeed(false),
+          await: Effect.void,
+          resultPending: () => Effect.sync(() => continuing),
+        }),
+      ),
+    );
+  },
+);
+
+it.effect("ends the request once a failover has had its time, and waits for a later run", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const watch = yield* Watch.RequestWatch;
+    const input = yield* f.send("failed-grace");
+    yield* failReceiverRun(f, Fixture.time);
+    const observe = watch.observe({
+      originEnvironmentId: "local",
+      operationId: input.operationId,
+      timeoutMs: 0,
+    });
+    // Another run on the thread may still answer, however long it takes.
+    const later = f.run("receiver-later", f.receiver.id, "running", 2);
+    yield* f.sink.write({
+      events: [
+        f.event({ type: "run.created", threadId: f.receiver.id, runId: later.id, payload: later }),
+      ],
+    });
+    yield* TestClock.setTime(DateTime.toEpochMillis(Fixture.time) + 60 * 60_000);
+    assert.equal((yield* observe).state, "pending");
+    yield* f.sink.write({
+      events: [
+        f.event({
+          type: "run.updated",
+          threadId: f.receiver.id,
+          runId: later.id,
+          payload: { ...later, status: "completed", completedAt: Fixture.time },
+        }),
+      ],
+    });
+    // Nothing is running and the failover never decided: its time is up.
+    assert.equal((yield* observe).outcome, "dropped");
+  }).pipe(
+    Effect.provide(
+      layer({
+        pending: () => Effect.succeed(false),
+        await: Effect.void,
+        resultPending: () => Effect.succeed(true),
+      }),
+    ),
+  ),
 );

@@ -7,6 +7,7 @@ import {
   type OrchestrationV2Subagent,
   RemoteBlockingQuestions,
   RemoteTaskObservation,
+  RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -18,6 +19,7 @@ import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { GOAL_STOP } from "./BlockingQuestions.ts";
 import { isTerminalStatus, terminalRetentionCutoffMillis } from "./shared.ts";
 
 type Questions = RemoteBlockingQuestions["requests"];
@@ -30,6 +32,64 @@ export const questionNoticeKey = (
   [parentThreadId, taskId, observation.environmentId, observation.threadId, requestId]
     .map(encodeURIComponent)
     .join(":");
+
+/** One thing a remote task needs from its delegating thread, and the wake that says so. */
+export type RemoteNotice = Questions[number] &
+  (
+    | { readonly kind: "live" | "message" }
+    | {
+        readonly kind: "goal";
+        readonly status: NonNullable<
+          NonNullable<RemoteBlockingQuestions["attention"]>["goal"]
+        >["status"];
+      }
+  );
+
+/**
+ * Every notice an observation owes. A stopped goal is reported only when no question is open: an
+ * open question already explains why the task stopped. Its notice is keyed by the goal's last run,
+ * so a goal that is resumed and stops again is reported again.
+ */
+export const remoteNotices = (
+  observation: RemoteTaskObservation | undefined,
+): ReadonlyArray<RemoteNotice> => {
+  if (observation === undefined) return [];
+  const { requests, attention } = observation.blockingQuestions;
+  const questions: Array<RemoteNotice> = [
+    ...requests.map((request) => ({ ...request, kind: "live" as const })),
+    ...(attention?.messageRequests ?? []).map((request) => ({
+      ...request,
+      kind: "message" as const,
+    })),
+  ];
+  const goal = attention?.goal;
+  if (goal === undefined || questions.length > 0) return questions;
+  return [
+    {
+      requestId: RuntimeRequestId.make(`goal:${goal.status}:${goal.runId}`),
+      runId: goal.runId,
+      kind: "goal",
+      status: goal.status,
+    },
+  ];
+};
+
+const noticeText = (taskId: NodeId, observation: RemoteTaskObservation, notice: RemoteNotice) => {
+  const where = `environmentId ${observation.environmentId}, threadId ${observation.threadId}`;
+  if (notice.kind === "goal")
+    return {
+      text: `Delegated task ${taskId} stopped in linked environment ${observation.environmentId}: its goal ${GOAL_STOP[notice.status]}, and it will not continue on its own. Read its thread with t3_thread_read using ${where} to see what it needs. Then send it that with t3_thread_send, or tell the user what blocks it. Do not wait for it to finish by itself.`,
+      summary: `Remote delegated task's goal ${GOAL_STOP[notice.status]}`,
+    };
+  const situation =
+    notice.kind === "message"
+      ? `Delegated task ${taskId} asked a question in linked environment ${observation.environmentId} and its result waits for the answer.`
+      : `Delegated task ${taskId} is blocked on a question in linked environment ${observation.environmentId}.`;
+  return {
+    text: `${situation} Read it with t3_pending_request action read using ${where}, requestId ${notice.requestId}. Answer through t3_pending_request action respond with those same IDs when the answer follows from the task or the user's instructions; otherwise ask the user. If it is no longer pending, it was answered or dismissed.`,
+    summary: "Remote delegated task has a question",
+  };
+};
 
 interface Row {
   readonly observation_json: string;
@@ -198,7 +258,7 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
           if (!matches(task, observation)) return;
           const open =
             isOpen(task) && parent.thread.deletedAt === null && parent.thread.archivedAt === null;
-          const questions = open ? observation.blockingQuestions.requests : [];
+          const questions = open ? remoteNotices(observation) : [];
           const notices = [...(yield* decodeNotices(row.notices_json))];
           const saveNotices = () =>
             sql.withTransaction(
@@ -242,19 +302,20 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
             const key = questionNoticeKey(parentThreadId, taskId, observation, request.requestId);
             // Record notice intent before dispatch; stable command IDs make crash recovery idempotent.
             if (!notices.some((notice) => notice.requestId === request.requestId)) {
-              notices.push(request);
+              notices.push({ requestId: request.requestId, runId: request.runId });
               yield* saveNotices();
             }
+            const { text, summary } = noticeText(taskId, observation, request);
             yield* dispatch({
               type: "message.dispatch",
               commandId: CommandId.make(`server:remote-question:${key}`),
               threadId: parentThreadId,
               messageId: MessageId.make(`message:remote-question:${key}`),
-              text: `Delegated task ${taskId} is blocked on a question in linked environment ${observation.environmentId}. Read it with t3_pending_request action read using environmentId ${observation.environmentId}, threadId ${observation.threadId}, requestId ${request.requestId}. Answer through t3_pending_request action respond with those same IDs when the answer follows from the task or the user's instructions; otherwise ask the user. If it is no longer pending, it was answered or dismissed.`,
+              text,
               notification: {
                 source: { kind: "delegated_task", taskIds: [taskId] },
                 outcome: "updated",
-                summary: "Remote delegated task has a question",
+                summary,
               },
               attachments: [],
               dispatchMode: { type: "queue_after_active" },
