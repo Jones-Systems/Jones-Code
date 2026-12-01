@@ -1,3 +1,4 @@
+import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
 import { PanelFindProvider, PanelFindScope } from "../jones/panelFind/PanelFind";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -156,11 +157,13 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
       "navigation.back": (event) => {
         event.preventDefault();
         event.stopPropagation();
+        markHistoryShortcutNavigation();
         window.history.back();
       },
       "navigation.forward": (event) => {
         event.preventDefault();
         event.stopPropagation();
+        markHistoryShortcutNavigation();
         window.history.forward();
       },
     },
