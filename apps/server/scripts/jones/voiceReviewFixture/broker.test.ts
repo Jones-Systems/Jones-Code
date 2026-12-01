@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetch:off preferSchemaOverJson:off -- Native fixtures prove loopback binding, token and artifact modes, and exact-root cleanup; the bridge takes the global fetch as its transport and JSON reads exercise raw wire bodies.
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -27,12 +28,19 @@ import {
   FixtureGuardError,
   FIXTURE_SOURCE_ID,
   FIXTURE_TEXT_PREFIX,
+  liveUserHomes,
   resolveFixtureHome,
   startVoiceReviewFixture,
   type VoiceReviewFixture,
   type VoiceReviewFixtureOptions,
 } from "./broker.ts";
-import { fixtureExports } from "./cli.ts";
+import {
+  fixtureEnvFile,
+  fixtureExports,
+  installFixtureCleanup,
+  KNOWN_FIXTURE_VARIABLES,
+  type CleanupProcess,
+} from "./cli.ts";
 import { fixtureQueueSource } from "./queueArtifact.ts";
 
 const principal: EnvironmentSessionPrincipalShape = {
@@ -55,7 +63,7 @@ interface Harness {
   readonly control: (body: unknown) => Promise<unknown>;
   readonly config: () => NonNullable<ReturnType<typeof voiceReviewConfigFromEnv>>;
 }
-const createHarness = async () => {
+const createHarness = async (overrides: Partial<VoiceReviewFixtureOptions> = {}) => {
   const root = await NodeFSP.realpath(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "voice-fixture-test-")),
   );
@@ -65,6 +73,7 @@ const createHarness = async () => {
     environmentRef,
     clock: () => sampledAt,
     sleep: async (ms) => void delays.push(ms),
+    ...overrides,
   });
   const call: Harness["call"] = async (path, init = {}) => {
     const token = init.token === undefined ? fixture.token : init.token;
@@ -97,16 +106,20 @@ const createHarness = async () => {
   };
   return { harness, dispose };
 };
-const withHarness = async (run: (harness: Harness) => Promise<void>) => {
-  const { harness, dispose } = await createHarness();
+const withHarness = async (
+  run: (harness: Harness) => Promise<void>,
+  overrides: Partial<VoiceReviewFixtureOptions> = {},
+) => {
+  const { harness, dispose } = await createHarness(overrides);
   try {
     await run(harness);
   } finally {
     await dispose();
   }
 };
-const scopedHarness = Effect.acquireRelease(Effect.promise(createHarness), ({ dispose }) =>
-  Effect.promise(dispose),
+const scopedHarness = Effect.acquireRelease(
+  Effect.promise(() => createHarness()),
+  ({ dispose }) => Effect.promise(dispose),
 ).pipe(Effect.map(({ harness }) => harness));
 
 // Runs under it.effect, whose TestClock is the reader's clock; the fixture samples the same instant.
@@ -473,4 +486,334 @@ describe("safety guards", () => {
         `export T3CODE_VOICE_REVIEW_BROKER_URL='${harness.fixture.url}'`,
       );
     }));
+});
+
+const draftOf = async (harness: Harness, id: string) =>
+  (await harness.call(`/v1/prompt-review/drafts/${id}`)).json as {
+    state: string;
+    revision: number;
+    remaining_ms: number | null;
+    text: string | null;
+    edited: boolean;
+  };
+
+describe("fixture clock", () => {
+  it("freezes broker time at startup unless advanced", async () => {
+    let wall = sampledAt;
+    await withHarness(
+      async (harness) => {
+        // The wall clock moves on every read; frozen broker time does not.
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(150_000);
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(150_000);
+        expect(await harness.control({ advance_ms: 1_000 })).toMatchObject({
+          offset_ms: 1_000,
+          realtime: false,
+        });
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(149_000);
+      },
+      { clock: () => (wall += 7) },
+    );
+  });
+
+  it("follows the injected wall clock only in realtime mode", async () => {
+    for (const realtime of [false, true]) {
+      let wall = sampledAt;
+      await withHarness(
+        async (harness) => {
+          wall += 5_000;
+          expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(
+            realtime ? 145_000 : 150_000,
+          );
+        },
+        { clock: () => wall, realtime },
+      );
+    }
+  });
+
+  it("resets the clock, seed and controls to startup", async () => {
+    let wall = sampledAt;
+    await withHarness(
+      async (harness) => {
+        await harness.control({
+          advance_ms: 150_000,
+          profile: "legacy",
+          delay_ms: 5,
+          queue: "stale",
+        });
+        expect((await draftOf(harness, "fx-held")).state).toBe("released");
+        await harness.call("/v1/prompt-review/drafts/fx-blocked/delete", {
+          body: { expected_revision: 1 },
+        });
+        wall += 60_000;
+        expect((await harness.call("/__fixture/control", { body: { reset: false } })).status).toBe(
+          422,
+        );
+        expect(await harness.control({ reset: true })).toMatchObject({
+          profile: "current",
+          delay_ms: 0,
+          queue: "fresh",
+          offset_ms: 0,
+        });
+        expect(await draftOf(harness, "fx-held")).toMatchObject({
+          state: "held",
+          revision: 1,
+          remaining_ms: 150_000,
+        });
+        expect(await draftOf(harness, "fx-blocked")).toMatchObject({ state: "blocked" });
+        // Other keys in the same body apply after the reset.
+        expect(await harness.control({ reset: true, advance_ms: 10_000 })).toMatchObject({
+          offset_ms: 10_000,
+        });
+        expect((await draftOf(harness, "fx-held")).remaining_ms).toBe(140_000);
+      },
+      { clock: () => wall, realtime: true },
+    );
+  });
+});
+
+describe("blocked, reviewed-send and edit rules", () => {
+  it("offers no send without a destination for a route-required draft", async () =>
+    withHarness(async (harness) => {
+      const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
+      expect(await bridge.sendOptions(principal, "fx-blocked")).toMatchObject({
+        can_send_without_workstream: false,
+      });
+      expect(await bridge.sendOptions(principal, "fx-held")).toMatchObject({
+        can_send_without_workstream: true,
+      });
+      const path = "/v1/prompt-review/drafts/fx-blocked";
+      expect(
+        (await harness.call(`${path}/send-now`, { body: { expected_revision: 1 } })).status,
+      ).toBe(409);
+      await expect(
+        bridge.mutate(principal, "fx-blocked", "send-now", { expected_revision: 1 }),
+      ).rejects.toMatchObject({ _tag: "VoiceReviewConflictError" });
+      expect(
+        (
+          await harness.call(`${path}/send-reviewed`, {
+            body: { expected_revision: 1, workstream_id: null },
+          })
+        ).status,
+      ).toBe(409);
+      const sent = await bridge.sendReviewed(principal, "fx-blocked", {
+        expected_revision: 1,
+        workstream_id: "inferred:fx-alpha",
+      });
+      expect(sent.draft).toMatchObject({ state: "released", reason: null, revision: 2 });
+    }));
+
+  it("rejects a reviewed send to a workstream that send-options does not list", async () =>
+    withHarness(async (harness) => {
+      const result = await harness.call("/v1/prompt-review/drafts/fx-held/send-reviewed", {
+        body: { expected_revision: 1, workstream_id: "inferred:not-listed" },
+      });
+      expect(result).toEqual({ status: 422, json: { detail: "workstream not offered" } });
+      expect((await draftOf(harness, "fx-held")).state).toBe("held");
+    }));
+
+  it("runs the edit lease through the real bridge", async () =>
+    withHarness(async (harness) => {
+      const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
+      await expect(
+        bridge.mutate(principal, "fx-blocked", "edit-begin", { expected_revision: 1 }),
+      ).rejects.toMatchObject({ _tag: "VoiceReviewConflictError" });
+
+      const begun = await bridge.mutate(principal, "fx-held", "edit-begin", {
+        expected_revision: 1,
+      });
+      expect(begun.draft).toMatchObject({ state: "editing", revision: 2, remaining_ms: 150_000 });
+      const handle = begun.edit_handle;
+      expect(handle).toMatch(/^fx-edit-/);
+      expect((await bridge.list(principal, "pending", 50)).drafts.map((d) => d.id)).toContain(
+        "fx-held",
+      );
+      const text = `${FIXTURE_TEXT_PREFIX}Edited held prompt.`;
+      await expect(
+        bridge.mutate(principal, "fx-held", "edit-save", {
+          expected_revision: 2,
+          text,
+          edit_handle: "fx-edit-wrong",
+        }),
+      ).rejects.toMatchObject({ _tag: "VoiceReviewConflictError" });
+      const saved = await bridge.mutate(principal, "fx-held", "edit-save", {
+        expected_revision: 2,
+        text,
+        edit_handle: handle!,
+      });
+      expect(saved).toMatchObject({
+        edit_handle: null,
+        draft: { state: "paused", revision: 3, text, edited: true, remaining_ms: 150_000 },
+      });
+
+      const again = await bridge.mutate(principal, "fx-held", "edit-begin", {
+        expected_revision: 3,
+      });
+      const cancelled = await bridge.mutate(principal, "fx-held", "edit-cancel", {
+        expected_revision: 4,
+        edit_handle: again.edit_handle!,
+      });
+      expect(cancelled.draft).toMatchObject({ state: "paused", revision: 5, text });
+
+      // A reviewed send while editing must present this session's lease.
+      const third = await bridge.mutate(principal, "fx-held", "edit-begin", {
+        expected_revision: 5,
+      });
+      expect(
+        (
+          await harness.call("/v1/prompt-review/drafts/fx-held/send-reviewed", {
+            body: { expected_revision: 6, workstream_id: null },
+          })
+        ).status,
+      ).toBe(409);
+      const sent = await bridge.sendReviewed(principal, "fx-held", {
+        expected_revision: 6,
+        workstream_id: null,
+        edit_handle: third.edit_handle!,
+      });
+      expect(sent.draft).toMatchObject({ state: "released", revision: 7 });
+    }));
+});
+
+class FakeProcess extends NodeEvents.EventEmitter implements CleanupProcess {
+  readonly codes: number[] = [];
+  private resolveExit: (code: number) => void = () => undefined;
+  readonly exited = new Promise<number>((resolve) => {
+    this.resolveExit = resolve;
+  });
+  exit(code = 0) {
+    this.codes.push(code);
+    this.resolveExit(code);
+  }
+}
+
+describe("CLI environment file and cleanup", () => {
+  it("unsets every known variable, including the native binding, before exporting", async () =>
+    withHarness(async (harness) => {
+      const lines = fixtureEnvFile(harness.fixture, harness.root).trimEnd().split("\n");
+      const known = KNOWN_FIXTURE_VARIABLES.length;
+      expect(lines.slice(0, known)).toEqual(KNOWN_FIXTURE_VARIABLES.map((name) => `unset ${name}`));
+      expect(lines.slice(0, known)).toContain("unset T3CODE_VOICE_REVIEW_NATIVE_BINDING");
+      expect(lines.slice(known, -1)).toEqual([...fixtureExports(harness.fixture)]);
+      expect(lines.at(-1)).toBe(`export T3CODE_HOME='${harness.root}'`);
+      for (const line of lines.slice(known, -1))
+        expect(KNOWN_FIXTURE_VARIABLES).toContain(line.slice(7, line.indexOf("=")));
+      expect(lines.join("\n")).not.toContain(harness.fixture.token);
+    }));
+
+  const withRoot = async (run: (root: string) => Promise<void>) => {
+    const root = await NodeFSP.realpath(
+      await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "voice-fixture-cleanup-")),
+    );
+    try {
+      await run(root);
+    } finally {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  };
+
+  it("closes and removes the fixture directory on SIGHUP", async () =>
+    withRoot(async (root) => {
+      const fixture = await startVoiceReviewFixture({ home: root, environmentRef });
+      const proc = new FakeProcess();
+      installFixtureCleanup(fixture, proc, () => undefined);
+      proc.emit("SIGHUP");
+      expect(await proc.exited).toBe(0);
+      expect(NodeFS.existsSync(fixture.fixtureDir)).toBe(false);
+    }));
+
+  it("removes the fixture directory synchronously on exit and on an uncaught exception", async () =>
+    withRoot(async (root) => {
+      for (const event of ["exit", "uncaughtException"] as const) {
+        const fixture = await startVoiceReviewFixture({ home: root, environmentRef });
+        const proc = new FakeProcess();
+        const reports: string[] = [];
+        installFixtureCleanup(fixture, proc, (message) => void reports.push(message));
+        if (event === "exit") proc.emit("exit", 0);
+        else proc.emit("uncaughtException", new Error("boom"));
+        expect(NodeFS.existsSync(fixture.fixtureDir)).toBe(false);
+        expect(proc.codes).toEqual(event === "exit" ? [] : [1]);
+        expect(reports).toEqual(event === "exit" ? [] : ["boom\n"]);
+        await fixture.close();
+      }
+    }));
+});
+
+const caseInsensitiveTmp = (() => {
+  const probe = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "voice-fixture-case-"));
+  try {
+    NodeFS.mkdirSync(NodePath.join(probe, "case-probe"));
+    return NodeFS.existsSync(NodePath.join(probe, "CASE-PROBE"));
+  } finally {
+    NodeFS.rmSync(probe, { recursive: true });
+  }
+})();
+
+describe("home guard", () => {
+  const withUserHome = async (run: (userHome: string) => Promise<void> | void) => {
+    const userHome = await NodeFSP.realpath(
+      await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "voice-fixture-user-")),
+    );
+    try {
+      await NodeFSP.mkdir(NodePath.join(userHome, ".t3", "userdata", "nested"), {
+        recursive: true,
+      });
+      await run(userHome);
+    } finally {
+      await NodeFSP.rm(userHome, { recursive: true, force: true });
+    }
+  };
+
+  it("refuses ~/.t3/userdata and anything inside it, by identity", async () =>
+    withUserHome(async (userHome) => {
+      const userdata = NodePath.join(userHome, ".t3", "userdata");
+      for (const home of [userdata, `${userdata}/`, NodePath.join(userdata, "nested")])
+        expect(() => resolveFixtureHome(home, userHome)).toThrow(/~\/\.t3\/userdata/);
+      await NodeFSP.symlink(userdata, NodePath.join(userHome, "alias"));
+      expect(() => resolveFixtureHome(NodePath.join(userHome, "alias"), userHome)).toThrow(
+        /userdata/,
+      );
+      await expect(
+        startVoiceReviewFixture({ home: userdata, environmentRef, userHome }),
+      ).rejects.toBeInstanceOf(FixtureGuardError);
+      expect(NodeFS.readdirSync(userdata)).toEqual(["nested"]);
+    }));
+
+  it("accepts a nested worktree home and other non-userdata directories under ~/.t3", async () =>
+    withUserHome(async (userHome) => {
+      for (const relative of [".t3/worktrees/x/.t3", ".t3/dev"]) {
+        const home = NodePath.join(userHome, relative);
+        await NodeFSP.mkdir(home, { recursive: true });
+        expect(resolveFixtureHome(home, userHome)).toBe(home);
+      }
+    }));
+
+  it("checks every user-home source, so a HOME override cannot hide the live root", async () =>
+    withUserHome(async (userHome) => {
+      const other = NodePath.join(userHome, "other-home");
+      await NodeFSP.mkdir(other);
+      const userdata = NodePath.join(userHome, ".t3", "userdata");
+      expect(resolveFixtureHome(userdata, other)).toBe(userdata);
+      expect(() => resolveFixtureHome(userdata, [other, userHome])).toThrow(/userdata/);
+      const savedHome = process.env.HOME;
+      try {
+        process.env.HOME = other;
+        expect(liveUserHomes()).toEqual(expect.arrayContaining([other, NodeOS.userInfo().homedir]));
+      } finally {
+        if (savedHome === undefined) delete process.env.HOME;
+        else process.env.HOME = savedHome;
+      }
+    }));
+
+  it.skipIf(!caseInsensitiveTmp)(
+    "refuses a case variant of ~/.t3 and ~/.t3/userdata (skipped: the temp filesystem is case-sensitive)",
+    async () =>
+      withUserHome((userHome) => {
+        expect(() => resolveFixtureHome(NodePath.join(userHome, ".T3"), userHome)).toThrow(
+          /~\/\.t3/,
+        );
+        expect(() =>
+          resolveFixtureHome(NodePath.join(userHome, ".T3", "UserData"), userHome),
+        ).toThrow(/userdata/);
+      }),
+  );
 });

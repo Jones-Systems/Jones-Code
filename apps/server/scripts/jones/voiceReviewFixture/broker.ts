@@ -29,45 +29,95 @@ const WORKSTREAMS = [
 export type FixtureProfile = "current" | "legacy" | "future";
 const PROFILES: readonly FixtureProfile[] = ["current", "legacy", "future"];
 const QUEUE_MODES: readonly QueueMode[] = ["fresh", "stale", "corrupt"];
-const MUTATIONS = ["pause", "play", "send-now", "delete"] as const;
+const MUTATIONS = [
+  "pause",
+  "play",
+  "send-now",
+  "delete",
+  "edit-begin",
+  "edit-save",
+  "edit-cancel",
+] as const;
 
 export class FixtureGuardError extends Error {
   override readonly name = "FixtureGuardError";
 }
 
-const realOrResolved = (path: string): string => {
+/**
+ * Both user-home sources: `os.homedir()` follows `$HOME`, so an agent with an
+ * overridden HOME would otherwise compare against the wrong `~/.t3`.
+ */
+export const liveUserHomes = (): readonly string[] => {
+  const homes = [NodeOS.homedir()];
   try {
-    return NodeFS.realpathSync(path);
+    homes.push(NodeOS.userInfo().homedir);
   } catch {
-    return NodePath.resolve(path);
+    // No passwd entry: `os.homedir()` is the only source.
   }
+  return [...new Set(homes.filter((home) => home !== ""))];
 };
 
-/** Resolves the fixture home, refusing an unset home or the live `~/.t3` state directory. */
+const statOrNull = (path: string): NodeFS.Stats | null => {
+  try {
+    return NodeFS.statSync(path);
+  } catch {
+    return null;
+  }
+};
+// Identity, not spelling: a case variant (`~/.T3` on macOS) or a symlink is the same inode.
+const sameFile = (left: NodeFS.Stats | null, right: NodeFS.Stats | null) =>
+  left !== null && right !== null && left.dev === right.dev && left.ino === right.ino;
+
+/**
+ * Resolves the fixture home. It refuses an unset home, the live `~/.t3` root,
+ * and `~/.t3/userdata` or anything inside it, for every user-home source.
+ * Other directories under `~/.t3`, such as `~/.t3/dev` or a nested worktree
+ * home `~/.t3/worktrees/<name>/.t3`, are accepted.
+ */
 export const resolveFixtureHome = (
   home: string | undefined,
-  userHome: string = NodeOS.homedir(),
+  userHomes: string | readonly string[] = liveUserHomes(),
 ): string => {
   if (home === undefined || home.trim() === "")
     throw new FixtureGuardError("Set T3CODE_HOME or pass --home; the fixture has no default home.");
   let resolved: string;
   try {
-    resolved = NodeFS.realpathSync(home);
+    resolved = NodeFS.realpathSync.native(home);
     if (!NodeFS.statSync(resolved).isDirectory()) throw new Error("not a directory");
   } catch {
     throw new FixtureGuardError("The fixture home must be an existing directory.");
   }
-  if (resolved === realOrResolved(NodePath.join(userHome, ".t3")))
-    throw new FixtureGuardError("Refusing to run against ~/.t3; use a fresh task-owned home.");
+  // The home and each of its ancestors, by inode.
+  const chain: NodeFS.Stats[] = [];
+  for (let path = resolved; ; path = NodePath.dirname(path)) {
+    const info = statOrNull(path);
+    if (info !== null) chain.push(info);
+    if (NodePath.dirname(path) === path) break;
+  }
+  for (const userHome of typeof userHomes === "string" ? [userHomes] : userHomes) {
+    const liveRoot = NodePath.join(userHome, ".t3");
+    const live = statOrNull(liveRoot);
+    if (sameFile(chain[0] ?? null, live))
+      throw new FixtureGuardError("Refusing to run against ~/.t3; use a fresh task-owned home.");
+    const userdata = statOrNull(NodePath.join(liveRoot, "userdata"));
+    if (chain.some((info) => sameFile(info, userdata)))
+      throw new FixtureGuardError(
+        "Refusing to run inside ~/.t3/userdata; use a fresh task-owned home.",
+      );
+  }
   return resolved;
 };
 
-type DraftState = "held" | "paused" | "blocked" | "released" | "deleted" | "expired";
+type DraftState = "held" | "paused" | "editing" | "blocked" | "released" | "deleted" | "expired";
+const OPEN_STATES: readonly DraftState[] = ["held", "paused", "editing", "blocked"];
+const isOpen = (draft: { readonly state: DraftState }) => OPEN_STATES.includes(draft.state);
 interface StoredDraft {
   readonly id: string;
   state: DraftState;
   revision: number;
   text: string | null;
+  edited: boolean;
+  editHandle: string | null;
   readonly createdAt: number;
   updatedAt: number;
   dueAt: number | null;
@@ -106,8 +156,14 @@ export interface VoiceReviewFixtureOptions {
   readonly environmentRef: string;
   /** Loopback port; 0 picks a free one. There is deliberately no host option. */
   readonly port?: number;
-  /** Injected wall clock for server time and queue sample time. */
+  /**
+   * Injected wall clock. Queue samples use it directly. Broker time starts at
+   * its value when the fixture starts and stays frozen until `advance_ms`
+   * moves it, unless `realtime` is set.
+   */
   readonly clock?: () => number;
+  /** Let broker time follow the wall clock as well as `advance_ms`. */
+  readonly realtime?: boolean;
   /** Replaces the response-delay timer so tests never sleep. */
   readonly sleep?: (ms: number) => Promise<void>;
   /** Periodic queue sample refresh; omit to refresh only after state changes. */
@@ -136,7 +192,7 @@ export const startVoiceReviewFixture = async (
   options: VoiceReviewFixtureOptions,
 ): Promise<VoiceReviewFixture> => {
   const home = resolveFixtureHome(options.home, options.userHome);
-  const baseNow = options.clock ?? Date.now;
+  const wallNow = options.clock ?? Date.now;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const fixtureDir = NodePath.join(home, "fixture");
@@ -160,12 +216,14 @@ export const startVoiceReviewFixture = async (
     let delayMs = 0;
     let queueMode: QueueMode = "fresh";
     let offsetMs = 0;
-    const virtualNow = () => baseNow() + offsetMs;
+    // Frozen by default, so Held and Paused evidence does not drift while a dev server boots.
+    let epoch = wallNow();
+    const virtualNow = () => (options.realtime === true ? wallNow() : epoch) + offsetMs;
     const source = fixtureQueueSource(options.environmentRef);
 
     const drafts = new Map<string, StoredDraft>();
     const commands = new Map<string, StoredCommand>();
-    const start = virtualNow();
+    let start = virtualNow();
     const payloadDigest = (draftId: string, deliveryId: string) =>
       sha256Hex(`${FIXTURE_TEXT_PREFIX}payload ${draftId}/${deliveryId}`);
     const seedDraft = (
@@ -177,6 +235,8 @@ export const startVoiceReviewFixture = async (
         id,
         revision: 1,
         text,
+        edited: false,
+        editHandle: null,
         createdAt: start - 30_000,
         updatedAt: start - 30_000,
         dueAt: null,
@@ -198,47 +258,57 @@ export const startVoiceReviewFixture = async (
         threadId: `fx-thread-${draftId.slice(3)}-${n}`,
       };
     };
-    seedDraft("fx-held", `${FIXTURE_TEXT_PREFIX}Held prompt: review me before it auto-releases.`, {
-      state: "held",
-      dueAt: start + 150_000,
-    });
-    seedDraft(
-      "fx-blocked",
-      `${FIXTURE_TEXT_PREFIX}Blocked prompt: needs a route before it can send.`,
-      {
-        state: "blocked",
-        reason: "route_required",
-        routingState: "owner_required",
-      },
-    );
-    const releasedPatch = (status: string, updated: number) => ({
-      state: "released" as const,
-      revision: 2,
-      updatedAt: updated,
-      commandStatus: status,
-    });
-    seedDraft(
-      "fx-sent",
-      `${FIXTURE_TEXT_PREFIX}Sent prompt: delivered and confirmed in the queue.`,
-      { ...releasedPatch("accepted", start - 20_000), commandId: "fx-sent" },
-    );
-    commands.set("fx-sent", {
-      id: "fx-sent",
-      deliveries: [delivery("fx-sent", 1, true)],
-      releasedAt: start - 20_000,
-      sentAt: start - 19_000,
-    });
-    seedDraft(
-      "fx-queued",
-      `${FIXTURE_TEXT_PREFIX}Released prompt: two destinations, one without a queue link.`,
-      { ...releasedPatch("queued", start - 10_000), commandId: "fx-queued" },
-    );
-    commands.set("fx-queued", {
-      id: "fx-queued",
-      deliveries: [delivery("fx-queued", 1, true), delivery("fx-queued", 2, false)],
-      releasedAt: start - 10_000,
-      sentAt: null,
-    });
+    const seed = () => {
+      drafts.clear();
+      commands.clear();
+      start = virtualNow();
+      seedDraft(
+        "fx-held",
+        `${FIXTURE_TEXT_PREFIX}Held prompt: review me before it auto-releases.`,
+        {
+          state: "held",
+          dueAt: start + 150_000,
+        },
+      );
+      seedDraft(
+        "fx-blocked",
+        `${FIXTURE_TEXT_PREFIX}Blocked prompt: needs a route before it can send.`,
+        {
+          state: "blocked",
+          reason: "route_required",
+          routingState: "owner_required",
+        },
+      );
+      const releasedPatch = (status: string, updated: number) => ({
+        state: "released" as const,
+        revision: 2,
+        updatedAt: updated,
+        commandStatus: status,
+      });
+      seedDraft(
+        "fx-sent",
+        `${FIXTURE_TEXT_PREFIX}Sent prompt: delivered and confirmed in the queue.`,
+        { ...releasedPatch("accepted", start - 20_000), commandId: "fx-sent" },
+      );
+      commands.set("fx-sent", {
+        id: "fx-sent",
+        deliveries: [delivery("fx-sent", 1, true)],
+        releasedAt: start - 20_000,
+        sentAt: start - 19_000,
+      });
+      seedDraft(
+        "fx-queued",
+        `${FIXTURE_TEXT_PREFIX}Released prompt: two destinations, one without a queue link.`,
+        { ...releasedPatch("queued", start - 10_000), commandId: "fx-queued" },
+      );
+      commands.set("fx-queued", {
+        id: "fx-queued",
+        deliveries: [delivery("fx-queued", 1, true), delivery("fx-queued", 2, false)],
+        releasedAt: start - 10_000,
+        sentAt: null,
+      });
+    };
+    seed();
 
     const release = (draft: StoredDraft, at: number) => {
       draft.state = "released";
@@ -247,6 +317,7 @@ export const startVoiceReviewFixture = async (
       draft.dueAt = null;
       draft.pausedRemainingMs = null;
       draft.reason = null;
+      draft.editHandle = null;
       draft.commandId = draft.id;
       draft.commandStatus = "queued";
       commands.set(draft.id, {
@@ -264,15 +335,13 @@ export const startVoiceReviewFixture = async (
         if (draft.state === "held" && draft.dueAt !== null && draft.dueAt <= now) {
           release(draft, now);
           changed = true;
-        } else if (
-          (draft.state === "held" || draft.state === "paused" || draft.state === "blocked") &&
-          draft.expiresAt <= now
-        ) {
+        } else if (isOpen(draft) && draft.expiresAt <= now) {
           draft.state = "expired";
           draft.revision += 1;
           draft.updatedAt = now;
           draft.text = null;
           draft.dueAt = null;
+          draft.editHandle = null;
           changed = true;
         }
       }
@@ -284,7 +353,7 @@ export const startVoiceReviewFixture = async (
       const remaining =
         draft.state === "held" && draft.dueAt !== null
           ? Math.max(0, draft.dueAt - now)
-          : draft.state === "paused"
+          : draft.state === "paused" || draft.state === "editing"
             ? draft.pausedRemainingMs
             : null;
       const routing =
@@ -299,7 +368,7 @@ export const startVoiceReviewFixture = async (
         text: draft.text,
         transcript_provider: "fixture",
         language: null,
-        edited: false,
+        edited: draft.edited,
         created_at: iso(draft.createdAt),
         updated_at: iso(draft.updatedAt),
         due_at: draft.dueAt === null ? null : iso(draft.dueAt),
@@ -343,7 +412,7 @@ export const startVoiceReviewFixture = async (
       writing = writing
         .catch(() => undefined)
         .then(() => {
-          const sampled = baseNow();
+          const sampled = wallNow();
           const artifact = buildQueueArtifact({
             source,
             observedAtMs: queueMode === "stale" ? sampled - FIXTURE_STALE_AGE_MS : sampled,
@@ -427,26 +496,55 @@ export const startVoiceReviewFixture = async (
         ? body.expected_revision
         : null;
 
+    const isText = (value: unknown): value is string =>
+      typeof value === "string" && value.length <= 100_000 && /\S/.test(value);
+    const stopTimer = (draft: StoredDraft, now: number) => {
+      if (draft.state !== "held" || draft.dueAt === null) return;
+      draft.pausedRemainingMs = Math.max(0, draft.dueAt - now);
+      draft.dueAt = null;
+    };
+    const routeRequired = (draft: StoredDraft) =>
+      draft.state === "blocked" && draft.reason === "route_required";
+
     const mutate = (id: string, action: string, body: unknown): Reply => {
       const draft = drafts.get(id);
       if (draft === undefined) return reply(404, { detail: "prompt draft not found" });
       const expected = revisionOf(body);
       if (expected === null) return reply(422, { detail: "invalid body" });
+      const fields = body as Record<string, unknown>;
+      if (action === "edit-save" && !isText(fields.text))
+        return reply(422, { detail: "invalid body" });
       if (draft.revision !== expected) return reply(409, { detail: "revision conflict" });
       const now = virtualNow();
-      const open = draft.state === "held" || draft.state === "paused" || draft.state === "blocked";
+      // Edit leases follow the bridge: begin returns a handle; save and cancel must present it.
+      const holdsLease =
+        draft.state === "editing" &&
+        typeof fields.edit_handle === "string" &&
+        fields.edit_handle === draft.editHandle;
+      let editHandle: string | null = null;
       if (action === "pause" && draft.state === "held" && draft.dueAt !== null) {
-        draft.pausedRemainingMs = Math.max(0, draft.dueAt - now);
-        draft.dueAt = null;
+        stopTimer(draft, now);
         draft.state = "paused";
+      } else if (action === "edit-begin" && (draft.state === "held" || draft.state === "paused")) {
+        stopTimer(draft, now);
+        draft.state = "editing";
+        editHandle = draft.editHandle = `fx-edit-${NodeCrypto.randomBytes(8).toString("hex")}`;
+      } else if ((action === "edit-save" || action === "edit-cancel") && holdsLease) {
+        if (action === "edit-save" && isText(fields.text)) {
+          draft.text = fields.text;
+          draft.edited = true;
+        }
+        draft.state = "paused";
+        draft.editHandle = null;
       } else if (action === "play" && draft.state === "paused") {
         draft.dueAt = now + (draft.pausedRemainingMs ?? 0);
         draft.pausedRemainingMs = null;
         draft.state = "held";
-      } else if (action === "send-now" && open) {
+      } else if (action === "send-now" && (draft.state === "held" || draft.state === "paused")) {
+        // A blocked draft needs a destination, which send-now cannot supply.
         release(draft, now);
         return reply(200, { draft: present(draft), edit_handle: null });
-      } else if (action === "delete" && open) {
+      } else if (action === "delete" && isOpen(draft) && draft.state !== "editing") {
         draft.state = "deleted";
         draft.text = null;
         draft.dueAt = null;
@@ -454,7 +552,7 @@ export const startVoiceReviewFixture = async (
       } else return reply(409, { detail: "invalid transition" });
       draft.revision += 1;
       draft.updatedAt = now;
-      return reply(200, { draft: present(draft), edit_handle: null });
+      return reply(200, { draft: present(draft), edit_handle: editHandle });
     };
 
     const sendReviewed = (id: string, body: unknown): Reply => {
@@ -462,9 +560,29 @@ export const startVoiceReviewFixture = async (
       if (draft === undefined) return reply(404, { detail: "prompt draft not found" });
       const expected = revisionOf(body);
       if (expected === null) return reply(422, { detail: "invalid body" });
+      const {
+        workstream_id: workstream,
+        text,
+        edit_handle: handle,
+      } = body as Record<string, unknown>;
+      if (
+        (workstream !== null && typeof workstream !== "string") ||
+        (text !== undefined && typeof text !== "string")
+      )
+        return reply(422, { detail: "invalid body" });
+      // Only the ids send-options lists; the bridge maps 422 and 409 to the same conflict.
+      if (typeof workstream === "string" && !WORKSTREAMS.some((w) => w.id === workstream))
+        return reply(422, { detail: "workstream not offered" });
       if (draft.revision !== expected) return reply(409, { detail: "revision conflict" });
-      if (draft.state !== "held" && draft.state !== "paused" && draft.state !== "blocked")
-        return reply(409, { detail: "invalid transition" });
+      if (!isOpen(draft)) return reply(409, { detail: "invalid transition" });
+      if (draft.state === "editing" && handle !== draft.editHandle)
+        return reply(409, { detail: "edit lease held elsewhere" });
+      if (routeRequired(draft) && workstream === null)
+        return reply(409, { detail: "route required" });
+      if (isText(text) && text !== draft.text) {
+        draft.text = text;
+        draft.edited = true;
+      }
       release(draft, virtualNow());
       return reply(200, { draft: present(draft), edit_handle: null });
     };
@@ -485,7 +603,7 @@ export const startVoiceReviewFixture = async (
         const pending = url.searchParams.get("scope") !== "recent";
         const wanted = (d: StoredDraft) =>
           pending
-            ? d.state === "held" || d.state === "paused" || d.state === "blocked"
+            ? isOpen(d)
             : d.state === "released" || d.state === "deleted" || d.state === "expired";
         return reply(200, {
           server_now: iso(virtualNow()),
@@ -506,7 +624,7 @@ export const startVoiceReviewFixture = async (
               : reply(200, {
                   schema: "voice.reviewed-send/v1",
                   workstream_ids: WORKSTREAMS.map((w) => w.id),
-                  can_send_without_workstream: true,
+                  can_send_without_workstream: !routeRequired(draft),
                 });
         if (method === "GET" && leaf === "diagnostics")
           return draft === undefined
@@ -564,17 +682,27 @@ export const startVoiceReviewFixture = async (
     };
 
     const control = (body: unknown): Reply => {
-      const known = ["advance_ms", "profile", "delay_ms", "queue"];
+      const known = ["reset", "advance_ms", "profile", "delay_ms", "queue"];
       if (!isRecord(body) || Object.keys(body).some((key) => !known.includes(key)))
         return reply(422, { detail: "invalid control body" });
-      const { advance_ms, profile: nextProfile, delay_ms, queue } = body;
+      const { reset, advance_ms, profile: nextProfile, delay_ms, queue } = body;
       if (
+        (reset !== undefined && reset !== true) ||
         (advance_ms !== undefined && !isInt(advance_ms, 0, 7 * DAY_MS)) ||
         (delay_ms !== undefined && !isInt(delay_ms, 0, 60_000)) ||
         (nextProfile !== undefined && !PROFILES.some((p) => p === nextProfile)) ||
         (queue !== undefined && !QUEUE_MODES.some((mode) => mode === queue))
       )
         return reply(422, { detail: "invalid control value" });
+      if (reset === true) {
+        // Back to startup: the clock re-anchors to now and the seed is rebuilt; other keys apply after.
+        offsetMs = 0;
+        epoch = wallNow();
+        profile = "current";
+        delayMs = 0;
+        queueMode = "fresh";
+        seed();
+      }
       if (typeof advance_ms === "number") offsetMs += advance_ms;
       if (delay_ms !== undefined) delayMs = delay_ms as number;
       if (typeof nextProfile === "string") profile = nextProfile as FixtureProfile;
@@ -585,6 +713,7 @@ export const startVoiceReviewFixture = async (
         delay_ms: delayMs,
         queue: queueMode,
         offset_ms: offsetMs,
+        realtime: options.realtime === true,
         server_now: iso(virtualNow()),
       });
     };
