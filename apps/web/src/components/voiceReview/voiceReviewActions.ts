@@ -258,6 +258,13 @@ function legacyPromptText({ text, instructions }: PendingComposition) {
   return instructions === undefined ? text : `${text}\n\nAdditional instructions:\n${instructions}`;
 }
 
+export function pendingCompositionError(composition: PendingComposition) {
+  if (!composition.text.trim()) return "Enter prompt text to continue.";
+  if (legacyPromptText(composition).length > VOICE_REVIEW_TEXT_LIMIT)
+    return "Prompt text and instructions together exceed the length limit.";
+  return null;
+}
+
 /** Convert a broker retention window to this tab's monotonic clock. */
 export function draftTextDeadline(draft: VoiceReviewDraft, startedAt: number, listClock?: string) {
   const expires = Date.parse(draft.expires_at);
@@ -333,19 +340,20 @@ export class VoiceReviewActions {
   }
 
   get composition(): PendingComposition {
-    const instructions = this.instructions.trim();
+    return this.compose(this.observedComposition);
+  }
+
+  private compose(observed: PendingComposition): PendingComposition {
+    const text = this.localText ?? observed.text;
+    const instructions = (this.localInstructions ?? observed.instructions ?? "").trim();
     return {
-      text: this.text.trim() ? this.text : this.observedComposition.text,
+      text: text.trim() ? text : observed.text,
       ...(instructions ? { instructions } : {}),
     };
   }
 
-  get compositionError() {
-    const composition = this.composition;
-    if (!composition.text.trim()) return "Enter prompt text to continue.";
-    if (legacyPromptText(composition).length > VOICE_REVIEW_TEXT_LIMIT)
-      return "Prompt text and instructions together exceed the length limit.";
-    return null;
+  private captureIsRetained(capturedTextVisible: boolean) {
+    return capturedTextVisible && this.draft.text !== null && performance.now() < this.textDeadline;
   }
 
   get hasChanges() {
@@ -459,15 +467,20 @@ export class VoiceReviewActions {
     this.notify();
   }
 
-  setText(text: string) {
+  setText(text: string, capturedTextVisible = true) {
     if (!this.canType) return;
-    this.localText = text === this.observedComposition.text ? null : text;
+    const observed = this.captureIsRetained(capturedTextVisible)
+      ? this.observedComposition.text
+      : "";
+    this.localText = text === observed ? null : text;
     this.onInput();
   }
 
-  setInstructions(instructions: string) {
+  setInstructions(instructions: string, capturedTextVisible = true) {
     if (!this.canType) return;
-    const observed = this.observedComposition.instructions ?? "";
+    const observed = this.captureIsRetained(capturedTextVisible)
+      ? (this.observedComposition.instructions ?? "")
+      : "";
     this.localInstructions = instructions.trim() === observed ? null : instructions;
     this.onInput();
   }
@@ -627,8 +640,17 @@ export class VoiceReviewActions {
     this.unconfirmedSave = null;
   }
 
-  private async save(composition: PendingComposition) {
+  private async save(capturedTextVisible: () => boolean) {
     if (this.editHandle === null) await this.beginEdit();
+    // Acquiring the lease can outlast the capture's retention window.
+    const composition = this.captureIsRetained(capturedTextVisible())
+      ? this.composition
+      : this.compose({ text: "" });
+    const error = pendingCompositionError(composition);
+    if (error) {
+      this.error = error;
+      return null;
+    }
     const save = {
       revision: this.draft.revision,
       composition,
@@ -646,7 +668,11 @@ export class VoiceReviewActions {
     return draft.revision;
   }
 
-  async act(action: PendingReviewAction, availableWorkstreamIds = noWorkstreamIds) {
+  async act(
+    action: PendingReviewAction,
+    availableWorkstreamIds = noWorkstreamIds,
+    capturedTextVisible = () => true,
+  ) {
     if (this.busy) return;
     if (action === "edit-cancel" && this.editHandle === null) {
       // Sends nothing, so it stays available while an outcome is unknown or the prompt is gone.
@@ -678,22 +704,24 @@ export class VoiceReviewActions {
     const editing = this.draft.state === "editing";
     if (action === "play" && (editing || this.needsSave || this.workstreamId !== null)) return;
     if (action === "edit-save" || action === "send-now") {
-      if ((editing && this.editHandle === null) || this.compositionError) return;
-      const composition = this.composition;
+      const retained = this.captureIsRetained(capturedTextVisible());
+      const composition = retained ? this.composition : this.compose({ text: "" });
+      if ((editing && this.editHandle === null) || pendingCompositionError(composition)) return;
       if (action === "send-now") {
         const { sendOptions, workstreamId } = this;
         if (reviewedSendBlocker(sendOptions, workstreamId, availableWorkstreamIds)) return;
         if (sendOptions.kind === "available") {
           if (workstreamId !== null && !sendOptions.options.workstream_ids.includes(workstreamId))
             return;
-          await this.sendReviewed(composition, workstreamId);
+          await this.sendReviewed(composition, workstreamId, retained);
           return;
         }
       }
       await this.perform(
         async () => {
           if (this.editHandle !== null || this.needsSave) {
-            const revision = await this.save(composition);
+            const revision = await this.save(capturedTextVisible);
+            if (revision === null) return;
             if (action === "send-now")
               await this.mutate("send-now", { expected_revision: revision });
           } else if (action === "send-now") {
@@ -702,7 +730,7 @@ export class VoiceReviewActions {
           this.clearFields();
         },
         voiceReviewError,
-        () => actionOutcome(action),
+        () => (this.error === null ? actionOutcome(action) : null),
         action,
       );
       return;
@@ -717,12 +745,16 @@ export class VoiceReviewActions {
     );
   }
 
-  private async sendReviewed(composition: PendingComposition, workstreamId: string | null) {
+  private async sendReviewed(
+    composition: PendingComposition,
+    workstreamId: string | null,
+    retained: boolean,
+  ) {
     const { id, revision, text } = this.draft;
     const payload: VoiceReviewSendReviewedPayload = {
       expected_revision: revision,
       workstream_id: workstreamId,
-      ...(composition.text !== (text ?? "") ? { text: composition.text } : {}),
+      ...(!retained || composition.text !== text ? { text: composition.text } : {}),
       ...(composition.instructions ? { additional_instructions: composition.instructions } : {}),
       ...(this.editHandle === null ? {} : { edit_handle: this.editHandle }),
     };
@@ -834,12 +866,13 @@ export class VoiceReviewActions {
         // applied. This is not proof the attempt never ran; a retry stays revision-guarded.
         // Local work and any lease stay; another attempt needs an explicit action.
         this.clearUnconfirmed();
-        this.reviewRequired = false;
-        this.error = m(
-          msg(
-            "No change was observed after every request deadline passed. Your text is preserved; review the prompt and try again.",
-          ),
-        );
+        this.error = this.reviewRequired
+          ? voiceReviewError({ _tag: "VoiceReviewConflictError" })
+          : m(
+              msg(
+                "No change was observed after every request deadline passed. Your text is preserved; review the prompt and try again.",
+              ),
+            );
         return;
       }
       // receive() owns readback-detected conflicts. An explicit check can acknowledge a gate

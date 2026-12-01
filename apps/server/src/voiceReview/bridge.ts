@@ -36,6 +36,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
@@ -121,6 +122,21 @@ type RetentionSubject = {
   readonly text_state?: VoiceReviewRecentEntry["text_state"];
 };
 
+function parseBrokerTimestamp(timestamp: string): number {
+  const local = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/.exec(
+    timestamp,
+  )?.[1];
+  if (local === undefined) return NaN;
+  // Validate the calendar and time before applying the offset. Date.parse can roll invalid days forward.
+  const calendar = Date.parse(`${local}Z`);
+  if (
+    !Number.isFinite(calendar) ||
+    DateTime.formatIso(DateTime.makeUnsafe(calendar)).slice(0, 19) !== local
+  )
+    return NaN;
+  return Date.parse(timestamp);
+}
+
 /** The wire timestamps are tolerant strings. Retention requires a usable broker clock. */
 const textRetentionState = (
   { draft, text_state = "available" }: RetentionSubject,
@@ -128,14 +144,11 @@ const textRetentionState = (
 ): VoiceReviewRecentEntry["text_state"] => {
   if (draft.state === "deleted" || draft.state === "expired") return draft.state;
   if (text_state !== "available") return text_state;
-  const expiresAt = Date.parse(draft.expires_at);
-  if (
-    !Number.isFinite(brokerNow) ||
-    !Number.isFinite(Date.parse(draft.server_now)) ||
-    !Number.isFinite(expiresAt)
-  )
+  const expiresAt = parseBrokerTimestamp(draft.expires_at);
+  const draftNow = parseBrokerTimestamp(draft.server_now);
+  if (!Number.isFinite(brokerNow) || !Number.isFinite(draftNow) || !Number.isFinite(expiresAt))
     return "unavailable";
-  return Math.max(brokerNow, Date.parse(draft.server_now)) >= expiresAt ? "expired" : "available";
+  return Math.max(brokerNow, draftNow) >= expiresAt ? "expired" : "available";
 };
 
 const isPastTextRetention = (subject: RetentionSubject, brokerNow: number): boolean =>
@@ -622,7 +635,7 @@ export const makeVoiceReviewBridge = (
     );
   };
   const brokerTimeAtReturn = (serverNow: string, startedAt: number) =>
-    Date.parse(serverNow) + Math.max(0, now() - startedAt);
+    parseBrokerTimestamp(serverNow) + Math.max(0, now() - startedAt);
   const readDraft = async (
     principal: EnvironmentSessionPrincipalShape,
     id: string,

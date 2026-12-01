@@ -916,7 +916,7 @@ describe("Pending inline composition", () => {
     expect(voice.mutate).toHaveBeenCalledOnce();
   });
 
-  it("keeps unsaved instructions while cached captured text expires", async () => {
+  it("keeps unsaved instructions and requires visible text to save after a failed poll crosses expiry", async () => {
     using _fixture = setupVoiceFixture();
     using _timers = fakeTimers();
     const current = {
@@ -934,8 +934,29 @@ describe("Pending inline composition", () => {
     expect((textarea.element() as HTMLTextAreaElement).value).toBe(current.text);
     await act(() => input(field.element() as HTMLTextAreaElement, "Keep these local instructions"));
     await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.container.textContent).toContain("Showing the last read");
     expect((textarea.element() as HTMLTextAreaElement).value).toBe("");
     expect((field.element() as HTMLTextAreaElement).value).toBe("Keep these local instructions");
+    const save = screen.getByRole("button", {
+      name: "Save prompt to Review fixture and stay paused",
+    });
+    await act(() => (save.element() as HTMLButtonElement).click());
+    expect(voice.mutate.mock.calls.map(([, action]) => action)).toEqual(["edit-begin"]);
+    expect(save.element().getAttribute("aria-disabled")).toBe("true");
+
+    const replacement =
+      "Replacement prompt\n\nAdditional instructions:\nKeep these local instructions";
+    voice.mutate.mockResolvedValueOnce({
+      draft: { ...current, state: "paused", revision: current.revision + 2, text: replacement },
+      edit_handle: null,
+    });
+    await act(() => input(textarea.element() as HTMLTextAreaElement, "Replacement prompt"));
+    await act(() => (save.element() as HTMLButtonElement).click());
+    expect(voice.mutate).toHaveBeenLastCalledWith(current.id, "edit-save", {
+      expected_revision: current.revision + 1,
+      edit_handle: "lease",
+      text: replacement,
+    });
   });
 
   it("reports an all-omitted Pending sample as a lower bound", async () => {

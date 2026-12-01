@@ -57,7 +57,7 @@ import {
   VoiceWorkstreamCorrectionSession,
 } from "../../components/voiceReview/RecentVoicePrompts";
 import { useVoiceReview } from "../../components/voiceReview/useVoiceReview";
-import { WorkQueueMetadataPanel } from "./WorkQueueMetadataPanel";
+import { WorkQueueMetadataPanel, type QueueSampleDeadline } from "./WorkQueueMetadataPanel";
 import { SentPrompts } from "./SentPrompts";
 import { SentAssignmentDetails } from "./SentWorkstreamAssignment";
 import {
@@ -566,15 +566,15 @@ function EnvironmentPrompts({
   const { environmentId } = environment;
   const [queueObservation, setQueueObservation] = useState<{
     readonly result: WorkQueueMetadataResult | null;
-    readonly expiresAt: number | null;
+    readonly expiry: QueueSampleDeadline | null;
   } | null>(null);
   const receiveQueueObservation = useStableCallback(
-    (result: WorkQueueMetadataResult | null, expiresAt: number | null) =>
-      setQueueObservation({ result, expiresAt }),
+    (result: WorkQueueMetadataResult | null, expiry: QueueSampleDeadline | null) =>
+      setQueueObservation({ result, expiry }),
   );
   const metadata = queueObservation?.result ?? null;
-  const expiresAt = queueObservation?.expiresAt ?? null;
-  const deadline = deadlineStore(expiresAt);
+  const expiry = queueObservation?.expiry ?? null;
+  const deadline = deadlineStore(expiry?.wallMs ?? null);
   const expired = useSyncExternalStore(deadline.subscribe, deadline.getSnapshot);
   const [queueFailed, setQueueFailed] = useState(false);
   const [pendingCount, setPendingCount] = useState<PromptCount | null>(null);
@@ -688,9 +688,15 @@ function EnvironmentPrompts({
         queueConfigured &&
         !stale &&
         built.sourceBound &&
-        snapshot &&
-        expiresAt !== null
-          ? { environmentId, hostId: snapshot.source.host_id, expiresAt }
+        metadata &&
+        "snapshot" in metadata &&
+        expiry
+          ? {
+              environmentId,
+              hostId: metadata.snapshot.source.host_id,
+              expiry,
+              serverExpiresAt: metadata.expires_at_ms,
+            }
           : null
       }
       voice={voiceConfigured ? voice : null}
@@ -1343,7 +1349,7 @@ function EnvironmentWorkQueue({
   children,
 }: {
   environmentId: EnvironmentId;
-  onResult: (result: WorkQueueMetadataResult | null, expiresAt: number | null) => void;
+  onResult: (result: WorkQueueMetadataResult | null, expiry: QueueSampleDeadline | null) => void;
   onFailedChange: (failed: boolean) => void;
   children?: ReactNode;
 }) {

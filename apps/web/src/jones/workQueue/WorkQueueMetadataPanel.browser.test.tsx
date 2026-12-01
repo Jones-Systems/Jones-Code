@@ -164,7 +164,10 @@ describe("submitted work metadata", () => {
       ),
     );
     expect(container.textContent).toContain("Supplied queue rows");
-    expect(onResult).toHaveBeenLastCalledWith(result, TEST_NOW + 60_000);
+    expect(onResult).toHaveBeenLastCalledWith(result, {
+      wallMs: TEST_NOW + 60_000,
+      monotonicMs: expect.any(Number),
+    });
   });
   it.each(["partial", "stale"] as const)(
     "keeps %s rows visible with their sample status",

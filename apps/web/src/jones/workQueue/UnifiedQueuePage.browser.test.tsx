@@ -12,6 +12,7 @@ import {
   type VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { recordServerClock } from "@t3tools/client-runtime/clock";
 import {
   newPersonalWorkstream,
   WorkstreamsPersonalError,
@@ -418,18 +419,47 @@ describe("Prompts environment composition", () => {
       .not.toBeInTheDocument();
   });
 
-  it("refuses an assignment click after the calibrated deadline, before a throttled timer runs", async () => {
+  it.each(["wall", "monotonic"] as const)(
+    "refuses an assignment click after the %s deadline, before a throttled timer runs",
+    async (clock) => {
+      await using _fixture = await setupFixture1();
+      using workstreams = sentAssignmentFixture();
+      await renderSent();
+      await root.getByRole("button", { name: "Unassigned", exact: true }).click();
+      await root.getByRole("button", { name: /unassigned-thread/ }).click();
+      await root.getByRole("button", { name: "Assign Workstream" }).click();
+      const option = page.getByRole("menuitem", { name: "Local Workstream" });
+      await expect.element(option).toBeVisible();
+      using _clockOverride =
+        clock === "monotonic"
+          ? vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000)
+          : undefined;
+      if (clock === "wall") vi.setSystemTime(Date.now() + 60_000);
+      await act(() => (option.element() as HTMLElement).click());
+      expect(workstreams.assign).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses an assignment click when a clock correction expires the open menu's sample", async () => {
     await using _fixture = await setupFixture1();
     using workstreams = sentAssignmentFixture();
-    await renderSent();
-    await root.getByRole("button", { name: "Unassigned", exact: true }).click();
-    await root.getByRole("button", { name: /unassigned-thread/ }).click();
-    await root.getByRole("button", { name: "Assign Workstream" }).click();
-    const option = page.getByRole("menuitem", { name: "Local Workstream" });
-    await expect.element(option).toBeVisible();
-    vi.setSystemTime(Date.now() + 60_000);
-    await act(() => (option.element() as HTMLElement).click());
-    expect(workstreams.assign).not.toHaveBeenCalled();
+    const alpha = EnvironmentId.make("alpha");
+    const now = vi.getMockedSystemTime()!.getTime();
+    const bounds = { requestedAtMs: now, receivedAtMs: now };
+    recordServerClock(alpha, { ...bounds, serverTimeMs: now });
+    try {
+      await renderSent();
+      await root.getByRole("button", { name: "Unassigned", exact: true }).click();
+      await root.getByRole("button", { name: /unassigned-thread/ }).click();
+      await root.getByRole("button", { name: "Assign Workstream" }).click();
+      const option = page.getByRole("menuitem", { name: "Local Workstream" });
+      await expect.element(option).toBeVisible();
+      recordServerClock(alpha, { ...bounds, serverTimeMs: now + 60_001 });
+      await act(() => (option.element() as HTMLElement).click());
+      expect(workstreams.assign).not.toHaveBeenCalled();
+    } finally {
+      recordServerClock(alpha, { ...bounds, serverTimeMs: undefined });
+    }
   });
 
   it("keeps a concurrent manual winner without replaying the assignment", async () => {

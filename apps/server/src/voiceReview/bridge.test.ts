@@ -54,6 +54,7 @@ const draft: VoiceReviewDraft = {
   reason: null,
   server_now: "2026-10-02T00:00:00Z",
 };
+const impossibleTimestamp = "2026-02-30T00:00:00Z";
 const withFixture = async (run: (tokenFile: string) => Promise<void>) => {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "voice-review-"));
   try {
@@ -438,6 +439,15 @@ describe("voice review server bridge", () => {
     }));
   it.each([
     { name: "retained", overrides: {}, elapsed: 0, retained: true },
+    {
+      name: "retained on a leap day with an offset and fractional seconds",
+      overrides: {
+        server_now: "2028-02-29T01:02:03.123456+01:00",
+        expires_at: "2028-02-29T00:02:03.124Z",
+      },
+      elapsed: 0,
+      retained: true,
+    },
     { name: "expired", overrides: { expires_at: draft.server_now }, elapsed: 0, retained: false },
     { name: "deleted", overrides: { state: "deleted" }, elapsed: 0, retained: false },
     {
@@ -447,6 +457,18 @@ describe("voice review server bridge", () => {
       retained: false,
     },
     { name: "malformed expiry", overrides: { expires_at: "unknown" }, elapsed: 0, retained: false },
+    {
+      name: "impossible broker clock",
+      overrides: { server_now: impossibleTimestamp },
+      elapsed: 0,
+      retained: false,
+    },
+    {
+      name: "impossible expiry",
+      overrides: { server_now: "2026-02-28T00:00:00Z", expires_at: impossibleTimestamp },
+      elapsed: 0,
+      retained: false,
+    },
     {
       name: "expires during the read",
       overrides: { expires_at: "2026-10-02T00:00:01Z" },
@@ -475,7 +497,13 @@ describe("voice review server bridge", () => {
           }
           return Response.json(
             String(url).includes("?scope")
-              ? { server_now: draft.server_now, drafts: [current] }
+              ? {
+                  server_now:
+                    overrides.server_now === impossibleTimestamp
+                      ? draft.server_now
+                      : current.server_now,
+                  drafts: [current],
+                }
               : current,
           );
         });
@@ -993,6 +1021,43 @@ describe("voice command queue receipt enrichment", () => {
       });
       expect(fetcher).toHaveBeenCalledTimes(3);
     }));
+
+  it.each([
+    ["list clock", impossibleTimestamp, draft.server_now, draft.expires_at],
+    ["draft clock", draft.server_now, impossibleTimestamp, draft.expires_at],
+    ["expiry", "2026-02-28T00:00:00Z", "2026-02-28T00:00:00Z", impossibleTimestamp],
+  ])("redacts recent text with an impossible %s", (_field, listClock, draftClock, expiresAt) =>
+    withFixture(async (tokenFile) => {
+      const entry = inlineEntry();
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json({
+          ...recent([
+            {
+              ...entry,
+              original_source_text: "original transcript",
+              draft: { ...entry.draft, server_now: draftClock, expires_at: expiresAt },
+            },
+          ]),
+          server_now: listClock,
+        }),
+      );
+      await expect(
+        makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal),
+      ).resolves.toMatchObject({
+        entries: [
+          {
+            text: null,
+            text_state: "unavailable",
+            original_source_text: null,
+            text_origin: null,
+            draft: { text: null },
+            queue_delivery_omission: "text_retention",
+          },
+        ],
+      });
+      expect(fetcher).toHaveBeenCalledOnce();
+    }),
+  );
 
   it("degrades malformed inline receipt evidence to invalid_receipt without a legacy read", async () =>
     withFixture(async (tokenFile) => {
@@ -1598,6 +1663,8 @@ describe("voice review responses across broker versions", () => {
         { ...draft, server_now: draft.expires_at },
         { ...draft, server_now: "unknown" },
         { ...draft, expires_at: "unknown" },
+        { ...draft, server_now: impossibleTimestamp },
+        { ...draft, server_now: "2026-02-28T00:00:00Z", expires_at: impossibleTimestamp },
       ]) {
         const result = await readDiagnostics(tokenFile, current, diagnosticsBody([job]));
         expect(JSON.stringify(result)).not.toContain(sentinel);

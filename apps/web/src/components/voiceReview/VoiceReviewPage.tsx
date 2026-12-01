@@ -59,6 +59,7 @@ import { useVoiceReview } from "./useVoiceReview";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import {
   draftTextDeadline,
+  pendingCompositionError,
   remainingSeconds,
   reviewedSendBlocker,
   VOICE_REVIEW_TEXT_LIMIT,
@@ -116,7 +117,6 @@ interface PendingDraftView {
   readonly sendOptions: PendingSendOptions;
   readonly hasChanges: boolean;
   readonly needsSave: boolean;
-  readonly compositionError: string | null;
   readonly canType: boolean;
   readonly reviewRequired: boolean;
   readonly ownsEdit: boolean;
@@ -197,7 +197,6 @@ class PendingDraftStore {
           sendOptions: { kind: "checking" },
           hasChanges: false,
           needsSave: false,
-          compositionError: null,
           canType: false,
           reviewRequired: false,
           ownsEdit: false,
@@ -225,7 +224,6 @@ class PendingDraftStore {
           sendOptions: actions.sendOptions,
           hasChanges: actions.hasChanges,
           needsSave: actions.needsSave,
-          compositionError: actions.compositionError,
           canType: actions.canType,
           reviewRequired: actions.reviewRequired,
           ownsEdit: actions.editHandle !== null,
@@ -277,14 +275,25 @@ class PendingDraftStore {
       if (actions.claimAutoRecheck(this.listed.has(id))) void actions.reconcile(false);
     }
   }
-  act(id: string, action: PendingReviewAction, availableWorkstreamIds: ReadonlySet<string>) {
-    void this.controllers.get(id)?.actions.act(action, availableWorkstreamIds);
+  act(
+    id: string,
+    action: PendingReviewAction,
+    availableWorkstreamIds: ReadonlySet<string>,
+    capturedTextRetained: boolean,
+  ) {
+    void this.controllers
+      .get(id)
+      ?.actions.act(
+        action,
+        availableWorkstreamIds,
+        () => capturedTextRetained && this.listed.has(id),
+      );
   }
-  setText(id: string, text: string) {
-    this.controllers.get(id)?.actions.setText(text);
+  setText(id: string, text: string, capturedTextRetained: boolean) {
+    this.controllers.get(id)?.actions.setText(text, capturedTextRetained);
   }
-  setInstructions(id: string, instructions: string) {
-    this.controllers.get(id)?.actions.setInstructions(instructions);
+  setInstructions(id: string, instructions: string, capturedTextRetained: boolean) {
+    this.controllers.get(id)?.actions.setInstructions(instructions, capturedTextRetained);
   }
   setWorkstream(id: string, workstreamId: string | null) {
     this.controllers.get(id)?.actions.setWorkstream(workstreamId);
@@ -884,7 +893,12 @@ function PendingPromptDetail({
     draft.state === "editing" && !ownsEdit
       ? "Another session holds the edit. Pause the prompt or wait until that edit ends."
       : null;
-  const saveReason = blockedReason ?? editReason ?? view?.compositionError ?? null;
+  const trimmedInstructions = instructions?.trim();
+  const compositionError = pendingCompositionError({
+    text: capturedTextRetained ? (view?.effectiveText ?? text) : text,
+    ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
+  });
+  const saveReason = blockedReason ?? editReason ?? compositionError;
   const blockedOnEarlierPrompt =
     sendOptions?.kind === "available" &&
     !sendOptions.options.can_send_without_workstream &&
@@ -904,7 +918,8 @@ function PendingPromptDetail({
         ? "Save or discard your changes before resuming."
         : null;
   const pauseReason = blockedReason ?? (pause ? null : resumeIssue);
-  const act = (action: PendingReviewAction) => store.act(draft.id, action, availableWorkstreamIds);
+  const act = (action: PendingReviewAction) =>
+    store.act(draft.id, action, availableWorkstreamIds, capturedTextRetained);
   const showDraftActions = (view?.hasChanges ?? false) || ownsEdit;
   const readonly = unavailable || textFree || !view?.canType;
   const routing = routingStateLabel(draft.routing_state, draft.routing_target, draft.dependencies);
@@ -1093,7 +1108,7 @@ function PendingPromptDetail({
             readOnly={readonly}
             rows={4}
             maxLength={VOICE_REVIEW_TEXT_LIMIT}
-            onChange={(event) => store.setText(draft.id, event.target.value)}
+            onChange={(event) => store.setText(draft.id, event.target.value, capturedTextRetained)}
           />
         </div>
         <div className="space-y-1">
@@ -1107,7 +1122,9 @@ function PendingPromptDetail({
             readOnly={readonly}
             rows={2}
             maxLength={VOICE_REVIEW_TEXT_LIMIT}
-            onChange={(event) => store.setInstructions(draft.id, event.target.value)}
+            onChange={(event) =>
+              store.setInstructions(draft.id, event.target.value, capturedTextRetained)
+            }
           />
         </div>
         <div className="space-y-1">

@@ -847,6 +847,37 @@ describe("unknown outcomes and confirmations", () => {
     expect(actions.error).toBe(voiceReviewError({ _tag: "VoiceReviewConflictError" }));
   });
 
+  it("preserves a same-revision redaction conflict after the unknown save settles", async () => {
+    using clock = manualClock();
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockResolvedValueOnce(lease)
+      .mockRejectedValueOnce(new Error("lost save reply"));
+    const get = vi
+      .fn<VoiceReviewTransport["get"]>()
+      .mockResolvedValueOnce(editing)
+      .mockResolvedValue({ ...editing, text: null });
+    const actions = await legacyActions(held, { mutate, get });
+    actions.setInstructions("Keep my instructions");
+    await idle(actions);
+    await actions.act("edit-save");
+    expect(actions.uncertain).toBe(true);
+    expect(actions.reviewRequired).toBe(false);
+
+    clock.advance(UNCONFIRMED_SETTLE_MS);
+    expect(actions.claimAutoRecheck(true)).toBe(true);
+    await actions.reconcile(false);
+    await actions.act("pause");
+    expect(mutate.mock.calls.map(([, action]) => action)).toEqual(["edit-begin", "edit-save"]);
+    expect(actions.uncertain).toBe(false);
+    expect(actions.reviewRequired).toBe(true);
+    expect(actions.error).toBe(voiceReviewError({ _tag: "VoiceReviewConflictError" }));
+    expect(actions.instructions).toBe("Keep my instructions");
+
+    await actions.reconcile();
+    expect(actions.reviewRequired).toBe(false);
+  });
+
   it("settles as gone when readback returns NotFound after the settle window", async () => {
     using clock = manualClock();
     const mutate = vi.fn().mockRejectedValueOnce(new Error("lost send reply"));
