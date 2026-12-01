@@ -3638,11 +3638,12 @@
         "apps/server/src/jones/updates/preparation/lifecycle.test.ts",
         "apps/server/src/jones/updates/preparation/supervisor.test.ts",
         "apps/server/src/jones/updates/preparation/sweep.test.ts",
+        "apps/server/src/jones/updates/preparation/releasedLedger.test.ts",
         "apps/server/src/jones/updates/preparation/responsiveness.test.ts",
         "apps/server/src/jones/updates/operations/operations.test.ts",
         "apps/server/src/jones/updates/JonesUpdater.test.ts"
       ],
-      "scope": "Reservation and launch remain under the existing job lock; immutable owner-controlled released evidence bypasses historical SQLite locks. Coalesced cleanup demand bounds failure retries, follows underlying worker settlement, and quiesces for expected retention and standing holds. History files are retained and still scanned linearly. Scale, race, cancellation and refusal cases are synthetic source coverage, not measured VPS latency."
+      "scope": "Reservation and launch remain under the existing job lock; immutable owner-controlled released evidence bypasses historical SQLite locks. Coalesced cleanup demand bounds failure retries, follows underlying worker settlement, and quiesces for expected retention and standing holds. The sweep compacts proven-released history into one durable released-ID ledger before removing tombstones and owner lock files under each job lock; reservation refuses and release readers accept ledgered IDs, and native-effects recovery tombstones are kept. Empty DMG mount and extraction scratch is reclaimed only when same-device, empty and absent from the host attachment inventory. Scale, race, cancellation and refusal cases are synthetic source coverage, not measured VPS latency."
     },
     {
       "id": "start-refusal-retention",

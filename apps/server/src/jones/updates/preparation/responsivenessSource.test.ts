@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it, onTestFinished } from "vite-plus/test";
-import { preparationLifecycleJobIds } from "./lifecycle.ts";
+import { preparationRecordedJobIds } from "./lifecycle.ts";
 import {
   BASELINE,
   fixtureHost,
@@ -141,7 +141,7 @@ it("joins a real failed source job and its queued automatic sweep before the fin
     captured: [running.settled],
     failed: true,
     cacheRoot: home.cacheRoot,
-    jobIds: () => preparationLifecycleJobIds(home.base),
+    jobIds: () => preparationRecordedJobIds(home.base),
   });
   expect(joins).toHaveLength(3);
   expect(joins.filter((join) => join.kind === "failed")).toHaveLength(1);
@@ -174,7 +174,7 @@ it("refuses unknown ownership without removing the captured material", async () 
   ).rejects.toThrow("unconfirmed");
   expect((await NodeFSP.stat(home.root)).isDirectory()).toBe(true);
   // This negative case never starts a job; only its own inert synthetic material is removed.
-  expect(await preparationLifecycleJobIds(home.base)).toEqual([]);
+  expect(await preparationRecordedJobIds(home.base)).toEqual([]);
   await home.remove();
 });
 

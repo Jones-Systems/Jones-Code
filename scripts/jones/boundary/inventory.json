@@ -1101,6 +1101,8 @@
     "apps/server/src/jones/updates/operations/recoveryPreflight.ts": "jones-owned",
     "apps/server/src/jones/updates/preparation/lifecycle.test.ts": "jones-owned",
     "apps/server/src/jones/updates/preparation/lifecycle.ts": "jones-owned",
+    "apps/server/src/jones/updates/preparation/releasedLedger.test.ts": "jones-owned",
+    "apps/server/src/jones/updates/preparation/releasedLedger.ts": "jones-owned",
     "apps/server/src/jones/updates/preparation/responsivenessSource.test.ts": "jones-owned",
     "apps/server/src/jones/updates/preparation/responsivenessSource.ts": "jones-owned",
     "apps/server/src/jones/updates/recoverQualifiedStage.test.ts": "jones-owned",

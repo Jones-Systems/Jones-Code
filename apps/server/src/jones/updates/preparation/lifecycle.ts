@@ -8,6 +8,7 @@ import {
   writeDurableJson,
   type PreparationJob,
 } from "./protocol.ts";
+import { readReleasedLedger, releasedLedgerContains } from "./releasedLedger.ts";
 
 type Identity = { readonly pid: number; readonly processGroup: number };
 type Launch = {
@@ -118,8 +119,10 @@ export async function readTerminalRelease(baseDir: string, jobId: string): Promi
     } finally {
       await fd.close();
     }
-  } catch {
-    return false;
+  } catch (cause) {
+    // A compacted tombstone's ID is retained by the durable released ledger instead.
+    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    return await releasedLedgerContains(baseDir, jobId).catch(() => false);
   }
 }
 
@@ -145,6 +148,16 @@ export async function preparationLifecycleJobIds(baseDir: string): Promise<Reado
   ];
 }
 
+/** Every job this home recorded: lifecycle records plus released IDs compacted into the ledger. */
+export async function preparationRecordedJobIds(baseDir: string): Promise<ReadonlyArray<string>> {
+  return [
+    ...new Set([
+      ...(await preparationLifecycleJobIds(baseDir)),
+      ...(await readReleasedLedger(baseDir)),
+    ]),
+  ];
+}
+
 /** Lifecycle evidence outlives scratch deletion. Parent and worker have separate single-writer files. */
 export function preparationLifecycle(baseDir: string, jobId: string) {
   if (!isPreparationJobId(jobId)) throw new Error("Invalid preparation lifecycle ID.");
@@ -164,6 +177,9 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   };
   return {
     reserve: async (kind: PreparationJob["kind"]) => {
+      // A compacted released ID has no tombstone left to make the exclusive create fail.
+      if (await releasedLedgerContains(baseDir, jobId))
+        throw new Error("Preparation job ID was already released.");
       await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
       await writeDurableJson(
         launchFile,
@@ -211,6 +227,8 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
     ): Promise<PreparationRelease> =>
       ordered(async () => {
         try {
+          if ((await missing(launchFile)) && (await releasedLedgerContains(baseDir, jobId)))
+            return (await missing(effectFile)) ? "released" : "unknown";
           const raw = (await readBoundedJson(launchFile, LIMIT)) as Launch;
           if (
             raw.schema !== 1 ||
