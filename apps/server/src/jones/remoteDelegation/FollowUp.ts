@@ -256,6 +256,11 @@ export const make = Effect.gen(function* () {
     const { scope, environmentId, capture } = input;
     if (scope.thread === undefined) return undefined;
     const parentThreadId = scope.thread.threadId;
+    const caller = {
+      environmentId: scope.environmentId,
+      requestNamespace: scope.requestNamespace,
+      thread: scope.thread,
+    };
     const forwardedKey = String(capture.arguments.clientRequestId);
     const directKey = input.directSend === undefined ? undefined : forwardedKey;
     const directSendRecorded =
@@ -273,17 +278,21 @@ export const make = Effect.gen(function* () {
       environmentId,
       arguments: { ...capture.arguments, clientRequestId: intentKey },
     };
-    const existing = yield* store.find(commandId, request);
+    const findExisting = Effect.gen(function* () {
+      const exact = yield* store.find(commandId, request);
+      if (exact !== undefined || directKey === undefined) return exact;
+      return yield* store.findByCallerKey(caller.environmentId, parentThreadId, directKey, request);
+    });
+    const existing = yield* findExisting;
     if (existing !== undefined) {
       const port = yield* owner();
       return yield* port.inParentTransaction(
-        scope.thread.threadId,
+        parentThreadId,
         Effect.gen(function* () {
-          yield* port.assertParentCaller(
-            existing.envelope.scope,
-            existing.envelope.request.parentRunId,
-          );
-          return (yield* store.find(commandId, request))!;
+          const replay = yield* findExisting;
+          if (replay === undefined) return yield* pending();
+          yield* port.assertParentCaller(caller, replay.envelope.request.parentRunId);
+          return replay;
         }),
       );
     }
@@ -377,12 +386,9 @@ export const make = Effect.gen(function* () {
       scope.thread.threadId,
       Effect.gen(function* () {
         if (yield* directSendRecorded) return undefined;
-        const replay = yield* store.find(commandId, request);
+        const replay = yield* findExisting;
         if (replay !== undefined) {
-          yield* port.assertParentCaller(
-            replay.envelope.scope,
-            replay.envelope.request.parentRunId,
-          );
+          yield* port.assertParentCaller(caller, replay.envelope.request.parentRunId);
           return replay;
         }
         const outstanding = yield* store.pendingForTarget(
@@ -415,11 +421,6 @@ export const make = Effect.gen(function* () {
           );
         if (previous.result === null && !(yield* store.isRecordedTask(previous.id)))
           return yield* pending();
-        const caller = {
-          environmentId: scope.environmentId,
-          requestNamespace: scope.requestNamespace,
-          thread: scope.thread!,
-        };
         yield* port.assertParentCaller(caller, run.id);
         yield* refuseUnsolicitedSupervision(parent.thread, input.targetModes);
         const link = yield* links.get(environmentId).pipe(Effect.mapError(pending));

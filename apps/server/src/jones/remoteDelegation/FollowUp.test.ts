@@ -66,6 +66,7 @@ const fixture = Effect.gen(function* () {
   let generation = "link-generation-1";
   let locked = false;
   let authenticated = true;
+  let activeCaller = base.scope;
   let supported = true;
   let offeredFeatures: Record<string, string> | undefined;
   let receipt: typeof FollowUp.FollowUpReceipt.Type | undefined;
@@ -115,7 +116,8 @@ const fixture = Effect.gen(function* () {
         assert.isTrue(locked);
         if (
           !authenticated ||
-          scope.thread.providerSessionId !== base.scope.thread!.providerSessionId ||
+          scope.requestNamespace !== activeCaller.requestNamespace ||
+          scope.thread.providerSessionId !== activeCaller.thread!.providerSessionId ||
           !runs.some((run) => run.id === runId && Threads.isActiveRun(run))
         )
           return yield* new OrchestratorMcpFailure({
@@ -371,6 +373,28 @@ const fixture = Effect.gen(function* () {
     authenticate: (value: boolean) => {
       authenticated = value;
     },
+    renewCredential: () => {
+      activeCaller = {
+        ...activeCaller,
+        registryIssued: true,
+        requestNamespace: "renewed-parent-session",
+        thread: { ...activeCaller.thread!, providerSessionId: "renewed-mcp-parent" },
+      };
+      return activeCaller;
+    },
+    completeTask: (taskId: NodeId) => {
+      tasks = tasks.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              status: "completed",
+              result: "Follow-up finished",
+              completedAt: base.now,
+              updatedAt: DateTime.add(base.now, { seconds: 1 }),
+            }
+          : task,
+      );
+    },
     replaceLink: () => {
       generation = "replacement-generation";
     },
@@ -513,6 +537,60 @@ it.effect("a persisted follow-up retains its original wire key", () =>
     assert.deepEqual(replayed, original);
     assert.deepEqual(f.readCalls, []);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a completed follow-up replays across credential renewal without blocking a fresh key",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const initial = {
+        ...f.input,
+        scope: { ...f.input.scope, registryIssued: true as const },
+        directSend: { requestDigest: "b".repeat(64), legacyFollowUpKey: "old-credential-key" },
+      };
+      const intent = (yield* f.service.prepare(initial))!;
+      const first = yield* f.service.send(intent, () =>
+        Effect.gen(function* () {
+          const accepted = yield* f
+            .recordDirectReceipt(
+              String(initial.capture.arguments.clientRequestId),
+              initial.requestDigest,
+            )
+            .pipe(Effect.orDie);
+          return yield* f.network(accepted);
+        }),
+      );
+      f.completeTask(intent.taskId!);
+
+      const retry = {
+        ...initial,
+        scope: f.renewCredential(),
+        directSend: { ...initial.directSend, legacyFollowUpKey: "renewed-credential-key" },
+      };
+      const service = yield* f.make();
+      const replay = yield* service.prepare(retry).pipe(
+        Effect.flatMap((prepared) => service.send(prepared!, () => f.network(first))),
+        Effect.result,
+      );
+      const fresh = (yield* service.prepare({
+        ...retry,
+        capture: {
+          ...retry.capture,
+          arguments: { ...retry.capture.arguments, clientRequestId: "fresh-stable-key" },
+        },
+        directSend: { ...retry.directSend, legacyFollowUpKey: "fresh-credential-key" },
+      }))!;
+      const next = yield* service.send(fresh, () =>
+        f.network({ ...f.sent, runId: RunId.make("fresh-remote-run") }),
+      );
+
+      assert.deepInclude(replay, { _tag: "Success", success: first });
+      assert.notEqual(next.taskId, first.taskId);
+      assert.equal(f.tasks().length, 3);
+      assert.equal(f.counts().sends, 2);
+      assert.deepEqual(yield* f.store.pending, []);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("Stop during a pre-SEND probe releases the unstarted follow-up", () =>

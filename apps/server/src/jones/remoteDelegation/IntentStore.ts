@@ -383,6 +383,10 @@ export interface FollowUpIntent extends Omit<Intent, "envelope" | "launched"> {
   readonly envelope: FollowUpEnvelope;
   readonly launched: typeof OrchestratorMcpThreadSendResult.Type | null;
 }
+interface FollowUpRequest {
+  readonly environmentId: EnvironmentId;
+  readonly arguments: Readonly<Record<string, unknown>> & { readonly clientRequestId: string };
+}
 const decodeFollowUpSelectors = Schema.decodeUnknownSync(
   Schema.Struct({
     threadId: ThreadId,
@@ -451,6 +455,29 @@ export const makeFollowUps = Effect.gen(function* () {
   return {
     get,
     find,
+    findByCallerKey: Effect.fn("FollowUpIntent.findByCallerKey")(function* (
+      originEnvironmentId: EnvironmentId,
+      parentThreadId: ThreadId,
+      forwardedKey: string,
+      request: FollowUpRequest,
+    ) {
+      // The wire key survives credential renewal. The stored request retains its original local key.
+      const [row] = yield* sql<{ command_id: CommandId; local_key: string | null }>`
+        SELECT command_id, json_extract(request_json, '$.arguments.clientRequestId') AS local_key
+        FROM jones_remote_delegation_intents
+        WHERE json_extract(envelope_json, '$.kind') = 'remote-followup/v1'
+          AND json_extract(envelope_json, '$.scope.environmentId') = ${originEnvironmentId}
+          AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+          AND json_extract(envelope_json, '$.environmentId') = ${request.environmentId}
+          AND json_extract(envelope_json, '$.send.arguments.clientRequestId') = ${forwardedKey}
+        ORDER BY created_at, command_id LIMIT 1`.pipe(Effect.mapError(storageFailure));
+      if (row === undefined) return undefined;
+      if (typeof row.local_key !== "string") return yield* storageFailure();
+      return yield* find(row.command_id, {
+        ...request,
+        arguments: { ...request.arguments, clientRequestId: row.local_key },
+      });
+    }),
     directSendRecorded: (environmentId: EnvironmentId, forwardedKey: string) =>
       sql`SELECT 1 FROM jones_direct_remote_child_sends
         WHERE environment_id = ${environmentId} AND forwarded_key = ${forwardedKey}`.pipe(
