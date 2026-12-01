@@ -126,49 +126,51 @@ const layerTestProviderInstanceRegistry = Layer.merge(
   }),
 );
 
-const layerTest = Layer.mergeAll(
-  RuntimeLayer.layer,
-  RuntimeLayer.layerEventSink,
-  ThreadCommandExecutor.layer,
-  EffectOutbox.layer,
-).pipe(
-  Layer.provideMerge(Layer.merge(RuntimeLayer.layerProjectService, WorktreeSetupTracker.layer)),
-  Layer.provide(
-    Layer.mock(WorkspacePaths.WorkspacePaths)({
-      normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
-    }),
-  ),
-  Layer.provide(ProviderTurnStartServiceTestkit.layer),
-  Layer.provide(
-    Layer.succeed(ProjectEnrichmentService.ProjectEnrichmentService, {
-      peek: () =>
-        Effect.succeed({
-          repositoryIdentity: null,
-          faviconPath: null,
-          repositoryIdentityResolved: false,
-        }),
-      request: () => Effect.void,
-      readRepositoryIdentity: () => Effect.succeed(null),
-      getAvailable: () =>
-        Effect.succeed({
-          repositoryIdentity: null,
-          faviconPath: null,
-          repositoryIdentityResolved: false,
-        }),
-      invalidate: () => Effect.void,
-      refreshRepositoryIdentity: () => Effect.void,
-      subscribeChanges: Effect.never,
-    }),
-  ),
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provide(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerPlatformTest),
-);
+const layerTestWithSettings = (settings: Parameters<typeof ServerSettings.layerTest>[0] = {}) =>
+  Layer.mergeAll(
+    RuntimeLayer.layer,
+    RuntimeLayer.layerEventSink,
+    ThreadCommandExecutor.layer,
+    EffectOutbox.layer,
+  ).pipe(
+    Layer.provideMerge(Layer.merge(RuntimeLayer.layerProjectService, WorktreeSetupTracker.layer)),
+    Layer.provide(
+      Layer.mock(WorkspacePaths.WorkspacePaths)({
+        normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
+      }),
+    ),
+    Layer.provide(ProviderTurnStartServiceTestkit.layer),
+    Layer.provide(
+      Layer.succeed(ProjectEnrichmentService.ProjectEnrichmentService, {
+        peek: () =>
+          Effect.succeed({
+            repositoryIdentity: null,
+            faviconPath: null,
+            repositoryIdentityResolved: false,
+          }),
+        request: () => Effect.void,
+        readRepositoryIdentity: () => Effect.succeed(null),
+        getAvailable: () =>
+          Effect.succeed({
+            repositoryIdentity: null,
+            faviconPath: null,
+            repositoryIdentityResolved: false,
+          }),
+        invalidate: () => Effect.void,
+        refreshRepositoryIdentity: () => Effect.void,
+        subscribeChanges: Effect.never,
+      }),
+    ),
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(layerCheckpointStoreTest),
+    Layer.provide(layerServerConfig),
+    Layer.provide(ServerSettings.layerTest(settings)),
+    Layer.provide(layerTestProviderInstanceRegistry),
+    Layer.provide(layerPlatformTest),
+  );
+const layerTest = layerTestWithSettings();
 
 // ProviderContinuationService consumes the orchestrator's continuation queue, as in production.
 const layerContinuationWorkerTest = ProviderContinuationService.layer.pipe(
@@ -5298,6 +5300,115 @@ it.effect.each([false, true])(
       );
     }).pipe(Effect.provide(layerTest)),
 );
+
+const claudeUsageLimitMessage =
+  "Claude usage limit reached. Send the message again once the limit resets.";
+
+/** A delegated child fails on a usage limit with a reset time; returns what its parent is told. */
+const limitedChildResult = (name: string) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const parentThreadId = ThreadId.make(`thread:${name}-parent`);
+    const projectId = ProjectId.make(`project:${name}`);
+    const parentRunId = RunId.make(`run:${name}-parent`);
+    const rootNodeId = NodeId.make(`node:${name}-parent`);
+    yield* seedParentWithTerminalTask({
+      threadId: parentThreadId,
+      projectId,
+      runId: parentRunId,
+      rootNodeId,
+      taskId: NodeId.make(`node:${name}-seed`),
+      deliveryState: "acknowledged",
+      now,
+    });
+    const child = yield* seedRestartCancelledChild({
+      parentThreadId,
+      projectId,
+      parentRunId,
+      rootNodeId,
+      name: `${name}-child`,
+      completionWake: "always",
+      continuationPending: false,
+      runStatus: "completed",
+      now,
+    });
+    const childRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs[0]!;
+    const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+    yield* eventSink.write({
+      commandId: reconcileCommandId(`${name}-child-limited`),
+      events: [
+        {
+          id: EventId.make(`event:${name}-child-failed`),
+          type: "run.updated",
+          threadId: child.childThreadId,
+          runId: childRun.id,
+          occurredAt: now,
+          payload: { ...childRun, status: "failed", completedAt: now },
+        },
+        {
+          id: EventId.make(`event:${name}-child-error`),
+          type: "turn-item.updated",
+          threadId: child.childThreadId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`turn-item:${name}-child-error`),
+            type: "error",
+            threadId: child.childThreadId,
+            runId: childRun.id,
+            nodeId: childRun.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              message: claudeUsageLimitMessage,
+              code: "usageLimitExceeded",
+              retryable: null,
+              resetAt,
+            },
+          },
+        },
+      ],
+    });
+    yield* orchestrator.recoverDelegatedTasks;
+    const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+      (row) => row.id === child.taskId,
+    );
+    return { resetAt, result: task?.result };
+  });
+
+it.layer(layerTestWithSettings({ autoResumeLimitedThreads: true }))(
+  "a usage-limited delegated child with auto-resume on",
+  (it) => {
+    it.effect("a usage-limited child result states the scheduled auto-resume", () =>
+      Effect.gen(function* () {
+        const { resetAt, result } = yield* limitedChildResult("limit-note");
+        assert.equal(
+          result,
+          `Claude usage limit reached.\n\nThis task resumes automatically after ${resetAt} and will report again; do not re-send or re-delegate.`,
+        );
+      }),
+    );
+  },
+);
+
+it.layer(layerTest)("a usage-limited delegated child with auto-resume off", (it) => {
+  it.effect("keeps the provider's own instruction when the server will not resume it", () =>
+    Effect.gen(function* () {
+      const { result } = yield* limitedChildResult("limit-no-note");
+      assert.equal(result, claudeUsageLimitMessage);
+    }),
+  );
+});
 
 it.layer(layerTest)("delegated tasks across a server restart", (it) => {
   it.effect.each([

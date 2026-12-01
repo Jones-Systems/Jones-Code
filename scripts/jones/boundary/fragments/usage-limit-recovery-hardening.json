@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "usage-limit-recovery-hardening",
+  "jonesOwnedPaths": [],
+  "hookPaths": ["apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/LimitResumeOutcome.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/LimitedChildResult.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts",
+      "to": "apps/server/src/jones/orchestration/LimitResumeOutcome.ts"
+    }
+  ]
+}
