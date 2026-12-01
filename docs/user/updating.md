@@ -479,7 +479,7 @@ use a separate home directory when a separate server is intended.
 
 ## Update providers
 
-Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
+Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
 
 ## Mobile updates
 
@@ -500,9 +500,8 @@ advertised update capabilities, and permission to operate it. They do not instal
 a phone binary.
 Provider update checks and restart continuation preferences are in
 **Settings → Maintenance**. If provider update checks are disabled, enable them
-there before refreshing to find newer versions. The same setting controls whether
-T3 Code downloads model catalog updates, so with it off new models may not appear
-until you enable it and refresh provider status.
+there before refreshing to find newer versions. In Jones Code this setting does
+not download model catalog updates; the catalog comes with the installed build.
 
 Phone binaries remain managed by the App Store or Google Play. The mobile app
 can also download updates in the background and apply them when you next leave the app.

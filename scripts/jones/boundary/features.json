@@ -732,7 +732,9 @@
         "apps/web/src/components/voiceReview/voiceReviewActions.test.ts",
         "apps/server/src/voiceReview/composition.test.ts",
         "apps/server/src/voiceReview/native.test.ts",
-        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx"
+        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx",
+        "packages/contracts/src/jones/tolerantDecode.test.ts",
+        "packages/contracts/src/jones/voiceReviewCompatibility.test.ts"
       ]
     },
     {

@@ -6,7 +6,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   AuthSessionId,
-  VoiceReviewUnavailableError,
+  VoiceReviewDraftList,
+  VoiceReviewRecentList,
   type EnvironmentSessionPrincipalShape,
   type VoiceReviewError,
   type WorkQueueMetadataResult,
@@ -15,6 +16,7 @@ import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import {
   layer as voiceReviewLayer,
@@ -50,6 +52,8 @@ const principal: EnvironmentSessionPrincipalShape = {
   scopes: new Set(["orchestration:read", "orchestration:operate"]),
 };
 const environmentRef = "fx-environment";
+const encodeRecentList = Schema.encodeUnknownEffect(VoiceReviewRecentList);
+const encodeDraftList = Schema.encodeUnknownEffect(VoiceReviewDraftList);
 const sampledAt = 1_800_000_000_000;
 
 interface Harness {
@@ -222,7 +226,7 @@ describe("voice review fixture against the real bridge", () => {
       });
     }));
 
-  effectIt.effect("pins the future profile to today's strict decoding", () =>
+  effectIt.effect("serves the future profile through tolerant decoding", () =>
     Effect.gen(function* () {
       const harness = yield* scopedHarness;
       yield* control(harness, { profile: "future" });
@@ -230,21 +234,55 @@ describe("voice review fixture against the real bridge", () => {
         voiceReviewLayer,
         Layer.succeed(VoiceReviewDependencies, { config: harness.config(), fetcher: fetch }),
       );
-      const failure = (
-        run: (voice: typeof VoiceReview.Service) => Effect.Effect<unknown, VoiceReviewError>,
+      const read = <A>(
+        run: (voice: typeof VoiceReview.Service) => Effect.Effect<A, VoiceReviewError>,
       ) =>
-        Effect.flip(
-          Effect.gen(function* () {
-            return yield* Effect.asVoid(run(yield* VoiceReview));
-          }),
-        ).pipe(Effect.provide(service));
-      // R3-C flips these expectations: tolerant decoding degrades each case instead of failing the surface.
-      expect(yield* failure((voice) => voice.recent(principal, 50))).toBeInstanceOf(
-        VoiceReviewUnavailableError,
-      );
-      expect(yield* failure((voice) => voice.list(principal, "pending", 50))).toBeInstanceOf(
-        VoiceReviewUnavailableError,
-      );
+        Effect.gen(function* () {
+          return yield* run(yield* VoiceReview);
+        }).pipe(Effect.provide(service));
+
+      // The entry without a draft is dropped and reported; the readable entries still arrive.
+      const recent = yield* read((voice) => voice.recent(principal, 50));
+      expect(recent).toMatchObject({ partial: true, unavailable: ["entries"] });
+      expect(recent.entries.map((entry) => entry.draft.id)).toEqual(["fx-queued", "fx-sent"]);
+      const [unknownTextState, extraLinksKey] = recent.entries;
+      // An unknown text_state falls back to "unavailable", so the text and links are withheld.
+      expect(unknownTextState).toMatchObject({
+        text_state: "unavailable",
+        text: null,
+        original_source_text: null,
+        text_origin: null,
+        draft: { text: null },
+        queue_delivery_links: null,
+        queue_delivery_omission: "text_retention",
+      });
+      // The extra links key is stripped; the links themselves stay ready.
+      expect(extraLinksKey).toMatchObject({
+        text_state: "available",
+        queue_delivery_links: {
+          status: "ready",
+          reason: null,
+          deliveries: [{ delivery_id: "fx-delivery-sent-1", queue_request_id: "fx-req-sent-1" }],
+          unlinked_delivery_count: 0,
+        },
+        queue_delivery_omission: "none",
+      });
+      expect(extraLinksKey?.queue_delivery_links).not.toHaveProperty("coverage_hint");
+
+      // A draft in an unknown state is omitted and counted; extra keys and the unknown
+      // routing_state are dropped from the readable drafts.
+      const pending = yield* read((voice) => voice.list(principal, "pending", 50));
+      expect(pending.omitted_draft_count).toBe(1);
+      expect(pending.drafts.map((draft) => draft.id)).toEqual(["fx-held", "fx-blocked"]);
+      const [held, blocked] = pending.drafts;
+      expect(held).not.toHaveProperty("routing_state");
+      expect(blocked).toMatchObject({ reason: "route_required", routing_state: "owner_required" });
+      for (const draft of pending.drafts) expect(draft).not.toHaveProperty("future_hint");
+
+      // Nothing from the future broker reaches the client, and both results encode as sent.
+      expect(JSON.stringify({ recent, pending })).not.toMatch(/future/);
+      expect(yield* encodeRecentList(recent)).toEqual(recent);
+      expect(yield* encodeDraftList(pending)).toEqual(pending);
     }).pipe(Effect.scoped),
   );
 });

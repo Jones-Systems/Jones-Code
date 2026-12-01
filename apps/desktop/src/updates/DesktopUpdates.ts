@@ -1,6 +1,7 @@
 import { DesktopUpdates, makeDesktopUpdateStateCell } from "./DesktopUpdatesService.ts";
 export { DesktopUpdates } from "./DesktopUpdatesService.ts";
 import { makeJonesDesktopUpdates } from "../jones/updates/jonesDesktopUpdatesService.ts";
+import { isJonesPreviewUpdateTarget } from "../jones/updates/previewUpdateTarget.ts";
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native plan adapter supplies UUIDs and its scheduling clock.
 import * as NodeCrypto from "node:crypto";
 import {
@@ -416,11 +417,13 @@ export const make = Effect.gen(function* () {
   // Unsigned Jones previews use qualified Actions artifacts and a native activation
   // helper. They never create a synthetic Electron/Squirrel update feed.
   if (
-    environment.platform === "darwin" &&
-    environment.isPackaged &&
-    !environment.isDevelopment &&
-    !mockUpdates &&
-    /-preview\.\d{8}\.\d+(?:\.\d+)?$/.test(environment.appVersion)
+    isJonesPreviewUpdateTarget({
+      platform: environment.platform,
+      isPackaged: environment.isPackaged,
+      isDevelopment: environment.isDevelopment,
+      mockUpdates,
+      appVersion: environment.appVersion,
+    })
   ) {
     const context = yield* Effect.context<never>();
     // Native preparation authenticates with the desktop's own local session. main.ts provides

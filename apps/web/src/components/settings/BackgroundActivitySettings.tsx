@@ -12,6 +12,7 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
+import { ProviderHealthIntervalDescription } from "../../jones/settings/ProviderUpdateCopy";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { Button } from "../ui/button";
 import {
@@ -218,10 +219,7 @@ function BackgroundActivityAdvancedDialog({
                   <T>Provider health interval</T>
                 </div>
                 <p className="text-xs leading-relaxed text-muted-foreground">
-                  <T>
-                    Refresh provider availability, versions, and auth state. Model catalog updates
-                    follow Provider update checks.
-                  </T>
+                  <ProviderHealthIntervalDescription />
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-2">

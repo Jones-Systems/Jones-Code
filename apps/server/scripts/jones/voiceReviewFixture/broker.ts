@@ -618,10 +618,25 @@ export const startVoiceReviewFixture = async (
           pending
             ? isOpen(d)
             : d.state === "released" || d.state === "deleted" || d.state === "expired";
-        return reply(200, {
-          server_now: iso(virtualNow()),
-          drafts: [...drafts.values()].filter(wanted).slice(0, bounded).map(present),
-        });
+        const listed: Record<string, unknown>[] = [...drafts.values()]
+          .filter(wanted)
+          .slice(0, bounded)
+          .map(present);
+        const [first] = listed;
+        // The future pending list adds an unknown draft key and a draft whose state has no fallback.
+        const shaped =
+          profile === "future" && pending && first !== undefined
+            ? [
+                ...listed.map((draft) => ({ ...draft, future_hint: "future" })),
+                {
+                  ...first,
+                  id: "fx-future-state",
+                  state: "future_state",
+                  text: `${FIXTURE_TEXT_PREFIX}Future draft in a state this server cannot read.`,
+                },
+              ].slice(0, bounded)
+            : listed;
+        return reply(200, { server_now: iso(virtualNow()), drafts: shaped });
       }
       if (area === "prompt-review" && kind === "drafts" && id !== undefined) {
         const draft = drafts.get(id);
