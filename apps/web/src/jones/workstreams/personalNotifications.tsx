@@ -74,6 +74,20 @@ export function showPersonalAssignment(workstreamName: string | null, pinned: bo
     }),
   );
 }
+export function showPersonalPositionWaiting() {
+  const key = "placement:waiting";
+  if (toasts.has(key)) return;
+  toasts.set(
+    key,
+    toastManager.add({
+      ...stackedThreadToast({
+        type: "warning",
+        title: m(msg("Still waiting to confirm the thread position")),
+      }),
+      onClose: () => toasts.delete(key),
+    }),
+  );
+}
 export function showPersonalPositionRejected() {
   toastManager.add({
     type: "warning",

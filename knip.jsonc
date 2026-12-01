@@ -104,6 +104,7 @@
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
+        "scripts/jones/workstreamOrderFixture.ts",
         // The physical-host operator and relay launch these fixtures by filename.
         "integration/jones-e2e/physicalHost.ts",
         "integration/jones-e2e/physicalHost.worker.ts",

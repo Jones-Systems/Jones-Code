@@ -338,7 +338,7 @@ describe("personal thread pointer placement", () => {
                   neighbor,
                   after,
                   state,
-                  savedOrder: { state, readRoster: () => rows },
+                  savedOrder: { state, readRoster: () => savedRows },
                   activeThreads: visible,
                   orderRoster: rows,
                   // Raw stored keys: the planner keys every planned member by its sort key.
@@ -347,6 +347,7 @@ describe("personal thread pointer placement", () => {
                   ),
                   reorderableKeys: new Set(rows.map(shellKey)),
                   allowReorder: true,
+                  supportsExpectedPosition: () => true,
                   controller,
                   canOperate: () => true,
                   unpin,
@@ -363,7 +364,6 @@ describe("personal thread pointer placement", () => {
                     return true;
                   },
                   live: {
-                    thread: (row) => savedRows.find((entry) => entry.id === row.id) ?? null,
                     state: () => registry.get(controller.state),
                   },
                   onAssignmentFailure: (failure) => {

@@ -243,6 +243,7 @@ export interface FakeThread {
   readonly activeOrderKey?: OrchestrationV2ThreadShell["activeOrderKey"];
   readonly snoozedUntil?: OrchestrationV2ThreadShell["snoozedUntil"];
   readonly lastSnoozeWakeAt?: OrchestrationV2ThreadShell["lastSnoozeWakeAt"];
+  readonly handoff?: OrchestrationV2ThreadShell["handoff"];
   readonly settled?: true;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
@@ -342,6 +343,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     ...(thread.activeOrderKey === undefined ? {} : { activeOrderKey: thread.activeOrderKey }),
     ...(thread.snoozedUntil === undefined ? {} : { snoozedUntil: thread.snoozedUntil }),
     ...(thread.lastSnoozeWakeAt === undefined ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
+    ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
     id: thread.id,
     projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
@@ -616,23 +618,67 @@ const session: EnvironmentConnectionLease["session"] = {
   closed: Effect.never,
 };
 
-/** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
+type SecondaryFixture = {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly threads: readonly FakeThread[];
+};
+let secondaryFixture: SecondaryFixture | undefined;
+
+function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease["session"] {
+  const config = {
+    ...serverConfig(),
+    environment: {
+      ...serverConfig().environment,
+      environmentId: fixture.environmentId,
+      label: fixture.label,
+    },
+  };
+  return {
+    ...session,
+    initialConfig: Effect.succeed(config),
+    subscribeServerConfig: () =>
+      subscribe([{ version: 1 as const, type: "snapshot" as const, config }]),
+    client: {
+      ...session.client,
+      [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+        subscribe<OrchestrationV2ShellStreamItem>([
+          {
+            kind: "snapshot",
+            snapshot: {
+              schemaVersion: 1,
+              snapshotSequence: sequence,
+              projects: [project],
+              threads: fixture.threads.map(shellOf),
+              archivedThreads: [],
+            },
+          },
+          { kind: "synchronized" },
+        ]),
+    } as unknown as WsRpcProtocolClient,
+  };
+}
+
+/** Stands in for client-runtime's ConnectionDriver, with a read-only secondary fixture if requested. */
 export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
-  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
-    Effect.succeed({
+  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> => {
+    const secondary =
+      secondaryFixture?.environmentId === entry.target.environmentId ? secondaryFixture : undefined;
+    return Effect.succeed({
       prepared: {
-        environmentId: ENVIRONMENT_ID,
-        label: descriptor.label,
+        environmentId: secondary?.environmentId ?? ENVIRONMENT_ID,
+        label: secondary?.label ?? descriptor.label,
         httpBaseUrl: window.location.origin,
         socketUrl: window.location.origin.replace(/^http/, "ws"),
         httpAuthorization: null,
         target: entry.target,
       },
-      session,
+      session: secondary ? secondarySession(secondary) : session,
       refusedRouteIds: [],
-    }),
+    });
+  },
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -655,10 +701,13 @@ export function installFakeEnvironment(
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: unknown;
     readonly activeThreadReorder?: boolean;
+    readonly guardedActiveThreadReorder?: boolean;
+    readonly secondary?: SecondaryFixture;
     readonly pinnedThreadReorder?: boolean;
   },
 ): Disposable {
   threads = fixtures;
+  secondaryFixture = options?.secondary;
   baseServerConfig = {
     ...makeServerConfig(
       options?.providers ?? [CODEX_PROVIDER],
@@ -675,6 +724,9 @@ export function installFakeEnvironment(
         capabilities: {
           ...baseServerConfig.environment.capabilities,
           ...(options.activeThreadReorder ? { threadActiveReorder: true } : {}),
+          ...(options.guardedActiveThreadReorder
+            ? { threadActiveReorderExpectedPosition: true }
+            : {}),
           ...(options.pinnedThreadReorder ? { threadPinning: true, threadPinReorder: true } : {}),
         },
       },
@@ -715,6 +767,7 @@ export function installFakeEnvironment(
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       sendHandler = null;
       dispatched = [];
+      secondaryFixture = undefined;
       acceptCommands = false;
       projects = [project];
       holdCommand = () => false;
@@ -726,10 +779,16 @@ export function installFakeEnvironment(
 
 export async function updateFakeServerConfig(update: (config: ServerConfig) => ServerConfig) {
   baseServerConfig = update(baseServerConfig);
-  for (const queue of configSubscribers)
+  await refreshFakeServerConfig();
+}
+
+/** Updates the config on a retained fixture connection after its advertised capabilities change. */
+export async function refreshFakeServerConfig(): Promise<void> {
+  for (const queue of configSubscribers) {
     await Effect.runPromise(
       Queue.offer(queue, { version: 1, type: "snapshot", config: serverConfig() }),
     );
+  }
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */

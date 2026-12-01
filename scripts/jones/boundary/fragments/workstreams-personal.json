@@ -2,6 +2,12 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "workstreams-personal",
   "jonesOwnedPaths": [
+    "apps/server/scripts/jones/workstreamOrderFixture.ts",
+    "apps/server/scripts/jones/workstreamOrderFixture.test.ts",
+    "apps/server/src/jones/workstreams/personal/guardedReorder.ts",
+    "apps/server/src/jones/workstreams/personal/guardedReorder.integration.test.ts",
+    "apps/web/src/jones/workstreams/personalPlacementLanes.ts",
+    "apps/web/src/jones/workstreams/personalPlacementOperation.ts",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
     "apps/web/src/jones/composer/newThreadWorkstream.ts",
@@ -782,6 +788,22 @@
     "scripts/jones/boundary/fragments/workstreams-rebuild-integration.json"
   ],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/workstreams/personal/guardedReorder.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useThreadActions.ts",
+      "to": "packages/contracts/src/jones/activeThreadExpectedPosition.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/operations/commands.ts",
+      "to": "packages/contracts/src/jones/activeThreadExpectedPosition.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestrationV2.ts",
+      "to": "packages/contracts/src/jones/activeThreadExpectedPosition.ts"
+    },
     {
       "from": "apps/web/src/components/ThreadContextChip.tsx",
       "to": "apps/web/src/jones/workstreams/useLinkedThreadWorkstreamMenu.tsx"

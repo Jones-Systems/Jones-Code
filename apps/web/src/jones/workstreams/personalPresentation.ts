@@ -67,6 +67,7 @@ export function personalSidebarRoster(
   },
   keepsAwakeMemberUnassigned: (thread: EnvironmentThreadShell) => boolean = () => false,
 ) {
+  // Assigned pins follow the sorted active rows in the rendered lane.
   const candidates = [
     ...partition.activeThreads,
     ...partition.pinnedThreads,

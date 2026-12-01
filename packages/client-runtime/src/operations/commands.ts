@@ -1,5 +1,6 @@
 import { resolveDefaultWorktreeBaseBranch } from "@t3tools/shared/git";
 import { requireMonitorGuardedSettle } from "../jones/threadMonitor/guardedSettle.ts";
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { requireQueuedRunStart } from "../jones/queue/commands.ts";
 export { promoteQueuedBatch, type PromoteQueuedBatchInput } from "../jones/queue/commands.ts";
@@ -147,6 +148,7 @@ export interface ReorderPinnedThreadInput extends ThreadCommandInput {
 
 export interface ReorderActiveThreadInput extends ThreadCommandInput {
   readonly orderKey: string;
+  readonly expectedPosition?: ActiveThreadExpectedPosition;
 }
 
 export interface SnoozeThreadInput extends ThreadCommandInput {
@@ -362,12 +364,15 @@ export function withCommandDispatch<A, E, R, D>(
   });
 }
 
-const dispatch = Effect.fnUntraced(function* (command: OrchestrationV2Command) {
+const dispatch = Effect.fnUntraced(function* (
+  command: OrchestrationV2Command,
+  negotiatedSession?: RpcSession,
+) {
   const observe = yield* CommandDispatchObserver;
-  if (observe === undefined)
+  if (negotiatedSession === undefined && observe === undefined)
     return yield* request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
-  const session = yield* currentSession();
-  observe(session);
+  const session = negotiatedSession ?? (yield* currentSession());
+  observe?.(session);
   return yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
 });
 
@@ -712,12 +717,27 @@ export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedT
 export const reorderActiveThread = Effect.fn("EnvironmentCommands.reorderActiveThread")(function* (
   input: ReorderActiveThreadInput,
 ) {
-  return yield* dispatch({
-    type: "thread.active.reorder",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    orderKey: input.orderKey,
-  });
+  // Use the same session for negotiation and dispatch, including during reconnect.
+  const session = input.expectedPosition === undefined ? undefined : yield* currentSession();
+  if (
+    session !== undefined &&
+    (yield* session.initialConfig).environment.capabilities.threadActiveReorderExpectedPosition !==
+      true
+  ) {
+    return yield* new OrchestrationDispatchCommandError({
+      message: "This environment does not support guarded thread positioning.",
+    });
+  }
+  return yield* dispatch(
+    {
+      type: "thread.active.reorder",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      orderKey: input.orderKey,
+      ...(input.expectedPosition === undefined ? {} : { expectedPosition: input.expectedPosition }),
+    },
+    session,
+  );
 });
 
 export const unpinThread = Effect.fn("EnvironmentCommands.unpinThread")(function* (

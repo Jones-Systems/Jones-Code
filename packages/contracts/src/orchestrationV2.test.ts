@@ -1,3 +1,4 @@
+import { OrchestrationV2Command } from "./orchestrationV2.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -47,6 +48,21 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes guarded and legacy active reorder commands", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const reorder = {
+      type: "thread.active.reorder",
+      commandId: "reorder",
+      threadId: "thread",
+      orderKey: "g",
+    };
+    expect(decode(reorder)).toEqual(reorder);
+    for (const expectedPosition of [{ orderKey: "m" }, { orderKey: null, anchorEpochMs: 123 }]) {
+      expect(decode({ ...reorder, expectedPosition })).toEqual({ ...reorder, expectedPosition });
+    }
+    expect(() => decode({ ...reorder, expectedPosition: { orderKey: null } })).toThrow();
+  });
+
   it("preserves trailing spaces in file search result paths on the wire", () => {
     const codec = Schema.toCodecJson(OrchestrationV2FileSearchResult);
     const result = { fileName: "docs/Release notes.md ", line: 3 };

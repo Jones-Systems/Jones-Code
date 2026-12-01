@@ -28,7 +28,10 @@ import {
 import { WorkstreamSidebarSection } from "./WorkstreamSidebarSection";
 import type { WorkstreamNameIconProject } from "../../jones/workstreams/WorkstreamNameIconPicker";
 import type { WorkstreamThreadAction } from "../../jones/workstreams/useStartWorkstreamThread";
-import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
+import {
+  showPersonalFailure,
+  showPersonalPositionWaiting,
+} from "../../jones/workstreams/personalNotifications";
 import {
   assignPersonalThread,
   assignPersonalThreads,
@@ -42,6 +45,10 @@ import {
   personalThreadContextRefs,
   personalThreadDragKeys,
 } from "../../jones/workstreams/personalThreadDrag";
+import {
+  personalPlacementPending,
+  runPersonalPlacement,
+} from "../../jones/workstreams/personalPlacementOperation";
 import { windowPersonalThreads } from "../../jones/workstreams/personalThreadWindow";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 import { workstreamReferenceMembers } from "../../jones/workstreams/workstreamReferenceDrop";
@@ -134,7 +141,6 @@ export function WorkstreamNativeSidebar({
   const draggedHeight = useRef(0);
   const root = useRef<HTMLDivElement | null>(null);
   const sensor = useRef<SidebarPointerSensor | null>(null);
-  const busy = useRef(false);
   const lifted = useRef<ReturnType<typeof liftPersonalThreadCard> | null>(null);
   const externalTarget = useRef<{
     key: string;
@@ -174,9 +180,9 @@ export function WorkstreamNativeSidebar({
     const isDestination = (candidate: string | null | undefined): candidate is string | null =>
       candidate === null || openWorkstreams.some((item) => item.id === candidate);
     const valid =
-      !busy.current &&
       isDestination(id) &&
       selected?.length === keys.length &&
+      !personalPlacementPending(selected) &&
       selected.every(
         (thread) => canMove(thread) && (thread.pinnedAt == null || unpinSelectionThread),
       ) &&
@@ -185,18 +191,18 @@ export function WorkstreamNativeSidebar({
     setDrop(!commit && valid ? id : undefined);
     selectionDestination.current = !commit && valid ? id : undefined;
     if (!commit || !valid || (previous !== undefined && !isDestination(previous))) return;
-    busy.current = true;
-    void assignPersonalThreads({
-      controller,
-      threads: selected,
-      id,
-      canOperate: () => Boolean(readDragSelection?.(keys)?.every(canOperate)),
-      alreadyAssigned: (thread) => groupId(thread) === id,
-      afterAssign: async (thread) =>
-        thread.pinnedAt == null || (await unpinSelectionThread?.(thread)) === true,
-    }).finally(() => {
-      busy.current = false;
-    });
+    void runPersonalPlacement(selected, showPersonalPositionWaiting, (write) =>
+      assignPersonalThreads({
+        controller,
+        threads: selected,
+        id,
+        canOperate: () => Boolean(readDragSelection?.(keys)?.every(canOperate)),
+        alreadyAssigned: (thread) => groupId(thread) === id,
+        afterAssign: async (thread) =>
+          thread.pinnedAt == null || (await unpinSelectionThread?.(thread)) === true,
+        write,
+      }),
+    );
   };
   const locate = (
     point: { x: number; y: number },
@@ -283,7 +289,7 @@ export function WorkstreamNativeSidebar({
     external = false,
     unpin?: () => Promise<boolean>,
   ) => {
-    if (busy.current || !canMove(thread) || !validTarget(target)) return false;
+    if (!canMove(thread) || !validTarget(target)) return false;
     if (
       external &&
       placeThread &&
@@ -292,9 +298,13 @@ export function WorkstreamNativeSidebar({
       return false;
     const neighbor =
       threads.find((entry) => personalThreadKey(entry) === target.neighborKey) ?? null;
+    const participants = neighbor ? [thread, neighbor] : [thread];
+    if (personalPlacementPending(participants)) return false;
     if (!placeThread && (external || groupId(thread) !== target.id)) {
-      const assigned = await move(thread, target.id);
-      return assigned && (unpin ? await unpin() : true);
+      return runPersonalPlacement(participants, showPersonalPositionWaiting, async (write) => {
+        if (!(await write(() => move(thread, target.id)))) return false;
+        return unpin ? (await write(unpin)) === true : true;
+      });
     }
     if (!placeThread && !neighbor) return false;
     if (neighbor && ((!external && !canReorder(thread)) || !canReorder(neighbor))) return false;
@@ -312,17 +322,22 @@ export function WorkstreamNativeSidebar({
     const before = neighbor ? visibleOrder().filter((entry) => entry !== key) : [];
     const neighborIndex = before.indexOf(target.neighborKey ?? undefined);
     let saved: boolean | undefined = false;
-    busy.current = true;
     try {
       if (placeThread) saved = await placeThread(thread, target.id, neighbor, target.after, unpin);
       else if (neighbor) {
-        await reorder(thread, neighbor, target.after);
-        saved = true;
+        saved = await runPersonalPlacement(
+          participants,
+          showPersonalPositionWaiting,
+          async (write) =>
+            (await write(async () => {
+              await reorder(thread, neighbor, target.after);
+              return true;
+            })) === true,
+        );
       }
     } catch {
       saved = undefined;
     }
-    busy.current = false;
     if (neighborIndex !== -1) {
       requestAnimationFrame(() => {
         const renderedIndex = visibleOrder().indexOf(key);
@@ -414,7 +429,7 @@ export function WorkstreamNativeSidebar({
   );
   const pointerDown = (event: ReactPointerEvent, thread: EnvironmentThreadShell) => {
     if (
-      busy.current ||
+      personalPlacementPending([thread]) ||
       !event.isPrimary ||
       event.button !== 0 ||
       (event.target as HTMLElement).closest("button,a,input,textarea,select")
@@ -487,7 +502,7 @@ export function WorkstreamNativeSidebar({
       onAbort: () => {},
       onStart: (point) => {
         dragKeys = personalThreadDragKeys(thread);
-        if (canMove(thread) && !busy.current) {
+        if (canMove(thread) && !personalPlacementPending([thread])) {
           draggedHeight.current = source.getBoundingClientRect().height;
           if (dragKeys.length === 1 || !readDragSelection)
             lifted.current = liftPersonalThreadCard(source, point);
