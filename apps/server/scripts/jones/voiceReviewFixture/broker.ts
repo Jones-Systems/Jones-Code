@@ -29,6 +29,33 @@ const WORKSTREAMS = [
 export type FixtureProfile = "current" | "legacy" | "future";
 const PROFILES: readonly FixtureProfile[] = ["current", "legacy", "future"];
 const QUEUE_MODES: readonly QueueMode[] = ["fresh", "stale", "corrupt"];
+/** Raw text in the seeded diagnostics manifest. The server's projection must never forward it. */
+export const FIXTURE_DIAGNOSTICS_EXCERPT = `${FIXTURE_TEXT_PREFIX}Diagnostics excerpt the server withholds.`;
+// One synthetic classifier job for fx-held, mixing scalar fields with raw text and nested detail.
+const diagnosticsJobsFor = (draftId: string) =>
+  draftId === "fx-held"
+    ? [
+        {
+          job_id: "fx-job-classify",
+          state: "completed",
+          input_digest: "fx-digest-held",
+          manifest: {
+            attempt: 1,
+            retried: false,
+            model: "fixture-classifier",
+            excerpt: FIXTURE_DIAGNOSTICS_EXCERPT,
+            context: { prompt: FIXTURE_DIAGNOSTICS_EXCERPT },
+          },
+          requested_model: "fixture-classifier",
+          observed_model: "fixture-classifier",
+          requested_effort: "low",
+          observed_effort: "low",
+          validation_outcome: "accepted",
+          void_reason: null,
+          usage: { input_tokens: 42, output_tokens: 7, note: FIXTURE_DIAGNOSTICS_EXCERPT },
+        },
+      ]
+    : [];
 const MUTATIONS = [
   "pause",
   "play",
@@ -663,7 +690,7 @@ export const startVoiceReviewFixture = async (
                 source_id: FIXTURE_SOURCE_ID,
                 draft_revision: draft.revision,
                 routing_state: draft.routingState ?? "unclassified",
-                jobs: [],
+                jobs: diagnosticsJobsFor(draft.id),
                 unavailable: [],
               });
         if (method === "POST" && leaf === "send-reviewed") return sendReviewed(id, body);

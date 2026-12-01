@@ -317,6 +317,12 @@ export const VoiceReviewRecentList = Schema.Struct({
   entries: Schema.Array(VoiceReviewRecentEntry).check(Schema.isMaxLength(200)),
 });
 export type VoiceReviewRecentList = typeof VoiceReviewRecentList.Type;
+/**
+ * Routing diagnostics for one draft. Servers project the broker's body before sending it: at most
+ * 50 jobs, scalar manifest fields, numeric usage, and no manifest or input digest once the draft's
+ * text is past retention. `unavailable` names what was withheld ("jobs", "manifest",
+ * "manifest_detail", "usage_detail"); older servers forward the broker's body unprojected.
+ */
 export const VoiceReviewDiagnostics = Schema.Struct({
   schema: Schema.Literal("voice.routing-diagnostics/v1"),
   draft_id: Schema.String,
