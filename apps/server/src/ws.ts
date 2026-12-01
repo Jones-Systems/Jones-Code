@@ -1176,8 +1176,8 @@ const layerWsRpc = (
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   previewAutomationBroker: PreviewAutomationBroker.PreviewAutomationBroker["Service"],
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
-) =>
-  ServerWsRpcGroup.toLayer(
+) => {
+  const handlersEffect =
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const currentRuntimeStop = yield* Effect.serviceOption(RuntimeStop.CurrentRuntimeStop);
@@ -3217,8 +3217,9 @@ const layerWsRpc = (
           ),
       });
       return handlers;
-    }),
-  );
+    });
+  return ServerWsRpcGroup.toLayer(handlersEffect);
+};
 
 // RpcServer's default sends a socket-level Defect frame instead, and the client
 // ends every pending request on the socket with it.
