@@ -78,21 +78,13 @@ export function WorkQueueMetadataPanel({
       active.current?.abort();
     };
   }, [load]);
-  const needsRead = () =>
-    result === null
-      ? failed
-      : result.status !== "unconfigured" &&
-        (failed ||
-          !("snapshot" in result) ||
-          result.status === "stale" ||
-          result.expires_at_ms <= Date.now());
   // The expiry whose early read already started, so a read that returns the same cached sample
   // waits for its expiry instead of reading again at once.
   const earlyReadFor = useRef<number | null>(null);
   const automaticRefresh = useEffectEvent((early?: number) => {
     if (inFlight.current) return;
     if (document.visibilityState !== "visible") {
-      // Present the sample as stale now; the visibility listener reads on return.
+      // Update the sample's age while the read waits for the page to become visible.
       setObservedAt(Date.now());
       return;
     }
@@ -100,10 +92,7 @@ export function WorkQueueMetadataPanel({
     setLoading(true);
     void refresh(load);
   });
-  const returnToPage = useEffectEvent(() => {
-    if (document.visibilityState === "visible" && needsRead()) automaticRefresh();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the automatic re-read timer: at sample expiry while current, otherwise after a fixed retry delay.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Share the refresh deadline between the timer and the visibility listener so a hidden page can resume a due read.
   useEffect(() => {
     if (loading || result?.status === "unconfigured" || (result === null && !failed)) return;
     const now = Date.now();
@@ -121,15 +110,21 @@ export function WorkQueueMetadataPanel({
       current && early !== undefined
         ? Math.min(QUEUE_REFRESH_LEAD_MS, Math.max(0, early - result.snapshot.observed_at_ms) / 4)
         : 0;
-    const delay = current ? Math.max(0, result.expires_at_ms - lead - now) : QUEUE_RETRY_MS;
+    const refreshAt = current ? result.expires_at_ms - lead : now + QUEUE_RETRY_MS;
+    const delay = Math.max(0, refreshAt - now);
     const timer = window.setTimeout(() => automaticRefresh(early), Math.min(delay, MAX_TIMER_MS));
-    return () => window.clearTimeout(timer);
-  }, [result, failed, loading]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the visibility listener so a sample that expired while hidden is read on return.
-  useEffect(() => {
+    const returnToPage = () => {
+      if (document.visibilityState === "visible" && (!current || Date.now() >= refreshAt)) {
+        window.clearTimeout(timer);
+        automaticRefresh(early);
+      }
+    };
     document.addEventListener("visibilitychange", returnToPage);
-    return () => document.removeEventListener("visibilitychange", returnToPage);
-  }, []);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", returnToPage);
+    };
+  }, [result, failed, loading]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the metadata-expiry timer so a formerly current snapshot is marked stale at its deadline.
   useEffect(() => {
     if (!result || !("snapshot" in result) || result.expires_at_ms <= observedAt) return;

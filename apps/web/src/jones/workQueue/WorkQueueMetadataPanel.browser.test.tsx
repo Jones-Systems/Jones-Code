@@ -269,6 +269,28 @@ describe("submitted work metadata", () => {
     await act(() => document.dispatchEvent(new Event("visibilitychange")));
     expect(load).toHaveBeenCalledTimes(2);
   });
+  it("resumes a missed early read when the page returns before expiry", async () => {
+    await using _fixture = await setupFixture1();
+    using visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const load = vi.fn(async () => ready());
+    await render(load);
+
+    visibility.mockReturnValue("hidden");
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await act(() => vi.advanceTimersByTimeAsync(55_000));
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(visibleText()).toContain("Ready sample");
+    visibility.mockReturnValue("visible");
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    const readsOnReturn = load.mock.calls.length;
+
+    await act(() => vi.advanceTimersByTimeAsync(3_001));
+    expect(visibleText()).toContain("Ready sample");
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(readsOnReturn).toBe(2);
+  });
   it("does not loop on an already-stale sample", async () => {
     await using _fixture = await setupFixture1();
     using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
