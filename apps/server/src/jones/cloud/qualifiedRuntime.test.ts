@@ -21,6 +21,7 @@ import {
   QualifiedRuntimeBlockedError,
   QUALIFIED_UPDATES_PROTOCOL,
   qualifiedRuntimeArtifactFromJonesStage,
+  promotePrivateStagedRuntime,
   qualifiedPayloadDigest,
   recentQualifiedDigestTimings,
   retainQualifiedAttemptTimings,
@@ -32,6 +33,7 @@ import {
   type QualifiedRuntimeArtifact,
   type QualifiedRuntimeReceipt,
   type QualifiedDigestTiming,
+  type StagedQualifiedRuntime,
 } from "./qualifiedRuntime.ts";
 import { retainStagedSelection } from "../updates/stagedSelection.ts";
 
@@ -295,6 +297,37 @@ it("serializes ownership and releases the stable SQLite lock after failure", asy
       /fault/,
     );
     await withQualifiedRuntimeLock(base, "test-lock", async () => {});
+  });
+});
+
+it("retries only promotion lock contention and refuses unknown lock ownership at once", async () => {
+  await fixture(async (base) => {
+    // Lock acquisition precedes any use of the stage beyond its home.
+    const stage = { binding: { baseDir: base, activeVersion: baseline } } as StagedQualifiedRuntime;
+    const isBusy = (contended: boolean) => (cause: unknown) => {
+      assert.instanceOf(cause, QualifiedRuntimeBlockedError);
+      assert.equal(cause.reason, "busy");
+      assert.equal(cause.contended, contended);
+      return true;
+    };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const owner = withQualifiedRuntimeLock(base, "qualified-runtime-lock", async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    await NodeAssert.rejects(promotePrivateStagedRuntime(stage, {}, 0), isBusy(true));
+    release.resolve();
+    await owner;
+
+    await NodeFSP.chmod(NodePath.join(base, "runtime", "qualified-runtime-lock.sqlite"), 0o644);
+    // A regression would wait 10 minutes and exceed the test timeout.
+    await NodeAssert.rejects(promotePrivateStagedRuntime(stage, {}, 600_000), (cause: unknown) => {
+      isBusy(false)(cause);
+      assert.match((cause as Error).message, /ownership is unknown/);
+      return true;
+    });
   });
 });
 

@@ -1072,6 +1072,16 @@ type LegacySettlementRefusal =
   | "active-changed"
   | "trial-evidence-present";
 
+/**
+ * Native reasons for a failure before the candidate started. Earlier launchers
+ * recorded `stage-promotion-failed` without restarting. Receipts keep their
+ * `launcher-restarted` evidence schema so older readers still decode them.
+ */
+const PRE_TRIAL_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "launcher-restarted",
+  "stage-promotion-failed",
+]);
+
 export async function evaluateLegacyUpdateSettlement(input: {
   readonly baseDir: string;
   readonly operationId: string;
@@ -1098,7 +1108,8 @@ export async function evaluateLegacyUpdateSettlement(input: {
       return refuse("insufficient-evidence");
     if (current.status !== "failed") return refuse("not-failed");
     if (
-      current.reason !== "launcher-restarted" ||
+      current.reason === undefined ||
+      !PRE_TRIAL_FAILURE_REASONS.has(current.reason) ||
       current.qualified === undefined ||
       !sameOperationBinding(reserved.binding, operationBinding(current.qualified))
     )
