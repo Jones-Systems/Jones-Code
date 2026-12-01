@@ -46,8 +46,7 @@ export function RunningAgentsPill({ summary }: { summary: RunningAgentsSummary }
           { count: summary.unknownMachineCount },
         )
       : null;
-  const tone =
-    known && summary.total > 0 ? "text-sky-600 dark:text-sky-300/80" : "text-muted-foreground/60";
+  const tone = known && summary.total > 0 ? "text-info" : "text-muted-foreground/60";
   return (
     <Tooltip>
       <TooltipTrigger
