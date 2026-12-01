@@ -2,6 +2,7 @@ import { nativeBlockTestProof } from "./native-block-proof-fixture.mjs";
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import {
+  aggregateQualification,
   qualificationDecision,
   requiredNativePredicates,
   nativeBlockMatrixDecision,
@@ -125,3 +126,108 @@ NodeTest.test(
     NodeAssert.equal(nativeBlockMatrixDecision(receipts, expected).predicate, false);
   },
 );
+
+const lifecycle = (profiles, forms, cleanupProved = true) =>
+  profiles.flatMap((profile) => [
+    { name: `baseline-${profile}`, cleanupProved },
+    { name: `baseline-calibration-${profile}`, cleanupProved },
+    { name: `calibration-${profile}`, eligible: false },
+    ...forms.flatMap((form) => [
+      { name: `packaging-${form}-${profile}`, cleanupProved },
+      { name: `native-${form}-${profile}`, cleanupProved },
+    ]),
+  ]);
+const scopedPassing = {
+  "baseline-laptop": true,
+  "aaCalibration-laptop": true,
+  "native-source-laptop": true,
+  commandsSucceeded: true,
+  completed: true,
+  nativeExecutionAtParentLoss: "unknown",
+};
+const sourceEvidence = (overrides = {}) =>
+  aggregateQualification({
+    scope: "source-evidence",
+    profiles: ["laptop", "vps"],
+    forms: ["source"],
+    predicates: scopedPassing,
+    reports: lifecycle(["laptop", "vps"], ["source"]),
+    results: [],
+    blockReceipts: [],
+    blockExpected: [],
+    admissionClosed: false,
+    ...overrides,
+  });
+
+NodeTest.test(
+  "source-evidence gates on its own scope and reports full-matrix predicates unknown",
+  () => {
+    const decision = sourceEvidence();
+    NodeAssert.equal(decision.passed, true);
+    NodeAssert.equal(decision.scopedCleanupProved, true);
+    NodeAssert.equal(decision.predicates.scopedCleanupProved, true);
+    NodeAssert.equal(decision.qualifiesFullMatrix, false);
+    NodeAssert.deepEqual(decision.fullMatrixPredicates, {
+      cleanupProved: "unknown",
+      fullMatrix: "unknown",
+      nativeExecutionAtParentLoss: "unknown",
+    });
+    for (const name of ["cleanupProved", "fullMatrix", "nativeExecutionAtParentLoss"])
+      NodeAssert.equal(name in decision.predicates, false);
+  },
+);
+
+NodeTest.test("source-evidence still fails on unproved scoped cleanup or a failed report", () => {
+  NodeAssert.equal(
+    sourceEvidence({ reports: lifecycle(["laptop", "vps"], ["source"], false) }).failed.includes(
+      "scopedCleanupProved",
+    ),
+    true,
+  );
+  NodeAssert.equal(
+    sourceEvidence({ reports: lifecycle(["laptop"], ["source"]) }).predicates.scopedCleanupProved,
+    false,
+  );
+  NodeAssert.equal(sourceEvidence({ admissionClosed: true }).passed, false);
+  const failed = sourceEvidence({
+    predicates: { ...scopedPassing, "aaCalibration-laptop": false },
+  });
+  NodeAssert.equal(failed.passed, false);
+  NodeAssert.deepEqual(failed.failed, ["aaCalibration-laptop"]);
+});
+
+NodeTest.test("full scope still requires every full-matrix predicate", () => {
+  const forms = ["source", "bundle", "electron", "sea"];
+  const cells = ["laptop", "vps"].flatMap((profile) => forms.map((form) => ({ form, profile })));
+  const full = (overrides = {}) =>
+    aggregateQualification({
+      scope: "full",
+      profiles: ["laptop", "vps"],
+      forms,
+      predicates: { ...scopedPassing, nativeExecutionAtParentLoss: true },
+      reports: lifecycle(["laptop", "vps"], forms),
+      results: cells.map(({ form, profile }) => ({
+        name: `fault-${form}-${profile}`,
+        outcome: "passed",
+        capturedExit: true,
+      })),
+      blockReceipts: cells.map(() => ({ cleanupProved: true })),
+      blockExpected: cells,
+      admissionClosed: false,
+      ...overrides,
+    });
+  const passing = full();
+  NodeAssert.equal(passing.passed, true);
+  NodeAssert.equal(passing.qualifiesFullMatrix, true);
+  NodeAssert.equal(passing.predicates.cleanupProved, true);
+  NodeAssert.equal(full({ blockReceipts: [] }).failed.includes("cleanupProved"), true);
+  NodeAssert.equal(full({ blockExpected: cells.slice(1) }).failed.includes("fullMatrix"), true);
+  NodeAssert.deepEqual(
+    full({ predicates: { ...scopedPassing, nativeExecutionAtParentLoss: "unknown" } }).unknown,
+    ["nativeExecutionAtParentLoss"],
+  );
+  NodeAssert.equal(
+    full({ reports: lifecycle(["laptop", "vps"], ["source"]) }).predicates.cleanupProved,
+    false,
+  );
+});

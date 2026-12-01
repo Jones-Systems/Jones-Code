@@ -8,7 +8,8 @@ import * as NodePath from "node:path";
 import * as NodeModule from "node:module";
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
-import { qualificationDecision, nativeBlockMatrixDecision } from "./qualificationResult.mjs";
+import { aggregateQualification, nativeBlockMatrixDecision } from "./qualificationResult.mjs";
+import { scoreCalibration } from "./calibration.mjs";
 const [output, installedRoot, scope = "full", priorDirectory] = process.argv.slice(2);
 const diagnosticModes =
   scope === "observer-cadence"
@@ -55,6 +56,8 @@ const env = {
 };
 const blockReceipts = [],
   blockExpected = [];
+const profiles = ["laptop", "vps"];
+const forms = scope === "full" ? ["source", "bundle", "electron", "sea"] : ["source"];
 const results = [],
   reports = [],
   predicates = {};
@@ -161,7 +164,13 @@ async function report(name, path) {
     );
 }
 async function runBaseline(profile, mode) {
-  const name = mode === "bounded-churn" ? `baseline-bounded-${profile}` : `baseline-${profile}`;
+  // A calibration run is an unchanged baseline; only its name and its use differ.
+  const name =
+    mode === "bounded-churn"
+      ? `baseline-bounded-${profile}`
+      : mode === "calibration"
+        ? `baseline-calibration-${profile}`
+        : `baseline-${profile}`;
   const baseline = NodePath.join(output, `${name}.json`);
   await node(
     name,
@@ -172,7 +181,7 @@ async function runBaseline(profile, mode) {
       "scripts/jones/serverParallelism/baseline.mjs",
       baseline,
       profile,
-      ...(mode ? [mode] : []),
+      ...(mode === "bounded-churn" ? [mode] : []),
     ],
     writerTiming ? { JONES_SP_WRITER_TRACE: NodePath.join(output, "writer-baseline.json") } : {},
   );
@@ -233,6 +242,32 @@ async function runBaseline(profile, mode) {
   return baseline;
 }
 
+// Score the second baseline as the candidate against the first. The gate result
+// joins the aggregate; the report itself is ineligible calibration evidence.
+async function calibrate(profile, referencePath, calibrationPath) {
+  const name = `calibration-${profile}`,
+    path = NodePath.join(output, `${name}.json`);
+  let score;
+  try {
+    const [reference, calibration] = await Promise.all(
+      [referencePath, calibrationPath].map(async (file) =>
+        JSON.parse(await NodeFSP.readFile(file, "utf8")),
+      ),
+    );
+    score = scoreCalibration(reference, calibration, { profile, source });
+  } catch (cause) {
+    score = { eligible: false, profile, gate: "unknown", error: String(cause) };
+  }
+  await NodeFSP.writeFile(path, JSON.stringify(score, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  reports.push({
+    name,
+    path,
+    eligible: false,
+    outcome: score.gate === true ? "passed" : score.gate === false ? "failed" : "unknown",
+  });
+  predicates[`aaCalibration-${profile}`] = score.gate;
+}
+
 async function writerTraceVerified(filename, entry, prefix) {
   try {
     const path = NodePath.join(output, filename);
@@ -285,6 +320,7 @@ try {
     "scripts/jones/serverParallelism/buildIdentity.node-test.mjs",
     "scripts/jones/serverParallelism/commandIdentity.node-test.mjs",
     "scripts/jones/serverParallelism/qualificationResult.node-test.mjs",
+    "scripts/jones/serverParallelism/calibration.node-test.mjs",
     "scripts/jones/serverParallelism/snapshotDecision.node-test.mjs",
     "scripts/jones/serverParallelism/native-block-proof.node-test.mjs",
     "scripts/jones/serverParallelism/observer-diagnostic.node-test.mjs",
@@ -416,8 +452,9 @@ try {
     }
     if (scope === "observer-residency") await runBaseline("laptop", "bounded-churn");
   } else {
-    for (const profile of ["laptop", "vps"]) {
+    for (const profile of profiles) {
       const baseline = await runBaseline(profile);
+      await calibrate(profile, baseline, await runBaseline(profile, "calibration"));
       for (const { form, path, available } of manifests) {
         if (!available) {
           const cases =
@@ -638,21 +675,17 @@ try {
       results.length > 0 && results.every((result) => result.outcome === "passed");
     predicates.completed = !cancelled && !admissionClosed;
     predicates.nativeExecutionAtParentLoss ??= "unknown";
-    predicates.fullMatrix = scope === "full" ? blockExpected.length === 8 : "unknown";
-    const lifecycleReports = reports.filter((value) =>
-      /^(baseline|native|packaging)-/.test(value.name),
-    );
-    predicates.cleanupProved =
-      !admissionClosed &&
-      lifecycleReports.length === 18 &&
-      lifecycleReports.every((value) => value.cleanupProved === true) &&
-      blockReceipts.length === 8 &&
-      blockReceipts.every((value) => value.cleanupProved === true) &&
-      results.filter((value) => value.name.startsWith("fault-")).length === 8 &&
-      results
-        .filter((value) => value.name.startsWith("fault-"))
-        .every((value) => value.outcome === "passed" && value.capturedExit === true);
-    const decision = qualificationDecision(predicates);
+    const decision = aggregateQualification({
+      scope,
+      profiles,
+      forms,
+      predicates,
+      reports,
+      results,
+      blockReceipts,
+      blockExpected,
+      admissionClosed,
+    });
     const inputs = {};
     for (const name of [
       "package.json",
@@ -672,21 +705,16 @@ try {
           source,
           sourceTree,
           scope,
-          scopedCleanupProved:
-            !admissionClosed &&
-            lifecycleReports.length === (scope === "source-evidence" ? 6 : 18) &&
-            lifecycleReports.every((value) => value.cleanupProved === true),
           inputs,
           node: process.versions,
           platform: HostProcess.Platform.defaultValue(),
           architecture: HostProcess.Architecture.defaultValue(),
           availableParallelism: NodeOS.availableParallelism(),
           totalMemoryBytes: NodeOS.totalmem(),
-          predicates,
           results,
           reports,
           interpretation:
-            "Advisory source qualification; unknown is not passing evidence. No runtime adoption or deployment.",
+            "Advisory source qualification; unknown is not passing evidence. source-evidence gates on its own scope and reports full-matrix predicates as unknown; only scope full can qualify the matrix. No runtime adoption or deployment.",
         },
         null,
         2,

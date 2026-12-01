@@ -484,10 +484,23 @@ No baseline means writer/throughput regression acceptance remains unknown. A fai
 retirement retains its exact scratch/journal for owner reconciliation; successful
 retirement permits the invoking harness to remove its own fixture.
 
+The baseline and candidate measure the same thing: both flush the fixture
+before the first window, pace writer transactions by compute progress across
+the window, and run the same periodic process sampler. Churn is compared with
+the baseline's capped windows, a per-key LRU at the candidate's total residency
+cap; its uncapped windows remain in the report.
+
+Every profile runs a second unchanged baseline as an A/A calibration. It is
+scored as if it were the candidate and reported as ineligible evidence. Its
+writer and churn comparisons must pass for qualification. The loop comparison
+is reported with its per-window counts but does not gate the calibration.
+
 The advisory `Server parallel qualification` workflow defaults to bounded
-`source-evidence`: one unchanged baseline and one real source run for each
+`source-evidence`: two unchanged baselines and one real source run for each
 profile, including churn and shutdown. It also runs matching-build and
-wrong-build dispatch checks. These reports cannot qualify the full matrix.
+wrong-build dispatch checks. Its aggregate gates on that scope, including its
+own cleanup, and reports full-matrix predicates as unknown. These reports
+cannot qualify the full matrix.
 
 Hosted macOS builds a read-only thread census from the checked-out source.
 Each qualification compares the first census with the stack sampler before

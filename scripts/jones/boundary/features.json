@@ -3130,6 +3130,9 @@
         "apps/server/src/jones/serverParallelism/qualificationFixture.test.ts",
         "apps/server/src/jones/serverParallelism/qualificationRetention.test.ts",
         "apps/server/src/jones/serverParallelism/resourceSamples.test.ts",
+        "apps/server/src/jones/serverParallelism/observerSymmetry.test.ts",
+        "apps/server/src/jones/serverParallelism/qualificationComparison.test.ts",
+        "apps/server/src/jones/serverParallelism/writerPacing.test.ts",
         "apps/server/src/jones/serverParallelism/shellCapture.integration.test.ts",
         "apps/server/src/jones/workspace/contentSearchPages.test.ts",
         "apps/server/src/jones/workspace/fileWriteSerialization.test.ts",
@@ -3153,6 +3156,7 @@
         "scripts/jones/serverParallelism/commandIdentity.node-test.mjs",
         "scripts/jones/serverParallelism/native-block-proof.node-test.mjs",
         "scripts/jones/serverParallelism/observer-diagnostic.node-test.mjs",
+        "scripts/jones/serverParallelism/calibration.node-test.mjs",
         "scripts/jones/serverParallelism/qualificationResult.node-test.mjs",
         "scripts/jones/serverParallelism/snapshotDecision.node-test.mjs"
       ],

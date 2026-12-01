@@ -91,3 +91,72 @@ export function nativeBlockMatrixDecision(receipts, expected) {
     cases,
   };
 }
+
+/** Predicates only the full runtime matrix can establish. */
+export const fullMatrixOnlyPredicates = [
+  "cleanupProved",
+  "fullMatrix",
+  "nativeExecutionAtParentLoss",
+];
+
+/**
+ * Per-OS fan-in. `source-evidence` cannot produce full-matrix evidence: those
+ * predicates are reported unknown beside its gate, which uses scoped cleanup.
+ * Only `full` can qualify the matrix.
+ */
+export function aggregateQualification({
+  scope,
+  profiles,
+  forms,
+  predicates,
+  reports,
+  results,
+  blockReceipts,
+  blockExpected,
+  admissionClosed,
+}) {
+  const lifecycleReports = reports.filter((value) =>
+    /^(baseline|native|packaging)-/.test(value.name),
+  );
+  const expectedLifecycleReports = profiles.length * (2 + 2 * forms.length);
+  const scopedCleanupProved =
+    !admissionClosed &&
+    lifecycleReports.length === expectedLifecycleReports &&
+    lifecycleReports.every((value) => value.cleanupProved === true);
+  const faults = results.filter((value) => value.name.startsWith("fault-"));
+  const matrixCells = profiles.length * forms.length;
+  const fullMatrixPredicates = {
+    cleanupProved:
+      scopedCleanupProved &&
+      blockReceipts.length === matrixCells &&
+      blockReceipts.every((value) => value.cleanupProved === true) &&
+      faults.length === matrixCells &&
+      faults.every((value) => value.outcome === "passed" && value.capturedExit === true),
+    fullMatrix: blockExpected.length === 8,
+    nativeExecutionAtParentLoss: predicates.nativeExecutionAtParentLoss ?? "unknown",
+  };
+  const scoped = Object.fromEntries(
+    Object.entries(predicates).filter(([name]) => !fullMatrixOnlyPredicates.includes(name)),
+  );
+  if (scope === "full") {
+    const gating = { ...scoped, ...fullMatrixPredicates };
+    const decision = qualificationDecision(gating);
+    return {
+      ...decision,
+      predicates: gating,
+      fullMatrixPredicates,
+      scopedCleanupProved,
+      qualifiesFullMatrix: decision.passed,
+    };
+  }
+  const gating = { ...scoped, scopedCleanupProved };
+  return {
+    ...qualificationDecision(gating),
+    predicates: gating,
+    fullMatrixPredicates: Object.fromEntries(
+      fullMatrixOnlyPredicates.map((name) => [name, "unknown"]),
+    ),
+    scopedCleanupProved,
+    qualifiesFullMatrix: false,
+  };
+}
