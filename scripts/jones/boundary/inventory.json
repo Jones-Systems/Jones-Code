@@ -3997,7 +3997,10 @@
     "packages/client-runtime/src/state/threadHistoryHttp.ts": "hook",
     "packages/issue-tracker-jira/package.json": "accepted-shared",
     "packages/issue-tracker-jira/vite.config.ts": "hook",
-    "patches/effect@4.1.6.patch": "accepted-shared"
+    "patches/effect@4.1.6.patch": "accepted-shared",
+    "scripts/jones/updates/stage-laptop-manual-install.ts": "jones-owned",
+    "scripts/jones/updates/stage-laptop-manual-install.test.ts": "jones-owned",
+    "docs/operations/fleet-update.md": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

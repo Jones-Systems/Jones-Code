@@ -469,6 +469,8 @@ remote self-update refuse the default upstream origin. An explicitly configured
 `T3CODE_RELEASE_BASE_URL` permits checksum-checked network installation without
 Jones provenance; prefer local staging. Cached reuse without matching provenance
 is refused. A client update offer is not a verified Jones release.
+To put the Laptop and these hosts on one build, follow
+[update the fleet to one build](./fleet-update.md).
 
 Before a snapshot, restart recovery or rollback, the launcher acquires an
 exclusive SQLite transaction on `userdata/server-owner.sqlite`, matching the

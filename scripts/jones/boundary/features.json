@@ -3778,6 +3778,11 @@
         "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
       ],
       "scope": "The app shell dispatches matching history shortcuts before the composer can consume Command-arrow. Keybinding conditions, shortcut recording and active IME composition retain priority. The shared shell owns dispatch and the existing composer integration harness checks consecutive commands and caret movement."
+    },
+    {
+      "id": "laptop-manual-install-staging",
+      "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
+      "scope": "Standalone operator script stages a manual Laptop install from a verified Mac desktop artifact: descriptor, checksum, DMG and strict signature checks; helper materialized from the artifact's exact source commit; hash-bound plan built with that helper's own app digest and bundle identity. It prints the helper's inspect and apply commands and never stops, installs or launches anything. The test runs the materialized helper's real manual-install inspect against synthetic apps. No product entry point, helper, updater or installation change."
     }
   ]
 }

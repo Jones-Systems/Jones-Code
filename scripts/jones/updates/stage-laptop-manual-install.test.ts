@@ -1,0 +1,362 @@
+// @effect-diagnostics nodeBuiltinImport:off - Synthetic app and helper fixtures; nothing is stopped, installed or launched.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import {
+  REPOSITORY,
+  buildManualPlan,
+  helperCommands,
+  materializeHelper,
+  parseInstalledManifest,
+  parseProcessProof,
+  readCandidateIdentity,
+  shellQuote,
+  verifyArtifactDescriptor,
+  type StateRecovery,
+} from "./stage-laptop-manual-install.ts";
+
+const helperSources = NodePath.resolve(
+  import.meta.dirname,
+  "../../../apps/desktop/src/jones/updates",
+);
+const source = "a".repeat(40);
+const tree = "b".repeat(40);
+const version = "0.1.13-preview.20261130.1.1";
+const descriptor = {
+  repository: REPOSITORY,
+  source,
+  tree,
+  version,
+  platform: "darwin",
+  architecture: "arm64",
+  artifact: `T3-Code-${version}-arm64.dmg`,
+  sha256: "c".repeat(64),
+  signing: "ad-hoc",
+};
+
+const roots = new Set<string>();
+afterEach(async () => {
+  for (const root of roots) await NodeFSP.rm(root, { recursive: true, force: true });
+  roots.clear();
+});
+
+// The helper refuses installed apps under a `tmp` path segment, as on Linux os.tmpdir().
+async function fixtureRoot(): Promise<string> {
+  const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
+  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  const root = await NodeFSP.mkdtemp(NodePath.join(parent, "stage-manual-"));
+  roots.add(root);
+  return root;
+}
+
+async function syntheticApp(
+  appPath: string,
+  identity: { version: string; sha: string; tree: string; bundleIdentifier: string },
+): Promise<void> {
+  await NodeFSP.mkdir(NodePath.join(appPath, "Contents/MacOS"), { recursive: true });
+  await NodeFSP.mkdir(NodePath.join(appPath, "Contents/Resources"), { recursive: true });
+  await NodeFSP.writeFile(
+    NodePath.join(appPath, "Contents/Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Jones Code</string>
+<key>CFBundleIdentifier</key><string>${identity.bundleIdentifier}</string>
+<key>CFBundleShortVersionString</key><string>${identity.version}</string>
+</dict></plist>
+`,
+  );
+  await NodeFSP.writeFile(NodePath.join(appPath, "Contents/MacOS/Jones Code"), identity.version, {
+    mode: 0o755,
+  });
+  const payload = Buffer.from(
+    JSON.stringify({
+      version: identity.version,
+      jonesSource: { repository: REPOSITORY, sha: identity.sha, tree: identity.tree },
+    }),
+  );
+  const header = Buffer.from(
+    JSON.stringify({ files: { "package.json": { offset: "0", size: payload.length } } }),
+  );
+  const prefix = Buffer.alloc(16);
+  prefix.writeUInt32LE(4, 0);
+  prefix.writeUInt32LE(header.length + 8, 4);
+  prefix.writeUInt32LE(header.length + 4, 8);
+  prefix.writeUInt32LE(header.length, 12);
+  await NodeFSP.writeFile(
+    NodePath.join(appPath, "Contents/Resources/app.asar"),
+    Buffer.concat([prefix, header, payload]),
+  );
+}
+
+// Materializes from a commit in a fixture repository, independent of the CI checkout's shape.
+async function committedHelper(root: string) {
+  const repo = NodePath.join(root, "repo");
+  const target = NodePath.join(repo, "apps/desktop/src/jones/updates");
+  await NodeFSP.mkdir(target, { recursive: true });
+  for (const name of ["jonesNativeHelperSource", "jonesSigningSource", "jonesPairedStateSource"])
+    await NodeFSP.copyFile(
+      NodePath.join(helperSources, `${name}.ts`),
+      NodePath.join(target, `${name}.ts`),
+    );
+  const git = (...args: string[]) =>
+    NodeChildProcess.execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "--no-verify",
+    "--quiet",
+    "-m",
+    "helper",
+  );
+  const revision = git("rev-parse", "HEAD");
+  // A later working-tree edit must not leak into the materialized revision.
+  await NodeFSP.writeFile(NodePath.join(target, "jonesNativeHelperSource.ts"), "export {};\n");
+  return materializeHelper({
+    repo,
+    revision,
+    directory: await NodeFSP.mkdtemp(NodePath.join(root, "stage-")),
+  });
+}
+
+// Runs the helper's real manual-install inspect; only macOS process and
+// LaunchServices probes are replaced, as in the helper's own fixtures.
+const INSPECT_PY = String.raw`
+import json, pathlib, sys
+helper, manifest, plan, plan_sha, recovery = sys.argv[1:6]
+text = pathlib.Path(helper).read_text(encoding='utf8')
+scope = {'__name__': 'jones_native_helper_definitions'}
+exec(compile(text.split('\nparser = argparse.ArgumentParser()\n', 1)[0], helper, 'exec'), scope)
+scope['manifest_path'] = pathlib.Path(manifest)
+scope['alive'] = lambda proof, deadline=None: True
+scope['launch_services_available'] = lambda: True
+scope['darwin_clonefile'] = lambda: None
+print(json.dumps(scope['manual_install'](plan, plan_sha, clone_required=recovery == 'clone-required')))
+`;
+
+describe("stage-laptop-manual-install", () => {
+  it("builds a plan the exact helper revision's manual-install inspect accepts", async () => {
+    const root = await fixtureRoot();
+    const helper = await committedHelper(root);
+    const home = NodePath.join(root, "home");
+    const applications = NodePath.join(root, "Applications");
+    const installedApp = NodePath.join(applications, "Jones Code.app");
+    const candidateApp = NodePath.join(root, "stage-candidate", "Jones Code.app");
+    await syntheticApp(installedApp, {
+      version: "0.1.12-preview.1.1.1",
+      sha: "3".repeat(40),
+      tree: "4".repeat(40),
+      bundleIdentifier: "com.t3tools.t3code",
+    });
+    await syntheticApp(candidateApp, {
+      version,
+      sha: source,
+      tree,
+      bundleIdentifier: "com.t3tools.t3code",
+    });
+    await NodeFSP.mkdir(NodePath.join(home, "userdata"), { recursive: true });
+    await NodeFSP.mkdir(NodePath.join(home, "runtime"), { recursive: true });
+    const installedIdentity = readCandidateIdentity({
+      python: "python3",
+      helper: helper.path,
+      appPath: installedApp,
+      artifact: { version: "0.1.12-preview.1.1.1", source: "3".repeat(40), tree: "4".repeat(40) },
+    });
+    const manifestPath = NodePath.join(home, "runtime", "jones-active-install.json");
+    const manifestRaw = Buffer.from(
+      JSON.stringify({
+        ...installedIdentity,
+        protocol: 1,
+        owner: "desktop",
+        home,
+        databasePath: NodePath.join(home, "userdata", "state.sqlite"),
+        profile: NodePath.join(root, "profile"),
+        environmentId: "fixture-environment",
+        generation: "1".repeat(64),
+        transactionId: "2".repeat(64),
+      }),
+    );
+    await NodeFSP.writeFile(manifestPath, manifestRaw);
+    const installed = parseInstalledManifest(manifestRaw);
+    const candidate = readCandidateIdentity({
+      python: "python3",
+      helper: helper.path,
+      appPath: candidateApp,
+      artifact: { version, source, tree },
+    });
+    expect(candidate.executablePath).toBe(NodePath.join(candidateApp, "Contents/MacOS/Jones Code"));
+    const dmg = NodePath.join(root, descriptor.artifact);
+    await NodeFSP.writeFile(dmg, "synthetic dmg");
+    const artifactSha256 = NodeCrypto.createHash("sha256").update("synthetic dmg").digest("hex");
+    const processes = [
+      parseProcessProof(
+        JSON.stringify({
+          pid: 4242,
+          startSec: 1,
+          startUsec: 0,
+          executable: installed.executablePath,
+        }),
+        installed.executablePath,
+      ),
+    ];
+
+    for (const stateRecovery of ["clone-required", "clone-or-copy"] as StateRecovery[]) {
+      const plan = buildManualPlan({
+        manifestRaw,
+        installed,
+        candidate,
+        artifactPath: dmg,
+        artifactSha256,
+        processes,
+        stateRecovery,
+      });
+      expect("stateRecovery" in JSON.parse(plan.bytes.toString())).toBe(
+        stateRecovery === "clone-required",
+      );
+      const planPath = NodePath.join(root, `plan-${stateRecovery}.json`);
+      await NodeFSP.writeFile(planPath, plan.bytes);
+      const result = NodeChildProcess.execFileSync(
+        "python3",
+        [
+          "-I",
+          "-B",
+          "-c",
+          INSPECT_PY,
+          helper.path,
+          manifestPath,
+          planPath,
+          plan.sha256,
+          stateRecovery,
+        ],
+        { encoding: "utf8", timeout: 30_000 },
+      );
+      expect(JSON.parse(result)).toEqual({
+        protocol: 1,
+        operation: "manual-install",
+        status: "ready",
+        automaticContinuationRequested: false,
+        sourceSha: source,
+        stateRecovery: stateRecovery === "clone-required" ? "clone-required" : "clone-or-copy",
+      });
+    }
+  });
+
+  it("refuses a candidate whose packaged source differs from the artifact", async () => {
+    const root = await fixtureRoot();
+    const helper = await committedHelper(root);
+    const appPath = NodePath.join(root, "candidate", "Jones Code.app");
+    await syntheticApp(appPath, { version, sha: "9".repeat(40), tree, bundleIdentifier: "x.y" });
+    expect(() =>
+      readCandidateIdentity({
+        python: "python3",
+        helper: helper.path,
+        appPath,
+        artifact: { version, source, tree },
+      }),
+    ).toThrow(/source or version changed/);
+  });
+
+  it("verifies the artifact descriptor against SOURCE_COMMIT and the expected source", () => {
+    expect(verifyArtifactDescriptor(descriptor, `${source}\n`, source).artifact).toBe(
+      descriptor.artifact,
+    );
+    for (const [raw, commit, expected, message] of [
+      [descriptor, "d".repeat(40), undefined, /differs from SOURCE_COMMIT/],
+      [descriptor, source, "e".repeat(40), /not the expected/],
+      [{ ...descriptor, repository: "pingdotgg/t3code" }, source, undefined, /repository/],
+      [{ ...descriptor, architecture: "x64" }, source, undefined, /Apple Silicon/],
+      [{ ...descriptor, artifact: "../T3-Code.dmg" }, source, undefined, /desktop DMG/],
+      [{ ...descriptor, sha256: "short" }, source, undefined, /sha256/],
+    ] as const)
+      expect(() => verifyArtifactDescriptor(raw, commit, expected)).toThrow(message);
+  });
+
+  it("binds process proofs to the installed executable and refuses unsafe plans", () => {
+    const executable = "/Applications/Jones Code.app/Contents/MacOS/Jones Code";
+    expect(() =>
+      parseProcessProof(
+        JSON.stringify({ pid: 7, startSec: 1, startUsec: 0, executable: "/bin/zsh" }),
+        executable,
+      ),
+    ).toThrow(/not the installed/);
+    expect(() =>
+      parseProcessProof(JSON.stringify({ pid: 7, identity: "legacy" }), executable),
+    ).toThrow(/unknown process identity/);
+    const installed = parseInstalledManifest(
+      Buffer.from(
+        JSON.stringify({
+          owner: "desktop",
+          protocol: 1,
+          sourceSha: source,
+          appPath: "/Applications/Jones Code.app",
+          executablePath: executable,
+          bundleIdentifier: "com.t3tools.t3code",
+        }),
+      ),
+    );
+    const candidate = {
+      version,
+      sourceSha: source,
+      sourceTree: tree,
+      appPath: "/stage/Jones Code.app",
+      executablePath: "/stage/Jones Code.app/Contents/MacOS/Jones Code",
+      bundleIdentifier: "com.t3tools.t3code",
+      appDigest: "f".repeat(64),
+    };
+    const base = {
+      manifestRaw: Buffer.from("{}"),
+      installed,
+      candidate,
+      artifactPath: "/stage/T3.dmg",
+      artifactSha256: "c".repeat(64),
+      processes: [{ pid: 7, startSec: 1, startUsec: 0, executable }],
+      stateRecovery: "clone-required" as const,
+    };
+    expect(() => buildManualPlan(base)).toThrow(/already runs/);
+    expect(() =>
+      buildManualPlan({
+        ...base,
+        candidate: { ...candidate, sourceSha: "1".repeat(40), bundleIdentifier: "other" },
+      }),
+    ).toThrow(/bundle identifier/);
+    expect(() =>
+      buildManualPlan({
+        ...base,
+        candidate: { ...candidate, sourceSha: "1".repeat(40) },
+        processes: [],
+      }),
+    ).toThrow(/at least one/);
+  });
+
+  it("prints exact inspect and apply commands with matching recovery flags", () => {
+    const input = {
+      python: "/usr/bin/python3",
+      helper: "/Users/me/Library/Caches/stage x/helper.py",
+      manifest: "/Users/me/.t3/runtime/jones-active-install.json",
+      plan: "/Users/me/Library/Caches/stage x/laptop-manual-plan.json",
+      planSha256: "a".repeat(64),
+    };
+    const strict = helperCommands({ ...input, stateRecovery: "clone-required" });
+    expect(strict.inspect).toBe(
+      `/usr/bin/python3 -I -B '/Users/me/Library/Caches/stage x/helper.py' --manifest /Users/me/.t3/runtime/jones-active-install.json --inspect-manual-install '/Users/me/Library/Caches/stage x/laptop-manual-plan.json' --plan-sha256 ${"a".repeat(64)} --require-clone`,
+    );
+    expect(strict.apply).toContain(
+      "--manual-install '/Users/me/Library/Caches/stage x/laptop-manual-plan.json'",
+    );
+    expect(strict.apply.endsWith("--require-clone")).toBe(true);
+    const copy = helperCommands({ ...input, stateRecovery: "clone-or-copy" });
+    expect(copy.inspect).not.toContain("--require-clone");
+    expect(copy.apply).not.toContain("--require-clone");
+    expect(shellQuote("it's")).toBe(`'it'\\''s'`);
+  });
+});
