@@ -412,32 +412,41 @@ it.effect("a launch to an older receiver keeps its wire key after the receiver u
   }).pipe(Effect.provide(Forwarding.layer.pipe(Layer.provide(forwardingServices(options)))));
 });
 
-it.effect("a subagent and a distinct suffixed thread use different keys on older receivers", () => {
-  const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
-  return Effect.gen(function* () {
-    const forwarding = yield* Forwarding.PeerForwarding;
-    const first = issuedScope("first-credential");
-    const second = issuedScope("second-credential");
-    const request = { title: "Keyed", clientRequestId: "key" };
-    for (const scope of [
-      { ...first, thread: { ...first.thread!, subagent: true } },
-      { ...second, thread: { ...second.thread!, threadId: ThreadId.make("origin:subagent") } },
-    ]) {
-      yield* forwarding.call(scope, ProjectToolkit.tools.t3_thread_launch, away, request);
-    }
-    const keys = calls
-      .filter((call) => call.tool === "t3_thread_launch")
-      .map((call) => call.arguments.clientRequestId);
-    expect(keys).toEqual([
-      yield* forwardedKey("thread:origin:subagent", "key"),
-      yield* forwardedKey("thread-launch:origin:subagent", "key"),
-    ]);
-  }).pipe(
-    Effect.provide(
-      Forwarding.layer.pipe(Layer.provide(forwardingServices({ observation: false, calls }))),
-    ),
-  );
-});
+it.effect.each([false, true])(
+  "a subagent and a distinct suffixed thread (subagent=%s) use different keys on older receivers",
+  (subagent) => {
+    const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+    return Effect.gen(function* () {
+      const forwarding = yield* Forwarding.PeerForwarding;
+      const first = issuedScope("first-credential");
+      const second = issuedScope("second-credential");
+      const request = { title: "Keyed", clientRequestId: "key" };
+      for (const scope of [
+        { ...first, thread: { ...first.thread!, subagent: true } },
+        {
+          ...second,
+          thread: { ...second.thread!, threadId: ThreadId.make("origin:subagent"), subagent },
+        },
+      ]) {
+        yield* forwarding.call(scope, ProjectToolkit.tools.t3_thread_launch, away, request);
+      }
+      const keys = calls
+        .filter((call) => call.tool === "t3_thread_launch")
+        .map((call) => call.arguments.clientRequestId);
+      expect(keys).toEqual([
+        yield* forwardedKey("thread:origin:subagent", "key"),
+        yield* forwardedKey(
+          subagent ? "thread:origin:subagent:subagent" : "thread-launch:origin:subagent",
+          "key",
+        ),
+      ]);
+    }).pipe(
+      Effect.provide(
+        Forwarding.layer.pipe(Layer.provide(forwardingServices({ observation: false, calls }))),
+      ),
+    );
+  },
+);
 
 it.effect("delegated launches keep the persisted intent namespace", () => {
   const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
