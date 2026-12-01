@@ -14,14 +14,28 @@ export const callerKeyNamespace = (scope: KeyScope): string => {
   return thread === undefined ? scope.requestNamespace : `thread:${thread.threadId}`;
 };
 
-/**
- * Previously issued subagent keys can be read under this spelling. Check it
- * regardless of the current subagent flag to find keys from earlier runs.
- */
-export const legacyCallerKeyNamespaces = (scope: KeyScope): ReadonlyArray<string> => {
-  const thread = issuedThread(scope);
-  return thread === undefined ? [] : [`thread:${thread.threadId}:subagent`];
+/** Keep new launch keys clear of the old subagent spelling for a different thread. */
+export const launchCallerKeyNamespace = (scope: KeyScope): string => {
+  const threadId = issuedThread(scope)?.threadId;
+  return threadId?.endsWith(":subagent") ? `thread-launch:${threadId}` : callerKeyNamespace(scope);
 };
+
+/**
+ * These spellings require persisted caller evidence because a thread ID can
+ * itself end in ":subagent".
+ */
+export const legacyLaunchKeyNamespaces = (scope: KeyScope): ReadonlyArray<string> => {
+  const thread = issuedThread(scope);
+  if (thread === undefined) return [];
+  const primary = callerKeyNamespace(scope);
+  return [...(launchCallerKeyNamespace(scope) === primary ? [] : [primary]), `${primary}:subagent`];
+};
+
+/** An older receiver replays a launch using the original wire key alone. */
+export const legacyLinkedLaunchKeyNamespace = (scope: KeyScope): string =>
+  issuedThread(scope)?.subagent === true
+    ? `${callerKeyNamespace(scope)}:subagent`
+    : callerKeyNamespace(scope);
 
 /** The scope with its request namespace replaced by the caller's key namespace. */
 export const callerKeyScope = <S extends KeyScope>(scope: S): S => ({

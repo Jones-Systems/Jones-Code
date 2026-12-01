@@ -3,7 +3,7 @@ import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import {
   callerKeyNamespace,
   callerKeyScope,
-  legacyCallerKeyNamespaces,
+  legacyLaunchKeyNamespaces,
 } from "./callerKeyNamespace.ts";
 
 const threadId = ThreadId.make("thread:caller");
@@ -38,7 +38,7 @@ it("keys a thread under one namespace whatever its subagent flag", () => {
       thread: thread(credential, subagent),
     };
     assert.equal(callerKeyNamespace(scope), "thread:thread:caller");
-    assert.deepEqual(legacyCallerKeyNamespaces(scope), ["thread:thread:caller:subagent"]);
+    assert.deepEqual(legacyLaunchKeyNamespaces(scope), ["thread:thread:caller:subagent"]);
     assert.equal(callerKeyScope(scope).requestNamespace, "thread:thread:caller");
     assert.equal(callerKeyScope(scope).thread, scope.thread);
   }
@@ -52,9 +52,9 @@ it("keeps persisted credentials in their original namespace regardless of timest
   });
   const now = 1_796_000_000_000;
   assert.equal(callerKeyNamespace(persisted(now)), "credential-5");
-  assert.deepEqual(legacyCallerKeyNamespaces(persisted(now)), []);
+  assert.deepEqual(legacyLaunchKeyNamespaces(persisted(now)), []);
   assert.equal(callerKeyNamespace(persisted(0)), "credential-5");
-  assert.deepEqual(legacyCallerKeyNamespaces(persisted(0)), []);
+  assert.deepEqual(legacyLaunchKeyNamespaces(persisted(0)), []);
 });
 
 it("keeps the request namespace for synthetic, replayed and client scopes", () => {
@@ -79,7 +79,7 @@ it("keeps the request namespace for synthetic, replayed and client scopes", () =
   ];
   for (const scope of cases) {
     assert.equal(callerKeyNamespace(scope), scope.requestNamespace);
-    assert.deepEqual(legacyCallerKeyNamespaces(scope), []);
+    assert.deepEqual(legacyLaunchKeyNamespaces(scope), []);
     assert.equal(callerKeyScope(scope).requestNamespace, scope.requestNamespace);
   }
 });

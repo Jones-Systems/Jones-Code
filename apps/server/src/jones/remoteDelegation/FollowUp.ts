@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -75,6 +76,7 @@ const withoutRemoteTask = ({
 
 export const make = Effect.gen(function* () {
   const store = yield* Store.makeFollowUps;
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* Threads.ThreadManagementService;
   const links = yield* Links.PeerLinks;
   const peers = yield* Peers.PeerMcpClient;
@@ -241,6 +243,7 @@ export const make = Effect.gen(function* () {
     readonly capture: SendCapture;
     readonly requestDigest: string;
     readonly hasStableClientRequestId: boolean;
+    readonly directForwardedKey?: string;
     readonly targetCreatedAt: string;
     readonly targetModes: {
       readonly runtimeMode: Store.FollowUpEnvelope["send"]["limits"]["runtimeMode"];
@@ -249,6 +252,13 @@ export const make = Effect.gen(function* () {
   }) {
     const { scope, environmentId, capture } = input;
     if (scope.thread === undefined) return undefined;
+    const parentThreadId = scope.thread.threadId;
+    const directKey = input.directForwardedKey;
+    const directSendRecorded =
+      directKey === undefined
+        ? Effect.succeed(false)
+        : store.directSendRecorded(environmentId, directKey);
+    if (yield* directSendRecorded) return undefined;
     const commandId = CommandId.make(
       `command:remote-followup-v1:${encodeURIComponent(scope.requestNamespace)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(String(capture.arguments.clientRequestId))}`,
     );
@@ -276,14 +286,30 @@ export const make = Effect.gen(function* () {
       )
     )
       return yield* pending();
-    const candidate = yield* threads
-      .getThreadRecords(scope.thread.threadId, ["subagents"])
-      .pipe(Effect.mapError(pending));
-    const isThere = (task: (typeof candidate.subagents)[number]) =>
+    const parentTasks = threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
+      Effect.map(({ subagents }) => subagents),
+      Effect.mapError(pending),
+    );
+    const isThere = (task: Effect.Success<typeof parentTasks>[number]) =>
       task.origin === "app_owned" &&
       task.remoteChild?.environmentId === environmentId &&
       task.remoteChild.threadId === capture.arguments.threadId;
-    if (!candidate.subagents.some((task) => isThere(task) && task.result !== null))
+    const followUpNeeded = Effect.gen(function* () {
+      if (yield* directSendRecorded) return false;
+      const children = (yield* parentTasks).filter(isThere);
+      if (children.some((task) => task.result !== null)) return true;
+      // Claim the direct route before transmission. A retry must keep it after the child settles.
+      if (directKey !== undefined && children.length > 0)
+        yield* store.recordDirectSend(environmentId, directKey);
+      return false;
+    });
+    if (
+      !(yield* directKey === undefined
+        ? followUpNeeded
+        : sql
+            .withTransaction(followUpNeeded)
+            .pipe(Effect.mapError((error) => (error._tag === "SqlError" ? pending() : error))))
+    )
       return undefined;
     if (!input.hasStableClientRequestId)
       return yield* denied(
@@ -293,6 +319,7 @@ export const make = Effect.gen(function* () {
     return yield* port.inParentTransaction(
       scope.thread.threadId,
       Effect.gen(function* () {
+        if (yield* directSendRecorded) return undefined;
         const replay = yield* store.find(commandId, request);
         if (replay !== undefined) {
           yield* port.assertParentCaller(

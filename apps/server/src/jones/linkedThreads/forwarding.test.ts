@@ -230,7 +230,17 @@ const forwardingServices = (options: {
         Effect.sync(() => {
           const clientRequestId = key.slice(`origin:${away}:`.length);
           return intents.has(clientRequestId)
-            ? ({ observation_key: key, client_request_id: clientRequestId } as never)
+            ? ({
+                observation_key: key,
+                client_request_id: clientRequestId,
+                return_binding_json: JSON.stringify({
+                  rootObservationKey: key,
+                  originThreadId: originThread,
+                  returnRouteKey: key,
+                  waiterGeneration: 0,
+                  waiterRunId: null,
+                }),
+              } as never)
             : undefined;
         }),
       isSending: () => false,
@@ -307,6 +317,39 @@ it.effect(
     );
   },
 );
+
+it.effect("a pre-upgrade subagent launch replays on a receiver without observation", () => {
+  const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+  return Effect.gen(function* () {
+    const legacy = yield* forwardedKey("thread:origin:subagent", "key");
+    const accepted = new Map([[legacy, launchResult]]);
+    const oldReceiver = forwardingServices({
+      observation: false,
+      calls,
+      result: ({ arguments: args }) => {
+        const key = String(args.clientRequestId);
+        const original = accepted.get(key);
+        if (original !== undefined) return original;
+        const second = { ...launchResult, threadId: ThreadId.make("duplicate") };
+        accepted.set(key, second);
+        return second;
+      },
+    });
+    const base = issuedScope("rotated-credential");
+    const scope = { ...base, thread: { ...base.thread!, subagent: true } };
+    const retry = yield* Forwarding.PeerForwarding.pipe(
+      Effect.flatMap((forwarding) =>
+        forwarding.call(scope, ProjectToolkit.tools.t3_thread_launch, away, {
+          title: "Keyed",
+          clientRequestId: "key",
+        }),
+      ),
+      Effect.provide(Forwarding.layer.pipe(Layer.provide(oldReceiver))),
+    );
+    expect(retry.threadId).toBe(launchResult.threadId);
+    expect(accepted.size).toBe(1);
+  }).pipe(Effect.provide(NodeCrypto.layer));
+});
 
 it.effect("delegated launches keep the persisted intent namespace", () => {
   const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];

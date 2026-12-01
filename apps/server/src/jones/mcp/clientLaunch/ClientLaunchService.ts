@@ -1,4 +1,5 @@
 import { claimForCaller } from "../../linkedThreads/launch.ts";
+import { ownsLaunch } from "../../linkedThreads/repository.ts";
 import {
   CommandId,
   OrchestratorMcpFailure,
@@ -28,7 +29,7 @@ import {
   type ClientLaunchRequest,
 } from "./ClientLaunchIdentity.ts";
 import { resolveLaunchDefaults } from "./launchDefaults.ts";
-import { callerKeyNamespace, legacyCallerKeyNamespaces } from "../callerKeyNamespace.ts";
+import { launchCallerKeyNamespace, legacyLaunchKeyNamespaces } from "../callerKeyNamespace.ts";
 
 interface Claim {
   readonly request_digest: string;
@@ -48,19 +49,27 @@ const readReceipt = (commandId: CommandId) =>
   );
 
 /**
- * The namespace that owns a caller's key: the thread namespace when it has a receipt or
- * claim, otherwise the first older spelling that has one, otherwise the thread namespace.
- * New launches and fences with nothing recorded therefore write only the primary id.
+ * Legacy spellings can collide with another thread's IDs. A launch link is
+ * persisted with the claim and binds it to its originating thread.
  */
 const owningNamespace = Effect.fn("jones.clientLaunch.owningNamespace")(function* (
   scope: Caller["scope"],
   clientRequestId: string,
 ) {
-  const primary = callerKeyNamespace(scope);
-  for (const namespace of [primary, ...legacyCallerKeyNamespaces(scope)]) {
-    const { commandId } = clientLaunchIds(namespace, clientRequestId);
-    if ((yield* readReceipt(commandId)) !== undefined) return namespace;
-    if ((yield* readClaim(commandId)) !== undefined) return namespace;
+  const primary = launchCallerKeyNamespace(scope);
+  const aliases = legacyLaunchKeyNamespaces(scope);
+  if (scope.thread === undefined || aliases.length === 0) return primary;
+  const { commandId } = clientLaunchIds(primary, clientRequestId);
+  if ((yield* readReceipt(commandId)) !== undefined || (yield* readClaim(commandId)) !== undefined)
+    return primary;
+  const origin = { environmentId: scope.environmentId, threadId: scope.thread.threadId };
+  for (const namespace of aliases) {
+    const ids = clientLaunchIds(namespace, clientRequestId);
+    if (
+      (yield* readClaim(ids.commandId)) !== undefined &&
+      (yield* ownsLaunch(origin, ids.threadId, ids.commandId).pipe(Effect.mapError(unavailable)))
+    )
+      return namespace;
   }
   return primary;
 });

@@ -3975,6 +3975,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         | OrchestratorMcpService.OrchestratorMcpService
         | ThreadManagementService.ThreadManagementService
       >,
+      callerThreadId = parentThreadId,
     ) =>
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace(name);
@@ -4027,7 +4028,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             createdBy: "user",
             creationSource: "web",
             commandId: CommandId.make(`${name}:parent`),
-            threadId: parentThreadId,
+            threadId: callerThreadId,
             projectId,
             title: "Parent",
             modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
@@ -4041,7 +4042,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             createdBy: "user",
             creationSource: "web",
             commandId: CommandId.make(`${name}:start`),
-            threadId: parentThreadId,
+            threadId: callerThreadId,
             messageId: MessageId.make(`${name}:message`),
             text: "Delegate work.",
             attachments: [],
@@ -4123,6 +4124,35 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
       ),
     );
+
+    it.effect("keeps batch-created thread IDs within the Preview and linked-peer limits", () => {
+      const callerThreadId = ThreadId.make(`thread:${"x".repeat(249)}`);
+      return withRealOrchestrator(
+        "mcp-create-bounded-id",
+        () =>
+          Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const request = {
+              threads: [{ title: "First" }, { title: "Second" }],
+              clientRequestId: "k".repeat(160),
+            };
+            const caller = (credential: string): McpInvocationScope => {
+              const issued = credentialScope(credential);
+              return { ...issued, thread: { ...issued.thread!, threadId: callerThreadId } };
+            };
+            const first = yield* service.createThreads(caller("cred-1"), request);
+            const retry = yield* service.createThreads(caller("cred-2"), request);
+            const ids = first.threads.map((thread) => thread.threadId);
+            assert.equal(new Set(ids).size, 2);
+            for (const id of ids) assert.isBelow(id.length, 128);
+            assert.deepEqual(
+              retry.threads.map((thread) => thread.threadId),
+              ids,
+            );
+          }),
+        callerThreadId,
+      );
+    });
 
     it.effect("S1: a keyed send retried under a re-issued credential is one message", () =>
       withRealOrchestrator("mcp-send-reissue", (cwd) =>

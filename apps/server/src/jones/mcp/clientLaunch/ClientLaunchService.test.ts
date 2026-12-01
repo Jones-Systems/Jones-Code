@@ -11,7 +11,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   OrchestratorMcpFailure,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
@@ -968,6 +968,15 @@ const withSubagentFlag = (base: Caller, subagent: boolean): Caller => ({
   scope: { ...base.scope, thread: { ...base.scope.thread!, subagent } },
 });
 
+const launchLinks = LinkedThreads.layer.pipe(
+  Layer.provide(
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("synthetic")),
+    }),
+  ),
+);
+const harnessWithLaunchLinks = () => launchLinks.pipe(Layer.provideMerge(makeHarness().layer));
+
 it.effect("C1: a retry after the thread's subagent flag flips replays the same launch", () =>
   Effect.gen(function* () {
     const credential = yield* threadCredentialCallers();
@@ -1027,7 +1036,73 @@ it.effect("C2: launch, lookup and fence find a key recorded under the suffixed n
     assert.isNull(
       yield* threads.getThreadShell(clientLaunchIds(`thread:${parent}`, "child").threadId),
     );
-  }).pipe(Effect.provide(makeHarness().layer)),
+  }).pipe(Effect.provide(harnessWithLaunchLinks())),
+);
+
+it.effect.each(["accepted", "claimed"] as const)(
+  "a legacy namespace alias cannot look up or fence another caller's %s launch",
+  (state) =>
+    Effect.gen(function* () {
+      const first = (yield* threadCredentialCallers())("first-credential");
+      const secondThreadId = ThreadId.make(`${first.caller!.id}:subagent`);
+      yield* first.threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-suffix-caller"),
+        threadId: secondThreadId,
+        projectId,
+        title: "Another caller",
+        modelSelection,
+        runtimeMode: modes.runtimeMode,
+        interactionMode: modes.interactionMode,
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const second: Caller = {
+        ...first,
+        caller: (yield* first.threads.getThreadShell(secondThreadId))!,
+        scope: {
+          ...first.scope,
+          thread: { ...first.scope.thread!, threadId: secondThreadId },
+        },
+      };
+      // Seed the historical spelling shared by the two callers.
+      const { registryIssued: _, ...legacyScope } = second.scope;
+      const historical = {
+        ...second,
+        scope: { ...legacyScope, requestNamespace: `thread:${secondThreadId}` },
+      };
+      if (state === "accepted") {
+        yield* ClientLaunch.launch(input, historical, modes, gate);
+      } else {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        yield* ClientLaunch.launch(input, historical, modes, gate).pipe(
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...launches,
+            launch: (request) =>
+              failAfter(launches, "claim")
+                .launch(request)
+                .pipe(
+                  Effect.provideService(ThreadManagement.ThreadManagementService, first.threads),
+                ),
+          }),
+          Effect.flip,
+        );
+      }
+
+      const hidden = yield* ClientLaunch.lookupForCaller(first, input.clientRequestId);
+      assert.equal(hidden.state, "absent");
+      assert.isNull(hidden.requestDigest);
+      assert.isFalse(hidden.claimed);
+      const fenced = yield* ClientLaunch.fenceForCaller(first, input.clientRequestId);
+      assert.equal(fenced.basis, "fence");
+      assert.isFalse(fenced.claimed);
+      const owner = yield* ClientLaunch.lookupForCaller(second, input.clientRequestId);
+      assert.equal(owner.state, state === "accepted" ? "launched" : "absent");
+      assert.isTrue(owner.claimed);
+      assert.isNotNull(owner.requestDigest);
+    }).pipe(Effect.provide(harnessWithLaunchLinks())),
 );
 
 it.effect("a fence with nothing recorded rejects only the thread namespace", () =>

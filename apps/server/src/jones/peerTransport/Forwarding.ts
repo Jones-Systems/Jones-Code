@@ -40,8 +40,13 @@ import * as RequestContextSender from "./RequestContextSender.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
-import type { ObservationRow } from "../remoteAdmissionOrigin/OriginStore.ts";
-import { callerKeyNamespace, legacyCallerKeyNamespaces } from "../mcp/callerKeyNamespace.ts";
+import { returnBinding, type ObservationRow } from "../remoteAdmissionOrigin/OriginStore.ts";
+import {
+  callerKeyNamespace,
+  launchCallerKeyNamespace,
+  legacyLaunchKeyNamespaces,
+  legacyLinkedLaunchKeyNamespace,
+} from "../mcp/callerKeyNamespace.ts";
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
@@ -151,10 +156,13 @@ export const make = Effect.gen(function* () {
     // A thread's own key outlives its credential, so a retry after a re-issue carries the
     // same forwarded key. Delegated launches replay their persisted scope's namespace.
     if (typeof args.clientRequestId === "string") {
-      args.clientRequestId = yield* scopedRequestId(
-        args.delegatedFrom === undefined ? callerKeyNamespace(scope) : scope.requestNamespace,
-        args.clientRequestId,
-      );
+      const namespace =
+        args.delegatedFrom !== undefined
+          ? scope.requestNamespace
+          : toolName === "t3_thread_launch"
+            ? launchCallerKeyNamespace(scope)
+            : callerKeyNamespace(scope);
+      args.clientRequestId = yield* scopedRequestId(namespace, args.clientRequestId);
     }
     let followUpTarget:
       | {
@@ -172,17 +180,20 @@ export const make = Effect.gen(function* () {
       const originKey = (key: string) => `origin:${environmentId}:${key}`;
       if (callerKey !== undefined && Option.isSome(originDelivery)) {
         // A prior intent still owns the launch after a run or link changes.
-        const legacyNamespace = legacyCallerKeyNamespaces(scope)[0];
         const recorded = yield* originDelivery.value.recorded(
           originKey(String(args.clientRequestId)),
         );
-        const legacy =
-          recorded === undefined && legacyNamespace !== undefined
-            ? yield* originDelivery.value.recorded(
-                originKey(yield* scopedRequestId(legacyNamespace, callerKey)),
-              )
-            : undefined;
-        if (recorded !== undefined || legacy !== undefined)
+        let ownsRecorded = recorded !== undefined;
+        for (const namespace of ownsRecorded ? [] : legacyLaunchKeyNamespaces(scope)) {
+          const legacy = yield* originDelivery.value.recorded(
+            originKey(yield* scopedRequestId(namespace, callerKey)),
+          );
+          if (legacy !== undefined && returnBinding(legacy).originThreadId === caller.caller.id) {
+            ownsRecorded = true;
+            break;
+          }
+        }
+        if (ownsRecorded)
           return yield* new OrchestratorMcpFailure({
             code: "request_conflict",
             message: OriginDelivery.linkedLaunchIntentRecorded,
@@ -239,6 +250,11 @@ export const make = Effect.gen(function* () {
             message: OriginDelivery.linkedLaunchIntentRecorded,
           });
         launchObservation = prepared;
+      } else if (callerKey !== undefined) {
+        args.clientRequestId = yield* scopedRequestId(
+          legacyLinkedLaunchKeyNamespace(scope),
+          callerKey,
+        );
       }
     }
     let origin: LinkedMessageOrigin | undefined;
@@ -483,6 +499,9 @@ export const make = Effect.gen(function* () {
           scope,
           environmentId,
           hasStableClientRequestId,
+          ...(scope.registryIssued && callerKey !== undefined
+            ? { directForwardedKey: String(args.clientRequestId) }
+            : {}),
           targetModes: followUpTarget,
           targetCreatedAt: followUpTarget.createdAt,
           requestDigest,

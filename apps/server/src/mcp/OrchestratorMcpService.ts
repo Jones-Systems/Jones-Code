@@ -11,6 +11,7 @@ import { callerKeyNamespace, callerKeyScope } from "../jones/mcp/callerKeyNamesp
 import { resolveDelegateCommandId } from "../jones/mcp/delegateTaskKey.ts";
 import {
   acceptedReplay,
+  batchThreadId,
   recordedCreation,
   recordedDelegation,
   recordedMessage,
@@ -1489,6 +1490,7 @@ function timelineItemsWithinBudget(
 }
 
 const make = Effect.gen(function* () {
+  const digest = yield* Digest.Digest;
   const dependencySql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const resultDependencies = Option.isSome(dependencySql)
     ? makeDependencyStore(dependencySql.value, makeJonesTablePresence(dependencySql.value))
@@ -3756,11 +3758,12 @@ const make = Effect.gen(function* () {
                 operation: "create-thread",
                 index,
               });
-              const threadId = stableThreadId({
-                scope: keyScope,
-                requestKey: key,
-                index,
-              });
+              const threadId = yield* batchThreadId(
+                digest,
+                threadManagement,
+                commandId,
+                stableThreadId({ scope: keyScope, requestKey: key, index }),
+              );
               const createCommand = {
                 type: "thread.create" as const,
                 createdBy: "agent" as const,

@@ -451,6 +451,18 @@ export const makeFollowUps = Effect.gen(function* () {
   return {
     get,
     find,
+    directSendRecorded: (environmentId: EnvironmentId, forwardedKey: string) =>
+      sql`SELECT 1 FROM jones_direct_remote_child_sends
+        WHERE environment_id = ${environmentId} AND forwarded_key = ${forwardedKey}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(storageFailure),
+      ),
+    recordDirectSend: (environmentId: EnvironmentId, forwardedKey: string) =>
+      sql`INSERT INTO jones_direct_remote_child_sends (environment_id, forwarded_key)
+        VALUES (${environmentId}, ${forwardedKey}) ON CONFLICT DO NOTHING`.pipe(
+        Effect.asVoid,
+        Effect.mapError(storageFailure),
+      ),
     isRecordedTask: (taskId: NodeId) =>
       sql`SELECT 1 FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
         AND status = 'recorded' AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1' LIMIT 1`.pipe(
