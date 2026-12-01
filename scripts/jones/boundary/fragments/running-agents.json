@@ -1,0 +1,19 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "running-agents",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
+    "apps/web/src/jones/runningAgents/RunningAgentsPill.tsx",
+    "apps/web/src/jones/runningAgents/model.test.ts",
+    "apps/web/src/jones/runningAgents/model.ts",
+    "apps/web/src/jones/runningAgents/state.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "apps/web/src/jones/runningAgents/RunningAgentsPill.tsx"
+    }
+  ]
+}

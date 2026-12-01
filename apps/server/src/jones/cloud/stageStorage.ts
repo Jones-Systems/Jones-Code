@@ -180,7 +180,8 @@ export async function reserveStageStorage(
     MAX_STAGES
   )
     throw new Error(
-      "Two server update allocations are still in use or held. New downloads are paused.",
+      "Two server update allocations are still in use or held. New downloads are paused until " +
+        "the running download or install finishes; install the ready build to free a slot.",
     );
 
   await NodeFSP.mkdir(cacheRoot, { recursive: true, mode: 0o700 });

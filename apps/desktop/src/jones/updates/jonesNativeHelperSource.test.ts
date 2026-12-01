@@ -3687,6 +3687,20 @@ for output in ('p12\nf3\naw\n', 'p12\nf3\nau\n', 'p12\nf3\n', 'unparsed'):
     except RuntimeError: pass
     else: raise AssertionError('A writer or unknown access was accepted')
 inspect('', 1)
+# lsof exits 1 when any requested item is unmatched, even with valid output for others.
+inspect('p12\nf3\nar\n', 1)
+inspect('p12\nf3\nar\np13\nf4\nar\n', 1)
+for output in ('p12\nf3\naw\n', 'p12\nf3\nau\n', 'p12\nf3\nax\n', 'p12\nf3\n', 'unparsed'):
+    try: inspect(output, 1)
+    except RuntimeError: pass
+    else: raise AssertionError('A writer, unknown access or malformed output was accepted with exit 1')
+for code in (2, 127):
+    try: inspect('p12\nf3\nar\n', code)
+    except RuntimeError: pass
+    else: raise AssertionError('An lsof failure exit code was accepted')
+try: inspect('p12\nf3\nar\n', 1, "lsof: WARNING: can't stat() /synthetic/profile/Local Storage/leveldb\nOutput information may be incomplete.")
+except RuntimeError: pass
+else: raise AssertionError('Read-only output with scoped diagnostics was accepted')
 try: inspect('', 1, "lsof: WARNING: can't stat() /synthetic/profile/Local Storage/leveldb\nOutput information may be incomplete.")
 except RuntimeError: pass
 else: raise AssertionError('An incomplete profile inspection was accepted')

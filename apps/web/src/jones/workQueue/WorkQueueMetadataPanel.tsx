@@ -6,10 +6,14 @@ import { usePromptTime } from "./PromptRow";
 
 export type WorkQueueMetadataLoader = (signal: AbortSignal) => Promise<WorkQueueMetadataResult>;
 
+/** Delay before reading again after a stale, failed or unavailable result. */
+export const QUEUE_RETRY_MS = 30_000;
+const MAX_TIMER_MS = 2_147_483_647;
+
 /**
- * Loads the read-only queue sample for one environment and states how current it is. A manual
- * refresh keeps the previous sample on screen, marked as from an earlier read, instead of
- * clearing it. Queue items render as Prompts rows supplied by the caller.
+ * Loads one environment's read-only queue sample; a refresh keeps the previous sample, marked
+ * as earlier. While visible it reads again at expiry, a hidden page reads on return, and a
+ * stale, failed or unavailable result retries after a fixed delay. Reads never overlap.
  */
 export function WorkQueueMetadataPanel({
   load,
@@ -28,10 +32,12 @@ export function WorkQueueMetadataPanel({
   const [loading, setLoading] = useState(true);
   const [observedAt, setObservedAt] = useState(Date.now);
   const active = useRef<AbortController | null>(null);
+  const inFlight = useRef(false);
   const refresh = async (read: WorkQueueMetadataLoader) => {
     active.current?.abort();
     const controller = new AbortController();
     active.current = controller;
+    inFlight.current = true;
     return await (async () => {
       try {
         const next = await read(controller.signal);
@@ -47,6 +53,7 @@ export function WorkQueueMetadataPanel({
         if (!controller.signal.aborted) setFailed(true);
       }
     })().finally(() => {
+      if (active.current === controller) inFlight.current = false;
       if (!controller.signal.aborted) setLoading(false);
     });
   };
@@ -69,13 +76,53 @@ export function WorkQueueMetadataPanel({
       active.current?.abort();
     };
   }, [load]);
+  const needsRead = () =>
+    result === null
+      ? failed
+      : result.status !== "unconfigured" &&
+        (failed ||
+          !("snapshot" in result) ||
+          result.status === "stale" ||
+          result.expires_at_ms <= Date.now());
+  const automaticRefresh = useEffectEvent(() => {
+    if (inFlight.current) return;
+    if (document.visibilityState !== "visible") {
+      // Present the sample as stale now; the visibility listener reads on return.
+      setObservedAt(Date.now());
+      return;
+    }
+    setLoading(true);
+    void refresh(load);
+  });
+  const returnToPage = useEffectEvent(() => {
+    if (document.visibilityState === "visible" && needsRead()) automaticRefresh();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the automatic re-read timer: at sample expiry while current, otherwise after a fixed retry delay.
+  useEffect(() => {
+    if (loading || result?.status === "unconfigured" || (result === null && !failed)) return;
+    const now = Date.now();
+    const current =
+      result !== null &&
+      "snapshot" in result &&
+      !failed &&
+      result.status !== "stale" &&
+      result.expires_at_ms > now;
+    const delay = current ? result.expires_at_ms - now : QUEUE_RETRY_MS;
+    const timer = window.setTimeout(automaticRefresh, Math.min(delay, MAX_TIMER_MS));
+    return () => window.clearTimeout(timer);
+  }, [result, failed, loading]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the visibility listener so a sample that expired while hidden is read on return.
+  useEffect(() => {
+    document.addEventListener("visibilitychange", returnToPage);
+    return () => document.removeEventListener("visibilitychange", returnToPage);
+  }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the metadata-expiry timer so a formerly current snapshot is marked stale at its deadline.
   useEffect(() => {
     if (!result || !("snapshot" in result) || result.expires_at_ms <= observedAt) return;
     const remaining = result.expires_at_ms - Date.now();
     const timer = window.setTimeout(
       () => setObservedAt(Date.now()),
-      Math.max(0, Math.min(remaining, 2_147_483_647)),
+      Math.max(0, Math.min(remaining, MAX_TIMER_MS)),
     );
     return () => window.clearTimeout(timer);
   }, [result, observedAt]);

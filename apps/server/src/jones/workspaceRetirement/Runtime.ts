@@ -180,7 +180,11 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
         return yield* new RetirementError({ target: request.worktree, reason: "binding_changed" });
       const checkpoints = yield* projections.getCheckpointContext(thread.id);
       const last = [...checkpoints.runs].sort((a, b) => b.ordinal - a.ordinal)[0];
-      if (!finalCheckpointSettled(last, checkpoints.checkpoints))
+      // Only unsettled rows can hold, so one is enough; a pruned or terminal row cannot.
+      const captureEffects = yield* sql<{
+        status: string;
+      }>`SELECT status FROM orchestration_v2_effect_outbox WHERE thread_id=${thread.id} AND effect_type='checkpoint.capture' AND status NOT IN ('succeeded','failed','cancelled') LIMIT 1`;
+      if (!finalCheckpointSettled(last, checkpoints.checkpoints, captureEffects))
         return yield* new RetirementError({
           target: request.worktree,
           reason: "final_checkpoint_unfinished",
@@ -658,7 +662,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
               : reason === "settle_script_unfinished"
                 ? "Durable settle-script completion has not been recorded."
                 : reason === "final_checkpoint_unfinished"
-                  ? "The latest run has no ready final checkpoint."
+                  ? "The latest run has no ready final checkpoint, or its checkpoint capture is still outstanding."
                   : reason === "observation_failed" && qualification?.observationFailure
                     ? `Qualification observation failed at ${qualification.observationFailure.stage} (${qualification.observationFailure.errorClass}).`
                     : reason,
