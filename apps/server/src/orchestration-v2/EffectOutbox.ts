@@ -1,3 +1,4 @@
+import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type * as Statement from "effect/sql/Statement";
 import type { SqlError } from "effect/sql/SqlError";
@@ -21,11 +22,20 @@ import {
   recoveryStartParentAllowed,
   recoveryStartSettlementDelayMs,
   restartContinuationAllowed,
+  scopedTaskStartAllowed,
 } from "../jones/provider/RecoveryStartParentStop.ts";
 import type { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import { makeRuntimeStartDispatch } from "../jones/runtime/RuntimeStartDispatch.ts";
 import { makeWakeSteerOutcomes } from "../jones/orchestration/DelegatedWakeDelivery.ts";
-import { CommandId, type MessageId, ThreadId, type OrchestrationV2Run } from "@t3tools/contracts";
+import { isTaskStopEffect, makeTaskStopStore } from "../jones/remoteDelegation/StopScope.ts";
+import {
+  CommandId,
+  type MessageId,
+  ThreadId,
+  type RunId,
+  type RunAttemptId,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -71,6 +81,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",
+  "delegated-tasks.stop-owned",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -78,6 +89,7 @@ export const PROCESS_BOUND_EFFECT_TYPES = [
   "provider-session.apply-thread-title",
   "provider-turn.start",
   "provider-turn.interrupt",
+  "provider-turn.interrupt-owned",
   "provider-turn.steer",
   "provider-turn.steer-batch",
   "provider-turn.restart",
@@ -147,6 +159,8 @@ export interface EffectOutboxV2Shape {
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
     readonly keepEffectIds?: ReadonlyArray<string>;
+    readonly runIds?: ReadonlyArray<RunId>;
+    readonly restartAttemptIds?: ReadonlyArray<RunAttemptId>;
     readonly preserveSteerBatchRestorations?: true;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -171,6 +185,10 @@ export interface EffectOutboxV2Shape {
   readonly allowsClaimedRecoveryStart: (
     claim: OrchestrationEffectV2,
     run: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly allowsClaimedTaskStart: (
+    claim: OrchestrationEffectV2,
+    attemptId: RunAttemptId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly allowsClaimedContinuationStart: (
     claim: OrchestrationEffectV2,
@@ -284,6 +302,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const sql = yield* SqlClient.SqlClient;
     const discardedSteerBatches = makeDiscardedSteerBatchStore(sql);
     const wakeSteerOutcomes = makeWakeSteerOutcomes(sql);
+    const scopedStops = makeTaskStopStore(sql);
+    const tables = makeJonesTablePresence(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
     const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
@@ -605,9 +625,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effectTypes,
           reason,
           keepEffectIds,
+          runIds,
+          restartAttemptIds,
           preserveSteerBatchRestorations,
         }) {
-          if (effectTypes.length === 0) return [];
+          if (effectTypes.length === 0 || (runIds?.length === 0 && !restartAttemptIds?.length))
+            return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,
@@ -622,6 +645,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              AND (
+                ${runIds === undefined ? sql`1` : runIds.length === 0 ? sql`0` : sql`json_extract(payload_json, '$.runId') IN ${sql.in(runIds)}`}
+                ${
+                  restartAttemptIds?.length
+                    ? sql`OR (
+                  effect_type = 'provider-turn.restart' AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_run_attempts AS replacement
+                    JOIN orchestration_v2_projection_run_attempts AS previous
+                      ON previous.thread_id = replacement.thread_id AND previous.run_id = replacement.run_id
+                      AND previous.attempt_ordinal = replacement.attempt_ordinal - 1
+                    WHERE replacement.thread_id = ${threadId}
+                      AND replacement.attempt_id IN ${sql.in(restartAttemptIds)}
+                      AND replacement.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
+                      AND previous.attempt_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.interruptedAttemptId')
+                  )
+                )`
+                    : sql``
+                }
+              )
               AND ${keepEffectIds?.length ? sql`effect_id NOT IN ${sql.in(keepEffectIds)}` : sql`1`}
               AND ${preserveSteerBatchRestorations ? sql`NOT (${pendingSteerBatchRestoration(sql)})` : sql`1`}
               AND ${allowed}
@@ -895,6 +937,32 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               }),
           ),
         ),
+      allowsClaimedTaskStart: (claim, attemptId) =>
+        tables("jones_codex_failover_steps").pipe(
+          Effect.flatMap(
+            (failover) =>
+              sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE ${capturedClaim(claim)} AND status = 'running'
+            AND ${scopedTaskStartAllowed(
+              sql,
+              sql`effect.thread_id`,
+              sql`json_extract(effect.payload_json, '$.runId')`,
+              sql`${attemptId}`,
+              failover,
+            )}
+        `,
+          ),
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({
+                operation: "task-start-admission",
+                effectId: claim.id,
+                cause,
+              }),
+          ),
+        ),
       allowsClaimedContinuationStart: (claim) =>
         sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
           WHERE ${capturedClaim(claim)} AND status = 'running'
@@ -971,9 +1039,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({ effectId, workerId, claim }) {
           const now = DateTime.formatIso(yield* DateTime.now);
           const settle = (guard: typeof ordinaryPayload) =>
-            guardedRows(
-              sql`orchestration_v2_effect_outbox.thread_id`,
-              (allowed) => sql<{ readonly effect_id: string }>`
+            guardedRows(sql`orchestration_v2_effect_outbox.thread_id`, (allowed) =>
+              Effect.gen(function* () {
+                const rows = yield* sql<{
+                  readonly effect_type: string;
+                  readonly command_id: CommandId;
+                }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'succeeded',
@@ -987,8 +1058,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${capturedClaim(claim)}
               AND ${guard}
               AND ${allowed}
-            RETURNING effect_id
-          `,
+            RETURNING effect_type, command_id
+          `;
+                const row = rows[0];
+                if (row !== undefined && isTaskStopEffect(row.effect_type))
+                  yield* scopedStops.confirmEffect(row.command_id);
+                return rows;
+              }),
             );
           let rows = yield* settle(ordinaryPayload);
           if (rows.length === 0) {

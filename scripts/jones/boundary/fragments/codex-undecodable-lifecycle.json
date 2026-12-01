@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "codex-undecodable-lifecycle",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts",
+    "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
+    "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "to": "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.testkit.ts",
+      "to": "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts"
+    }
+  ]
+}

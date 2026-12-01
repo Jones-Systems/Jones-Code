@@ -79,6 +79,13 @@ import {
   admitsRestartContinuation,
   maySettleRecoveryStartFailure,
 } from "../jones/provider/RecoveryStartParentStop.ts";
+import {
+  isTaskStopEffect,
+  makeTaskStopStore,
+  TASK_OWNED_STOP_RECEIPT,
+  type TaskStopCommit,
+} from "../jones/remoteDelegation/StopScope.ts";
+import { makeDelegatedLaunchFences } from "../jones/remoteDelegation/LaunchFences.ts";
 import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import {
   recordSelfSettlementProjectRemaining,
@@ -205,6 +212,8 @@ const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =
 
 interface RuntimeWriteContext {
   readonly skipUnchangedProviderNodes?: boolean;
+  readonly backgroundShellRosterClosedFor?: RunAttemptId;
+  readonly keepCursorBackgroundRoster?: true;
   readonly historicalTerminal?: HistoricalTerminalHistory.HistoricalTerminalInput;
   readonly runtimeIdentityRequest?: RequestedRuntimeIdentity;
   readonly runtimeIdentityPreviousRequest?: RequestedRuntimeIdentity;
@@ -480,6 +489,12 @@ export interface EventSinkV2Shape {
     readonly remoteSend?: RemoteSendReceipts.SendCommitContext;
     readonly runtimeStop?: RuntimeStop.RuntimeStopCommitContext;
     readonly queuedActionBasis?: QueuedAction.Basis;
+    readonly scopedStopSequence?: number;
+    readonly scopedStop?: TaskStopCommit;
+    readonly usageLimitContinuation?: {
+      readonly runId: RunId;
+      readonly requestId: CommandId | undefined;
+    };
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
@@ -668,6 +683,7 @@ const layerBase: Layer.Layer<
     const threadViewers = yield* ThreadViewers.ThreadViewers;
     const legacyCleanup = yield* Effect.serviceOption(LegacyCleanup.TerminalCleanupWorker);
     const historicalTerminals = yield* HistoricalTerminalHistory.make;
+    const taskStops = makeTaskStopStore(sql);
     const supersededTerminalTrace = SupersededTerminalTrace.make();
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
@@ -683,6 +699,7 @@ const layerBase: Layer.Layer<
     const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
     const settlementRestores = makeSettlementRestoreStore(sql, tables);
     const queueHolds = makeQueueHoldStore(sql, tables);
+    const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
     const remoteSendReceipts = RemoteSendReceipts.makeRemoteSendReceiptStore(sql, tables);
     const runtimeStops = RuntimeStop.makeRuntimeStopMethods(sql, tables);
     const stopError = (cause: unknown) => new EventSinkWriteError({ eventCount: 0, cause });
@@ -895,6 +912,7 @@ const layerBase: Layer.Layer<
         Parameters<EventSinkV2Shape["write"]>[0],
         | "events"
         | "historicalTerminal"
+        | "keepCursorBackgroundRoster"
         | "runtimeEvidence"
         | "runtimeIdentityObservation"
         | "runtimeIdentityBoundary"
@@ -923,7 +941,10 @@ const layerBase: Layer.Layer<
           );
           return null;
         }
-        if (historical !== "ordinary") return [historical];
+        if (historical !== "ordinary") {
+          yield* taskStops.recordHistoricalTerminal(historical, input.historicalTerminal.event);
+          return [historical];
+        }
       }
       const capture = input.runtimeEvidence;
       const update = input.events.find((event) => event.type === "provider-thread.updated");
@@ -987,7 +1008,10 @@ const layerBase: Layer.Layer<
         );
       }
       if (capture === undefined)
-        return yield* runtimeEvidenceGuard.retainStoredIdentity(input.events);
+        return yield* runtimeEvidenceGuard.retainStoredIdentity(
+          input.events,
+          input.keepCursorBackgroundRoster,
+        );
       const current =
         (yield* projectionStore.getThreadRecords(capture.threadId, [
           "providerThreads",
@@ -999,6 +1023,7 @@ const layerBase: Layer.Layer<
           current,
           reason: mismatch ?? "provider_thread_missing",
           events: input.events,
+          keepCursorRoster: input.keepCursorBackgroundRoster === true,
           settleRunOnLostEvidence:
             input.settleRunOnLostRuntimeEvidence === true &&
             input.runtimeIdentityRequest === undefined &&
@@ -1047,7 +1072,9 @@ const layerBase: Layer.Layer<
           ? {
               ...event,
               payload: {
-                ...event.payload,
+                ...(input.keepCursorBackgroundRoster
+                  ? RuntimeEvidenceGuard.retainCursorBackgroundRoster(current, event.payload)
+                  : event.payload),
                 runtimeIdentity:
                   input.runtimeIdentityObservation === undefined
                     ? input.runtimeIdentityRequest === undefined
@@ -1150,6 +1177,12 @@ const layerBase: Layer.Layer<
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });
+        for (const { event } of storedEvents) {
+          if (event.type !== "provider-thread.updated" || event.payload.driver !== "cursor")
+            continue;
+          const shellStops = yield* taskStops.captureLateShellStops(event);
+          if (shellStops.length > 0) yield* enqueueEffects(shellStops, [event]);
+        }
         if (Option.isSome(provenance))
           yield* provenance.value
             .events(storedEvents.map((stored) => stored.event))
@@ -1326,6 +1359,12 @@ const layerBase: Layer.Layer<
             })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
           const outcomes = yield* applyStoredEvents(committed, { queueHold: input.queueHold });
+          if (input.runtimeEvidence !== undefined)
+            yield* taskStops.recordClosedShellRoster(
+              input.backgroundShellRosterClosedFor,
+              committed,
+              input.runtimeEvidence,
+            );
           if (input.startRefusalHold !== undefined && Option.isSome(startRefusals))
             yield* startRefusals.value.reserve(input.startRefusalHold, committed.at(-1)!.sequence);
           yield* enqueueEffects(
@@ -1488,6 +1527,11 @@ const layerBase: Layer.Layer<
               })
               .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
             const outcomes = yield* applyStoredEvents(storedEvents);
+            if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
+              yield* taskStops.recordClosedShellRoster(
+                input.backgroundShellRosterClosedFor,
+                storedEvents,
+              );
             if (
               input.startRefusalReason !== undefined &&
               input.expectedStatus === "starting" &&
@@ -1587,6 +1631,11 @@ const layerBase: Layer.Layer<
             })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
           const outcomes = yield* applyStoredEvents(storedEvents);
+          if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
+            yield* taskStops.recordClosedShellRoster(
+              input.backgroundShellRosterClosedFor,
+              storedEvents,
+            );
           return { committed: true as const, storedEvents, outcomes };
         }),
         (result) =>
@@ -1800,6 +1849,17 @@ const layerBase: Layer.Layer<
               };
             }
           }
+          if (
+            input.scopedStopSequence !== undefined &&
+            (yield* eventStore.latestSequence({ threadId: input.threadId })) !==
+              input.scopedStopSequence
+          )
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "Task-owned Stop changed before commit.",
+            });
+          yield* delegatedLaunchFences.check(input.commandType, input.commandId, input.threadId);
           if (legacy === undefined) yield* legacyStorage.assertUnreserved(input.commandId);
           else {
             yield* LegacyTransaction.validate(legacyStorage, legacy, input.events);
@@ -1968,14 +2028,23 @@ const layerBase: Layer.Layer<
                 event.threadId === input.threadId &&
                 event.payload.restartContinuationOfRunId !== undefined,
             );
-            const sourceRunId =
+            const restartedFrom =
               continuation?.type === "run.created"
                 ? continuation.payload.restartContinuationOfRunId
                 : undefined;
+            if (input.usageLimitContinuation !== undefined) {
+              const recovery = (yield* projectionStore.getThread(input.threadId)).limitRecovery;
+              if (
+                !recovery?.autoResume ||
+                recovery.runId !== input.usageLimitContinuation.runId ||
+                recovery.requestId !== input.usageLimitContinuation.requestId
+              )
+                return false;
+            }
             const steerSource = input.steerFollowUpOfRunId;
             return !(
-              (sourceRunId !== undefined &&
-                (yield* admitsRestartContinuation(sql, input.threadId, sourceRunId)).length ===
+              (restartedFrom !== undefined &&
+                (yield* admitsRestartContinuation(sql, input.threadId, restartedFrom)).length ===
                   0) ||
               (steerSource !== undefined &&
                 ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
@@ -2156,10 +2225,14 @@ const layerBase: Layer.Layer<
               if (childThreadId != null) yield* dependencies.release(childThreadId);
             }
           }
+          const receiptCommandType =
+            input.scopedStopSequence === undefined ? input.commandType : TASK_OWNED_STOP_RECEIPT;
+          if (input.scopedStop !== undefined)
+            yield* dependencies.releaseRunWaits(input.threadId, input.scopedStop.runIds);
           yield* acceptDependencyEvents(
             dependencies,
             storedEvents.map((stored) => stored.event),
-            input,
+            { commandType: receiptCommandType, threadId: input.threadId },
             false,
           );
           if (input.threadTitle !== undefined) yield* input.threadTitle.accept;
@@ -2213,7 +2286,7 @@ const layerBase: Layer.Layer<
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,
-            commandType: input.commandType,
+            commandType: receiptCommandType,
             acceptedAt: input.acceptedAt,
             resultSequence: sequence,
             status: "accepted",
@@ -2242,6 +2315,14 @@ const layerBase: Layer.Layer<
             });
           if (!privateDelete) {
             yield* commandReceipts.upsert(receipt);
+            if (input.scopedStop !== undefined)
+              yield* taskStops.record({
+                ...input.scopedStop,
+                commandId: input.commandId,
+                threadId: input.threadId,
+                effectCount: input.effects.filter(({ request }) => isTaskStopEffect(request.type))
+                  .length,
+              });
             yield* captureSettlementProof(receipt, storedEvents);
             if (recordPreparedCheckout !== undefined)
               yield* recordPreparedCheckout({ receipt, storedEvents });
@@ -2948,6 +3029,7 @@ const layerBase: Layer.Layer<
               isPublicStoredOrchestrationEvent,
             );
             const outcomes = yield* applyStoredEvents(storedEvents);
+            yield* taskStops.recordHistoricalTerminal(selected, input.event);
             const key = SupersededTerminalTrace.terminalKey(input.event);
             if (key !== undefined) supersededTerminalTrace.clear(key);
             return { handled: true, persisted: true, deferred: false, storedEvents, outcomes };

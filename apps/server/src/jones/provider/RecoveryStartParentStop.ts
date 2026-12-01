@@ -1,10 +1,17 @@
-import type { CommandId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  localTaskForRun,
+  taskAdmittedBefore,
+  TASK_OWNED_STOP_RECEIPT,
+  stopFailoverEdges,
+} from "../remoteDelegation/StopScope.ts";
+import type { CommandId, NodeId, OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../persistence/EventLogPruneBoundary.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { immediateDelegatedStartBirth, preparedStartBirth } from "./PreparedStartBirth.ts";
 
 const recoveryStartCommandPrefix = "command:restart-resend:";
@@ -88,23 +95,202 @@ function delegatedAncestorTarget(sql: SqlClient.SqlClient, threadId: Statement.F
   )`;
 }
 
+function excludesManualAttempt(
+  sql: SqlClient.SqlClient,
+  run: Statement.Fragment,
+  ownerNode: Statement.Fragment,
+) {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
+    WHERE attempt.thread_id = ${run}.thread_id AND attempt.run_id = ${run}.run_id
+      AND json_extract(attempt.payload_json, '$.reason') = 'steering_restart'
+      AND CASE WHEN ${ownerNode} IS NULL
+        THEN attempt.attempt_id = json_extract(${run}.payload_json, '$.activeAttemptId')
+        ELSE json_extract(attempt.payload_json, '$.rootNodeId') = COALESCE((
+          SELECT json_extract(node.payload_json, '$.rootNodeId')
+          FROM orchestration_v2_projection_nodes AS node
+          WHERE node.thread_id = ${run}.thread_id AND node.run_id = ${run}.run_id
+            AND node.node_id = ${ownerNode}
+        ), ${ownerNode}) END
+  )`;
+}
+
+// A scoped Stop follows the recorded run that started each local task. A completion
+// steered into an unrelated run is excluded by the original user-message binding.
+function scopedRunAncestry(
+  sql: SqlClient.SqlClient,
+  threadId: Statement.Fragment,
+  runId: Statement.Fragment,
+  ownerNode: Statement.Fragment,
+  failover: boolean,
+) {
+  return sql`owned_ancestry(thread_id, run_id, owner_node_id) AS (
+    SELECT ${threadId}, ${runId}, ${ownerNode}
+    UNION
+    SELECT ancestry.thread_id, json_extract(run.payload_json, '$.restartContinuationOfRunId'), NULL
+    FROM owned_ancestry AS ancestry
+    JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+      AND run.run_id = ancestry.run_id
+    WHERE json_type(run.payload_json, '$.restartContinuationOfRunId') = 'text'
+      AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+    UNION
+    SELECT ancestry.thread_id, json_extract(run.payload_json, '$.usageLimitContinuationOfRunId'), NULL
+    FROM owned_ancestry AS ancestry
+    JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+      AND run.run_id = ancestry.run_id
+    WHERE json_type(run.payload_json, '$.usageLimitContinuationOfRunId') = 'text'
+      AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+    ${
+      failover
+        ? sql`UNION
+      SELECT ancestry.thread_id, edge.originRunId, NULL
+      FROM owned_ancestry AS ancestry
+      JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+        AND run.run_id = ancestry.run_id
+      JOIN (${stopFailoverEdges(sql)}) AS edge ON edge.threadId = run.thread_id
+        AND edge.runId = run.run_id
+      WHERE ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+    `
+        : sql``
+    }
+    UNION
+    SELECT task.thread_id, task.run_id, json_extract(task.payload_json, '$.parentNodeId')
+    FROM owned_ancestry AS ancestry
+    JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+      AND run.run_id = ancestry.run_id
+    JOIN orchestration_v2_projection_messages AS msg ON msg.thread_id = run.thread_id
+      AND msg.run_id = run.run_id AND msg.message_id = json_extract(run.payload_json, '$.userMessageId')
+      AND msg.role = 'user'
+    JOIN json_each(msg.payload_json, '$.delegatedCompletion.taskIds') AS member
+    JOIN orchestration_v2_projection_subagents AS task ON task.thread_id = msg.thread_id
+      AND task.subagent_id = member.value AND task.origin = 'app_owned'
+      AND task.run_id = json_extract(msg.payload_json, '$.delegatedCompletion.parentRunId')
+    WHERE json_extract(run.payload_json, '$.delegatedTaskId') IS NULL
+      AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+      AND EXISTS (
+        SELECT 1 FROM stop_root
+        WHERE ${taskAdmittedBefore(sql, sql`task`, sql`stop_root.result_sequence`)}
+      )
+    UNION
+    SELECT owner.thread_id, owner.run_id, json_extract(owner.payload_json, '$.parentNodeId')
+    FROM owned_ancestry AS ancestry
+    JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+      AND run.run_id = ancestry.run_id
+    JOIN orchestration_v2_projection_subagents AS owner
+      ON owner.subagent_id = ${localTaskForRun(sql, sql`run`)}
+      AND owner.child_thread_id = run.thread_id AND owner.origin = 'app_owned'
+    WHERE owner.run_id IS NOT NULL AND ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)} AND EXISTS (
+      SELECT 1 FROM stop_root
+      WHERE ${taskAdmittedBefore(sql, sql`owner`, sql`stop_root.result_sequence`)}
+    )
+  )`;
+}
+
+function includesOwnedChild(
+  sql: SqlClient.SqlClient,
+  effect: Statement.Fragment,
+  threadId: Statement.Fragment,
+  runId: Statement.Fragment,
+  reservation?: { readonly receipt: Statement.Fragment; readonly ownerNode: Statement.Fragment },
+  failover = false,
+) {
+  return sql`EXISTS (
+    WITH RECURSIVE stop_root AS (
+      SELECT receipt.result_sequence FROM orchestration_command_receipts AS receipt
+      WHERE receipt.command_id = json_extract(${effect}.payload_json, '$.rootStop.commandId')
+        AND receipt.aggregate_kind = 'thread' AND receipt.status = 'accepted' AND receipt.error IS NULL
+        AND receipt.aggregate_id = json_extract(${effect}.payload_json, '$.rootStop.threadId')
+        AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT}
+        ${
+          reservation === undefined
+            ? sql``
+            : sql`AND receipt.rowid > ${reservation.receipt}.rowid
+            AND receipt.result_sequence >= ${reservation.receipt}.result_sequence`
+        }
+    ), ${scopedRunAncestry(sql, threadId, runId, reservation?.ownerNode ?? sql`NULL`, failover)}
+    SELECT 1 FROM owned_ancestry AS ancestry, stop_root
+    JOIN orchestration_v2_projection_runs AS run ON run.thread_id = ancestry.thread_id
+      AND run.run_id = ancestry.run_id
+    JOIN orchestration_v2_projection_subagents AS owner
+      ON owner.subagent_id = ${localTaskForRun(sql, sql`run`)}
+      AND owner.child_thread_id = run.thread_id AND owner.origin = 'app_owned'
+      AND owner.thread_id = ${effect}.thread_id
+    JOIN json_each(${effect}.payload_json, '$.taskIds') AS scoped ON scoped.value = owner.subagent_id
+    WHERE ${excludesManualAttempt(sql, sql`run`, sql`ancestry.owner_node_id`)}
+  )`;
+}
+
+/** Native start admission uses the same owned scope while its descendant worker is pending. */
+export function scopedTaskStartAllowed(
+  sql: SqlClient.SqlClient,
+  threadId: Statement.Fragment,
+  runId: Statement.Fragment,
+  attemptId: Statement.Fragment,
+  failover: boolean,
+) {
+  return sql`NOT EXISTS (
+    WITH RECURSIVE ${delegatedAncestorTarget(sql, threadId)}, ${delegatedAncestors(sql)}
+    SELECT 1 FROM orchestration_v2_effect_outbox AS stop
+    JOIN orchestration_command_receipts AS receipt ON receipt.command_id = stop.command_id
+      AND receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = stop.thread_id
+      AND receipt.status = 'accepted'
+      AND receipt.command_type = ${TASK_OWNED_STOP_RECEIPT} AND receipt.error IS NULL
+    WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
+      AND stop.effect_type = 'delegated-tasks.stop-owned'
+      AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop-owned'
+      AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt
+        WHERE attempt.thread_id = ${threadId} AND attempt.run_id = ${runId} AND attempt.attempt_id = ${attemptId}
+          AND json_extract(attempt.payload_json, '$.reason') = 'steering_restart'
+      )
+      AND ${includesOwnedChild(sql, sql`stop`, threadId, runId, undefined, failover)}
+  )`;
+}
+
 /** The launch reservation and an accepted parent or ancestor Stop share this receipt order. */
-export function readStopAfterRemoteReservation(
+export const readStopAfterRemoteReservation = Effect.fn(
+  "RecoveryStartParentStop.readStopAfterRemoteReservation",
+)(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
   commandId: CommandId,
+  taskId: NodeId,
+  runId: RunId,
 ) {
-  return sql<{ readonly stopped: number }>`
+  const failover = yield* makeJonesTablePresence(sql)("jones_codex_failover_steps");
+  return yield* sql<{ readonly stopped: number }>`
     WITH RECURSIVE ${delegatedAncestorTarget(sql, sql`${threadId}`)}, ${delegatedAncestors(sql)}
     SELECT EXISTS (
       SELECT 1 FROM orchestration_command_receipts AS stopped
       JOIN orchestration_v2_effect_outbox AS fanout
-        ON fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop'
-        AND fanout.thread_id = stopped.aggregate_id AND fanout.effect_type = 'delegated-tasks.stop'
-      WHERE stopped.aggregate_kind = 'thread'
+        ON fanout.thread_id = stopped.aggregate_id AND fanout.command_id = stopped.command_id
+      WHERE (
+          (fanout.effect_type = 'delegated-tasks.stop'
+            AND fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop')
+          OR (fanout.effect_type = 'delegated-tasks.stop-owned'
+            AND fanout.effect_id = 'effect:' || stopped.command_id || ':delegated-tasks.stop-owned'
+            AND ((fanout.thread_id = ${threadId} AND EXISTS (
+              SELECT 1 FROM json_each(fanout.payload_json, '$.taskIds') WHERE value = ${taskId}
+            )) OR ${includesOwnedChild(
+              sql,
+              sql`fanout`,
+              sql`${threadId}`,
+              sql`${runId}`,
+              {
+                receipt: sql`reserved`,
+                ownerNode: sql`(
+                SELECT json_extract(task.payload_json, '$.parentNodeId')
+                FROM orchestration_v2_projection_subagents AS task
+                WHERE task.thread_id = ${threadId} AND task.run_id = ${runId}
+                  AND task.subagent_id = ${taskId} AND task.origin = 'app_owned'
+              )`,
+              },
+              failover,
+            )}))
+        ) AND stopped.aggregate_kind = 'thread'
         AND (stopped.aggregate_id = reserved.aggregate_id
           OR stopped.aggregate_id IN (SELECT thread_id FROM ancestors))
-        AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+        AND stopped.command_type IN ('thread.stop', 'run.interrupt', ${TASK_OWNED_STOP_RECEIPT})
         AND stopped.status = 'accepted' AND stopped.error IS NULL
         AND stopped.rowid > reserved.rowid
     ) AS stopped FROM orchestration_command_receipts AS reserved
@@ -113,7 +299,7 @@ export function readStopAfterRemoteReservation(
       AND reserved.command_type = 'delegated_task.remote.request'
       AND reserved.status = 'accepted' AND reserved.error IS NULL
   `;
-}
+});
 
 /** Called inside the continuation command's receipt transaction. */
 export function admitsRestartContinuation(
@@ -143,11 +329,16 @@ export function restartContinuationAllowed(
       SELECT 1 FROM orchestration_v2_effect_outbox AS stop
       JOIN orchestration_command_receipts AS stopped ON stopped.command_id = stop.command_id
         AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = stop.thread_id
-        AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+        AND stopped.command_type IN ('thread.stop', 'run.interrupt', ${TASK_OWNED_STOP_RECEIPT})
         AND stopped.status = 'accepted' AND stopped.error IS NULL
       WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
-        AND stop.effect_type = 'delegated-tasks.stop'
-        AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
+        AND (
+          (stop.effect_type = 'delegated-tasks.stop'
+            AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop')
+          OR (stop.effect_type = 'delegated-tasks.stop-owned'
+            AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop-owned'
+            AND ${includesOwnedChild(sql, sql`stop`, threadId, sql`origin.run_id`)})
+        )
         AND ${pendingStopOnly ? sql`stop.status IN ('pending', 'running')` : sql`1 = 1`}
         AND NOT ${hasLaterSteeringAttempt(sql, threadId, sql`origin.run_id`)}
         AND NOT EXISTS (
@@ -470,11 +661,16 @@ export function recoveryStartParentAllowed(
           SELECT 1 FROM orchestration_v2_effect_outbox AS stop
           LEFT JOIN orchestration_command_receipts AS stop_receipt ON stop_receipt.command_id = stop.command_id
             AND stop_receipt.aggregate_kind = 'thread' AND stop_receipt.aggregate_id = stop.thread_id
-            AND stop_receipt.command_type IN ('thread.stop', 'run.interrupt')
+            AND stop_receipt.command_type IN ('thread.stop', 'run.interrupt', ${TASK_OWNED_STOP_RECEIPT})
             AND stop_receipt.status = 'accepted' AND stop_receipt.error IS NULL
           WHERE stop.thread_id IN (SELECT thread_id FROM ancestors)
-            AND stop.effect_type = 'delegated-tasks.stop'
-            AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop'
+        AND (
+              (stop.effect_type = 'delegated-tasks.stop'
+                AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop')
+              OR (stop.effect_type = 'delegated-tasks.stop-owned'
+                AND stop.effect_id = 'effect:' || stop.command_id || ':delegated-tasks.stop-owned'
+                AND ${includesOwnedChild(sql, sql`stop`, threadId, sql`target.run_id`)})
+            )
             AND (${inFlightOnly} = 0 OR (
               stop.status IN ('pending', 'running') AND stop_receipt.command_id IS NOT NULL
             ))

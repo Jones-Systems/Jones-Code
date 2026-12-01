@@ -26,6 +26,7 @@
     "apps/server/src/jones/workspaceRetirement/ProducerFinalizer.ts",
     "apps/server/src/jones/workspaceRetirement/ProjectProduction.test.ts",
     "apps/server/src/jones/workspaceRetirement/ProjectProduction.ts",
+    "apps/server/src/jones/workspaceRetirement/ProjectRootRefusal.test.ts",
     "apps/server/src/jones/workspaceRetirement/Qualification.node-test.mjs",
     "apps/server/src/jones/workspaceRetirement/Qualification.test.ts",
     "apps/server/src/jones/workspaceRetirement/Qualification.testkit.ts",

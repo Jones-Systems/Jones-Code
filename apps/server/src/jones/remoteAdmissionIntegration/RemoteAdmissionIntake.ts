@@ -6,6 +6,8 @@ import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/s
 import * as NodeCrypto from "node:crypto";
 import {
   OrchestratorMcpFailure,
+  CommandId,
+  ProjectId,
   RemoteAdmissionReceiverPolicy,
   publicRemoteAdmission,
   type RemoteAdmissionPublicStatus,
@@ -34,7 +36,11 @@ import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import { ownerRequestPredicate } from "../remoteAdmission/peerBookkeeping.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence } from "./RecoveryStore.ts";
 import { ReceiverClaimTracker } from "./ClaimTracker.ts";
-import { classifyLaunchEvidence } from "./LaunchRecovery.ts";
+import {
+  delegatedPeerOrigin,
+  makeDelegatedLaunchFences,
+} from "../remoteDelegation/LaunchFences.ts";
+import { classifyLaunchEvidence, recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -205,6 +211,7 @@ const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const presence = makeJonesTablePresence(sql);
+  const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const admissions = yield* RemoteAdmission.RemoteAdmission;
   const recoveryEvidence = yield* Effect.serviceOption(ReceiverRecoveryEvidence);
@@ -620,6 +627,48 @@ const make = Effect.gen(function* () {
             : NodeCrypto.randomUUID(),
         );
         const client = invocation.client;
+        const delegatedOrigin =
+          operation === "t3_thread_launch" ? delegatedPeerOrigin(invocation) : undefined;
+        const delegation = params.delegatedFrom;
+        const launchRegistration =
+          delegatedOrigin !== undefined &&
+          typeof params.clientRequestId === "string" &&
+          typeof params.projectId === "string" &&
+          typeof delegation === "object" &&
+          delegation !== null &&
+          "environmentId" in delegation &&
+          delegation.environmentId === delegatedOrigin.environmentId &&
+          "threadId" in delegation &&
+          delegation.threadId === delegatedOrigin.threadId
+            ? {
+                ids: Object.values(
+                  recoveryNamespaceIdentities(invocation.requestNamespace, params.clientRequestId),
+                ).map((id) => CommandId.make(id)),
+                projectId: ProjectId.make(params.projectId),
+                origin: delegatedOrigin,
+              }
+            : undefined;
+        const checkRegistration =
+          launchRegistration === undefined
+            ? undefined
+            : () =>
+                delegatedLaunchFences
+                  .blocksAdmission(
+                    launchRegistration.ids,
+                    launchRegistration.origin,
+                    launchRegistration.projectId,
+                  )
+                  .pipe(
+                    Effect.flatMap((closed) =>
+                      closed
+                        ? Effect.fail(
+                            new RemoteAdmission.RemoteAdmissionStateConflict({
+                              status: "launch-closed",
+                            }),
+                          )
+                        : Effect.void,
+                    ),
+                  );
         const selectPrevious = Effect.fn("RemoteAdmissionIntake.selectPrevious")(function* () {
           const rows = yield* sql<{
             id: string;
@@ -696,6 +745,7 @@ const make = Effect.gen(function* () {
               : undefined;
           return yield* admissions.request({
             ...(accessBinding ? { accessBinding } : {}),
+            ...(checkRegistration === undefined ? {} : { checkRegistration }),
             idempotencyKey: key,
             envelope: {
               identity: {
@@ -735,6 +785,15 @@ const make = Effect.gen(function* () {
         return yield* pending(record);
       },
       Effect.catchTags({
+        RemoteAdmissionStateConflict: (error) =>
+          error.status === "launch-closed"
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "request_conflict",
+                  message: "The original launch has been closed.",
+                }),
+              )
+            : Effect.fail(error),
         RemoteAdmissionKeyConflict: () =>
           Effect.fail(
             new OrchestratorMcpFailure({

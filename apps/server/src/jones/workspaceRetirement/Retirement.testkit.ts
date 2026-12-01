@@ -1098,28 +1098,50 @@ export const retirementCases: Record<string, () => Promise<void>> = {
       true,
     );
   },
-  "final checkpoint gate is unchanged: only runs with a ready checkpoint settle, failed and rolled_back still hold":
+  "final checkpoint gate: captured runs need a ready checkpoint; failed and rolled_back runs need no outstanding capture":
     async () => {
-      // Checkpoint statuses are ready | missing | error | stale; none means "in progress", and capture
-      // never runs for failed or rolled_back runs. Admitting those runs needs an owner decision.
+      // Checkpoint statuses are ready | missing | error | stale; none means "in progress". The durable
+      // `checkpoint.capture` outbox effect is the pending marker for runs that never gain a checkpoint.
       const ready = (runId: string) => [{ runId, status: "ready" }];
+      const capture = (status: string) => [{ status }];
       for (const status of ["failed", "rolled_back"]) {
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, []), false);
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run")), false);
-      }
-      for (const status of ["completed", "cancelled", "interrupted"]) {
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run")), true);
-        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("other")), false);
+        // No pending capture: admitted, whether no effect exists or every effect is terminal.
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, [], []), true);
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run"), []), true);
+        for (const settled of ["succeeded", "failed", "cancelled"])
+          NodeAssert.equal(
+            finalCheckpointSettled({ id: "run", status }, [], capture(settled)),
+            true,
+          );
+        // A pending, running or unrecognized capture still holds.
+        for (const outstanding of ["pending", "running", "unknown"])
+          NodeAssert.equal(
+            finalCheckpointSettled({ id: "run", status }, ready("run"), capture(outstanding)),
+            false,
+          );
         NodeAssert.equal(
-          finalCheckpointSettled({ id: "run", status }, [{ runId: "run", status: "stale" }]),
+          finalCheckpointSettled(
+            { id: "run", status },
+            [],
+            [{ status: "succeeded" }, { status: "pending" }],
+          ),
           false,
         );
       }
-      NodeAssert.equal(
-        finalCheckpointSettled({ id: "run", status: "running" }, ready("run")),
-        false,
-      );
-      NodeAssert.equal(finalCheckpointSettled(undefined, []), true);
+      // Ready-checkpoint admission is unchanged and ignores capture effects.
+      for (const status of ["completed", "cancelled", "interrupted"]) {
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run"), []), true);
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, [], []), false);
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("other"), []), false);
+        NodeAssert.equal(
+          finalCheckpointSettled({ id: "run", status }, [{ runId: "run", status: "stale" }], []),
+          false,
+        );
+      }
+      // Live and unrecognized run statuses hold regardless of evidence.
+      for (const status of ["queued", "running", "waiting", "superseded", "unknown"])
+        NodeAssert.equal(finalCheckpointSettled({ id: "run", status }, ready("run"), []), false);
+      NodeAssert.equal(finalCheckpointSettled(undefined, [], []), true);
     },
   "tracked changes journal precedes no-follow symlink disposal and keeps the external target": () =>
     fixture(async ({ base, repo, worktree, input }) => {

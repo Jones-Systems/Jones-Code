@@ -249,12 +249,13 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
               ? {
                   onBackgroundShell: (event: CursorAgentSdk.CursorBackgroundShellEvent) =>
                     Effect.sync(() => {
-                      const key = `${req.sessionId}:${event.id}`;
+                      const key = `${req.sessionId}:${req.id}:${event.id}`;
                       if (event.type === "started") {
                         backgroundShellStops.set(key, event.stop);
                         writeMessage({
                           type: "backgroundShell",
                           sessionId: req.sessionId,
+                          sendId: req.id,
                           event: {
                             type: "started",
                             id: event.id,
@@ -268,6 +269,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
                       writeMessage({
                         type: "backgroundShell",
                         sessionId: req.sessionId,
+                        sendId: req.id,
                         event,
                       });
                     }),
@@ -318,15 +320,29 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
         const writeRunExit = (
           type: "runNativeDone" | "runDone",
           exit: Exit.Exit<RunResult, CursorAgentSdk.CursorAgentSdkRunnerError>,
+          backgroundShellRosterClosed = false,
         ) =>
           writeMessage(
             Exit.isFailure(exit)
               ? { type, sendId: req.id, ok: false, error: exitFailure("run.wait", exit) }
-              : { type, sendId: req.id, ok: true, result: serializeRunResult(exit.value) },
+              : {
+                  type,
+                  sendId: req.id,
+                  ok: true,
+                  result: serializeRunResult(exit.value),
+                  ...(backgroundShellRosterClosed
+                    ? { backgroundShellRosterClosed: true as const }
+                    : {}),
+                },
           );
         yield* Effect.gen(function* () {
           writeRunExit("runNativeDone", yield* Effect.exit(run.nativeWait));
-          writeRunExit("runDone", yield* Effect.exit(run.wait));
+          const result = yield* Effect.exit(run.wait);
+          writeRunExit(
+            "runDone",
+            result,
+            yield* run.backgroundShellRosterClosed ?? Effect.succeed(false),
+          );
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -340,7 +356,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
       }
 
       case "stopBackgroundShell": {
-        const key = `${req.sessionId}:${req.shellId}`;
+        const key = `${req.sessionId}:${req.sendId}:${req.shellId}`;
         const stop = backgroundShellStops.get(key);
         backgroundShellStops.delete(key);
         yield* Effect.try({ try: () => stop?.(), catch: () => undefined }).pipe(Effect.ignore);

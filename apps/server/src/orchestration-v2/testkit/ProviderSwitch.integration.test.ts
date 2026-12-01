@@ -41,6 +41,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { CodexInlineHistoryStart } from "../../jones/provider/codex/HistoryDeliveryOutcome.ts";
 import { withOwnerSelectionIngress } from "../../jones/threadConfiguration/ownerIngress.ts";
+import { NativeSessionIdentityRejected } from "../../jones/taskContinuation/requiredNativeSession.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { CommandPolicyCapabilityUnsupportedError } from "../CommandPolicy.ts";
 import {
@@ -114,6 +115,8 @@ function makeTestAdapter(input: {
   readonly lostNativeSessionCause?: unknown;
   readonly refuseStarts?: Ref.Ref<number>;
   readonly refusalCause?: unknown;
+  /** Jones: runs after each queued refusal is consumed, before the start fails. */
+  readonly onRefusal?: Effect.Effect<void>;
   readonly failInjectionOnce?: Ref.Ref<boolean>;
   readonly nativeThreadGeneration?: Ref.Ref<number>;
   readonly failResume?: boolean;
@@ -345,7 +348,8 @@ function makeTestAdapter(input: {
               if (
                 input.refuseStarts !== undefined &&
                 (yield* Ref.getAndUpdate(input.refuseStarts, (left) => Math.max(0, left - 1))) > 0
-              )
+              ) {
+                if (input.onRefusal !== undefined) yield* input.onRefusal;
                 return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
                   driver: input.driver,
                   threadId: turnInput.threadId,
@@ -354,6 +358,7 @@ function makeTestAdapter(input: {
                   cause:
                     input.refusalCause ?? new ClaudeBackgroundWorkBlocksQueryReplacementError(),
                 });
+              }
               yield* Effect.yieldNow;
               const inlineHistory =
                 input.driver === "codex" ? yield* CodexInlineHistoryStart : undefined;
@@ -3159,6 +3164,240 @@ describe("orchestration v2 provider switching", () => {
           ProviderReplayHarness.layerWithRegistry(
             {
               name: "refused-start-keeps-native",
+              runtimePolicyOverride: {
+                cwd,
+                approvalPolicy: "never",
+                sandboxPolicy: { type: "readOnly" },
+              },
+            },
+            registry,
+          ),
+        ),
+      );
+    }),
+  );
+
+  // Jones: a Claude start the adapter proved unsent, for a cause that clears within seconds, is
+  // retried once within the same attempt. Each start consumes one queued refusal.
+  it.live.each([
+    ["clears after one refusal", true, 1, "completed", 0],
+    ["keeps refusing", true, 3, "failed", 1],
+    ["was not proven unsent", false, 3, "failed", 2],
+  ] as const)(
+    "retries a busy continued Claude session once when it %s",
+    ([, prePrompt, refusals, status, refusalsLeft]) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace(`busy-session-retry-${refusals}-${prePrompt}`);
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const refuseStarts = yield* Ref.make(0);
+        const busy = new NativeSessionIdentityRejected({
+          expected: "native-session",
+          observed: null,
+          reason: "unobserved_live_query",
+        });
+        const registry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            responseByRunOrdinal: {},
+            capturedTurns,
+            refuseStarts,
+            refusalCause: prePrompt
+              ? new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: CLAUDE_DRIVER,
+                  threadId,
+                  providerThreadId: ProviderThreadId.make("provider-thread:busy-session"),
+                  runId: RunId.make("run:busy-session"),
+                  cause: busy,
+                  refusedBeforePrompt: true,
+                })
+              : busy,
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("busy-session:create"),
+            threadId,
+            projectId,
+            createdBy: "user",
+            creationSource: "web",
+            title: "Busy session",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* Ref.set(refuseStarts, refusals);
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("busy-session:1"),
+            threadId,
+            messageId: MessageId.make("busy-session:1"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Continue the task",
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+          yield* orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                (event.payload.status === "completed" || event.payload.status === "failed"),
+            ),
+            Stream.runHead,
+          );
+          yield* worker.drain();
+
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(projection.runs.length, 1);
+          assert.equal(projection.runs[0]?.status, status);
+          assert.equal(projection.attempts.length, 1);
+          assert.equal(yield* Ref.get(refuseStarts), refusalsLeft);
+          assert.equal((yield* Ref.get(capturedTurns)).length, status === "completed" ? 1 : 0);
+          if (status === "failed") {
+            const failure = projection.turnItems.findLast((item) => item.type === "error");
+            const message = failure?.type === "error" ? failure.failure.message : "";
+            assert.include(message, "still busy");
+            assert.notInclude(message, "The provider could not start this turn");
+            if (prePrompt) assert.include(message, "Nothing was sent to Claude.");
+          }
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: `busy-session-retry-${refusals}-${prePrompt}`,
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
+              },
+              registry,
+            ),
+          ),
+        );
+      }),
+  );
+
+  // Jones: Stop during the retry delay must prevent the second start. Earlier background work does
+  // not keep the refused run running here (an active run has no pending background work), but the
+  // retry also reads the run's stop request for Stop paths that leave the run running.
+  it.live("does not retry a refused Claude start after Stop reaches the run", () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("busy-session-stop");
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const refuseStarts = yield* Ref.make(0);
+      const pendingBackgroundWork = yield* Ref.make(false);
+      const refused = yield* Deferred.make<void>();
+      const registry = ProviderAdapterRegistry.layerFromAdapters([
+        makeTestAdapter({
+          instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+          driver: CLAUDE_DRIVER,
+          capabilities: ClaudeProviderCapabilitiesV2,
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          responseByRunOrdinal: {},
+          capturedTurns,
+          refuseStarts,
+          pendingBackgroundWork,
+          onRefusal: Deferred.succeed(refused, undefined).pipe(Effect.asVoid),
+          refusalCause: new ProviderAdapter.ProviderAdapterTurnStartError({
+            driver: CLAUDE_DRIVER,
+            threadId,
+            providerThreadId: ProviderThreadId.make("provider-thread:busy-session-stop"),
+            runId: RunId.make("run:busy-session-stop"),
+            cause: new NativeSessionIdentityRejected({
+              expected: "native-session",
+              observed: null,
+              reason: "unobserved_live_query",
+            }),
+            refusedBeforePrompt: true,
+          }),
+        }),
+      ]);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const settled = (ordinal: number) =>
+          orchestrator.streamStoredEvents.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                event.payload.status !== "preparing" &&
+                event.payload.status !== "starting" &&
+                event.payload.status !== "running",
+            ),
+            Stream.runHead,
+          );
+        const send = (ordinal: number) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`busy-session-stop:${ordinal}`),
+            threadId,
+            messageId: MessageId.make(`busy-session-stop:${ordinal}`),
+            createdBy: "user",
+            creationSource: "web",
+            text: `Request ${ordinal}`,
+            attachments: [],
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            dispatchMode: { type: "start_immediately" },
+          });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("busy-session-stop:create"),
+          threadId,
+          projectId,
+          createdBy: "user",
+          creationSource: "web",
+          title: "Busy session stop",
+          modelSelection: CLAUDE_MODEL_SELECTION,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* send(1);
+        yield* settled(1);
+        yield* worker.drain();
+        yield* Ref.set(pendingBackgroundWork, true);
+        yield* Ref.set(refuseStarts, 1);
+        yield* send(2);
+        yield* Deferred.await(refused);
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        yield* orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("busy-session-stop:stop"),
+          threadId,
+          runId: run.id,
+        });
+        yield* settled(2);
+        yield* worker.drain();
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(projection.runs.at(-1)?.status, "interrupted");
+        assert.isTrue(
+          projection.turnItems.some(
+            (item) => item.type === "run_interrupt_request" && item.runId === run.id,
+          ),
+        );
+        assert.equal(yield* Ref.get(refuseStarts), 0);
+        assert.deepEqual(
+          (yield* Ref.get(capturedTurns)).map((turn) => turn.text),
+          ["Request 1"],
+        );
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            {
+              name: "busy-session-stop",
               runtimePolicyOverride: {
                 cwd,
                 approvalPolicy: "never",

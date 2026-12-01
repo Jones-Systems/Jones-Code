@@ -1040,9 +1040,20 @@ function upsertById<T extends { readonly id: string }>(items: ReadonlyArray<T>, 
 /** Adapters resend whole rosters without runs, so a task keeps the run it first appeared under. */
 function attributePendingBackgroundTasks(
   next: OrchestrationV2ProviderThread,
-  previous: Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks"> | undefined,
+  previous:
+    | Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks" | "unconfirmedBackgroundTasks">
+    | undefined,
   runId: OrchestrationV2DomainEvent["runId"],
 ): OrchestrationV2ProviderThread {
+  const losses = previous?.unconfirmedBackgroundTasks ?? [];
+  if (losses.length > 0) {
+    const byIdentity = new Map(
+      [...losses, ...(next.unconfirmedBackgroundTasks ?? [])].map(
+        (loss) => [JSON.stringify([loss.runId, loss.attemptId, loss.taskId]), loss] as const,
+      ),
+    );
+    next = { ...next, unconfirmedBackgroundTasks: [...byIdentity.values()] };
+  }
   const tasks = next.pendingBackgroundTasks ?? [];
   if (tasks.every((task) => task.runId !== undefined)) return next;
   const known = new Map(
@@ -3129,16 +3140,18 @@ export const layer = Layer.effect(
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = (event.payload.pendingBackgroundTasks ?? []).some(
-                (task) => task.runId === undefined,
-              )
-                ? yield* sql<PayloadRow>`
+              const existingRows =
+                event.payload.unconfirmedBackgroundTasks !== undefined ||
+                (event.payload.pendingBackgroundTasks ?? []).some(
+                  (task) => task.runId === undefined,
+                )
+                  ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
                     WHERE provider_thread_id = ${event.payload.id}
                     LIMIT 1
                   `
-                : [];
+                  : [];
               const existing = existingRows[0];
               const payloadJson = yield* encodeProviderThreadPayload(
                 attributePendingBackgroundTasks(
@@ -3191,7 +3204,13 @@ export const layer = Layer.effect(
                 first_run_ordinal = excluded.first_run_ordinal,
                 last_run_ordinal = excluded.last_run_ordinal,
                 updated_at = excluded.updated_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE
+                  WHEN json_type(excluded.payload_json, '$.unconfirmedBackgroundTasks') IS NULL
+                    AND json_type(orchestration_v2_projection_provider_threads.payload_json, '$.unconfirmedBackgroundTasks') = 'array'
+                  THEN json_set(excluded.payload_json, '$.unconfirmedBackgroundTasks',
+                    json_extract(orchestration_v2_projection_provider_threads.payload_json, '$.unconfirmedBackgroundTasks'))
+                  ELSE excluded.payload_json
+                END
             `;
               if (
                 event.payload.appThreadId !== null &&

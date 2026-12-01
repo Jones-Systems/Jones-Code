@@ -206,6 +206,23 @@ offer is acknowledged. Recovery can send a replacement after an explicit
 refusal or a proved unclaimed effect. When delivery is uncertain, the result
 remains available through `task_status` and the timeline records the uncertainty.
 
+A linked task Stop follows the original run and its attributable automatic
+successors. The receiver records the scoped acceptance before dispatching
+provider interrupts and stopping owned descendants. Manual restarts, newer
+task births, and unrelated queued work retain their own admission. A peer
+without scoped Stop support leaves the request owed.
+
+A cancelled linked launch reconciles its original receiver evidence. An
+accepted initial run binds to the task with Stop still owed. A closed launch
+key fences both the first run and late admission registration, so it cannot
+surface as a new approval request.
+
+A turn-start error does not by itself show whether the agent saw the turn: a Claude session
+identity rejection or ended query can also end a turn already under way. Only the adapter's
+`refusedBeforePrompt` mark proves nothing was offered. Staged context is restored on that mark, and
+a refusal that clears within seconds gets [one start retry](../../apps/server/src/jones/provider/prePromptStartRetry.ts)
+in the same attempt. Never set the mark once a prompt offer may have begun.
+
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the
 [adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts) keeps the run open

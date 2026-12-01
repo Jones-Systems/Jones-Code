@@ -10,6 +10,7 @@ import {
   remainingSeconds,
   VoiceReviewActions,
   RegistryCorrectionActions,
+  UNCONFIRMED_SETTLE_MS,
   voiceReviewError,
   type VoiceReviewTransport,
 } from "./voiceReviewActions";
@@ -72,6 +73,20 @@ const released = {
   draft: draft({ revision: 4, state: "released", text: null }),
   edit_handle: null,
 } as const;
+
+/** Drives `performance.now()` so the unconfirmed settle window elapses without waiting. */
+function manualClock(): Disposable & { advance(ms: number): void } {
+  let now = 1_000;
+  const spy = vi.spyOn(performance, "now").mockImplementation(() => now);
+  return {
+    advance(ms) {
+      now += ms;
+    },
+    [Symbol.dispose]() {
+      spy.mockRestore();
+    },
+  };
+}
 
 async function legacyActions(
   draft: VoiceReviewDraft,
@@ -374,6 +389,88 @@ describe("voice review composition and actions", () => {
     expect(actions.hasLocalWork).toBe(false);
   });
 
+  it("settles an unchanged revision as unobserved after the settle window and sends only on a new explicit action", async () => {
+    using clock = manualClock();
+    const paused = draft({ state: "paused" });
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockRejectedValueOnce(new Error("lost send reply"))
+      .mockResolvedValueOnce(released);
+    const get = vi.fn().mockResolvedValue(paused);
+    const actions = await legacyActions(paused, { mutate, get });
+    await actions.act("send-now");
+    expect(actions.uncertain).toBe(true);
+
+    clock.advance(UNCONFIRMED_SETTLE_MS - 1);
+    await actions.reconcile();
+    expect(actions.uncertain).toBe(true);
+    expect(actions.error).toContain("Still unconfirmed");
+    await actions.act("send-now");
+    expect(mutate).toHaveBeenCalledTimes(1);
+
+    clock.advance(1);
+    await actions.reconcile();
+    expect(actions.uncertain).toBe(false);
+    expect(actions.reviewRequired).toBe(false);
+    expect(actions.error).toContain("No change was observed after every request deadline passed.");
+    expect(mutate).toHaveBeenCalledTimes(1);
+
+    await actions.act("send-now");
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate.mock.calls[1]).toEqual(["capture-1", "send-now", { expected_revision: 1 }]);
+    expect(actions.draft.state).toBe("released");
+  });
+
+  it("reports a failed current-state read as a stale read and keeps the outcome unconfirmed", async () => {
+    const paused = draft({ state: "paused" });
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockRejectedValueOnce(new Error("lost send reply"));
+    const get = vi.fn().mockRejectedValue(new Error("read failed"));
+    const actions = await legacyActions(paused, { mutate, get });
+    await actions.act("send-now");
+    expect(actions.uncertain).toBe(true);
+
+    await actions.reconcile();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(actions.uncertain).toBe(true);
+    expect(actions.error).toBe(
+      "The current state could not be read. Showing the last read; check again shortly.",
+    );
+    await actions.act("send-now");
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the edit lease and local text when an unconfirmed save settles unobserved", async () => {
+    using clock = manualClock();
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockResolvedValueOnce(lease)
+      .mockRejectedValueOnce(new Error("lost save reply"))
+      .mockResolvedValueOnce(saved("Local text"));
+    const get = vi.fn().mockResolvedValue(editing);
+    const actions = await legacyActions(held, { mutate, get });
+    actions.setText("Local text");
+    await idle(actions);
+    await actions.act("edit-save");
+    expect(actions.uncertain).toBe(true);
+
+    clock.advance(UNCONFIRMED_SETTLE_MS);
+    await actions.reconcile();
+    expect(actions.uncertain).toBe(false);
+    expect(actions.editHandle).toBe("opaque");
+    expect(actions.text).toBe("Local text");
+    expect(mutate).toHaveBeenCalledTimes(2);
+
+    await actions.act("edit-save");
+    expect(mutate.mock.calls[2]).toEqual([
+      "capture-1",
+      "edit-save",
+      { expected_revision: 2, text: "Local text", edit_handle: "opaque" },
+    ]);
+    expect(actions.draft.state).toBe("paused");
+  });
+
   it("projects held countdowns without a mutation and freezes paused/editing projections", () => {
     expect(remainingSeconds(held, 1500)).toBe(179);
     expect(remainingSeconds(held, 300000)).toBe(0);
@@ -522,6 +619,100 @@ describe("versioned Pending send", () => {
     expect(api.sendReviewed).toHaveBeenCalledTimes(1);
     expect(api.mutate).not.toHaveBeenCalled();
     expect(api.get.mock.calls).toEqual(Array.from({ length: 5 }, () => [held.id]));
+  });
+
+  it("leaves the draft actionable when the action was never dispatched", async () => {
+    const api = transport();
+    api.get.mockResolvedValue(editing);
+    api.sendReviewed.mockRejectedValueOnce({ _tag: "VoiceReviewNotDispatchedError" });
+    const actions = new VoiceReviewActions(held, api);
+    await actions.checkSendOptions();
+    actions.setText("Keep me");
+    await idle(actions);
+    await actions.act("send-now");
+    expect(actions.uncertain).toBe(false);
+    expect(actions.reviewRequired).toBe(false);
+    expect(actions.editHandle).toBe("opaque");
+    expect(actions.text).toBe("Keep me");
+    expect(actions.error).toBe(voiceReviewError({ _tag: "VoiceReviewNotDispatchedError" }));
+    expect(actions.error).toContain("not sent");
+
+    await actions.act("send-now");
+    expect(api.sendReviewed).toHaveBeenCalledTimes(2);
+    expect(api.sendReviewed.mock.calls[1]).toEqual([
+      held.id,
+      {
+        expected_revision: editing.revision,
+        workstream_id: null,
+        text: "Keep me",
+        edit_handle: "opaque",
+      },
+    ]);
+    expect(actions.draft.state).toBe("released");
+  });
+
+  it("keeps its own lease when a reviewed send is rejected and the readback is the same editing revision", async () => {
+    const api = transport();
+    api.get.mockResolvedValue(editing);
+    api.sendReviewed.mockRejectedValueOnce({ _tag: "VoiceReviewConflictError" });
+    const actions = new VoiceReviewActions(held, api);
+    await actions.checkSendOptions();
+    actions.setText("Mine");
+    await idle(actions);
+    await actions.act("send-now");
+    expect(actions.editHandle).toBe("opaque");
+    expect(actions.reviewRequired).toBe(true);
+    expect(actions.uncertain).toBe(false);
+    expect(actions.text).toBe("Mine");
+
+    await actions.reconcile();
+    expect(actions.reviewRequired).toBe(false);
+    await actions.act("send-now");
+    expect(api.sendReviewed).toHaveBeenCalledTimes(2);
+    expect(api.sendReviewed.mock.calls[1]?.[1]).toMatchObject({ edit_handle: "opaque" });
+  });
+
+  it("drops the lease on a second conflict at the same revision so Pause stays available", async () => {
+    const api = transport();
+    api.get.mockResolvedValue(editing);
+    api.sendReviewed.mockRejectedValue({ _tag: "VoiceReviewConflictError" });
+    api.mutate.mockResolvedValueOnce({
+      draft: draft({ revision: 3, state: "paused" }),
+      edit_handle: null,
+    });
+    const actions = new VoiceReviewActions(held, api);
+    await actions.checkSendOptions();
+    actions.setText("Mine");
+    await idle(actions);
+    await actions.act("send-now");
+    expect(actions.editHandle).toBe("opaque");
+    await actions.reconcile();
+    await actions.act("send-now");
+    expect(api.sendReviewed).toHaveBeenCalledTimes(2);
+    expect(actions.editHandle).toBeNull();
+    expect(actions.text).toBe("Mine");
+
+    await actions.reconcile();
+    await actions.act("pause");
+    expect(api.mutate.mock.calls.at(-1)).toEqual([
+      held.id,
+      "pause",
+      { expected_revision: editing.revision },
+    ]);
+    expect(actions.draft.state).toBe("paused");
+  });
+
+  it("re-checks send options after a rejected reviewed send", async () => {
+    const api = transport();
+    api.get.mockResolvedValue(editing);
+    api.sendReviewed.mockRejectedValueOnce({ _tag: "VoiceReviewConflictError" });
+    const actions = new VoiceReviewActions(held, api);
+    await actions.checkSendOptions();
+    actions.setText("Mine");
+    await idle(actions);
+    await actions.act("send-now");
+    expect(api.sendOptions).toHaveBeenCalledTimes(2);
+    expect(actions.error).toContain("available destinations");
   });
 });
 

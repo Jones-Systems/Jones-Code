@@ -140,6 +140,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     driver: ProviderDriverKind,
     runtimeEvidence: Schema.optional(ProviderRuntimeEvidenceCapture),
     providerThread: OrchestrationV2ProviderThread,
+    /** Shell admission is closed for this attempt and its admitted shells are in this snapshot. */
+    backgroundShellRosterClosedFor: Schema.optional(RunAttemptId),
     /** Work remaining at this point in the event stream, including native continuations. */
     pendingBackgroundWork: Schema.optional(Schema.Boolean),
     /** Persist idle background snapshots before a run subscriber exists. */
@@ -164,6 +166,11 @@ export const ProviderAdapterV2Event = Schema.Union([
     runtimeEvidence: Schema.optional(ProviderRuntimeEvidenceCapture),
     threadId: Schema.optional(ThreadId),
     providerTurn: OrchestrationV2ProviderTurn,
+    evidenceKind: Schema.optional(
+      Schema.Literals(["provider_result", "attributed_abort", "local_failure"]),
+    ),
+    /** True only when shell admission has closed and every shell for this attempt has exited. */
+    backgroundShellRosterQuiescent: Schema.optional(Schema.Literal(true)),
     /** Questions the adapter keeps open after this turn ends; the rest of the turn's are dismissed. */
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),
@@ -882,6 +889,8 @@ export interface ProviderAdapterV2InterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  /** Task-owned Stop must not retire another turn's pending native send. */
+  readonly requireExactActiveTurn?: true;
   /** A late-registered turn still needs its original Stop if the caller times out before enqueue. */
   readonly retainStopAfterCallerTimeout?: boolean;
   /** A committed Stop may retain the exact queued root for this attempt before native start. */
@@ -1161,6 +1170,13 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly stopTask?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly taskId: string;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** Resolves only on terminal evidence for this exact background task. */
+  readonly stopTaskAndConfirm?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
     readonly taskId: string;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
   /**

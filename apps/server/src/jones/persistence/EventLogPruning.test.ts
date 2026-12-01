@@ -246,6 +246,21 @@ const readers: ReadonlyArray<Reader> = [
       "remoteAdmissionIntegration/receiverP1.test.ts (scratch creation project, missing/unrelated/conflicting evidence; CI qualification pending)",
   },
   {
+    file: "remoteDelegation/LaunchEvidence.ts",
+    classification: "tolerate",
+    after:
+      "An accepted launch with missing creation or initial-run journal evidence stays unknown. A retained shell or first-message receipt also prevents closing an apparently absent creation.",
+    proof:
+      "orchestration-v2/ThreadLaunchService.test.ts (linked launch cancellation and receipt evidence)",
+  },
+  {
+    file: "remoteDelegation/StopScope.ts",
+    classification: "tolerate",
+    after:
+      "Retained task receipts and immutable child creation preserve descendant Stop scope. Missing task birth proof leaves that Stop unresolved. Failover continuations still require their accepted birth, and later task results keep their own completion claim.",
+    proof: "orchestration-v2/ThreadStop.test.ts (scoped descendant Stop and birth cutoff)",
+  },
+  {
     file: "orchestration/deliveryEvidence.ts",
     classification: "tolerate",
     after:

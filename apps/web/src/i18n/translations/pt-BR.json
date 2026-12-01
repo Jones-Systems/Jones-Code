@@ -7799,7 +7799,7 @@
   "77fdf9a4e5c0285d": "Atualiza o status dos branches remotos em segundo plano.",
   "a28418c4fb8f07c2": "segundos",
   "ec045fc4902f8611": "Intervalo de saúde dos provedores",
-  "bae66b38e31db722": "Atualiza a disponibilidade, as versões e o estado de autenticação dos provedores. As atualizações do catálogo de modelos seguem as verificações de atualização dos provedores.",
+  "5d3ebd4294343103": "Refresh provider availability, versions, and auth state. Model catalogs come with the installed build.",
   "4105164e21ea3baf": "Monitor de energia do host",
   "c0885aae4883a1ae": "Consulta o estado de energia do host enquanto há clientes ativos.",
   "dd81334a29f184d5": "Monitor do host ocioso",
@@ -10339,7 +10339,7 @@
   "9aa7262bf9fbe4ad": "Os destinos selecionados usam modos de streaming diferentes.",
   "6d906218686b3dd9": "Redefinir o streaming de respostas para o padrão",
   "e48e93f44d89ea86": "Atualizações",
-  "e6267e91cd042010": "Verifica se há versões mais novas dos CLIs de provedores instalados e busca atualizações do catálogo de modelos. Quando desativado, novos modelos podem não aparecer.",
+  "cb4dfe3ab9ca0bc0": "Check installed provider CLIs for newer available versions. Model catalogs come with the installed build, so this does not download model catalog updates.",
   "2bc0086d479dff21": "Redefinir a verificação de atualizações dos provedores para o padrão",
   "615928bec4a7836f": "Verificar versões dos provedores",
   "4cae745392800cef": "Retoma automaticamente as threads interrompidas após uma atualização, uma falha ou uma reinicialização da máquina nos ambientes selecionados.",
@@ -13375,5 +13375,11 @@
   "1223cefb22cd28f2": "Move {count} threads to Workstream",
   "553ecbb14a58179a": "Move to Workstream",
   "f150890047973351": "Completed {completed} of {count} thread moves",
-  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads."
+  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads.",
+  "6b2c1ffa65525987": "{count, plural, one {{count} agent running} other {{count} agents running}}",
+  "f53db3280ae98550": "Running agents unavailable: no machine is connected",
+  "f4fa1f3a18fa9b8e": "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
+  "ad6e0199a1ad10de": "Connection disabled",
+  "97884c869683f97f": "{count, plural, one {{count} needs you} other {{count} need you}}",
+  "351cabb3e0b70884": "Idle"
 }

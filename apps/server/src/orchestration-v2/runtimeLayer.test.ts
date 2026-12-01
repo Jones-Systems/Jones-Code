@@ -14520,6 +14520,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "snooze-race",
     "archive",
     "replacement",
+    "instance-changed",
     "manual-snooze",
     "invalid-snooze",
     "settled",
@@ -14961,6 +14962,27 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           commandId: CommandId.make(`recovery:archive:${scenario}`),
           threadId,
         });
+      // The owner picks another account without sending; the armed resume can no longer apply.
+      if (scenario === "instance-changed") {
+        // Recorded as the saved-selection change itself; a real switch needs a compatible account.
+        const current = yield* orchestrator.getThreadProjection(threadId);
+        const picked = { ...modelSelection, instanceId: alternateInstanceId };
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make(`recovery:instance-changed:${scenario}`),
+              type: "thread.model-selection-updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...current.thread,
+                providerInstanceId: alternateInstanceId,
+                modelSelection: picked,
+              },
+            },
+          ],
+        });
+      }
       if (scenario === "stop") {
         yield* orchestrator.dispatch({
           type: "thread.stop",
@@ -15159,6 +15181,31 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             ? 1
             : 0),
       );
+      if (scenario === "instance-changed") {
+        // The declined resume disarms, so the sweep stops retrying it and no promise remains.
+        assert.deepInclude(after.thread.limitRecovery, {
+          runId: run.id,
+          resetAt,
+          autoResume: false,
+        });
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        assert.isUndefined(
+          (yield* projections.getLimitRecoveryCandidates({
+            now: yield* DateTime.now,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === threadId),
+        );
+        const limited = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        // The thread still shows the limit, so a manual resume stays available.
+        assert.equal(limited.lastErrorClass, "usage_limit");
+        assert.equal(limited.usageLimitResetAt, resetAt);
+        assert.isNull(
+          limitRecoveryCommand(limited, true, DateTime.toEpochMillis(yield* DateTime.now)),
+        );
+      }
       if (scenario === "stop") {
         assert.deepInclude(after.thread.limitRecovery, { runId: run.id, autoResume: false });
         const projections = yield* ProjectionStore.ProjectionStoreV2;

@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "voice-review-fixture",
+  "jonesOwnedPaths": [
+    "apps/server/scripts/jones/voiceReviewFixture/broker.test.ts",
+    "apps/server/scripts/jones/voiceReviewFixture/broker.ts",
+    "apps/server/scripts/jones/voiceReviewFixture/cli.ts",
+    "apps/server/scripts/jones/voiceReviewFixture/queueArtifact.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

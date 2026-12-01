@@ -1985,6 +1985,19 @@ export class Launcher {
   async #startTrial(pending: PendingServiceUpdate): Promise<void> {
     if (await this.#deferForDiskSpace(() => this.#startTrial(pending))) return;
     if (this.#stopRequested) return;
+    if (pending.qualified?.privateStage === true && pending.phase === "accepted") {
+      // Every accepted handoff promotes here, including an active child's early exit.
+      // A refusal exits the launcher; restart recovery settles the accepted Install.
+      try {
+        await promotePrivateStagedRuntime(
+          pending.qualified,
+          this.#digestOptions(pending.id, "receipt", "launcher-activation"),
+        );
+      } catch (cause) {
+        await this.#recordPretrialCause(pending, "reverify", cause);
+        throw cause;
+      }
+    }
     if (pending.qualified !== undefined) {
       try {
         const staged = await this.#recoveryIO.verify(
@@ -2980,18 +2993,6 @@ export class Launcher {
       return;
     }
     this.#timer = undefined;
-    if (pending.qualified?.privateStage === true) {
-      try {
-        await promotePrivateStagedRuntime(
-          pending.qualified,
-          this.#digestOptions(pending.id, "receipt", "launcher-activation"),
-        );
-      } catch (cause) {
-        await this.#recordPretrialCause(pending, "reverify", cause);
-        await this.#finishWithoutTrial(pending, "stage-promotion-failed", false);
-        return;
-      }
-    }
     // Anything thrown outside its own fallback still leaves the offline backup to run.
     const finishOnlineBackup =
       pending.qualified !== undefined

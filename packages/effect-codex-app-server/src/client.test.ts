@@ -211,6 +211,62 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
     }),
   );
 
+  it.effect("dispatches params recovered from an undecodable notification", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const warnings: Array<string> = [];
+      const recovered: Array<[string, unknown]> = [];
+      const client = yield* CodexClient.make(stdio, {
+        recoverUndecodableNotification: (method, params) => {
+          recovered.push([method, params]);
+          if (!(typeof params === "object" && params !== null && "turnId" in params)) return;
+          return params.turnId === "recoverable"
+            ? { delta: "", itemId: "item-1", threadId: "thread-1", turnId: "recovered" }
+            : { still: "invalid" };
+        },
+      }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ logLevel, message }) => {
+              if (logLevel === "Warn") warnings.push(String(message));
+            }),
+          ]),
+        ),
+      );
+      const delivered = yield* Queue.unbounded<unknown>();
+      yield* client.handleServerNotification("item/agentMessage/delta", (payload) =>
+        Queue.offer(delivered, payload).pipe(Effect.asVoid),
+      );
+      const send = (params: unknown) =>
+        Queue.offer(
+          input,
+          new TextEncoder().encode(
+            `${JSON.stringify({ method: "item/agentMessage/delta", params })}\n`,
+          ),
+        );
+
+      yield* send({ itemId: "item-1", threadId: "thread-1", turnId: "unrecoverable" });
+      yield* send({ itemId: "item-1", threadId: "thread-1", turnId: "recoverable" });
+      yield* send({ delta: "ok", itemId: "item-1", threadId: "thread-1", turnId: "turn-1" });
+
+      assert.deepEqual(yield* Queue.take(delivered), {
+        delta: "",
+        itemId: "item-1",
+        threadId: "thread-1",
+        turnId: "recovered",
+      });
+      assert.equal(((yield* Queue.take(delivered)) as { turnId: string }).turnId, "turn-1");
+      assert.deepEqual(
+        recovered.map(([method]) => method),
+        ["item/agentMessage/delta", "item/agentMessage/delta"],
+      );
+      assert.sameMembers(warnings, [
+        "Dropped a Codex App Server notification that failed to decode",
+        "Recovered a Codex App Server notification that failed to decode",
+      ]);
+    }),
+  );
+
   it.effect("a dying notification handler leaves no request waiting on a live app-server", () =>
     Effect.gen(function* () {
       const handle = yield* makeHandle();

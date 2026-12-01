@@ -15,6 +15,7 @@ import type * as RuntimeObservation from "../jones/provider/observations/Provide
 import { selectTransferBindings } from "../jones/providerRetirement/transferBindings.ts";
 import { makeProviderRecoveryPublication } from "../jones/providerRetirement/providerRecoveryPublication.ts";
 import { makeProviderRecoveryRetirements } from "../jones/providerRetirement/providerRecoveryRetirement.ts";
+import { makeWriterPresence } from "../jones/providerRetirement/writerAbsence.ts";
 import * as RetirementLedger from "../jones/providerRetirement/RetirementLedger.ts";
 import * as AccountTransfer from "../jones/providerRetirement/accountTransferRetirement.ts";
 import * as PhysicalRuntimeEvidence from "../jones/runtime/PhysicalRuntimeEvidence.ts";
@@ -358,6 +359,12 @@ export interface ProviderSessionManagerV2Shape {
     ProviderAdapter.CapturedRuntimeRetirement | null,
     ProviderSessionManagerV2Error
   >;
+  /** Jones: true only when this process provably holds no writer for the recorded binding. */
+  readonly proveThreadWriterAbsent?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerSessionId: ProviderSessionId;
+    readonly runtimeGeneration: string | undefined;
+  }) => Effect.Effect<boolean>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -746,6 +753,8 @@ export const layerWithOptions = (
           | undefined;
       };
       const lifecycleOwners = new WeakMap<Scope.Closeable, { active: boolean }>();
+      // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
+      const writerPresence = makeWriterPresence();
       const originalThreadLoads = new WeakMap<
         ProviderAdapterV2SessionRuntime,
         Map<ThreadId, OriginalThreadLoad>
@@ -1030,6 +1039,7 @@ export const layerWithOptions = (
               const generation = String(
                 yield* idAllocator.allocate.event({ threadId, providerSessionId }),
               );
+              writerPresence.issue(generation);
               reservations.set(generation, {
                 previous: new Map(
                   rows.providerThreads
@@ -1862,8 +1872,9 @@ export const layerWithOptions = (
                 providerSessionId,
                 providerThreadId: providerThread.id,
                 driver: providerThread.driver,
-                taskIds: new Set(
-                  (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
+                runtimeGeneration: providerThread.runtimeIdentity?.runtimeGeneration,
+                capturedTasks: new Map(
+                  (providerThread.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task]),
                 ),
                 lostTasks: noteLostWork ? (providerThread.pendingBackgroundTasks ?? []) : [],
                 lostItems: noteLostWork
@@ -1899,17 +1910,41 @@ export const layerWithOptions = (
         threadId,
         providerSessionId,
         providerThreadId,
-        taskIds,
+        capturedTasks,
+        runtimeGeneration,
       }: ReleasedProviderThread) {
-        if (taskIds.size === 0) return;
+        if (capturedTasks.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = projection.providerThreads.find(
             (candidate) => candidate.id === providerThreadId,
           );
-          const tasks = providerThread?.pendingBackgroundTasks ?? [];
-          const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
-          if (providerThread === undefined || remaining.length === tasks.length) return;
+          if (
+            providerThread === undefined ||
+            (providerThread.driver === "cursor" &&
+              ((providerThread.providerSessionId !== null &&
+                providerThread.providerSessionId !== providerSessionId) ||
+                (providerThread.runtimeIdentity !== undefined &&
+                  providerThread.runtimeIdentity.runtimeGeneration !== runtimeGeneration)))
+          )
+            return;
+          const tasks = providerThread.pendingBackgroundTasks ?? [];
+          const fromReleasedSession = (task: (typeof tasks)[number]) => {
+            const captured = capturedTasks.get(task.taskId);
+            return (
+              captured !== undefined &&
+              (providerThread.driver !== "cursor" ||
+                (task.runId === captured.runId && task.attemptId === captured.attemptId))
+            );
+          };
+          const remaining = tasks.filter((task) => !fromReleasedSession(task));
+          if (remaining.length === tasks.length) return;
+          const unconfirmed =
+            providerThread.driver === "cursor"
+              ? tasks
+                  .filter(fromReleasedSession)
+                  .map(({ taskId, runId, attemptId }) => ({ taskId, runId, attemptId }))
+              : [];
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
@@ -1924,6 +1959,14 @@ export const layerWithOptions = (
                 payload: {
                   ...providerThread,
                   pendingBackgroundTasks: remaining,
+                  ...(unconfirmed.length === 0
+                    ? {}
+                    : {
+                        unconfirmedBackgroundTasks: [
+                          ...(providerThread.unconfirmedBackgroundTasks ?? []),
+                          ...unconfirmed,
+                        ],
+                      }),
                   updatedAt: now,
                 },
               },
@@ -2749,6 +2792,7 @@ export const layerWithOptions = (
               ...entry,
               attachedThreadIds: new Set([...entry.attachedThreadIds, input.threadId]),
             });
+            writerPresence.attach(entry.runtime, input.threadId);
             return [entry.runtime, updated] as const;
           }),
         );
@@ -4685,6 +4729,20 @@ export const layerWithOptions = (
               (effect) => withRuntimeInvocation(input.threadId, effect),
             );
           }),
+          ...(runtime.stopTaskAndConfirm === undefined
+            ? {}
+            : {
+                stopTaskAndConfirm: (
+                  input: Parameters<NonNullable<typeof runtime.stopTaskAndConfirm>>[0],
+                ) =>
+                  observeActivity(
+                    providerSessionId,
+                    touchActivity(providerSessionId, { onlyIfRuntime: runtime }),
+                  ).pipe(
+                    Effect.andThen(assertControlTarget(input.providerThread, undefined, true)),
+                    Effect.andThen(runtime.stopTaskAndConfirm!(input)),
+                  ),
+              }),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
             observeActivity(
@@ -6125,6 +6183,17 @@ export const layerWithOptions = (
         ),
         captureThreadRetirement: (binding) =>
           Effect.sync(() => recoveryRetirements.capture(binding)),
+        proveThreadWriterAbsent: (input) =>
+          Ref.get(sessions).pipe(
+            Effect.map((entries) =>
+              writerPresence.provablyAbsent({
+                threadId: input.threadId,
+                runtimeGeneration: input.runtimeGeneration,
+                retirementPending: retirements.pendingFor(input),
+                runtime: entries.get(sessionKey(input.providerSessionId))?.runtime,
+              }),
+            ),
+          ),
         captureCurrentThreadRuntimeStop,
         reconcileThreadBindingPublication,
         readCurrentThreadRuntimeAttachment,
@@ -6153,6 +6222,21 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     cause: "Original admission is required before managed session use.",
                   });
+                // Read-only and first: admission and retirement checks resolve the
+                // workspace too, and would report a deleted folder as a generic open failure.
+                const cwd = input.runtimePolicy.cwd;
+                if (cwd !== null) {
+                  const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
+                    Effect.map((stat) => stat.type === "Directory"),
+                    Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+                  );
+                  if (!workspaceIsDirectory) {
+                    return yield* new ProviderWorkspaceMissingError({
+                      threadId: input.threadId,
+                      cwd,
+                    });
+                  }
+                }
                 yield* input.revalidateStartAdmission.pipe(
                   Effect.mapError(
                     (cause) =>
@@ -6169,19 +6253,6 @@ export const layerWithOptions = (
                   source: (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId))
                     ?.runtime,
                 });
-                const cwd = input.runtimePolicy.cwd;
-                if (cwd !== null) {
-                  const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
-                    Effect.map((stat) => stat.type === "Directory"),
-                    Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
-                  );
-                  if (!workspaceIsDirectory) {
-                    return yield* new ProviderWorkspaceMissingError({
-                      threadId: input.threadId,
-                      cwd,
-                    });
-                  }
-                }
                 const key = sessionKey(input.providerSessionId);
                 const live = (yield* Ref.get(sessions)).get(key);
                 if (live !== undefined) yield* releaseForLinkedEnvironments(live);
@@ -6486,6 +6557,7 @@ export const layerWithOptions = (
                   ReadonlyMap<number, ProviderSessionEventSubscriber>
                 >(new Map());
                 runtimeOwner.runtime = runtime;
+                writerPresence.attach(runtime, input.threadId);
                 const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
                 const entry: LiveSessionEntry = {
                   eventPumpSettled: yield* Deferred.make<void>(),

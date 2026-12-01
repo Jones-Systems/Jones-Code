@@ -13,6 +13,7 @@ import {
   fetchVoiceReviewSendOptions,
   mutateVoiceReviewDraft,
   sendReviewedVoiceDraft,
+  VoiceReviewNotDispatchedError,
   fetchVoiceReviewRecent,
   fetchThreadRegistrySnapshot,
   fetchThreadRegistryWorkstreams,
@@ -223,6 +224,27 @@ it.effect(
           accessToken: "fresh-token",
         },
       ]);
+    }),
+);
+
+it.effect(
+  "fails a reviewed send with an invalid payload as not dispatched without an HTTP request",
+  () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      const layer = layerRemoteHttpClient(async () => {
+        calls++;
+        return Response.json({ draft, edit_handle: null });
+      });
+      const error = yield* sendReviewedVoiceDraft({
+        prepared,
+        signer: Option.none<ManagedRelayDpopSigner["Service"]>(),
+        id: "capture",
+        payload: { expected_revision: 2, workstream_id: null, edit_handle: "h".repeat(4097) },
+      }).pipe(Effect.flip, Effect.provide(layer));
+      expect(error).toBeInstanceOf(VoiceReviewNotDispatchedError);
+      expect(error).toMatchObject({ _tag: "VoiceReviewNotDispatchedError" });
+      expect(calls).toBe(0);
     }),
 );
 

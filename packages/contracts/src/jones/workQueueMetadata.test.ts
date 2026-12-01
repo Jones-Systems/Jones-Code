@@ -88,13 +88,13 @@ describe("work queue metadata contract", () => {
       },
     ];
     for (const value of variants) expect(() => decode(value)).toThrow();
-    expect(() =>
+    expect(
       decodeResult({
         status: "unavailable",
         reason: "source_unavailable",
         error: "private",
       }),
-    ).toThrow();
+    ).toEqual({ status: "unavailable", reason: "invalid_artifact" });
   });
   it("rejects unsafe times, excessive items, duplicate requests and invalid discriminants", () => {
     for (const value of [

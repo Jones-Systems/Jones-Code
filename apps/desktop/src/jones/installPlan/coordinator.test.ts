@@ -1535,6 +1535,21 @@ describe("ordinary recovery proof", () => {
     },
   );
 
+  it("names the failed ordinary recovery check in withheld publication", async () => {
+    const f = recovered();
+    f.setEvidence({
+      ordinaryRecovery: undefined,
+      ordinaryRecoveryUnproved: "readiness-unavailable",
+    });
+    const publication = (
+      await f.coordinator.request({ type: "publication", acceptOrdinaryRecovery: 1 })
+    ).publication;
+    expect(publication).toMatchObject({ kind: "withheld", code: "unproved" });
+    expect(publication?.kind === "withheld" && publication.message).toMatch(
+      /Ordinary recovery proof: readiness-unavailable\.$/,
+    );
+  });
+
   it("keeps a plan that appeared before a host-only match reached native admission", async () => {
     const f = recovered();
     const current = await f.start([]);

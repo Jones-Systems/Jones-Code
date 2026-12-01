@@ -1,3 +1,17 @@
+import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
+import { acceptDelegatedTaskStop } from "../jones/remoteDelegation/StopIngress.ts";
+import { McpInvocationContext, type McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import {
+  cancelDelegatedLaunch,
+  reconcileDelegatedLaunchCancellation,
+} from "../jones/remoteDelegation/LaunchCancellation.ts";
+import {
+  RemoteAdmissionIntake,
+  RemoteAdmissionIntakeError,
+} from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
+import { recoveryNamespaceIdentities } from "../jones/remoteAdmissionIntegration/LaunchRecovery.ts";
+import * as RemoteSendReceipts from "../jones/orchestration/RemoteSendReceiptStore.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -21,17 +35,21 @@ import {
   EnvironmentId,
   GitCommandError,
   MessageId,
+  NodeId,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_RECONCILIATION_CODE,
   RunId,
+  RunAttemptId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderTurnId,
   OrchestrationV2ThreadProjectionJson,
   ScheduledTaskId,
   type ServerProvider,
   TaskFolderError,
   type TerminalError,
   ThreadId,
+  TurnItemId,
   TextGenerationError,
   ServerSettingsError,
   VcsProcessExitError,
@@ -403,6 +421,7 @@ function makeHarness(options: HarnessOptions = {}) {
       layerExternalServices,
       // The same memoized receipt store and event sink the launch service records through.
       layerReceipts,
+      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
       Layer.effect(EventSink.EventSinkV2, EventSink.EventSinkV2).pipe(
         Layer.provide(layerOrchestrator),
       ),
@@ -629,6 +648,597 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
     );
   }).pipe(Effect.provide(harness.layer));
 });
+
+const linkedLaunchStates = [
+  "started",
+  "absent",
+  "shell",
+  "held",
+  "control-pending",
+  "control-failed",
+  "failed-app-live-turn",
+  "pruned-combined",
+  "pruned-split",
+  "replaced-follow-up",
+  "in-place-restart-follow-up",
+] as const;
+
+it.effect.each(linkedLaunchStates)(
+  "reconciles a delegated launch with %s receiver evidence",
+  (state) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const sql = yield* SqlClient.SqlClient;
+      const origin = {
+        sessionId: "mcp-session:linked",
+        environmentId: EnvironmentId.make("environment:linked"),
+        threadId: ThreadId.make("thread:remote-parent"),
+      };
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("environment:receiver"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: `client:${origin.sessionId}`,
+        thread: undefined,
+        client: {
+          sessionId: origin.sessionId,
+          label: "Linked laptop",
+          access: "full-access",
+          linked: true,
+          remoteOrigin: {
+            schemaVersion: "t3.linked-message-origin/v1",
+            linkSessionId: origin.sessionId,
+            environmentId: origin.environmentId,
+            thread: { threadId: origin.threadId, title: "Parent" },
+          },
+        },
+      };
+
+      const clientRequestId = "delegated-receiver";
+      const { hashed } = recoveryNamespaceIdentities(scope.requestNamespace, clientRequestId);
+      const launchId = CommandId.make(hashed);
+      const threadId = ThreadId.make(launchId);
+      const shell = {
+        ...launchInput({ command: launchId, thread: threadId }),
+        // Current agent launches use split dispatch. Exercise the retained combined format too.
+        createdBy: state === "pruned-combined" ? ("user" as const) : ("agent" as const),
+        creationSource: "mcp" as const,
+        linkOrigin: { sessionId: origin.sessionId, label: "Linked laptop" },
+        delegatedFrom: {
+          environmentId: origin.environmentId,
+          threadId: origin.threadId,
+          title: "Parent",
+        },
+      };
+      const prompt = {
+        ...shell,
+        initialMessage: {
+          messageId: MessageId.make(launchId),
+          text: "First message",
+          attachments: [],
+        },
+      };
+      const pruned = state === "pruned-combined" || state === "pruned-split";
+      const liveAfterFailure = state === "failed-app-live-turn";
+      const starts =
+        state === "started" ||
+        state === "control-pending" ||
+        state === "control-failed" ||
+        state === "replaced-follow-up" ||
+        state === "in-place-restart-follow-up" ||
+        liveAfterFailure ||
+        pruned;
+      if (state === "pruned-split") yield* launches.launch(shell);
+      if (state === "shell" || starts) yield* launches.launch(starts ? prompt : shell);
+      const heldAt = "2026-11-29T00:00:00.000Z";
+      if (state === "held") {
+        const envelope = JSON.stringify({
+          operation: "t3_thread_launch",
+          target: { projectId },
+          payload: { params: { clientRequestId, delegatedFrom: shell.delegatedFrom } },
+        });
+        for (const sessionId of [origin.sessionId, "mcp-session:foreign"]) {
+          yield* sql`INSERT INTO jones_remote_admissions
+              (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json, status, created_at, updated_at)
+              VALUES (${sessionId}, ${sessionId}, ${clientRequestId}, 'fixture', 'digest', ${envelope}, 'held', ${heldAt}, ${heldAt})`;
+        }
+      }
+      let withdrawals = 0;
+      let failWithdrawal = state === "held";
+      const resolve = cancelDelegatedLaunch({ clientRequestId, projectId }).pipe(
+        Effect.provideService(McpInvocationContext, scope),
+        Effect.provide(
+          Layer.mock(RemoteAdmissionIntake)({
+            isLiveClaim: () => false,
+            register: () => undefined,
+            withdraw: ({ id, bindingDigest }, session) =>
+              sql`UPDATE jones_remote_admissions SET status = 'cancelled' WHERE id = ${id}`.pipe(
+                Effect.orDie,
+                Effect.flatMap(() => {
+                  if (!failWithdrawal) return Effect.void;
+                  failWithdrawal = false;
+                  return Effect.fail(
+                    new RemoteAdmissionIntakeError({
+                      cause: "Synthetic withdrawal rollback",
+                    }),
+                  );
+                }),
+                Effect.map(() => {
+                  assert.equal(id, origin.sessionId);
+                  assert.equal(session, origin.sessionId);
+                  assert.equal(bindingDigest, "digest");
+                  withdrawals++;
+                  return {
+                    id,
+                    bindingDigest,
+                    status: "cancelled" as const,
+                    commandId: null,
+                    createdAt: heldAt,
+                    updatedAt: heldAt,
+                  };
+                }),
+              ),
+          }),
+        ),
+      );
+      if (state === "held") {
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(resolve)));
+        assert.isEmpty(yield* sql`SELECT 1 FROM jones_delegated_launch_fences`);
+        assert.deepEqual(
+          yield* sql`SELECT status FROM jones_remote_admissions WHERE client_id=${origin.sessionId}`,
+          [{ status: "held" }],
+        );
+      }
+      if (pruned) {
+        const carrier = state === "pruned-split" ? `${launchId}:initial-message` : launchId;
+        const deleted = yield* sql`DELETE FROM orchestration_events
+          WHERE command_id = ${carrier} AND event_type IN ('run.created', 'message.updated')
+          RETURNING event_type`;
+        assert.lengthOf(deleted, 2);
+        if (state === "pruned-combined")
+          assert.deepEqual(
+            yield* sql`SELECT 1 AS retained FROM orchestration_events AS event
+              JOIN orchestration_command_receipts AS receipt ON receipt.command_id = event.command_id
+                AND receipt.result_sequence = event.sequence
+              WHERE event.command_id = ${launchId}
+                AND EXISTS (SELECT 1 FROM orchestration_events
+                  WHERE command_id = event.command_id AND event_type = 'thread.created')`,
+            [{ retained: 1 }],
+          );
+      }
+      const resolved = yield* resolve;
+      assert.deepEqual(yield* resolve, resolved);
+      if (pruned) {
+        assert.deepEqual(resolved, { state: "unknown", projectId });
+        assert.isEmpty(yield* sql`SELECT 1 FROM jones_delegated_launch_fences`);
+      }
+      assert.equal(withdrawals, state === "held" ? 1 : 0);
+      if (state === "held") {
+        const [foreign] = yield* sql<{ status: string }>`SELECT status FROM jones_remote_admissions
+            WHERE client_id = 'mcp-session:foreign'`;
+        assert.equal(foreign?.status, "held");
+      }
+      const navigation =
+        yield* sql`SELECT 1 FROM jones_thread_links WHERE kind = 'launch' AND to_thread_id = ${threadId}`;
+      assert.lengthOf(navigation, 0);
+      if (starts) {
+        const { runs, providerThreads, attempts } = yield* threads.getThreadProjection(threadId);
+        const pendingControl =
+          state === "control-pending" || state === "control-failed" || liveAfterFailure;
+        if (pendingControl) {
+          const run = runs[0]!;
+          const providerThread = providerThreads.find(({ id }) => id === run.providerThreadId)!;
+          const now = yield* DateTime.now;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const attempt = attempts.find(({ id }) => id === run.activeAttemptId)!;
+          const turnId = ProviderTurnId.make("turn:scoped-stop:provider");
+          if (!liveAfterFailure)
+            yield* projections.apply({
+              id: EventId.make("event:scoped-stop:background"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: [
+                  { taskId: "owned-background", kind: "command", runId: run.id },
+                ],
+              },
+            });
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:provider-turn"),
+            type: "provider-turn.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: turnId,
+              providerThreadId: providerThread.id,
+              nodeId: run.rootNodeId!,
+              runAttemptId: run.activeAttemptId,
+              ordinal: 1,
+              nativeTurnRef: null,
+              status: liveAfterFailure ? "running" : "completed",
+              startedAt: now,
+              completedAt: liveAfterFailure ? null : now,
+            },
+          });
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:terminal-attempt"),
+            type: "run-attempt.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...attempt,
+              startedAt: now,
+              completedAt: now,
+              status: liveAfterFailure ? "failed" : "completed",
+              providerTurnId: turnId,
+              providerSettlement: liveAfterFailure
+                ? null
+                : {
+                    runAttemptId: attempt.id,
+                    providerTurnId: turnId,
+                    status: "completed",
+                    completedAt: now,
+                  },
+            },
+          });
+          yield* projections.apply({
+            id: EventId.make("event:scoped-stop:completed-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              ...run,
+              status: liveAfterFailure ? "failed" : "completed",
+              completedAt: now,
+            },
+          });
+        }
+        if (!pruned)
+          assert.deepEqual(resolved, { state: "started", projectId, threadId, runId: runs[0]!.id });
+        assert.lengthOf(runs, 1);
+        assert.deepEqual(
+          yield* reconcileDelegatedLaunchCancellation(
+            [launchId],
+            {
+              ...origin,
+              threadId: ThreadId.make("thread:other-origin"),
+            },
+            projectId,
+          ),
+          { state: "unknown", projectId },
+        );
+        if (state === "replaced-follow-up" || state === "in-place-restart-follow-up") {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const before = yield* threads.getThreadProjection(threadId);
+          const now = yield* DateTime.now;
+          yield* projections.apply({
+            id: EventId.make("event:owned-stop:first-run-completed"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...runs[0]!, status: "completed", completedAt: now },
+          });
+          const clientRequestId = "exact-follow-up";
+          const { requestNamespace } = scope;
+          const messageId = RemoteSendReceipts.messageIdFor(requestNamespace, clientRequestId);
+          const commandId = RemoteSendReceipts.commandIdFor(requestNamespace, clientRequestId);
+          const requestDigest = "a".repeat(64);
+          const threadCreatedAt = DateTime.formatIso(before.thread.createdAt);
+          const inPlace = state === "in-place-restart-follow-up";
+          const capture: RemoteSendReceipts.SendCommitContext = {
+            commandId,
+            originNamespace: requestNamespace,
+            clientRequestId,
+            requestDigest,
+            threadId,
+            messageId,
+            expectedThreadCreatedAt: threadCreatedAt,
+            mode: inPlace ? "restart" : "separate_turn",
+          };
+          yield* threads
+            .dispatch({
+              type: "message.dispatch",
+              commandId,
+              threadId,
+              messageId,
+              text: "Owned follow-up",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "agent",
+              creationSource: "mcp",
+              linkedSender: {
+                environmentId: origin.environmentId,
+                threadId: origin.threadId,
+                title: "Parent",
+              },
+            })
+            .pipe(
+              Effect.provideService(RemoteSendReceipts.SendCommit, inPlace ? undefined : capture),
+            );
+          const after = yield* threads.getThreadProjection(threadId);
+          const run = after.runs.find((candidate) => candidate.userMessageId === messageId)!;
+          const original = after.attempts.find((attempt) => attempt.id === run.activeAttemptId)!;
+          if (inPlace) {
+            // Model the persisted form of a SEND accepted as a same-run restart.
+            const receipts = RemoteSendReceipts.makeRemoteSendReceiptStore(sql, () =>
+              Effect.succeed(true),
+            );
+            yield* sql.withTransaction(
+              receipts.record(capture, {
+                threadId,
+                messageId,
+                runId: run.id,
+                status: run.status,
+                delivery: "restarted",
+              }),
+            );
+            yield* projections.apply({
+              id: EventId.make("event:owned-stop:captured-restart"),
+              type: "run-attempt.updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...original, attemptOrdinal: 2, reason: "steering_restart" },
+            });
+            yield* projections.apply({
+              id: EventId.make("event:owned-stop:unrelated-predecessor"),
+              type: "run-attempt.created",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...original,
+                id: RunAttemptId.make("attempt:unrelated-before-follow-up"),
+                rootNodeId: NodeId.make("node:unrelated-before-follow-up"),
+                startedAt: now,
+                status: "superseded",
+              },
+            });
+          }
+          if (inPlace) {
+            const proof = { clientRequestId, requestDigest, threadCreatedAt };
+            const accepted = yield* readTaskSendReceipt(sql, scope, after.thread, run.id, proof);
+            assert.equal(accepted?.messageId, messageId);
+            const wrong = yield* readTaskSendReceipt(sql, scope, after.thread, run.id, {
+              ...proof,
+              requestDigest: "b".repeat(64),
+            });
+            assert.isUndefined(wrong);
+            const current = { ...run, status: "completed" as const, completedAt: now };
+            const applyRun = (suffix: string, payload: typeof run) =>
+              projections.apply({
+                id: EventId.make(`event:owned-result:run:${suffix}`),
+                type: "run.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload,
+              });
+            yield* applyRun("completed", current);
+            const answer = (key: string, nodeId: NodeId, ordinal: number) =>
+              projections.apply({
+                id: EventId.make(`event:owned-result:${key}`),
+                type: "turn-item.updated",
+                threadId,
+                runId: run.id,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`item:owned-result:${key}`),
+                  threadId,
+                  runId: run.id,
+                  nodeId,
+                  type: "assistant_message",
+                  title: null,
+                  ordinal,
+                  status: "completed",
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                  messageId: MessageId.make(`message:owned-result:${key}`),
+                  text: key,
+                  streaming: false,
+                },
+              });
+            yield* answer("accepted", original.rootNodeId, 100);
+            yield* answer("predecessor", NodeId.make("node:unrelated-before-follow-up"), 101);
+            const wait = threads.waitForThread({
+              projectId: after.thread.projectId,
+              threadId,
+              runId: run.id,
+              timeoutMs: 20,
+              untilDelegatedWorkSettled: true,
+              delegatedResultForRunId: run.id,
+              delegatedResultForSend: { messageId, origin },
+            });
+            const fiber = yield* Effect.forkScoped(wait);
+            yield* TestClock.adjust("25 millis");
+            const state = yield* Fiber.join(fiber);
+            assert.equal(state.resultRun?.id, run.id);
+            assert.equal(state.acceptedSend?.replyItemId, "item:owned-result:accepted");
+            yield* applyRun("restore", run);
+          }
+          const replacement = {
+            ...original,
+            id: RunAttemptId.make("attempt:owned-stop:replacement"),
+            rootNodeId: NodeId.make("node:owner-replacement"),
+            attemptOrdinal: inPlace ? 3 : 2,
+            reason: "steering_restart" as const,
+          };
+          yield* projections.apply({
+            id: EventId.make("event:owned-stop:replacement-attempt"),
+            type: "run-attempt.updated",
+            threadId,
+            occurredAt: now,
+            payload: replacement,
+          });
+          const replacedRun = {
+            ...run,
+            userMessageId: MessageId.make("message:owner-replacement"),
+            activeAttemptId: replacement.id,
+            rootNodeId: replacement.rootNodeId,
+          };
+          yield* projections.apply({
+            id: EventId.make("event:owned-stop:replacement-run"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: replacedRun,
+          });
+          const input = {
+            threadId,
+            originalRunId: run.id,
+            taskId: NodeId.make("node:linked-follow-up"),
+            generation: 1,
+            followUp: { clientRequestId, requestDigest, threadCreatedAt },
+          };
+          assert.isTrue(
+            Exit.isFailure(
+              yield* acceptDelegatedTaskStop({
+                ...input,
+                followUp: { ...input.followUp, requestDigest: "b".repeat(64) },
+              }).pipe(Effect.provideService(McpInvocationContext, scope), Effect.exit),
+            ),
+          );
+          assert.equal(
+            (yield* acceptDelegatedTaskStop(input).pipe(
+              Effect.provideService(McpInvocationContext, scope),
+            )).state,
+            "accepted",
+          );
+          const stopped = yield* threads.getThreadProjection(threadId);
+          assert.deepEqual(
+            stopped.runs.find(({ id }) => id === run.id),
+            replacedRun,
+          );
+          return;
+        }
+        const stopInput = {
+          threadId,
+          originalRunId: runs[0]!.id,
+          taskId: NodeId.make("node:delegated-receiver"),
+          generation: 1,
+        };
+        const stop = (input: typeof stopInput) =>
+          acceptDelegatedTaskStop(input).pipe(Effect.provideService(McpInvocationContext, scope));
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              stop({
+                ...stopInput,
+                originalRunId: RunId.make("run:other"),
+              }),
+            ),
+          ),
+        );
+        if (pendingControl) {
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const control = (yield* outbox.listByThreadId(threadId)).find(
+            (item) => item.request.type === "provider-turn.interrupt-owned",
+          )!;
+          assert.equal(control.status, "pending");
+          if (liveAfterFailure) {
+            const request = control.request;
+            assert.equal(request.type, "provider-turn.interrupt-owned");
+            if (request.type === "provider-turn.interrupt-owned") {
+              assert.equal(request.runId, runs[0]!.id);
+              assert.equal(request.attemptId, runs[0]!.activeAttemptId);
+              assert.equal(request.providerTurnId, "turn:scoped-stop:provider");
+              assert.isUndefined(request.backgroundTaskId);
+            }
+          }
+          assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+          yield* sql`UPDATE orchestration_v2_effect_outbox SET status='running', lease_owner='fixture-control'
+              WHERE effect_id=${control.id}`;
+          if (state === "control-failed") {
+            assert.isTrue(
+              yield* outbox.fail({
+                effectId: control.id,
+                workerId: "fixture-control",
+                error: "Provider cannot stop the background task individually.",
+              }),
+            );
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            assert.deepEqual(
+              (yield* outbox.listByThreadId(threadId))
+                .filter((item) => item.request.type === "provider-turn.interrupt-owned")
+                .map(({ status }) => status),
+              ["failed"],
+            );
+            return;
+          }
+          const settle = () =>
+            outbox.succeed({ effectId: control.id, workerId: "fixture-control" });
+          assert.isTrue(yield* settle());
+          assert.isFalse(yield* settle());
+          yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE effect_id=${control.id}`;
+          if (liveAfterFailure) {
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop(stopInput))));
+            const projections = yield* ProjectionStore.ProjectionStoreV2;
+            const evidence = yield* projections.getThreadRecords(threadId, [
+              "providerTurns",
+              "attempts",
+            ]);
+            const turn = evidence.providerTurns.find(
+              ({ id }) => id === "turn:scoped-stop:provider",
+            )!;
+            const attempt = evidence.attempts.find(({ id }) => id === turn.runAttemptId)!;
+            const completedAt = yield* DateTime.now;
+            yield* projections.apply({
+              id: EventId.make("event:scoped-stop:provider-terminal"),
+              type: "provider-turn.updated",
+              threadId,
+              occurredAt: completedAt,
+              payload: { ...turn, status: "interrupted", completedAt },
+            });
+            yield* projections.apply({
+              id: EventId.make("event:scoped-stop:provider-settlement"),
+              type: "run-attempt.updated",
+              threadId,
+              occurredAt: completedAt,
+              payload: {
+                ...attempt,
+                providerSettlement: {
+                  runAttemptId: attempt.id,
+                  providerTurnId: turn.id,
+                  status: "interrupted",
+                  completedAt,
+                },
+              },
+            });
+          }
+        }
+        const stopped = yield* stop(stopInput);
+        assert.deepEqual(stopped, { ...stopInput, state: "accepted" });
+        assert.deepEqual(yield* stop(stopInput), stopped);
+        assert.equal(
+          (yield* threads.getThreadProjection(threadId)).runs[0]?.status,
+          liveAfterFailure ? "failed" : pendingControl ? "completed" : "interrupted",
+        );
+      } else {
+        assert.deepEqual(resolved, { state: "closed", projectId });
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(launches.launch(prompt))));
+        if (state === "shell") {
+          const { runs, messages } = yield* threads.getThreadProjection(threadId);
+          assert.lengthOf(runs, 0);
+          assert.lengthOf(messages, 0);
+        } else {
+          assert.isFalse(
+            (yield* threads.listProjectThreads({ projectId, includeSubagents: true })).some(
+              (thread) => thread.id === threadId,
+            ),
+          );
+        }
+      }
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
 
 it.effect("runs a thread-bound automation on the provider the thread uses now", () => {
   const harness = makeHarness({ adapters: [adapter, claudeAdapter] });

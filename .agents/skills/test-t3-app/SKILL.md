@@ -28,6 +28,8 @@ Never run against `~/.t3/userdata` or set `VITE_HTTP_URL` or `VITE_WS_URL`.
 Test with meaningful project and thread data. Read
 [references/sqlite-fixtures.md](references/sqlite-fixtures.md) only when
 inspecting or seeding SQLite. Stop the test server before direct fixture writes.
+Read [references/voice-review-fixture.md](references/voice-review-fixture.md)
+only when capturing Prompts, Queued or Sent evidence without the live broker.
 
 ## Drive agent turns for free
 

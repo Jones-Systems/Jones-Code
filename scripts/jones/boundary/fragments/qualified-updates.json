@@ -21,11 +21,14 @@
     "apps/desktop/src/jones/updates/jonesNativeStartup.test.ts",
     "apps/desktop/src/jones/updates/jonesNativeStartup.ts",
     "apps/desktop/src/jones/updates/jonesNativePreparation.ts",
+    "apps/desktop/src/jones/updates/previewUpdateTarget.test.ts",
+    "apps/desktop/src/jones/updates/previewUpdateTarget.ts",
     "apps/desktop/src/jones/updates/preloadInstall.test.ts",
     "apps/mobile/src/jones/updates/JonesUpdateControls.tsx",
     "apps/mobile/src/jones/updates/jonesUpdates.ts",
     "apps/server/src/jones/cloud/launcherCapability.test.ts",
     "apps/server/src/jones/cloud/launcherCapability.ts",
+    "apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts",
     "apps/server/src/jones/cloud/qualifiedArchive.test.ts",
     "apps/server/src/jones/cloud/qualifiedArchive.ts",
     "apps/server/src/jones/cloud/qualifiedBackup.test.ts",
@@ -311,6 +314,10 @@
     {
       "from": "apps/desktop/src/updates/DesktopUpdates.ts",
       "to": "apps/desktop/src/jones/updates/jonesNativePreparation.ts"
+    },
+    {
+      "from": "apps/desktop/src/updates/DesktopUpdates.ts",
+      "to": "apps/desktop/src/jones/updates/previewUpdateTarget.ts"
     },
     {
       "from": "packages/contracts/src/index.ts",
