@@ -39,7 +39,33 @@ export class RegistryCorrectionActions {
       )
         throw new Error("Unmatched correction receipt");
       return receipt;
-    } catch {
+    } catch (error) {
+      // These failures prove the correction did not apply, so it is not unconfirmed.
+      switch (errorTag(error)) {
+        case "VoiceReviewNotDispatchedError":
+          this.error = invalidPayload(error)
+            ? m(
+                msg(
+                  "This correction could not be sent, so nothing changed. Refresh the workstreams and try again.",
+                ),
+              )
+            : m(
+                msg(
+                  "The correction was not sent, so nothing changed. Check the connection and try again.",
+                ),
+              );
+          return null;
+        case "VoiceReviewConflictError":
+          this.error = m(
+            msg(
+              "The workstream metadata changed first, so this correction was not applied. Refresh the workstreams and review the current metadata.",
+            ),
+          );
+          return null;
+        case "VoiceReviewForbiddenError":
+          this.error = m(msg("This session cannot correct workstream metadata."));
+          return null;
+      }
       this.uncertain = true;
       this.error =
         "Correction is unconfirmed. Refresh the workstreams to review current metadata before another change.";
@@ -103,9 +129,18 @@ export function voiceReviewError(error: unknown): string {
     case "VoiceReviewConflictError":
       return "This prompt changed. Your unsaved text is preserved; review its current state before acting again.";
     case "VoiceReviewNotDispatchedError":
-      return m(
-        msg("This action was not sent, so nothing changed. Check the connection and try again."),
-      );
+      // A payload that failed local validation would fail again, so the connection is not the cause.
+      return invalidPayload(error)
+        ? m(
+            msg(
+              "This change could not be sent, so nothing changed. Reload the prompt and try again.",
+            ),
+          )
+        : m(
+            msg(
+              "This action was not sent, so nothing changed. Check the connection and try again.",
+            ),
+          );
     default:
       return "The result is uncertain. Check the current prompt state before taking another action.";
   }
@@ -119,6 +154,21 @@ export function pendingReadError(error: unknown, loaded: boolean): string {
       ? m(msg("Pending prompts could not be refreshed. Showing the last read."))
       : m(msg("Pending prompts could not be read. Check again shortly.")),
   );
+}
+
+/**
+ * Whether a failed pending-list read means actions cannot work: voice review is off, this session
+ * may not review, or the routes are missing. A timeout or broker error leaves the last read usable.
+ */
+export function pendingReadBlocks(error: unknown): boolean {
+  switch (errorTag(error)) {
+    case "VoiceReviewNotConfiguredError":
+    case "VoiceReviewForbiddenError":
+    case "VoiceReviewNotFoundError":
+      return true;
+    default:
+      return false;
+  }
 }
 
 /** Describes a failed read, which changes nothing, so it never suggests an action may have applied. */
@@ -146,6 +196,31 @@ export const UNCONFIRMED_SETTLE_MS = 30_000;
 
 export const VOICE_REVIEW_TEXT_LIMIT = 100_000;
 
+/** Confirmation for an action whose acknowledgement matched what was asked. */
+export function actionOutcome(action: PendingReviewAction) {
+  switch (action) {
+    case "pause":
+      return m(msg("Paused. Automatic release is stopped until you resume or send."));
+    case "play":
+      return m(msg("Resumed. Automatic release continues."));
+    case "edit-save":
+      return m(msg("Saved. The prompt stays paused."));
+    case "edit-cancel":
+      return m(msg("Local changes discarded."));
+    case "send-now":
+      return m(msg("Sent. The prompt is released for delivery."));
+    case "delete":
+      return m(msg("Deleted before send. This prompt will not be delivered."));
+  }
+}
+
+const GONE_ERROR = () =>
+  m(
+    msg(
+      "This prompt no longer exists on the source. Nothing here can change it; copy any text you need, then discard it.",
+    ),
+  );
+
 interface PendingComposition {
   readonly text: string;
   readonly instructions?: string;
@@ -167,6 +242,17 @@ function errorTag(error: unknown) {
   return typeof error === "object" && error !== null && "_tag" in error ? error._tag : null;
 }
 
+/** A request that never left this client because its payload failed local validation. */
+function invalidPayload(error: unknown) {
+  return (
+    errorTag(error) === "VoiceReviewNotDispatchedError" &&
+    typeof error === "object" &&
+    error !== null &&
+    "reason" in error &&
+    error.reason === "invalid-payload"
+  );
+}
+
 function legacyPromptText({ text, instructions }: PendingComposition) {
   return instructions === undefined ? text : `${text}\n\nAdditional instructions:\n${instructions}`;
 }
@@ -181,6 +267,10 @@ export class VoiceReviewActions {
   observedAt = performance.now();
   workstreamId: string | null = null;
   sendOptions: PendingSendOptions = checkingSendOptions;
+  /** Confirmation of the last successful action; cleared when another action starts. */
+  outcome: string | null = null;
+  /** Readback after the settle window found no such prompt; only a local discard remains. */
+  gone = false;
   private sendOptionsRequest: object | null = null;
   private localText: string | null = null;
   private localInstructions: string | null = null;
@@ -188,6 +278,8 @@ export class VoiceReviewActions {
   private unconfirmedSave: LegacySave | null = null;
   private unconfirmedRevision: number | null = null;
   private unconfirmedSince: number | null = null;
+  /** The latest automatic recheck claimed for the unconfirmed episode that began at `since`. */
+  private autoRecheck: { readonly since: number; readonly stage: number } | null = null;
   /** Revision of a rejected attempt that left this session's edit lease in place. */
   private conflictRevision: number | null = null;
   private listeners = new Set<() => void>();
@@ -269,11 +361,34 @@ export class VoiceReviewActions {
       draft.revision < this.draft.revision
     )
       return false;
+    // Any accepted observation shows the prompt exists, so an earlier "gone" no longer holds.
+    if (this.gone) {
+      this.gone = false;
+      this.error = null;
+    }
+    // A revision past the one an unknown outcome was attempted at shows the prompt moved on,
+    // so the outcome is settled by this observation, whichever path delivered it.
+    const settles = this.unconfirmedRevision !== null && draft.revision > this.unconfirmedRevision;
+    const save = this.unconfirmedSave;
+    const ownSave =
+      settles && save !== null && draft.revision > save.revision && draft.text === save.text;
     const lostEdit =
       this.editHandle !== null &&
       (draft.revision !== this.draft.revision || draft.state !== "editing");
-    const changedText = this.hasChanges && draft.text !== this.draft.text;
-    if (lostEdit || changedText) {
+    const changedText = this.hasChanges && draft.text !== this.draft.text && !ownSave;
+    if (settles) {
+      if (ownSave) {
+        this.recordSave(save);
+        this.clearFields();
+      }
+      this.clearUnconfirmed();
+      if (lostEdit) this.editHandle = null;
+      // Text that changed under local edits still needs review; an ended prompt does not.
+      this.reviewRequired = changedText && !ended.has(draft.state);
+      this.error = this.reviewRequired
+        ? voiceReviewError({ _tag: "VoiceReviewConflictError" })
+        : null;
+    } else if (lostEdit || changedText) {
       this.editHandle = null;
       this.reviewRequired = true;
       if (!this.uncertain) this.error = voiceReviewError({ _tag: "VoiceReviewConflictError" });
@@ -336,7 +451,26 @@ export class VoiceReviewActions {
   }
 
   get canType() {
-    return !ended.has(this.draft.state) && !this.uncertain && (!this.busy || this.acquiringEdit);
+    return (
+      !ended.has(this.draft.state) &&
+      !this.gone &&
+      !this.uncertain &&
+      (!this.busy || this.acquiringEdit)
+    );
+  }
+
+  /**
+   * Claims this unknown outcome's automatic recheck: one when the prompt leaves the Pending list
+   * and one once the settle window has passed. The caller runs `reconcile()`; nothing repeats.
+   */
+  claimAutoRecheck(listed: boolean) {
+    const since = this.unconfirmedSince;
+    if (this.busy || since === null) return false;
+    const stage = performance.now() - since >= UNCONFIRMED_SETTLE_MS ? 2 : listed ? 0 : 1;
+    const claimed = this.autoRecheck?.since === since ? this.autoRecheck.stage : 0;
+    if (stage <= claimed) return false;
+    this.autoRecheck = { since, stage };
+    return true;
   }
 
   private onInput() {
@@ -487,24 +621,31 @@ export class VoiceReviewActions {
   }
 
   async act(action: PendingReviewAction, availableWorkstreamIds = noWorkstreamIds) {
-    if (this.busy || this.uncertain) return;
+    if (this.busy) return;
+    if (action === "edit-cancel" && this.editHandle === null) {
+      // Sends nothing, so it stays available while an outcome is unknown or the prompt is gone.
+      this.discardComposition();
+      if (ended.has(this.draft.state) || this.gone) {
+        this.reviewRequired = false;
+        this.error = null;
+      }
+      this.outcome = actionOutcome("edit-cancel");
+      this.notify();
+      return;
+    }
+    if (this.uncertain || this.gone) return;
     if (action === "edit-cancel") {
-      if (this.editHandle !== null) {
-        await this.perform(async () => {
+      await this.perform(
+        async () => {
           await this.mutate("edit-cancel", {
             expected_revision: this.draft.revision,
             edit_handle: this.editHandle!,
           });
           this.discardComposition();
-        });
-      } else {
-        this.discardComposition();
-        if (ended.has(this.draft.state)) {
-          this.reviewRequired = false;
-          this.error = null;
-        }
-        this.notify();
-      }
+        },
+        voiceReviewError,
+        () => actionOutcome("edit-cancel"),
+      );
       return;
     }
     if (ended.has(this.draft.state) || this.reviewRequired) return;
@@ -523,21 +664,31 @@ export class VoiceReviewActions {
           return;
         }
       }
-      await this.perform(async () => {
-        if (this.editHandle !== null || this.needsSave) {
-          const revision = await this.save(composition);
-          if (action === "send-now") await this.mutate("send-now", { expected_revision: revision });
-        } else if (action === "send-now") {
-          await this.mutate("send-now");
-        }
-        this.clearFields();
-      });
+      await this.perform(
+        async () => {
+          if (this.editHandle !== null || this.needsSave) {
+            const revision = await this.save(composition);
+            if (action === "send-now")
+              await this.mutate("send-now", { expected_revision: revision });
+          } else if (action === "send-now") {
+            await this.mutate("send-now");
+          }
+          this.clearFields();
+        },
+        voiceReviewError,
+        () => actionOutcome(action),
+        action,
+      );
       return;
     }
-    await this.perform(async () => {
-      await this.mutate(action);
-      if (action === "delete" && this.draft.state === "deleted") this.discardComposition();
-    });
+    await this.perform(
+      async () => {
+        await this.mutate(action);
+        if (action === "delete" && this.draft.state === "deleted") this.discardComposition();
+      },
+      voiceReviewError,
+      () => (action !== "delete" || this.draft.state === "deleted" ? actionOutcome(action) : null),
+    );
   }
 
   private async sendReviewed(composition: PendingComposition, workstreamId: string | null) {
@@ -570,25 +721,62 @@ export class VoiceReviewActions {
         errorTag(error) === "VoiceReviewConflictError"
           ? "The prompt or its destination changed. Check the current state and available destinations before sending again."
           : voiceReviewError(error),
+      () => actionOutcome("send-now"),
     );
     // The rejection may come from a destination that is no longer available.
     if (rejected) void this.checkSendOptions();
   }
 
-  private async perform(run: () => Promise<void>, describeError = voiceReviewError) {
+  private async perform(
+    run: () => Promise<void>,
+    describeError = voiceReviewError,
+    describeOutcome: () => string | null = () => null,
+    /** The save-carrying action this runs, so a readback that settles its save can say so. */
+    savingAction: "edit-save" | "send-now" | null = null,
+  ) {
     this.busy = true;
     this.error = null;
+    this.outcome = null;
     this.notify();
     try {
       await run();
+      this.outcome = describeOutcome();
     } catch (error) {
+      const wasUncertain = this.uncertain;
+      const savedBefore = this.savedComposition;
       // Read the same draft after an unsuccessful mutation without replaying the attempt.
       try {
         this.receive(await this.transport.get(this.draft.id));
       } catch {
         // Retain the last acknowledged state when readback is unavailable.
       }
-      this.error = describeError(error);
+      const settled = wasUncertain && !this.uncertain && this.error === null;
+      // receive() records a save only when the readback carries this session's saved text.
+      const ownSave =
+        settled &&
+        savingAction !== null &&
+        this.savedComposition !== savedBefore &&
+        !ended.has(this.draft.state);
+      if (ownSave && savingAction === "edit-save") {
+        this.error = null;
+        this.outcome = actionOutcome("edit-save");
+      } else if (ownSave) {
+        // The save's reply was lost, so the send that follows it never ran.
+        this.error = m(
+          msg(
+            "Your changes were saved, but the prompt was not sent. Review its current state before sending again.",
+          ),
+        );
+      } else {
+        // A readback past the attempted revision settles the outcome; it does not say whose.
+        this.error = settled
+          ? m(
+              msg(
+                "The prompt changed after this action. Review its current state before acting again.",
+              ),
+            )
+          : describeError(error);
+      }
     } finally {
       this.busy = false;
       this.notify();
@@ -623,15 +811,25 @@ export class VoiceReviewActions {
         );
         return;
       }
-      const save = this.unconfirmedSave;
-      if (save && observation.revision > save.revision && observation.text === save.text) {
-        this.recordSave(save);
-        this.clearFields();
-      }
+      // receive() has settled any outcome this observation passed, including a matching save.
       this.clearUnconfirmed();
       this.reviewRequired = false;
       this.error = null;
     } catch (error) {
+      const since = this.unconfirmedSince;
+      if (
+        errorTag(error) === "VoiceReviewNotFoundError" &&
+        since !== null &&
+        performance.now() - since >= UNCONFIRMED_SETTLE_MS
+      ) {
+        // Every request deadline has passed and the prompt is gone; no action can apply to it.
+        this.gone = true;
+        this.editHandle = null;
+        this.clearUnconfirmed();
+        this.reviewRequired = false;
+        this.error = GONE_ERROR();
+        return;
+      }
       this.error = voiceReviewReadError(
         error,
         m(msg("The current state could not be read. Showing the last read; check again shortly.")),
