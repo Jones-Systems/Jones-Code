@@ -5,7 +5,8 @@
   "hookPaths": [
     "apps/server/src/pullRequest/GitHubPullRequestCli.ts",
     "apps/server/src/pullRequest/PullRequestService.ts",
-    "apps/web/src/routes/_chat.pull-requests.tsx"
+    "apps/web/src/routes/_chat.pull-requests.tsx",
+    "apps/web/src/components/ThreadStatusIndicators.tsx"
   ],
   "tombstones": [
     "apps/web/src/components/pullRequest/PullRequestCiStatusPopover.tsx",
@@ -14,6 +15,14 @@
     "apps/web/src/components/pullRequest/PullRequestCiStatusPopover.test.tsx"
   ],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/ThreadStatusIndicators.tsx",
+      "to": "apps/web/src/jones/pullRequestCi/threadPullRequestCi.ts"
+    },
+    {
+      "from": "apps/web/src/components/ThreadStatusIndicators.tsx",
+      "to": "apps/web/src/jones/pullRequestCi/ThreadPullRequestCiMarker.tsx"
+    },
     {
       "from": "apps/server/src/pullRequest/PullRequestService.ts",
       "to": "apps/server/src/jones/pullRequestCi/PullRequestCiStatus.ts"

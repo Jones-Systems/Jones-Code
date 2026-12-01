@@ -4,6 +4,11 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
+import { resolveThreadPullRequestCiStatus } from "~/jones/pullRequestCi/threadPullRequestCi";
+import {
+  ThreadPullRequestCiMarker,
+  ThreadPullRequestCiSummary,
+} from "~/jones/pullRequestCi/ThreadPullRequestCiMarker";
 
 import { pullRequestDetailToVcsStatus } from "@t3tools/client-runtime/state/pull-requests";
 import {
@@ -273,6 +278,7 @@ function PullRequestBadge({
   onOpenList: () => void;
   onOpenPullRequest: (event: MouseEvent<HTMLElement>, url?: string) => void;
 }) {
+  const ci = resolveThreadPullRequestCiStatus(pullRequests);
   const onClick = opensList
     ? (event: MouseEvent<HTMLElement>) => {
         event.preventDefault();
@@ -291,7 +297,7 @@ function PullRequestBadge({
     render,
     props: {
       render: element,
-      "aria-label": presentation.label,
+      "aria-label": ci ? `${presentation.label}; ${ci.label}` : presentation.label,
       onPointerDown: (event: MouseEvent<HTMLElement>) => event.stopPropagation(),
       onClick,
     },
@@ -302,6 +308,7 @@ function PullRequestBadge({
         <span
           className={cn("contents font-normal text-xs tabular-nums", presentation.toneClassName)}
         >
+          <ThreadPullRequestCiMarker status={ci} />
           <presentation.Icon aria-hidden className="size-3 shrink-0" />
           {/* An element, not bare text: bare text takes its line box from the control, which
               inherits the row's size, so beside a text-sm title it sat below the other meta. */}
@@ -314,6 +321,7 @@ function PullRequestBadge({
         variant="glass"
         className="pointer-events-auto w-80 max-w-[calc(100vw-2rem)] text-left whitespace-normal"
       >
+        <ThreadPullRequestCiSummary status={ci} />
         {visibleThreadPullRequests(pullRequests).length > 0 ? (
           <ThreadPullRequestsMiniList
             pullRequests={pullRequests}

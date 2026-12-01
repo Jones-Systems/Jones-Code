@@ -10,6 +10,7 @@ import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
+import { derivePendingBackgroundWork } from "./orchestrationV2PendingBackgroundWork.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
@@ -104,6 +105,47 @@ describe("projectThreadAwarenessV2", () => {
         thread: v2Thread({ status: "completed", pendingBackgroundTasks: tasks }),
       }),
     ).toMatchObject({ phase });
+  });
+
+  it("holds the completion alert through CI wakes until the pull request watch ends", () => {
+    const watch = {
+      startedAt: NOW,
+      headSha: null,
+      failedChecks: [],
+      passed: false,
+      passedChecks: [],
+      remarksThrough: NOW,
+      remarkIds: [],
+      conflicting: false,
+      wakes: 0,
+    };
+    const link = {
+      host: "github.com",
+      repository: "acme/app",
+      number: 7,
+      url: "https://github.com/acme/app/pull/7",
+      source: "agent" as const,
+    };
+    const phase = (pullRequests: Parameters<typeof derivePendingBackgroundWork>[0]["pullRequests"]) =>
+      projectThreadAwarenessV2({
+        environmentId: "env-1" as EnvironmentId,
+        project,
+        thread: v2Thread({
+          status: "completed",
+          pendingBackgroundTasks: derivePendingBackgroundWork({
+            latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+            providerThreads: [],
+            turnItems: [],
+            pullRequests,
+          }),
+        }),
+      });
+
+    expect(phase([{ ...link, watch }])).toMatchObject({ phase: "running" });
+    expect(phase([{ ...link, watch: { ...watch, passed: true, wakes: 1 } }])).toMatchObject({
+      phase: "running",
+    });
+    expect(phase([link])).toMatchObject({ phase: "completed", headline: "Agent finished" });
   });
 
   it("prioritizes V2 user-input requests", () => {
