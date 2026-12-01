@@ -1,14 +1,12 @@
 // CI/qualified-host entry. No installed server or provider environment is used.
-import { qualificationFixtureId } from "../../../apps/server/src/jones/serverParallelism/qualificationFixture.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as Effect from "effect/Effect";
-import * as HostProcess from "@t3tools/shared/HostProcess";
 import { runNativeQualification } from "../../../apps/server/src/jones/serverParallelism/nativeQualification.ts";
 import { minimalWorkerEnvironment } from "../../../apps/server/src/jones/serverCompute/workerCommand.ts";
 import { qualificationDecision, requiredNativePredicates } from "./qualificationResult.mjs";
-import { startMacResourceSampler } from "./macos-resource-sampler.mjs";
+import { baselineUsable } from "./calibration.mjs";
+import { runnerMacHelper, startMacResourceSampler } from "./macos-resource-sampler.mjs";
 const [manifestPath, output, profile, baselinePath] = process.argv.slice(2);
 if (
   !manifestPath ||
@@ -45,19 +43,6 @@ const command = {
     manifest.runtimeForm === "electron",
   ),
 };
-async function runnerMacHelper(name) {
-  if (Effect.runSync(HostProcess.Platform) !== "darwin")
-    throw new Error("The resource helper requires macOS");
-  const executable = NodePath.join(NodeOS.tmpdir(), name);
-  const stat = await NodeFSP.lstat(executable);
-  if (
-    !stat.isFile() ||
-    stat.uid !== Effect.runSync(HostProcess.UserId) ||
-    (stat.mode & 0o022) !== 0
-  )
-    throw new Error("The resource helper must be a runner-owned regular file");
-  return executable;
-}
 const macNativePoolCensus =
   process.env.JONES_SP_MAC_NATIVE_POOL_CENSUS === "1"
     ? await runnerMacHelper("jones-macos-native-pool-census")
@@ -81,21 +66,7 @@ try {
   const baseline = baselinePath
     ? JSON.parse(await NodeFSP.readFile(baselinePath, "utf8"))
     : undefined;
-  const usable =
-    baseline?.schema === "jones.server-parallelism.baseline/v1" &&
-    baseline.fixtureId === qualificationFixtureId &&
-    baseline.profile === profile &&
-    typeof process.env.JONES_SP_SOURCE_SHA === "string" &&
-    /^[a-f0-9]{40}$/.test(process.env.JONES_SP_SOURCE_SHA) &&
-    baseline.source === process.env.JONES_SP_SOURCE_SHA &&
-    baseline.outcome === "passed" &&
-    baseline.cleanupProved === true &&
-    baseline.windows?.length >= 3 &&
-    baseline.acquisitions >= 500 &&
-    baseline.files === 512 &&
-    [baseline.writer?.p95, baseline.writer?.p99, baseline.loop?.p99].every(
-      (value) => Number.isFinite(value) && value > 0,
-    );
+  const usable = baselineUsable(baseline, { profile, source: process.env.JONES_SP_SOURCE_SHA });
   if (process.env.JONES_SP_MAC_RESOURCE_SAMPLER === "1")
     resourceSampler = await startMacResourceSampler(
       await runnerMacHelper("jones-macos-resource-sampler"),
@@ -115,7 +86,8 @@ try {
           baselineWriterP99Ms: baseline.writer.p99,
           baselineWriterP95Ms: baseline.writer.p95,
           baselineLoopP99Ms: baseline.loop.p99,
-          baselineChurn: baseline.churnWindows,
+          // Matched residency: the per-key LRU baseline at the candidate's total cap.
+          baselineChurn: baseline.cappedChurnWindows,
         }
       : {}),
   });

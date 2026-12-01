@@ -23,12 +23,21 @@ import { make } from "../../../apps/server/src/jones/workspace/nativeSearchRunti
 import { nativeSearchProbeTestLayer } from "../../../apps/server/src/jones/serverParallelism/nativeWorkspace.testkit.ts";
 import * as VcsProcess from "../../../apps/server/src/vcs/VcsProcess.ts";
 import { percentiles } from "../../../apps/server/src/jones/serverParallelism/combinedQualification.ts";
+import {
+  makeWriterPacing,
+  writerCoverage,
+} from "../../../apps/server/src/jones/serverParallelism/writerPacing.ts";
+import { syncFixture } from "../../../apps/server/src/jones/serverParallelism/fixtureSync.ts";
+import { startPeriodicObserver } from "../../../apps/server/src/jones/serverParallelism/observerSymmetry.ts";
+import { periodicResourceGapMs } from "../../../apps/server/src/jones/serverParallelism/diagnosticObservation.ts";
+import { sampleProcesses } from "../../../apps/server/src/jones/serverParallelism/resourceSamples.ts";
+import { runnerMacHelper, startMacResourceSampler } from "./macos-resource-sampler.mjs";
 const [output, profile, mode, ...extra] = process.argv.slice(2);
 const capped = mode === "bounded-churn";
 if (
   !NodePath.isAbsolute(output ?? "") ||
   !["laptop", "vps"].includes(profile) ||
-  (mode !== undefined && (!capped || profile !== "laptop")) ||
+  (mode !== undefined && !capped) ||
   extra.length > 0
 )
   throw new Error("baseline.mjs <absolute output> <laptop|vps> [bounded-churn]");
@@ -48,11 +57,21 @@ const runtimes = new Map(),
   finderScopes = new Map(),
   keys = [],
   windows = [],
-  churnWindows = [];
+  churnWindows = [],
+  cappedChurnWindows = [];
 const capacity = 4 * count;
+// Per-key LRU at the candidate's total cap. The diagnostic mode evicts throughout;
+// the standard baseline evicts only during its matched-residency churn windows.
+let evicting = capped;
 let nativeScopeClosed = false,
   opens = 0,
   evictions = 0,
+  phase = "fixture",
+  fixtureSync,
+  observer,
+  observerSummary,
+  macSampler,
+  macSamplerExit,
   report;
 const controller = new AbortController(),
   stop = () => controller.abort();
@@ -62,22 +81,22 @@ const execute = (work) => Effect.runPromise(work, { signal: controller.signal })
 const runtime = async (key) => {
   const resident = runtimes.get(key);
   if (resident) {
-    if (capped) {
-      runtimes.delete(key);
-      runtimes.set(key, resident);
-    }
+    // Map order is the LRU order; keep it current even while not evicting.
+    runtimes.delete(key);
+    runtimes.set(key, resident);
     return resident;
   }
 
-  if (capped && runtimes.size === capacity) {
-    const oldest = runtimes.keys().next().value;
-    await Effect.runPromise(Scope.close(finderScopes.get(oldest), Exit.void));
-    finderScopes.delete(oldest);
-    runtimes.delete(oldest);
-    evictions++;
-  }
-  const finderScope = capped ? await Effect.runPromise(Scope.fork(scope)) : scope;
-  if (capped) finderScopes.set(key, finderScope);
+  if (evicting)
+    while (runtimes.size >= capacity) {
+      const oldest = runtimes.keys().next().value;
+      await Effect.runPromise(Scope.close(finderScopes.get(oldest), Exit.void));
+      finderScopes.delete(oldest);
+      runtimes.delete(oldest);
+      evictions++;
+    }
+  const finderScope = await Effect.runPromise(Scope.fork(scope));
+  finderScopes.set(key, finderScope);
   const finder = await execute(
     make(key.cwd, key.variant).pipe(
       Effect.provide(nativeSearchProbeTestLayer(key.cwd).pipe(Layer.provide(VcsProcess.layer))),
@@ -118,7 +137,50 @@ const request = async (key) => {
       throw new Error("Baseline zero-match traversal failed or fell back");
   }
 };
+const churn = async (workingSet, label) => {
+  phase = `${label}-${workingSet}`;
+  const started = performance.now(),
+    opensBefore = opens,
+    evictionsBefore = evictions,
+    latency = [];
+  for (let round = 0; round < 3; round++) {
+    for (const key of keys.slice(0, workingSet)) {
+      const begin = performance.now();
+      await request(key);
+      const changed = NodePath.join(key.cwd, "churn.txt"),
+        moved = NodePath.join(key.cwd, "renamed.txt");
+      await NodeFSP.writeFile(changed, "needle churn\n".repeat(128));
+      await NodeFSP.rename(changed, moved);
+      await NodeFSP.mkdir(NodePath.join(key.cwd, "ignored"), { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(key.cwd, "ignored", "hidden.txt"), "needle ignored");
+      await execute((await runtime(key)).refresh());
+      await NodeFSP.rm(moved);
+      latency.push(performance.now() - begin);
+    }
+    for (const hot of keys.slice(0, count)) await request(hot);
+  }
+  return {
+    workingSet,
+    durationMs: performance.now() - started,
+    latency: percentiles(latency),
+    opens: opens - opensBefore,
+    evictions: evictions - evictionsBefore,
+  };
+};
 try {
+  // Same sampler and cadence as the candidate's periodic observer (macOS: its helper process).
+  if (process.env.JONES_SP_MAC_RESOURCE_SAMPLER === "1")
+    macSampler = await startMacResourceSampler(
+      await runnerMacHelper("jones-macos-resource-sampler"),
+    );
+  observer = startPeriodicObserver({
+    sample: macSampler ? (pids) => macSampler.sample(pids) : (pids) => sampleProcesses(pids),
+    pids: [process.pid],
+    // The candidate parent reads itself and N children per tick; its macOS helper takes all in one exchange.
+    reads: macSampler ? 1 : count + 1,
+    gapMs: periodicResourceGapMs,
+    phase: () => phase,
+  });
   for (let index = 0; index < 8 * count; index++) {
     const cwd = NodePath.join(scratch, `workspace-${index}`);
     await NodeFSP.mkdir(cwd);
@@ -128,9 +190,15 @@ try {
       await NodeFSP.writeFile(NodePath.join(cwd, `file-${file}.txt`), content);
     keys.push({ cwd, variant: qualificationVariant(index) });
   }
+  // The candidate flushes its fixture at the same point, before any measured window.
+  fixtureSync = await syncFixture(scratch);
+  phase = "cold-all-resident";
   for (const key of qualificationResidentOrder(count)) await runtime(keys[key]);
   for (let window = 0; window < 3; window++) {
+    phase = `steady-${window}`;
     const databaseName = `baseline-${window}.sqlite`;
+    const pacing = makeWriterPacing(count);
+    let computeSpan, writerSpan;
     const writer = [],
       control = [],
       loop = NodePerfHooks.monitorEventLoopDelay({ resolution: 10 });
@@ -143,9 +211,17 @@ try {
         yield* Effect.all(
           [
             Effect.promise(async () => {
-              for (let round = 0; round < acquisitions; round++) {
-                for (let lane = 0; lane < count; lane++)
-                  await request(keys[lane * 4 + (round % 4)]);
+              const start = performance.now();
+              try {
+                for (let round = 0; round < acquisitions; round++) {
+                  for (let lane = 0; lane < count; lane++) {
+                    await request(keys[lane * 4 + (round % 4)]);
+                    pacing.advance();
+                  }
+                }
+              } finally {
+                computeSpan = { start, end: performance.now() };
+                pacing.finish();
               }
             }),
             Effect.forEach(
@@ -161,6 +237,7 @@ try {
               Array.from({ length: acquisitions }),
               (_, index) =>
                 Effect.gen(function* () {
+                  yield* Effect.promise(() => pacing.until(index));
                   const start = performance.now();
                   if (traceWriter) writerTiming.publish({ databaseName, index, start });
                   yield* sql.withTransaction(
@@ -169,6 +246,7 @@ try {
                   const end = performance.now();
                   if (traceWriter) writerTiming.publish({ databaseName, index, end });
                   writer.push(end - start);
+                  writerSpan = { start: writerSpan?.start ?? start, end };
                   yield* Effect.yieldNow;
                 }),
               { discard: true },
@@ -200,6 +278,7 @@ try {
       await execute(sqlWork);
       windows.push({
         writer: percentiles(writer),
+        writerPacing: { paced: true, ...writerCoverage(computeSpan, writerSpan) },
         control: percentiles(control),
         loop: { p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
       });
@@ -207,34 +286,17 @@ try {
       loop.disable();
     }
   }
-  for (const workingSet of [4 * count + 1, 8 * count]) {
-    const started = performance.now(),
-      opensBefore = opens,
-      evictionsBefore = evictions,
-      latency = [];
-    for (let round = 0; round < 3; round++) {
-      for (const key of keys.slice(0, workingSet)) {
-        const begin = performance.now();
-        await request(key);
-        const changed = NodePath.join(key.cwd, "churn.txt"),
-          moved = NodePath.join(key.cwd, "renamed.txt");
-        await NodeFSP.writeFile(changed, "needle churn\n".repeat(128));
-        await NodeFSP.rename(changed, moved);
-        await NodeFSP.mkdir(NodePath.join(key.cwd, "ignored"), { recursive: true });
-        await NodeFSP.writeFile(NodePath.join(key.cwd, "ignored", "hidden.txt"), "needle ignored");
-        await execute((await runtime(key)).refresh());
-        await NodeFSP.rm(moved);
-        latency.push(performance.now() - begin);
-      }
-      for (const hot of keys.slice(0, count)) await request(hot);
-    }
-    churnWindows.push({
-      workingSet,
-      durationMs: performance.now() - started,
-      latency: percentiles(latency),
-      ...(capped ? { opens: opens - opensBefore, evictions: evictions - evictionsBefore } : {}),
-    });
-  }
+  // Matched residency first, in the candidate's position directly after the windows:
+  // per-key LRU at the candidate's 4N cap. The uncapped windows keep every index resident.
+  evicting = true;
+  for (const workingSet of [4 * count + 1, 8 * count])
+    cappedChurnWindows.push(await churn(workingSet, "churn-capped"));
+  evicting = capped;
+  if (capped) churnWindows.push(...cappedChurnWindows);
+  else
+    for (const workingSet of [4 * count + 1, 8 * count])
+      churnWindows.push(await churn(workingSet, "churn-uncapped"));
+  phase = "shutdown";
   // Medians across repeated windows avoid selecting the slowest baseline as the target.
   const median = (values) => [...values].sort((a, b) => a - b)[1];
   report = {
@@ -249,6 +311,10 @@ try {
     acquisitions,
     windows,
     churnWindows,
+    cappedChurnWindows,
+    cappedChurn: { capacity, evictionPolicy: "per-key-lru", comparator: true },
+    fixtureSync,
+    writerPacing: "compute-progress",
     readerCount: 1,
     computePlacement: "main-thread",
     writer: {
@@ -258,7 +324,7 @@ try {
     loop: { p99: median(windows.map((w) => w.loop.p99)) },
     meaning: capped
       ? "Diagnostic only: same main-process workload with per-key LRU at the candidate's total residency cap; worker cohort rotation follows a different eviction policy"
-      : "Same candidate algorithms/native patch; serial main-process execution and default single-reader baseline, not a historical Git build",
+      : "Same candidate algorithms/native patch; serial main-process execution and default single-reader baseline, not a historical Git build. cappedChurnWindows (per-key LRU at the candidate's total cap) are the churn comparator; churnWindows keep every index resident",
   };
 } catch (cause) {
   report = {
@@ -271,10 +337,18 @@ try {
     scratch,
     windows,
     churnWindows,
+    cappedChurnWindows,
     error: String(cause),
   };
   process.exitCode = 1;
 } finally {
+  try {
+    observerSummary = await observer?.stop();
+    macSamplerExit = await macSampler?.close();
+  } catch (cause) {
+    report = { ...report, outcome: "failed", observerError: String(cause) };
+    process.exitCode = 1;
+  }
   try {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     nativeScopeClosed = true;
@@ -287,6 +361,13 @@ try {
       JSON.stringify(
         {
           ...report,
+          observer: observerSummary
+            ? {
+                method: macSampler ? "macos-proc-info-helper" : "process-sampler",
+                ...observerSummary,
+                ...(macSamplerExit ? { exit: macSamplerExit } : {}),
+              }
+            : null,
           scratch,
           nativeScopeClosed,
           cleanupProved: false,
