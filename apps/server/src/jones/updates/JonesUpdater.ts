@@ -249,6 +249,22 @@ export class JonesUpdater {
   releaseHeldJob(jobId: string): void {
     this.heldJobs.delete(jobId);
   }
+  /**
+   * Names the admission hold that refuses a new Check, Download or Install, so the caller sees a
+   * reason instead of an unchanged state. It is a response only: holds are set at startup and by
+   * reconciliation without a publication, so nothing is published here.
+   */
+  private admissionRefusal(checkAdmissionApplies: boolean): JonesUpdateState | undefined {
+    const message =
+      this.heldJobs.size > 0
+        ? this.heldJobs.has("ledger-unreadable")
+          ? "Updates are paused because the update ledger could not be read. Restart Jones Code to read it again."
+          : "Waiting for an earlier update operation to be reconciled. Try again once it finishes."
+        : checkAdmissionApplies && this.checkAdmissions > 0
+          ? "Another update operation is starting. Try again in a moment."
+          : undefined;
+    return message === undefined ? undefined : { ...this.snapshot(), phase: "blocked", message };
+  }
   /** Read-only discovery can be joined; mutations and unproved worker exit still hold admission. */
   admissionHeld(): boolean {
     return (
@@ -567,10 +583,10 @@ export class JonesUpdater {
       if (running.key === key) return running.promise;
       await running.promise.catch(() => undefined);
     }
+    const held = this.admissionRefusal(operation === undefined);
+    if (held !== undefined) return { state: held, candidate: undefined };
     if (
-      this.heldJobs.size > 0 ||
       this.busy ||
-      (this.checkAdmissions > 0 && operation === undefined) ||
       this.state.phase === "installing" ||
       this.state.phase === "preparing" ||
       !this.state.capability.check
@@ -1002,13 +1018,9 @@ export class JonesUpdater {
       this.candidate?.source === input.sourceSha ? this.candidate.tree : undefined,
     );
     if (refusal !== undefined) return { ...this.snapshot(), phase: "blocked", message: refusal };
-    if (
-      this.heldJobs.size > 0 ||
-      this.busy ||
-      (this.checkAdmissions > 0 && operation === undefined) ||
-      !this.state.capability.download ||
-      this.state.stagedHandle !== undefined
-    )
+    const held = this.admissionRefusal(operation === undefined);
+    if (held !== undefined) return held;
+    if (this.busy || !this.state.capability.download || this.state.stagedHandle !== undefined)
       return this.snapshot();
     const candidate = this.candidate;
     if (
@@ -1355,13 +1367,9 @@ export class JonesUpdater {
       return state;
     };
     while (this.inflight !== undefined) await this.inflight.promise.catch(() => undefined);
-    if (
-      this.heldJobs.size > 0 ||
-      this.busy ||
-      (this.checkAdmissions > 0 && input.operationId === undefined) ||
-      this.state.phase === "installing"
-    )
-      return refused(this.snapshot());
+    const held = this.admissionRefusal(input.operationId === undefined);
+    if (held !== undefined) return refused(held);
+    if (this.busy || this.state.phase === "installing") return refused(this.snapshot());
     if (!this.state.capability.install)
       return refused(
         this.publish({
