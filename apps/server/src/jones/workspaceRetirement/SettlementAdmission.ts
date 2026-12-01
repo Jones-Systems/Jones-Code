@@ -1,15 +1,23 @@
 const SETTLE_SCRIPT_TIMEOUT_MS = 10 * 60 * 1000;
-// Checkpoint statuses are ready | missing | error | stale: none means "in progress". Capture is only
-// attempted for runs that finish as completed, interrupted or cancelled (CheckpointCaptureService), so a
-// failed or rolled_back run never gains a ready checkpoint and stays held until that evidence exists.
+// No checkpoint status means "capturing". Completed, interrupted and cancelled runs need a ready checkpoint.
+// Failed and rolled_back runs never gain one, so the durable `checkpoint.capture` outbox effect is the
+// pending marker: they settle once no capture effect is pending, running or in an unknown state.
+// Every other run status holds.
+const CAPTURED_RUN_STATUSES: readonly string[] = ["completed", "cancelled", "interrupted"];
+const UNCAPTURED_RUN_STATUSES: readonly string[] = ["failed", "rolled_back"];
+const SETTLED_CAPTURE_EFFECT_STATUSES: readonly string[] = ["succeeded", "failed", "cancelled"];
 export function finalCheckpointSettled(
   last: { readonly id: string; readonly status: string } | undefined,
   checkpoints: readonly { readonly runId: string | null; readonly status: string }[],
+  // The thread's `checkpoint.capture` outbox effects; terminal rows may be omitted or pruned.
+  captureEffects: readonly { readonly status: string }[],
 ): boolean {
+  if (last === undefined) return true;
+  if (CAPTURED_RUN_STATUSES.includes(last.status))
+    return checkpoints.some((c) => c.runId === last.id && c.status === "ready");
   return (
-    last === undefined ||
-    (["completed", "cancelled", "interrupted"].includes(last.status) &&
-      checkpoints.some((c) => c.runId === last.id && c.status === "ready"))
+    UNCAPTURED_RUN_STATUSES.includes(last.status) &&
+    captureEffects.every((effect) => SETTLED_CAPTURE_EFFECT_STATUSES.includes(effect.status))
   );
 }
 export type SettlementScriptState = "pending" | "running" | "completed" | "failed" | "cancelled";
