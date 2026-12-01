@@ -176,6 +176,8 @@ try {
   observer = startPeriodicObserver({
     sample: macSampler ? (pids) => macSampler.sample(pids) : (pids) => sampleProcesses(pids),
     pids: [process.pid],
+    // The candidate parent reads itself and N children per tick; its macOS helper takes all in one exchange.
+    reads: macSampler ? 1 : count + 1,
     gapMs: periodicResourceGapMs,
     phase: () => phase,
   });

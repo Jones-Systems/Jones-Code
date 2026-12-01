@@ -48,11 +48,13 @@ type Sample = (pids: readonly number[]) => Promise<ProcessResourceSample>;
 
 /**
  * The baseline's copy of the candidate's periodic sampler: sample, then wait
- * the same gap, until stopped. Only the baseline process exists to sample.
+ * the same gap, until stopped. The candidate parent reads N+1 processes per
+ * tick; the baseline has only itself, so `reads` repeats that read per tick.
  */
 export function startPeriodicObserver(options: {
   readonly sample: Sample;
   readonly pids: readonly number[];
+  readonly reads?: number;
   readonly gapMs: number;
   readonly phase: () => string;
   readonly now?: () => number;
@@ -64,11 +66,14 @@ export function startPeriodicObserver(options: {
     while (!controller.signal.aborted) {
       const at = now(),
         phase = options.phase();
-      let status: ProcessResourceSample["status"] | "threw";
-      try {
-        status = (await options.sample(options.pids)).status;
-      } catch {
-        status = "threw";
+      let status: ProcessResourceSample["status"] | "threw" = "complete";
+      for (let read = 0; read < (options.reads ?? 1); read++) {
+        try {
+          const sampled = (await options.sample(options.pids)).status;
+          if (status === "complete") status = sampled;
+        } catch {
+          status = "threw";
+        }
       }
       rows.push({ at, finishedAt: now(), phase, status });
       await NodeTimersPromises.setTimeout(options.gapMs, undefined, {
@@ -83,6 +88,7 @@ export function startPeriodicObserver(options: {
       await loop;
       return {
         gapMs: options.gapMs,
+        readsPerSample: options.reads ?? 1,
         samples: rows.length,
         incomplete: rows.filter((row) => row.status !== "complete").length,
         duty: observerDuty(rows),
