@@ -43,7 +43,9 @@ const header: CaptureHeader = {
   shardCount: 1,
   runner: { image: "ubuntu24", imageVersion: "20261012.1", release: "6.11" },
   tools: { node: "v24.13.1", vitest: "5.0.1", vitePlus: "1.0.0" },
-  identities: Object.fromEntries(LEGACY_CAPTURE_IDENTITY_FILES.map((path) => [path, "b".repeat(64)])),
+  identities: Object.fromEntries(
+    LEGACY_CAPTURE_IDENTITY_FILES.map((path) => [path, "b".repeat(64)]),
+  ),
   fileParallelism: false,
   filters: {
     filenamePatterns: [],

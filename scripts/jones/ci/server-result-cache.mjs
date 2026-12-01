@@ -424,9 +424,7 @@ async function selectRollout(env) {
   if (files.length === 0 || new Set(files).size !== files.length) {
     throw new Error("Expected a nonempty shard without duplicate files");
   }
-  const weightsDigest = env[WEIGHTS_PATH_ENV]
-    ? env[WEIGHTS_DIGEST_ENV]
-    : loadFixedWeights().digest;
+  const weightsDigest = env[WEIGHTS_PATH_ENV] ? env[WEIGHTS_DIGEST_ENV] : loadFixedWeights().digest;
   const keys = rolloutCacheKeys(shard, fingerprintInputs(weightsDigest), env);
   NodeFS.writeFileSync(
     NodePath.join(env.JONES_RESULT_CACHE_DIR, "selection.json"),
@@ -486,7 +484,9 @@ export function combineCaseReports(reports) {
 function executeRollout(env) {
   const started = Date.now();
   const work = env.JONES_RESULT_CACHE_DIR;
-  const { key, prefix, shard, files, weightsDigest } = readJson(NodePath.join(work, "selection.json"));
+  const { key, prefix, shard, files, weightsDigest } = readJson(
+    NodePath.join(work, "selection.json"),
+  );
   const archivePath = NodePath.join(env.VITE_CACHE_PATH, "server-result-receipt.json");
   const restoredKey = env.JONES_RESULT_CACHE_RESTORED_KEY;
   const restored = restoredKey

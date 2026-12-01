@@ -344,9 +344,9 @@ describe("offline fixed weights", () => {
     expect(() => generateFixedWeights([first, trainingRun({ runId: "601", attempt: 2 })])).toThrow(
       /original main CI attempt/,
     );
-    expect(() => generateFixedWeights([first, trainingRun({ runId: "601", shardCount: 5 })])).toThrow(
-      /same file manifest/,
-    );
+    expect(() =>
+      generateFixedWeights([first, trainingRun({ runId: "601", shardCount: 5 })]),
+    ).toThrow(/same file manifest/);
   });
 });
 

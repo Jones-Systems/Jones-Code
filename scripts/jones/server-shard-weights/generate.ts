@@ -48,5 +48,8 @@ export function generateFixedWeights(inputs: { weightsText: string; captures: st
       return [path, sumMs / (1000 * measured.length)];
     }),
   );
-  return serializeFixedWeights(measured.map(({ source }) => source), weights);
+  return serializeFixedWeights(
+    measured.map(({ source }) => source),
+    weights,
+  );
 }

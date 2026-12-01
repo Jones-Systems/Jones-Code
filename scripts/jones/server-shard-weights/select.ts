@@ -206,7 +206,10 @@ async function readPinnedWeights(
   ) {
     throw new Error(`${artifactName} failed size or digest validation`);
   }
-  const text = readSingleZipEntry(archive, { name: WEIGHTS_FILE_NAME, maxBytes: MAX_WEIGHTS_BYTES });
+  const text = readSingleZipEntry(archive, {
+    name: WEIGHTS_FILE_NAME,
+    maxBytes: MAX_WEIGHTS_BYTES,
+  });
   const { source } = parseWeightsEnvelope(text);
   const mismatch = [
     source.repository === repository ? undefined : "repository",
@@ -239,7 +242,8 @@ export async function selectPinnedWeights(
   pinnedRunId: string,
   options: SelectionOptions,
 ): Promise<Selection> {
-  if (!RUN_ID_PATTERN.test(pinnedRunId)) throw new SelectionRefusal("pinned run ID is not a run ID");
+  if (!RUN_ID_PATTERN.test(pinnedRunId))
+    throw new SelectionRefusal("pinned run ID is not a run ID");
   try {
     const run = await client.getRun(pinnedRunId);
     requireSourceRun(run, pinnedRunId, options);

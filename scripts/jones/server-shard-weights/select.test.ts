@@ -196,16 +196,19 @@ describe("unpinned selection", () => {
       "same-commit rerun",
       { GITHUB_RUN_ATTEMPT: "2", PR_WEIGHTS_CREATED_AT: "2026-11-30T17:18:27Z" },
     ],
-  ] as const)("uses the committed map for a %s even with a newer main artifact", async (_name, env) => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(Response.json({ total_count: 1, workflow_runs: [run(8002)] }));
-    const selection = await selectWeights({ ...env, GH_TOKEN: "unused" });
-    const bytes = NodeFS.readFileSync(new URL("fixed-weights.json", import.meta.url));
-    expect(selection).toMatchObject({ mode: "checked-in", digest: sha256(bytes) });
-    expect(formatSummary(selection, 8)).toContain(sha256(bytes));
-    expect(fetch).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    "uses the committed map for a %s even with a newer main artifact",
+    async (_name, env) => {
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(Response.json({ total_count: 1, workflow_runs: [run(8002)] }));
+      const selection = await selectWeights({ ...env, GH_TOKEN: "unused" });
+      const bytes = NodeFS.readFileSync(new URL("fixed-weights.json", import.meta.url));
+      expect(selection).toMatchObject({ mode: "checked-in", digest: sha256(bytes) });
+      expect(formatSummary(selection, 8)).toContain(sha256(bytes));
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects a missing fixed map", () => {
     expect(() => loadFixedWeights(new URL("missing-weights.json", import.meta.url))).toThrow();
@@ -357,7 +360,9 @@ describe("explicit pins", () => {
     const archive = archiveOf(weightsText(source, { change }));
     const { client } = fakeClient([{ run: source, artifacts: [{ archive }] }, valid(run(8001))]);
 
-    await expect(selectPinnedWeights(client, "8002", options)).rejects.toThrow(/records a different/);
+    await expect(selectPinnedWeights(client, "8002", options)).rejects.toThrow(
+      /records a different/,
+    );
   });
 
   it("uses exactly a pinned source", async () => {
@@ -428,9 +433,7 @@ describe("explicit pins", () => {
 
   it("refuses a pinned source when the download fails", async () => {
     const { client } = fakeClient([valid(run(7000))], { download: true });
-    await expect(selectPinnedWeights(client, "7000", options)).rejects.toThrow(
-      SelectionRefusal,
-    );
+    await expect(selectPinnedWeights(client, "7000", options)).rejects.toThrow(SelectionRefusal);
   });
 });
 

@@ -264,7 +264,11 @@ function main(): number {
     const mode = process.env.WEIGHTS_MODE ?? "";
     const digest = process.env.WEIGHTS_DIGEST ?? "";
     const sourceRunId = process.env.WEIGHTS_SOURCE_RUN_ID ?? "";
-    if (directory && mode === "checked-in" && (sourceRunId || digest !== loadFixedWeights().digest)) {
+    if (
+      directory &&
+      mode === "checked-in" &&
+      (sourceRunId || digest !== loadFixedWeights().digest)
+    ) {
       throw new TimingRejection(
         "source-mismatch",
         "the selected digest does not match the fixed map at this checkout",
