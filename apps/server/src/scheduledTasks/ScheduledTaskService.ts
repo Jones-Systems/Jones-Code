@@ -1,7 +1,4 @@
-import {
-  compareAndSetModelSelection,
-  sameSavedModelSelection,
-} from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
+import { compareAndSetModelSelection } from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
 import { makePendingWebhookRuns } from "../jones/scheduledTasks/webhookRunRecovery.ts";
 import { queuedWakeSkipReason, readQueuedWake } from "../jones/scheduledTasks/queuedWake.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
@@ -37,6 +34,7 @@ import {
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   managedPolicyDeniedMessage,
+  scheduledTaskModelSelectionsEqual,
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -1703,7 +1701,8 @@ export const layer = Layer.effect(
         input.requireExisting === true,
         scheduleUnchanged ? existingTask.schedule : null,
         existingTask === null ||
-          !sameSavedModelSelection(input.modelSelection, existingTask.modelSelection),
+          (input.modelSelectionChanged ??
+            !scheduledTaskModelSelectionsEqual(input.modelSelection, existingTask.modelSelection)),
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );

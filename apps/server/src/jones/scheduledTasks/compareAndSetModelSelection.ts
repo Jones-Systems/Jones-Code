@@ -1,5 +1,8 @@
-import { ModelSelection, type ScheduledTask } from "@t3tools/contracts";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
+import {
+  ModelSelection,
+  scheduledTaskModelSelectionsEqual,
+  type ScheduledTask,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -8,13 +11,6 @@ import type * as SqlClient from "effect/sql/SqlClient";
 const ModelSelectionJson = Schema.fromJsonString(ModelSelection);
 const decodeSelection = Schema.decodeUnknownEffect(ModelSelectionJson);
 const encodeSelection = Schema.encodeEffect(ModelSelectionJson);
-
-export function sameSavedModelSelection(left: ModelSelection, right: ModelSelection): boolean {
-  return (
-    (left.options === undefined) === (right.options === undefined) &&
-    modelSelectionsEqual(left, right)
-  );
-}
 
 export const compareAndSetModelSelection = Effect.fn(
   "ScheduledTaskService.compareAndSetModelSelection",
@@ -31,7 +27,7 @@ export const compareAndSetModelSelection = Effect.fn(
   // Two saved edits can share a timestamp. Decode legacy rows for comparison and
   // use the original JSON in the write guard so an interleaving edit is rejected.
   const saved = yield* decodeSelection(row.model_selection_json);
-  if (!sameSavedModelSelection(saved, expected.modelSelection)) return [];
+  if (!scheduledTaskModelSelectionsEqual(saved, expected.modelSelection)) return [];
   return yield* sql<{ task_id: string }>`
     UPDATE scheduled_tasks
     SET model_selection_json = ${yield* encodeSelection(modelSelection)}, updated_at = ${updatedAt}

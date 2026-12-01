@@ -1,4 +1,8 @@
-import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@t3tools/contracts";
+import {
+  isWebhookDedupeTemplate,
+  scheduledTaskModelSelectionsEqual,
+  scheduledTaskThreadMode,
+} from "@t3tools/contracts";
 import type {
   ModelSelection,
   ServerConfig,
@@ -347,7 +351,16 @@ export function scheduledTaskUpsertInputFromDraft(
   if (!draft.projectId || !draft.modelSelection || !schedule) return null;
   const baseRef = draft.baseRef.trim();
   return {
-    ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
+    ...(draft.task
+      ? {
+          id: draft.task.id,
+          requireExisting: true,
+          modelSelectionChanged: !scheduledTaskModelSelectionsEqual(
+            draft.modelSelection,
+            draft.task.modelSelection,
+          ),
+        }
+      : {}),
     title: draft.title.trim(),
     prompt: draft.prompt.trim(),
     projectId: draft.projectId,

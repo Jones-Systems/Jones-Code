@@ -328,6 +328,78 @@ it.effect("a concurrent title-only edit keeps the newer saved launch selection",
   ),
 );
 
+it.effect("honors the model intent of an editor opened before a newer save", () =>
+  Effect.gen(function* () {
+    const service = yield* ScheduledTaskService.ScheduledTaskService;
+    const formOpenedWith = yield* decodeInput({
+      ...input,
+      threadMode: "new_thread",
+      schedule: { type: "interval", everyMs: 60_000 },
+    });
+    const { task } = yield* service.upsert(formOpenedWith);
+    const newerSelection = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-sonnet-5-5",
+      options: [{ id: "effort", value: "max" }],
+    };
+    yield* service.setModelSelection(task, newerSelection);
+    const edit = {
+      ...formOpenedWith,
+      id: task.id,
+      requireExisting: true,
+      title: "Renamed",
+      modelSelection: {
+        ...formOpenedWith.modelSelection,
+        options: [{ id: "fastMode", value: false }],
+      },
+    };
+    const { task: renamed } = yield* service.upsert(
+      yield* decodeInput({ ...edit, modelSelectionChanged: false }),
+    );
+    expect(renamed.title).toBe(edit.title);
+    expect(renamed.modelSelection).toEqual(newerSelection);
+    expect((yield* service.list()).tasks).toEqual([renamed]);
+
+    const { task: changed } = yield* service.upsert(
+      yield* decodeInput({ ...edit, modelSelectionChanged: true }),
+    );
+    expect(changed.modelSelection).toEqual(edit.modelSelection);
+    expect((yield* service.list()).tasks).toEqual([changed]);
+  }).pipe(
+    Effect.provide(serviceLayer),
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
+);
+
+it.effect("a legacy edit preserves the requested order of repeated model options", () =>
+  Effect.gen(function* () {
+    const service = yield* ScheduledTaskService.ScheduledTaskService;
+    const options = [
+      { id: "effort", value: "low" },
+      { id: "effort", value: "high" },
+    ];
+    const inputWithOptions = yield* decodeInput({
+      ...input,
+      modelSelection: { ...input.modelSelection, options },
+      schedule: { type: "interval", everyMs: 60_000 },
+    });
+    const { task } = yield* service.upsert(inputWithOptions);
+    const modelSelection = { ...task.modelSelection, options: options.toReversed() };
+    const { task: changed } = yield* service.upsert({
+      ...inputWithOptions,
+      id: task.id,
+      requireExisting: true,
+      modelSelection,
+    });
+    expect(changed.modelSelection).toEqual(modelSelection);
+  }).pipe(
+    Effect.provide(serviceLayer),
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
+);
+
 it.effect("keeps a one-time run after a restart interrupts an earlier manual run", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:59:00.000Z"));
