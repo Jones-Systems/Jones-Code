@@ -3,6 +3,8 @@ import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import {
   aggregateQualification,
+  commandsSucceeded,
+  outcomePredicate,
   qualificationDecision,
   requiredNativePredicates,
   nativeBlockMatrixDecision,
@@ -249,4 +251,66 @@ NodeTest.test("a loop comparison failure alone no longer fails qualification", (
     qualificationDecision({ ...gating, writerP95Target: false }, requiredNativePredicates).failed,
     ["writerP95Target"],
   );
+});
+
+NodeTest.test("inconclusive comparisons are reported apart from failures and never pass", () => {
+  const decision = qualificationDecision({ normalTargets: true, writerP95Target: "inconclusive" }, [
+    "churnThroughput",
+  ]);
+  NodeAssert.equal(decision.outcome, "inconclusive");
+  NodeAssert.equal(decision.passed, false);
+  NodeAssert.deepEqual(decision.inconclusive, ["writerP95Target"]);
+  NodeAssert.deepEqual(decision.unknown, ["churnThroughput"]);
+  NodeAssert.equal(
+    qualificationDecision({ writerP95Target: "inconclusive", normalTargets: false }).outcome,
+    "failed",
+  );
+  NodeAssert.deepEqual(
+    ["passed", "failed", "inconclusive", "unknown", undefined].map(outcomePredicate),
+    [true, false, "inconclusive", "unknown", "unknown"],
+  );
+});
+
+NodeTest.test("commandsSucceeded does not count a failure its own report already records", () => {
+  const exit = (name, code) => ({
+    name,
+    code,
+    capturedExit: true,
+    outcome: code === 0 ? "passed" : "failed",
+  });
+  const results = [exit("deterministic", 0), exit("native-source-vps", 1)];
+  NodeAssert.equal(
+    commandsSucceeded(results, [{ name: "native-source-vps", outcome: "failed" }]),
+    true,
+  );
+  NodeAssert.equal(
+    commandsSucceeded(results, [{ name: "native-source-vps", outcome: "inconclusive" }]),
+    true,
+  );
+  // Unreadable or passing reports, other exit codes, uncaptured exits and
+  // reportless commands still count.
+  NodeAssert.equal(
+    commandsSucceeded(results, [{ name: "native-source-vps", outcome: "unknown", error: "x" }]),
+    false,
+  );
+  NodeAssert.equal(
+    commandsSucceeded(results, [{ name: "native-source-vps", outcome: "passed" }]),
+    false,
+  );
+  NodeAssert.equal(
+    commandsSucceeded(
+      [exit("native-source-vps", 2)],
+      [{ name: "native-source-vps", outcome: "failed" }],
+    ),
+    false,
+  );
+  NodeAssert.equal(
+    commandsSucceeded(
+      [{ ...exit("native-source-vps", 1), capturedExit: false }],
+      [{ name: "native-source-vps", outcome: "failed" }],
+    ),
+    false,
+  );
+  NodeAssert.equal(commandsSucceeded([exit("deterministic", 1)], []), false);
+  NodeAssert.equal(commandsSucceeded([], []), false);
 });

@@ -7,17 +7,23 @@ export interface ComparisonBaseline {
   readonly writerP95Ms?: number | undefined;
   readonly loopP99Ms?: number | undefined;
   readonly churn?: readonly ComparisonChurnWindow[] | undefined;
+  /** Raw baseline writer samples per window, for the report-only pooled form. */
+  readonly writerSamplesMs?: readonly (readonly number[] | undefined)[] | undefined;
 }
 
 export interface ComparisonWindow {
   readonly writer: { readonly p95: number | null; readonly p99: number | null };
   readonly loop: { readonly p99: number };
+  /** Every writer transaction latency in the window; report-only forms only. */
+  readonly writerSamplesMs?: readonly number[] | undefined;
 }
 
 export interface ComparisonChurnWindow {
   readonly workingSet: number;
   readonly durationMs: number;
   readonly latency: { readonly p99: number | null };
+  /** Wall time of each of the three passes; report-only forms only. */
+  readonly passDurationsMs?: readonly number[] | undefined;
 }
 
 export type ComparisonOutcome = boolean | "unknown";
@@ -86,12 +92,28 @@ export function comparativePredicates(
         : windows.every((window) => loopWithinLimit(window, loopP99Ms)),
     churnThroughput:
       churn?.length === 2
-        ? churnWindows.every((window) => {
-            const result = churnWindowWithinLimit(window, churn);
-            return result.duration && result.latency;
-          })
+        ? churnOutcome(churnWindows, churn, (result) => result.duration && result.latency)
         : "unknown",
   };
+}
+
+/**
+ * Every candidate window must pass against its matched reference. A window with
+ * no reference fails; a reference working set the candidate never reported
+ * leaves the result unknown, so an empty or partial run cannot pass vacuously.
+ */
+function churnOutcome(
+  churnWindows: readonly ComparisonChurnWindow[],
+  churn: readonly ComparisonChurnWindow[],
+  accept: (result: { readonly duration: boolean; readonly latency: boolean }) => boolean,
+): ComparisonOutcome {
+  if (!churnWindows.every((window) => accept(churnWindowWithinLimit(window, churn)))) return false;
+  return churn.every(
+    (reference) =>
+      churnWindows.filter((window) => window.workingSet === reference.workingSet).length === 1,
+  )
+    ? true
+    : "unknown";
 }
 
 /**
@@ -133,3 +155,112 @@ export function comparisonDetail(
     churnLatency: churn?.length === 2 ? count(churnResults.map((item) => item.latency)) : null,
   };
 }
+
+const median = (values: readonly number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 0) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+};
+
+/** Nearest-rank p95, as `percentiles` in combinedQualification.ts computes it. */
+const p95 = (values: readonly number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? null;
+};
+
+function isTimingSamples(samples: unknown): samples is readonly number[] {
+  if (!Array.isArray(samples) || samples.length === 0) return false;
+  for (const sample of samples) {
+    if (typeof sample !== "number" || !Number.isFinite(sample) || sample < 0) return false;
+  }
+  return true;
+}
+
+function pooledWriterSamples(samples: readonly (readonly number[] | undefined)[]): number[] | null {
+  if (!Array.isArray(samples) || samples.length < 3) return null;
+  for (const window of samples) {
+    if (!isTimingSamples(window)) return null;
+  }
+  return samples.flat();
+}
+
+const within = (value: number | null, reference: number | null, ratio: number) =>
+  value === null || reference === null || !Number.isFinite(reference) || reference <= 0
+    ? ("unknown" as const)
+    : value <= ratio * reference;
+
+/**
+ * Statistic forms scored side by side, at the unchanged ratios, so repeated
+ * A/A calibration can show which form a baseline passes against itself. Report
+ * only: the gating predicates above are unchanged until the owner adopts a form.
+ * Within each list the current gating form comes first, then simplest first.
+ */
+export const comparisonFormOrder = {
+  writerP95: ["everyWindow", "medianWindow", "pooled"],
+  churnDuration: ["everyWindow", "medianPass"],
+} as const;
+
+export function comparisonForms(
+  windows: readonly ComparisonWindow[],
+  churnWindows: readonly ComparisonChurnWindow[],
+  baseline: ComparisonBaseline,
+) {
+  const { writerP95Ms, churn, writerSamplesMs } = baseline;
+  const ratio = comparisonLimits.writerP95Ratio;
+  const candidatePooled = pooledWriterSamples(windows.map((window) => window.writerSamplesMs));
+  const baselinePooled = writerSamplesMs ? pooledWriterSamples(writerSamplesMs) : null;
+  const churnReady = churn?.length === 2;
+  const medianPass = ({ passDurationsMs }: ComparisonChurnWindow) =>
+    isTimingSamples(passDurationsMs) && passDurationsMs.length === 3
+      ? median(passDurationsMs)
+      : null;
+  const medianPassOutcome = (): ComparisonOutcome => {
+    if (!churnReady) return "unknown";
+    const results = churn.map((reference) => {
+      const matches = churnWindows.filter((window) => window.workingSet === reference.workingSet);
+      return matches.length === 1
+        ? within(medianPass(matches[0]!), medianPass(reference), comparisonLimits.churnRatio)
+        : "unknown";
+    });
+    const unmatched = churnWindows.some(
+      (window) => !churn.some((reference) => reference.workingSet === window.workingSet),
+    );
+    return unmatched || results.includes(false)
+      ? false
+      : results.every((value) => value === true)
+        ? true
+        : "unknown";
+  };
+  return {
+    writerP95: {
+      everyWindow:
+        writerP95Ms === undefined
+          ? ("unknown" as const)
+          : windows.every((window) => writerP95WithinLimit(window, writerP95Ms)),
+      medianWindow:
+        writerP95Ms === undefined ||
+        windows.length < 3 ||
+        windows.some((window) => window.writer.p95 === null)
+          ? ("unknown" as const)
+          : within(median(windows.map((window) => window.writer.p95!)), writerP95Ms, ratio),
+      pooled:
+        candidatePooled && baselinePooled
+          ? within(p95(candidatePooled), p95(baselinePooled), ratio)
+          : ("unknown" as const),
+    },
+    churnDuration: {
+      everyWindow: churnReady
+        ? churnOutcome(churnWindows, churn, (result) => result.duration)
+        : ("unknown" as const),
+      medianPass: medianPassOutcome(),
+    },
+    // Owner decision D1 candidate: churn latency p99 on its own (a maximum over
+    // a poll-quantized distribution). Today it gates inside churnThroughput.
+    churnLatencyP99: churnReady
+      ? churnOutcome(churnWindows, churn, (result) => result.latency)
+      : ("unknown" as const),
+  };
+}
+
+export type ComparisonForms = ReturnType<typeof comparisonForms>;
