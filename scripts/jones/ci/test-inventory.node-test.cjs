@@ -110,12 +110,22 @@ test("a ci or advisory runner must name the glob or every test, in either path s
     [runnerPath]: text,
   });
   const entries = (runnerPath) => [entry("tools/*.node-test.mjs", "ci", runnerPath)];
-  assert.deepEqual(problemsFor(runner("node --test tools/*.node-test.mjs"), entries()), []);
-  assert.deepEqual(problemsFor(runner("node --test tools/a.node-test.mjs"), entries()), []);
+  assert.deepEqual(problemsFor(runner("run: node --test tools/*.node-test.mjs"), entries()), []);
+  assert.deepEqual(problemsFor(runner("run: node --test tools/a.node-test.mjs"), entries()), []);
   assert.deepEqual(
     problemsFor(
       runner('{"scripts":{"t":"node --test *.node-test.mjs"}}', "tools/package.json"),
       entries("tools/package.json"),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    problemsFor(
+      runner(
+        'spawnSync(process.execPath, ["--test", "tools/a.node-test.mjs"])',
+        "tools/wrapper.test.ts",
+      ),
+      entries("tools/wrapper.test.ts"),
     ),
     [],
   );
@@ -127,11 +137,11 @@ test("a ci or advisory runner must name the glob or every test, in either path s
       },
       entries("tools/package.json"),
     ).join(),
-    /tools\/package\.json neither contains this glob nor names every test/,
+    /tools\/package\.json neither runs this glob nor runs every test/,
   );
   assert.match(
     problemsFor(runner("run: echo nothing"), entries()).join(),
-    /neither contains this glob nor names every test/,
+    /neither runs this glob nor runs every test/,
   );
   assert.match(
     problemsFor(base, [entry("tools/*.node-test.mjs", "ci", "missing.yml")]).join(),
@@ -144,8 +154,30 @@ test("a glob named only in a workflow comment is not a runner", () => {
   const texts = { ...base, ".github/workflows/ci.yml": workflow };
   assert.match(
     problemsFor(texts, [entry("tools/*.node-test.mjs")]).join(),
-    /ci\.yml neither contains this glob nor names every test/,
+    /ci\.yml neither runs this glob nor runs every test/,
   );
+});
+
+test("workflow registration comes from a test runner's arguments, not a path mention", () => {
+  const check = (workflow, glob = "tools/*.node-test.mjs") =>
+    problemsFor({ ...base, ".github/workflows/ci.yml": workflow, "tools/check.test.py": "" }, [
+      entry(glob),
+      glob.endsWith(".py")
+        ? entry("tools/*.node-test.mjs", "manual")
+        : entry("tools/check.test.py", "manual"),
+    ]);
+  assert.match(check("      - run: echo tools/a.node-test.mjs").join(), /neither runs/);
+  assert.match(
+    check("      - name: tools/a.node-test.mjs\n        run: true").join(),
+    /neither runs/,
+  );
+  assert.deepEqual(
+    check(
+      "      - run: |\n          node --test --test-concurrency=1 \\\n            tools/a.node-test.mjs",
+    ),
+    [],
+  );
+  assert.deepEqual(check("      - run: python3 -B tools/check.test.py", "tools/check.test.py"), []);
 });
 
 test("a tracked package.json deleted in the working tree names nothing", () => {

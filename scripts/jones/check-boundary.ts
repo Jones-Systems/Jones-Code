@@ -306,16 +306,22 @@ export function commandTestFiles(
     const vitest =
       /^(?:vp|vpr|vitest|pnpm)$/.test(program ?? "") &&
       words.some((word) => word === "test" || word === "vitest");
-    const bases = [cwd];
-    words.forEach((word, index) => {
-      const next = words[index + 1];
-      if (word === "--root" && next) bases.push(NodePath.posix.join(cwd, next));
-      const directory = word === "--filter" && next ? packageDirectories.get(next) : undefined;
-      if (directory) bases.push(directory);
-    });
+    const packageBases: string[] = [];
+    let root: string | undefined;
+    if (vitest) {
+      words.forEach((word, index) => {
+        const [flag, inlineValue] = word.split("=", 2);
+        const value = inlineValue ?? words[index + 1];
+        if (flag === "--root" && value) root = value;
+        const directory = flag === "--filter" && value ? packageDirectories.get(value) : undefined;
+        if (directory) packageBases.push(directory);
+      });
+    }
+    const directories = packageBases.length ? packageBases : [cwd];
+    const bases = directories.map((base) => (root ? NodePath.posix.join(base, root) : base));
     for (const word of words)
       if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
-        result.push({ file: word, bases, vitest });
+        result.push({ file: NodePath.posix.normalize(word), bases, vitest });
   }
   return result;
 }
@@ -344,8 +350,16 @@ function registeredTestViolations(registry: Registry, tree: Tree): Violation[] {
       if (!tree.has(test)) missing(test, `checks.json ${group.id} tests`);
     for (const command of group.commands)
       for (const { file, bases, vitest } of commandTestFiles(command, directories)) {
-        const exact = bases.some((base) => tree.has(NodePath.posix.join(base, file)));
-        if (exact || (vitest && names.some((name) => name.endsWith(`/${file}`)))) continue;
+        const exists = bases.some((base) => {
+          const path = NodePath.posix.join(base, file);
+          if (!vitest) return tree.has(path);
+          const inScope = (name: string) => base === "." || name.startsWith(`${base}/`);
+          return (
+            (inScope(path) && tree.has(path)) ||
+            names.some((name) => inScope(name) && name.endsWith(`/${file}`))
+          );
+        });
+        if (exists) continue;
         missing(file, `checks.json ${group.id} command`);
       }
   }

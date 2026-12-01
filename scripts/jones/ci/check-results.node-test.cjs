@@ -193,6 +193,27 @@ test("test evidence rejects a passing report with no cases or with an empty test
     () => receipt(JSON.stringify({ numPassedTests: 0 }), { outcome: "success" }),
     /at least one case/,
   );
+  for (const testResults of [undefined, []]) {
+    assert.throws(
+      () => receipt(JSON.stringify({ numTotalTests: 1, testResults }), { outcome: "success" }),
+      /at least one test module/,
+    );
+  }
+  assert.throws(
+    () => receipt(report(module("", "passed")), { outcome: "success" }),
+    /must name each test module/,
+  );
+  assert.throws(
+    () =>
+      receipt(
+        JSON.stringify({
+          numTotalTests: 1,
+          testResults: [module("/repo/a.test.ts", "passed", "skipped")],
+        }),
+        { outcome: "success" },
+      ),
+    /does not match 2 collected cases/,
+  );
   assert.throws(
     () =>
       receipt(report(module("/repo/a.test.ts", "passed"), module("/repo/scripts/b.test.mjs")), {

@@ -510,6 +510,7 @@
     {
       "id": "jones-pull-request-check-observation",
       "tests": [
+        "apps/server/src/jones/orchestration/EffectWorker.notification.jones.test.ts",
         "packages/contracts/src/jones/pullRequestCheckObservation.test.ts",
         "packages/source-control-github/src/jones/pullRequestCheckObservation.test.ts",
         "packages/source-control-github/src/jones/pullRequestCheckExpectations.test.ts",
@@ -524,6 +525,7 @@
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/src/jones/orchestration/EffectWorker.notification.jones.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd packages/source-control-github && vp test run --config ../../vite.config.ts src/jones/pullRequestCheckObservation.test.ts src/jones/pullRequestCheckExpectations.test.ts src/server/GitHubPullRequestApi.test.ts src/server/GitHubPullRequestProvider.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/server && vp test run src/jones/pullRequestWatch/checkObservation.test.ts src/jones/orchestration/runtimeLayer.jones.test.ts src/orchestration-v2/pullRequestWatch.test.ts src/orchestration-v2/runtimeLayer.test.ts src/orchestration-v2/ProviderSessionManager.test.ts src/orchestration-v2/Adapters/CodexAdapterV2.test.ts src/pullRequest/PullRequestService.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd packages/contracts && vp test run --config ../../vite.config.ts src/jones/pullRequestCheckObservation.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -1262,6 +1264,7 @@
     {
       "id": "jones-process-placement",
       "tests": [
+        "apps/server/src/jones/composition/serverComposition.test.ts",
         "apps/server/src/jones/processPlacement/processPlacement.test.ts",
         "apps/server/src/jones/processPlacement/processPlacementBootstrap.test.ts",
         "apps/server/src/jones/processPlacement/processPlacementSpawner.test.ts",
@@ -1276,6 +1279,7 @@
         "apps/server/src/jones/processPlacement/CapturedScopeRetirement.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/src/jones/composition/serverComposition.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/processPlacement/scopedCommand.test.ts apps/server/src/jones/processPlacement/CapturedScopeRetirement.test.ts apps/server/src/jones/runtime/RuntimeOperationPermit.test.ts --maxWorkers=1",
         "vp test run apps/server/src/jones/processPlacement/processPlacement.test.ts apps/server/src/jones/processPlacement/processPlacementBootstrap.test.ts apps/server/src/jones/processPlacement/processPlacementSpawner.test.ts apps/server/src/jones/processPlacement/processPlacementQualification.test.ts apps/server/src/jones/processPlacement/processPlacementAgentScope.test.ts apps/server/src/jones/processPlacement/processPlacementRuntime.test.ts apps/server/src/process/agentScope.test.ts apps/server/src/terminal/NodePtyAdapter.test.ts"
       ]
@@ -1522,6 +1526,7 @@
         "apps/server/src/jones/updates/stagedSelection.test.ts",
         "apps/server/src/jones/updates/trialGate.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
+        "apps/desktop/src/jones/updates/previewUpdateTarget.test.ts",
         "apps/desktop/src/jones/updates/jonesMacStaging.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "scripts/jones/updates/build-provenance.test.ts",
@@ -1533,6 +1538,7 @@
         "apps/server/src/resourceTelemetry/DesktopTelemetryReceiver.test.ts",
         "scripts/build-desktop-artifact.test.ts",
         "apps/server/src/jones/cloud/qualifiedLauncher.test.ts",
+        "apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts",
         "apps/server/src/jones/cloud/qualifiedStartup.test.ts",
         "apps/server/src/jones/updates/http.test.ts",
         "apps/server/src/jones/updates/trialStartup.test.ts",
@@ -1585,6 +1591,7 @@
         "packages/contracts/src/jones/jonesUpdates.catalog.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts apps/desktop/src/jones/updates/previewUpdateTarget.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/ServerSettingsPersistence.test.ts apps/server/src/serverSettings.test.ts",
         "vp test run apps/server/src/orchestration-v2/RestartContinuation.test.ts apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.test.ts",
         "vp test run packages/shared/src/jones/jonesActions.test.ts apps/server/src/jones/cloud/qualifiedArchive.test.ts apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts apps/server/src/jones/cloud/qualifiedRuntime.test.ts apps/server/src/jones/updates/JonesUpdater.test.ts apps/server/src/jones/updates/qualification.test.ts apps/server/src/jones/updates/stagedSelection.test.ts apps/server/src/jones/updates/trialGate.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts apps/desktop/src/jones/updates/jonesMacStaging.test.ts apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts scripts/jones/updates/build-provenance.test.ts apps/desktop/src/updates/DesktopUpdates.test.ts apps/desktop/src/updates/DesktopRemoteUpdates.test.ts apps/desktop/src/jones/updates/updateChannels.test.ts packages/contracts/src/jones/ipcUpdateReports.test.ts packages/contracts/src/resourceTelemetry.test.ts apps/server/src/resourceTelemetry/DesktopTelemetryReceiver.test.ts scripts/build-desktop-artifact.test.ts apps/server/src/jones/cloud/qualifiedLauncher.test.ts apps/server/src/jones/cloud/qualifiedStartup.test.ts apps/server/src/jones/updates/http.test.ts apps/server/src/jones/updates/trialStartup.test.ts apps/server/src/cloud/bootService.test.ts apps/server/src/cloud/pinnedRuntime.test.ts apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cloud/serviceLauncherClient.test.ts apps/server/src/cloud/servicePreflight.test.ts apps/server/src/serviceLauncher.test.ts apps/server/src/serverRuntimeStartup.test.ts apps/server/src/cli/service.test.ts apps/server/src/cli/update.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/jones/cloud/qualifiedBackup.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/jones/updates/capabilityReceipt.test.ts apps/server/src/jones/updates/progress.test.ts apps/server/src/jones/cloud/launcherCapability.test.ts packages/shared/src/jones/nativeWriterFence.test.ts apps/desktop/src/jones/updates/jonesNativeStartup.test.ts apps/server/src/jones/updates/nativePreparation.test.ts apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
@@ -3083,6 +3090,7 @@
     {
       "id": "jones-cross-host-integration",
       "tests": [
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
         "apps/server/src/jones/remoteDelegation/Lifecycle.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
@@ -3104,6 +3112,7 @@
         "apps/mobile/src/features/threads/threadAgentsPresentation.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/src/jones/mcp/registrationInventory.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/remoteDelegation/Lifecycle.test.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/orchestration-v2/ThreadManagementService.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/McpHttpServer.test.ts apps/server/src/mcp/linkOrigin.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts packages/client-runtime/src/state/peerLinks.test.ts packages/client-runtime/src/state/commandPermissions.test.ts apps/mobile/src/jones/linkedEnvironments/threadAgentsPresentation.test.ts apps/mobile/src/features/threads/threadAgentsPresentation.test.ts apps/mobile/src/state/thread-order.test.ts apps/mobile/src/features/home/useThreadListActions.test.ts apps/server/src/mcp/TaskCancelNativeSubagent.integration.test.ts apps/server/src/mcp/OrchestratorMcpService.activity.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/components/ThreadNotificationCoordinator.badge.browser.test.ts src/components/chat/MessagesTimeline.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
