@@ -45,7 +45,10 @@ afterAll(() => {
 
 /** A real home with `<home>/fixture/{reviewer-token,queue-metadata.json}`. */
 function makeHome(): string {
-  const home = NodePath.join(root, `home-${String((homeCounter += 1))}`);
+  return makeHomeAt(NodePath.join(root, `home-${String((homeCounter += 1))}`));
+}
+
+function makeHomeAt(home: string): string {
   NodeFS.mkdirSync(NodePath.join(home, "fixture"), { recursive: true });
   NodeFS.writeFileSync(NodePath.join(home, "fixture", "reviewer-token"), "synthetic\n");
   NodeFS.writeFileSync(NodePath.join(home, "fixture", "queue-metadata.json"), "{}");
@@ -105,10 +108,10 @@ describe("stripInheritedVoiceQueueEnv", () => {
     expect(survivors(env)).toEqual([]);
   });
 
-  it("removes them when the home is implicit or the live home", () => {
+  it("removes them when no fixture home is passed", () => {
     const home = makeHome();
-    // Implicit and live homes reach the policy as `undefined`, because createDevRunnerEnv
-    // only passes a home that is explicit and not the live one.
+    // createDevRunnerEnv passes a home only for a non-live --home-dir; its tests in
+    // scripts/dev-runner.test.ts prove that implicit and live homes arrive as `undefined`.
     const implicit = fixtureEnv(home);
     stripInheritedVoiceQueueEnv(implicit, undefined);
     const blank = fixtureEnv(home);
@@ -148,6 +151,16 @@ describe("stripInheritedVoiceQueueEnv", () => {
       NodePath.join(outside, "reviewer-token"),
       NodePath.join(home, "fixture", "linked-token"),
     );
+    // Dangling links: their targets do not exist yet, so they would otherwise resolve lexically
+    // to a path inside fixture/ and later read whatever appears at the outside target.
+    NodeFS.symlinkSync(
+      NodePath.join(outside, "later-token"),
+      NodePath.join(home, "fixture", "dangling-token"),
+    );
+    NodeFS.symlinkSync(
+      NodePath.join(outside, "later-directory"),
+      NodePath.join(home, "fixture", "dangling-directory"),
+    );
 
     const tokens = [
       NodePath.join(home, "fixture", "..", "reviewer-token"),
@@ -156,6 +169,8 @@ describe("stripInheritedVoiceQueueEnv", () => {
       NodePath.join(home, "fixture"),
       // A link inside fixture/ that resolves outside it.
       NodePath.join(home, "fixture", "linked-token"),
+      NodePath.join(home, "fixture", "dangling-token"),
+      NodePath.join(home, "fixture", "dangling-directory", "reviewer-token"),
     ];
     for (const token of tokens) {
       const env = fixtureEnv(home);
@@ -173,6 +188,14 @@ describe("stripInheritedVoiceQueueEnv", () => {
       "http://broker.example.invalid:43111",
       "http://192.0.2.10:43111",
       "http://127.0.0.1.example.invalid",
+      // The server accepts only 127.0.0.1 and [::1] over http, with nothing after the port.
+      "http://localhost:43111",
+      "http://127.0.0.2:43111",
+      "http://[::ffff:127.0.0.1]:43111",
+      "http://user@127.0.0.1:43111",
+      "http://127.0.0.1:43111/path",
+      "http://127.0.0.1:43111/?query=1",
+      "http://127.0.0.1:43111/#fragment",
       "not a url",
       "",
     ];
@@ -187,7 +210,12 @@ describe("stripInheritedVoiceQueueEnv", () => {
       // The queue family does not depend on the broker.
       expect(env.T3CODE_WORK_QUEUE_METADATA_PATH, url).toBeDefined();
     }
-    for (const url of ["http://localhost:1", "http://[::1]:1", "http://127.0.0.2:1"]) {
+    for (const url of [
+      "http://127.0.0.1:1",
+      "http://127.0.0.1",
+      "http://[::1]:1",
+      "http://[::1]/",
+    ]) {
       const env = fixtureEnv(home);
       env.T3CODE_VOICE_REVIEW_BROKER_URL = url;
       stripInheritedVoiceQueueEnv(env, home);
@@ -212,6 +240,48 @@ describe("stripInheritedVoiceQueueEnv", () => {
         [...VOICE_NAMES, ...QUEUE_NAMES].toSorted(),
       );
     }
+  });
+
+  it("rejects the live ~/.t3 by file identity, including through a symlinked alias", () => {
+    // A synthetic account home whose .t3 has a complete fixture layout, standing in for live.
+    const account = NodePath.join(root, `account-${String((homeCounter += 1))}`);
+    const liveHome = makeHomeAt(NodePath.join(account, ".t3"));
+    const alias = NodePath.join(root, `live-alias-${String((homeCounter += 1))}`);
+    NodeFS.symlinkSync(liveHome, alias);
+    const accountAlias = NodePath.join(root, `account-alias-${String((homeCounter += 1))}`);
+    NodeFS.symlinkSync(account, accountAlias);
+    const userdataHome = makeHomeAt(NodePath.join(liveHome, "userdata", "nested"));
+    const devHome = makeHomeAt(NodePath.join(liveHome, "dev"));
+    // An account whose ~/.t3 does not exist yet: no inode to compare, so only the path matches.
+    const freshAccount = NodePath.join(root, `fresh-account-${String((homeCounter += 1))}`);
+    NodeFS.mkdirSync(freshAccount);
+    const freshLiveHome = NodePath.join(freshAccount, ".t3");
+
+    for (const [home, accounts] of [
+      [liveHome, [account]],
+      [alias, [account]],
+      [liveHome, [accountAlias]],
+      [alias, ["/nonexistent-account", accountAlias]],
+      [userdataHome, [account]],
+      [freshLiveHome, [freshAccount]],
+    ] as const) {
+      const env = fixtureEnv(home);
+      stripInheritedVoiceQueueEnv(env, home, accounts);
+      expect(survivors(env), `${home} with ${accounts.join(",")}`).toEqual([]);
+    }
+
+    // A sibling under ~/.t3, such as the default dev home, is not the live home.
+    const dev = fixtureEnv(devHome);
+    stripInheritedVoiceQueueEnv(dev, devHome, [account]);
+    expect(survivors(dev).toSorted()).toEqual([...VOICE_NAMES, ...QUEUE_NAMES].toSorted());
+  });
+
+  it("removes them when the fixture home itself is a dangling link", () => {
+    const home = NodePath.join(root, `dangling-home-${String((homeCounter += 1))}`);
+    NodeFS.symlinkSync(NodePath.join(root, "missing-home-target"), home);
+    const env = fixtureEnv(home);
+    stripInheritedVoiceQueueEnv(env, home);
+    expect(survivors(env)).toEqual([]);
   });
 
   it("always removes the identity bindings and logs names only", () => {

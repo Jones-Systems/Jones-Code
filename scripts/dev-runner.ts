@@ -296,6 +296,8 @@ interface CreateDevRunnerEnvInput {
   readonly serverOffset: number;
   readonly webOffset: number;
   readonly t3Home: string | undefined;
+  /** True only when `t3Home` came from `--home-dir`, not a worktree default or ambient T3CODE_HOME. */
+  readonly t3HomeFromFlag?: boolean | undefined;
   readonly browser: boolean | undefined;
   readonly autoBootstrapProjectFromCwd: boolean | undefined;
   readonly logWebSocketEvents: boolean | undefined;
@@ -310,6 +312,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   serverOffset,
   webOffset,
   t3Home,
+  t3HomeFromFlag,
   browser,
   autoBootstrapProjectFromCwd,
   logWebSocketEvents,
@@ -342,8 +345,11 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   }
 
   // Live voice-review and work-queue variables must not reach a dev server; only a fixture
-  // rooted in this explicit, non-live home passes. Names are logged, never values.
-  const voiceQueueLogLine = applyVoiceQueueEnvPolicy(output, output.T3CODE_HOME);
+  // rooted in a non-live home named by --home-dir passes. Names are logged, never values.
+  const voiceQueueLogLine = applyVoiceQueueEnvPolicy(
+    output,
+    t3HomeFromFlag === true ? output.T3CODE_HOME : undefined,
+  );
   if (voiceQueueLogLine !== undefined) yield* Effect.logInfo(voiceQueueLogLine);
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
@@ -826,6 +832,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     serverOffset,
     webOffset,
     t3Home: resolvedT3Home,
+    t3HomeFromFlag: (input.t3Home?.trim() || undefined) !== undefined,
     browser: input.browser,
     autoBootstrapProjectFromCwd: input.autoBootstrapProjectFromCwd,
     logWebSocketEvents: input.logWebSocketEvents,
