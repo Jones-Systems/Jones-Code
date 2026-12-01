@@ -71,14 +71,14 @@ export interface DescendantTreeStats {
  */
 export function computeDescendantTreeStats(
   roots: ReadonlyArray<ScopedThreadRef>,
-  allShells: ReadonlyArray<ThreadShellLike>,
+  allShells: ReadonlyArray<ThreadShellLike> | null | undefined,
 ): DescendantTreeStats {
   const activeByEnvironment = new Map<EnvironmentId, number>();
   const nestedActiveByEnvironment = new Map<EnvironmentId, number>();
   const totalByEnvironment = new Map<EnvironmentId, number>();
   const nestedTotalByEnvironment = new Map<EnvironmentId, number>();
 
-  if (roots.length === 0) {
+  if (roots.length === 0 || !Array.isArray(allShells)) {
     return {
       treeRunningCount: 0,
       nestedRunningCount: 0,
