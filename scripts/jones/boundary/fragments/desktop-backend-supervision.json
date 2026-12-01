@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "desktop-backend-supervision",
+  "jonesOwnedPaths": ["apps/desktop/src/jones/backendSupervision/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/backend/DesktopBackendManager.ts",
+      "to": "apps/desktop/src/jones/backendSupervision/backendSupervision.ts"
+    }
+  ]
+}
