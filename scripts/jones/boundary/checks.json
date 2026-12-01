@@ -2,6 +2,13 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-antigravity-global-rules",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/provider/antigravityAuthSupport.test.ts --maxWorkers=1"
+      ]
+    },
+    {
       "id": "jones-linked-task-stop",
       "tests": [
         "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
@@ -6046,6 +6053,21 @@
         "vp lint apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts packages/effect-codex-app-server/src/client.ts",
         "vp run --filter effect-codex-app-server typecheck",
         "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-claude-limit-notice",
+      "tests": [
+        "apps/server/src/jones/provider/claudeLimitNotice.test.ts",
+        "packages/client-runtime/src/jones/providerLimitNotice.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/claudeLimitNotice.test.ts packages/client-runtime/src/jones/providerLimitNotice.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/provider/claudeLimitNotice.ts packages/client-runtime/src/jones/providerLimitNotice.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts packages/client-runtime/src/state/threadExecution.ts",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/client-runtime typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
