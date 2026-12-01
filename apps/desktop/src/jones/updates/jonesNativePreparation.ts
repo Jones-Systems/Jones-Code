@@ -113,9 +113,12 @@ function post(
 }
 
 /**
- * The bootstrap token and access token remain in memory and are sent only to the local backend.
+ * Mints a new desktop-bootstrap session. The server replaces every earlier desktop session when
+ * it issues one, so this must never run for a backend whose renderer session should survive:
+ * the primary backend's preparation reuses the desktop's own session instead. The bootstrap
+ * token and access token remain in memory and are sent only to the local backend.
  */
-async function preparationAccessToken(input: {
+export async function jonesPreparationAccessToken(input: {
   listener: string;
   bootstrapToken: string;
   timeoutMs?: number;
@@ -143,12 +146,12 @@ async function preparationAccessToken(input: {
 /** Returns the backend state so a missing installer receipt can be explained by its refusal. */
 export async function prepareJonesNativeInstall(input: {
   listener: string;
-  bootstrapToken: string;
+  /** The desktop's existing local session; the app keeps running when preparation refuses. */
+  accessToken: string;
   stagedHandle: string;
   transactionId: string;
   active: JonesActiveInstall;
 }): Promise<{ readonly phase?: string; readonly message?: string }> {
-  const accessToken = await preparationAccessToken(input);
   const state = await post(
     "preparation",
     new URL("/api/jones-updates/prepare-native", input.listener),
@@ -159,7 +162,7 @@ export async function prepareJonesNativeInstall(input: {
       environmentId: input.active.environmentId,
       currentVersion: input.active.version,
     }),
-    accessToken,
+    input.accessToken,
     NATIVE_INSTALL_PREPARATION_TIMEOUT_MS,
   );
   try {
@@ -172,16 +175,15 @@ export async function prepareJonesNativeInstall(input: {
 /** Prepare passive restart markers without an installer transaction or payload. */
 export async function prepareJonesQuit(input: {
   listener: string;
-  bootstrapToken: string;
+  accessToken: string;
   timeoutMs?: number;
 }): Promise<{ readonly prepared: boolean; readonly threadCount: number }> {
-  const accessToken = await preparationAccessToken(input);
   const state = await post(
     "quit preparation",
     new URL("/api/jones-updates/prepare-quit", input.listener),
     "application/json",
     "",
-    accessToken,
+    input.accessToken,
     input.timeoutMs,
   );
   try {
