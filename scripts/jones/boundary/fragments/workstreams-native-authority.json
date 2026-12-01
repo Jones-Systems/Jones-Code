@@ -2,6 +2,10 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "workstreams-native-authority",
   "jonesOwnedPaths": [
+    "packages/contracts/src/jones/workstreamsForwardQualification.ts",
+    "packages/contracts/src/jones/workstreamsForwardQualification.test.ts",
+    "packages/contracts/src/jones/workstreamsRetainedSourceEffect.ts",
+    "packages/contracts/src/jones/workstreamsRetainedSourceEffect.test.ts",
     "packages/client-runtime/src/state/workstreams/native.ts",
     "packages/client-runtime/src/state/workstreams/native.test.ts",
     "packages/client-runtime/src/state/workstreams/nativeRead.ts",

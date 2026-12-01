@@ -11,6 +11,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as UpdateAdmission from "../jones/updates/UpdateAdmissionFence.ts";
+
 import packageJson from "../../package.json" with { type: "json" };
 import {
   assertQualifiedTrialBinding,
@@ -252,6 +254,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
 }) {
   const { host, context, managed } = yield* resolveStartup(options);
   const qualifiedOperations = yield* QualifiedTrialOperations;
+  const updateAdmission = yield* UpdateAdmission.UpdateAdmissionFence;
 
   const exchange = (
     message: ServiceLauncherChildMessage,
@@ -330,7 +333,7 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
 
   let acceptedMigrationPlan: MigrationPlan | undefined = context?.update?.migrationPlan;
   let queries = 0;
-  const requestUpdate = (input: {
+  const requestUpdateUnfenced = (input: {
     readonly targetVersion: string;
     readonly dbPath: string;
     readonly stagedHandle?: string;
@@ -385,6 +388,17 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
                     : Effect.die("service launcher returned an impossible update response"),
               ),
             );
+
+  const requestUpdate: ServiceLauncherClient["Service"]["requestUpdate"] = (input) =>
+    updateAdmission
+      .withLauncherHandoff(requestUpdateUnfenced(input), Schema.is(ServiceLauncherRejectedError))
+      .pipe(
+        Effect.mapError((error) =>
+          Schema.is(UpdateAdmission.UpdateAdmissionBusy)(error)
+            ? new ServiceLauncherClientError({ operation: "unmanaged", cause: error })
+            : error,
+        ),
+      );
 
   const pending = context?.update?.status === "pending" ? context.update : undefined;
   let outcome: ServerSelfUpdateOutcome | undefined =
