@@ -62,6 +62,83 @@ const defaultAnswer = (path: string) =>
         ? []
         : { total_count: 1, workflow_runs: [run()] };
 
+it.effect("does not certify changing, overlapping workflow pages as complete", () =>
+  Effect.gen(function* () {
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        fixture((path) => {
+          if (!path.includes("/actions/runs")) return defaultAnswer(path);
+          const advisory = (id: number) =>
+            run({
+              id,
+              workflow_id: id + 1,
+              check_suite_id: id + 100,
+              path: ".github/workflows/advisory.yml",
+              name: "Advisory",
+            });
+          return path.endsWith("page=1")
+            ? {
+                total_count: 101,
+                workflow_runs: [
+                  run({ id: 101 }),
+                  ...Array.from({ length: 99 }, (_, index) => advisory(100 - index)),
+                ],
+              }
+            : { total_count: 102, workflow_runs: [advisory(2), advisory(1)] };
+        }),
+      ),
+    );
+    const result = yield* reader(input);
+    assert.isFalse(result.jonesCheckObservation.enumerationComplete);
+    assert.notEqual(result.jonesCheckObservation.requiredState, "success");
+  }),
+);
+
+it.effect("keeps duplicate-job failure identity stable when a partial page omits its sibling", () =>
+  Effect.gen(function* () {
+    let partial = false;
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        fixture((path) => {
+          if (path.includes("/actions/runs"))
+            return {
+              total_count: 2,
+              workflow_runs: [
+                run(),
+                run({
+                  id: 2,
+                  workflow_id: 2,
+                  check_suite_id: 20,
+                  path: ".github/workflows/advisory.yml",
+                  name: "Advisory",
+                }),
+              ],
+            };
+          if (path.includes("/check-runs"))
+            return {
+              total_count: 2,
+              check_runs: [
+                check({ name: "test", conclusion: "failure" }),
+                ...(partial ? [] : [check({ id: 2, name: "test", check_suite: { id: 20 } })]),
+              ],
+            };
+          return defaultAnswer(path);
+        }),
+      ),
+    );
+    const full = yield* reader(input);
+    partial = true;
+    const omitted = yield* reader(input);
+    partial = false;
+    const restored = yield* reader(input);
+    const failedName = (result: typeof full) =>
+      result.checks.find((row) => row.status === "failure")?.name;
+    assert.isFalse(omitted.jonesCheckObservation.enumerationComplete);
+    assert.equal(failedName(omitted), failedName(full));
+    assert.equal(failedName(restored), failedName(full));
+  }),
+);
+
 it.effect("paginates all workflow runs before proving the bound gate complete", () =>
   Effect.gen(function* () {
     const reader = yield* makeCheckObservationReader.pipe(

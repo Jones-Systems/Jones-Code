@@ -29,6 +29,66 @@ const initial = {
   owedChecks: [],
 };
 
+it("rearms success after a confirmed failure during partial enumeration", () => {
+  const green = { ...initial, checks: [check("test", "success")] };
+  const first = evaluateObservedChecks(green);
+  const failed = evaluateObservedChecks({
+    ...green,
+    ...first,
+    checks: [check("test", "failure")],
+    observation: { ...observation, enumerationComplete: false },
+  });
+  assert.lengthOf(failed.newlyFailed, 1);
+  assert.isDefined(evaluateObservedChecks({ ...green, ...failed }).pass);
+});
+
+it("rearms failure after a confirmed pending rerun during partial enumeration", () => {
+  const failed = { ...initial, checks: [check("test", "failure")] };
+  const first = evaluateObservedChecks(failed);
+  const pending = evaluateObservedChecks({
+    ...initial,
+    ...first,
+    checks: [check("test", "pending")],
+    observation: { ...observation, enumerationComplete: false },
+  });
+  assert.lengthOf(evaluateObservedChecks({ ...failed, ...pending }).newlyFailed, 1);
+});
+
+it("retains owed advisory completion through a failed then recovered observation", () => {
+  const bound = {
+    ...observation,
+    requiredSetKnown: true,
+    requiredState: "success" as const,
+    requiredChecks: ["Check"],
+  };
+  const first = evaluateObservedChecks({
+    ...initial,
+    observation: { ...bound, workflowState: "pending" },
+    checks: [check("Check", "success"), check("advisory", "pending")],
+  });
+  const failed = evaluateObservedChecks({
+    ...initial,
+    ...first,
+    observation: bound,
+    checks: [check("Check", "success"), check("advisory", "failure")],
+  });
+  const recovered = evaluateObservedChecks({
+    ...initial,
+    ...failed,
+    observation: bound,
+    checks: [check("Check", "success"), check("advisory", "success")],
+  });
+  assert.isDefined(recovered.pass);
+  assert.isUndefined(
+    evaluateObservedChecks({
+      ...initial,
+      ...recovered,
+      observation: bound,
+      checks: [check("Check", "success"), check("advisory", "success")],
+    }).pass,
+  );
+});
+
 it("never treats skipped-only, neutral-only, active-workflow or unknown enumeration as completion", () => {
   for (const checks of [
     [check("a", "skipped"), check("b", "skipped"), check("c", "skipped")],
