@@ -1,10 +1,12 @@
 import { useId, type ReactNode } from "react";
+import { T, useMessages } from "gt-react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import type { PromptDestination, PromptItem } from "./promptItems";
 import {
   assignmentReasonLabel,
   assignmentStateLabel,
+  deliveryOmissionCopy,
   destinationAssignment,
   requestKindLabel,
   turnStateLabel,
@@ -270,6 +272,8 @@ export function PromptEvidence({
   const draft = item.draft;
   const entry = item.entry;
   const links = entry?.queue_delivery_links;
+  const messages = useMessages();
+  const omitted = deliveryOmissionCopy(entry?.queue_delivery_omission, messages).detail;
   return (
     <PromptDisclosure summary="Evidence">
       {draft ? (
@@ -308,6 +312,14 @@ export function PromptEvidence({
       {item.origin === "voice" ? (
         <p>Release and queue intake do not prove native handoff or completed work.</p>
       ) : null}
+      {item.confirmation === "remembered" ? (
+        <p>
+          <T>
+            An earlier queue sample in this tab confirmed this handoff. The current sample no longer
+            lists its requests, so no receipt is shown and it is not counted as confirmed.
+          </T>
+        </p>
+      ) : null}
       {entry ? (
         links?.status === "ready" ? (
           links.unlinked_delivery_count === undefined ? (
@@ -320,6 +332,8 @@ export function PromptEvidence({
               remains unconfirmed for these deliveries.
             </p>
           ) : null
+        ) : omitted ? (
+          <p>{omitted}</p>
         ) : (
           <p>Queue delivery links unavailable; native handoff remains unconfirmed here.</p>
         )

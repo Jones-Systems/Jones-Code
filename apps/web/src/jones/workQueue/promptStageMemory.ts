@@ -2,9 +2,10 @@ import type { VoiceReviewRecentEntry, WorkQueueMetadata } from "@t3tools/contrac
 import type { PromptItemsInput, PromptItemsResult } from "./promptItems";
 
 /**
- * Session-only IDs of voice deliveries proved Sent, so a read that loses links keeps the voice
- * Sent row. No text or digest. Forgotten when the prompt leaves recent, its text stops being
- * available, or the queue source changes. Never places a row in Sent without confirmation.
+ * Session-only IDs of voice deliveries proved Sent; no text or digest. Forgotten when the prompt
+ * leaves recent, its text is no longer retained, or the queue source changes. Alone it places a
+ * row in Sent only as "confirmed earlier", without a receipt; records are rebuilt only from
+ * currently confirmed Sent items, so a remembered row never upgrades itself.
  */
 
 export interface RememberedDelivery {
@@ -13,6 +14,8 @@ export interface RememberedDelivery {
   readonly threadId: string | null;
   readonly backend: string | null;
   readonly instance: string | null;
+  /** When the handoff was confirmed, from the receipt that proved it. */
+  readonly sentAt: number | null;
 }
 
 export interface RememberedPrompt {
@@ -62,7 +65,10 @@ export function rememberPromptStages(
   const carried = source === null || source === previous.source ? previous.prompts : new Map();
   const sentVoice = new Map(
     result.sent.flatMap((item) =>
-      item.origin === "voice" && item.draft ? [[item.draft.id, item] as const] : [],
+      // A remembered row is carried forward unchanged below, so it never re-proves itself.
+      item.origin === "voice" && item.draft && item.confirmation !== "remembered"
+        ? [[item.draft.id, item] as const]
+        : [],
     ),
   );
   const queuedVoice = new Set(
@@ -84,6 +90,7 @@ export function rememberPromptStages(
                 threadId: destination.threadId,
                 backend: destination.backend,
                 instance: destination.instance,
+                sentAt: destination.handoff?.sentAt ?? null,
               },
             ]
           : [],

@@ -16,7 +16,8 @@ import type { ConfirmedSentPrompt } from "./SentPrompts";
 /**
  * The Prompts item model: one prompt in one stage. Placement reuses `classifySentPrompts`, so
  * nothing reaches Sent on weaker evidence. Deleted and expired voice entries never enter
- * Queued, and a remembered pairing keeps a proved voice row in Sent when links are lost.
+ * Queued, and a remembered pairing keeps a proved voice row in Sent when links are lost, or,
+ * marked "remembered", when a trusted sample from the same source no longer lists its requests.
  */
 
 export type PromptStage = "pending" | "queued" | "sent";
@@ -54,6 +55,12 @@ export interface PromptItem {
   /** Milliseconds for ordering and display: capture, submission or handoff time. */
   readonly time: number | null;
   readonly timeKind: "captured" | "submitted" | "handoff" | null;
+  /**
+   * Sent only. "current": this sample confirms every destination. "remembered": an earlier
+   * sample in this tab confirmed the handoff and this trusted sample no longer lists it; such
+   * a row has no receipt and is never counted as confirmed.
+   */
+  readonly confirmation?: "current" | "remembered" | undefined;
 }
 
 export interface PromptItemsInput {
@@ -63,6 +70,11 @@ export interface PromptItemsInput {
   readonly nativeEnvironmentId: string | null;
   /** Pairings proved Sent by earlier samples in this session; see `promptStageMemory`. */
   readonly memory?: PromptStageMemory | undefined;
+  /**
+   * The queue sample is fresh, complete and from a readable source, so a request it does not
+   * list has left the queue. Required before a remembered pairing may stand without a receipt.
+   */
+  readonly queueSampleTrusted?: boolean | undefined;
 }
 
 export interface PromptItemsResult {
@@ -240,7 +252,7 @@ export function pendingPromptItem(draft: VoiceReviewDraft): PromptItem {
 }
 
 export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
-  const { drafts, recent, snapshot, nativeEnvironmentId, memory } = input;
+  const { drafts, recent, snapshot, nativeEnvironmentId, memory, queueSampleTrusted } = input;
   const pending = drafts
     .filter((draft) => !terminalDraftStates.has(draft.state))
     .map(pendingPromptItem);
@@ -281,7 +293,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
 
   // A prompt whose links went missing while its text is still retained keeps the pairing an
   // earlier sample proved, but only for requests this sample still confirms on the same
-  // thread, environment and host. Memory alone never places a row in Sent.
+  // thread, environment and host. Memory alone never makes a row currently confirmed.
   const heldInSent = new Set<string>();
   if (
     memory &&
@@ -317,6 +329,54 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
         });
       if (remembered.complete && confirmed.length === remembered.deliveries.length)
         heldInSent.add(entry.draft.id);
+    }
+  }
+  // A complete remembered pairing whose requests a trusted sample from the same source no
+  // longer lists at all stays in Sent as "confirmed earlier". A listed request, present but
+  // unconfirmed or on another thread, contradicts nothing remembered yet, so the row stays
+  // under Queued; so do untrusted samples, other sources and text past retention.
+  const rememberedSent = new Map<
+    string,
+    { entry: VoiceReviewRecentEntry; deliveries: readonly RememberedDelivery[] }
+  >();
+  if (
+    memory &&
+    snapshot &&
+    queueSampleTrusted === true &&
+    classified.sourceBound &&
+    memory.source !== null &&
+    memory.source === promptStageSource(snapshot, nativeEnvironmentId)
+  ) {
+    const listed = new Set(snapshot.items.map((item) => item.request_id));
+    const recentById = new Map(recent.map((entry) => [entry.draft.id, entry]));
+    for (const entry of classified.remainingVoice) {
+      const id = entry.draft.id;
+      const remembered = memory.prompts.get(id);
+      if (
+        !remembered?.complete ||
+        remembered.deliveries.length === 0 ||
+        heldInSent.has(id) ||
+        duplicateIds.has(id) ||
+        !promptTextRetained(entry) ||
+        remembered.deliveries.some(
+          (delivery) =>
+            listed.has(delivery.queueRequestId) || voiceForRequest.has(delivery.queueRequestId),
+        )
+      )
+        continue;
+      const links = recentById.get(id)?.queue_delivery_links;
+      if (links?.status === "ready") {
+        const rememberedIds = new Set(remembered.deliveries.map((delivery) => delivery.deliveryId));
+        if (
+          (links.unlinked_delivery_count ?? 0) !== 0 ||
+          links.deliveries.some(
+            (delivery) =>
+              !rememberedIds.has(delivery.delivery_id) || listed.has(delivery.queue_request_id),
+          )
+        )
+          continue;
+      }
+      rememberedSent.set(id, { entry, deliveries: remembered.deliveries });
     }
   }
   const sentByVoice = new Map<
@@ -361,6 +421,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       unlinkedDeliveries: null,
       time: handoff.sentAt,
       timeKind: "handoff",
+      confirmation: "current",
     });
   }
   for (const { entry, destinations } of sentByVoice.values()) {
@@ -375,6 +436,29 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       unlinkedDeliveries: unlinkedCount(entry),
       time: Math.max(...destinations.map((destination) => destination.handoff?.sentAt ?? 0)),
       timeKind: "handoff",
+      confirmation: "current",
+    });
+  }
+  for (const { entry, deliveries } of rememberedSent.values()) {
+    const times = deliveries.flatMap((delivery) =>
+      delivery.sentAt === null ? [] : [delivery.sentAt],
+    );
+    const time = times.length > 0 ? Math.max(...times) : null;
+    sent.push({
+      key: voiceItemKey(entry.draft.id),
+      stage: "sent",
+      origin: "voice",
+      draft: entry.draft,
+      entry,
+      text: entryText(entry),
+      // No queue item and no receipt: nothing in this sample proves the handoff.
+      destinations: deliveries.map((delivery) =>
+        deliveryDestination(rememberedDelivery(delivery), null, null),
+      ),
+      unlinkedDeliveries: unlinkedCount(entry),
+      time,
+      timeKind: time === null ? null : "handoff",
+      confirmation: "remembered",
     });
   }
 
@@ -406,7 +490,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       entry.text_state === "expired"
     )
       continue;
-    if (heldInSent.has(entry.draft.id)) continue;
+    if (heldInSent.has(entry.draft.id) || rememberedSent.has(entry.draft.id)) continue;
     const links = entry.queue_delivery_links;
     // An older voice source omits the unlinked count. When every delivery it listed was
     // proved Sent, nothing is left to wait in Queued.
