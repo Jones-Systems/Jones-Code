@@ -214,6 +214,69 @@ test("test evidence rejects a passing report with no cases or with an empty test
   assert.equal(receipt(report(module("/repo/b.test.mjs")), { outcome: "failure" }).totalTests, 0);
 });
 
+function runNativeCompare(comparison) {
+  const workflow = readFileSync(
+    new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
+    "utf8",
+  );
+  const gate = workflow.indexOf("\n  native_changes:\n");
+  const runBlock = "\n        run: |\n";
+  const start = workflow.indexOf(runBlock, gate);
+  const end = workflow.indexOf("\n  mobile_native_static_analysis:", start);
+  assert.ok(gate >= 0 && start > gate && end > start);
+  const script = workflow.slice(start + runBlock.length, end).replace(/^ {10}/gm, "");
+  const mockGitHub = `
+    gh() {
+      [[ "$1" == api && "$2" == repos/fixture/repository/compare/main...fixture && "$3" == --jq ]] || return 1
+      jq -r "$4" <<< "$COMPARISON_FOR_TEST"
+    }
+  `;
+  const scratch = mkdtempSync(join(tmpdir(), "jones-native-gate-"));
+  const output = join(scratch, "outputs");
+  try {
+    execFileSync("bash", ["-c", mockGitHub + script], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        COMPARISON_FOR_TEST: JSON.stringify(comparison),
+        DEFAULT_BRANCH: "main",
+        EVENT_NAME: "workflow_dispatch",
+        FORCE_NATIVE: "false",
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: "fixture/repository",
+        GITHUB_SHA: "fixture",
+        PR_NUMBER: "",
+      },
+    });
+    return readFileSync(output, "utf8");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+for (const [name, comparison] of [
+  ["missing", {}],
+  ["null", { files: null }],
+  ["object", { files: {} }],
+]) {
+  test(`Darwin stays selected when comparison files are ${name}`, () => {
+    assert.match(runNativeCompare(comparison), /^darwin_server=true$/m);
+  });
+}
+
+test("a verified empty comparison can select Darwin out", () => {
+  assert.match(runNativeCompare({ files: [] }), /^darwin_server=false$/m);
+});
+
+for (const path of [
+  "apps/server/src/testUtils/gitConfig.setup.ts",
+  "apps/server/src/testUtils/managedServiceEnv.setup.ts",
+]) {
+  test(`Darwin is selected by a change to ${path}`, () => {
+    assert.match(runNativeCompare({ files: [{ filename: path }] }), /^darwin_server=true$/m);
+  });
+}
+
 test("native lint gate skips only Swift E2E inputs while preserving production and enrollment inputs", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),

@@ -1631,7 +1631,8 @@ jobs:
             else
               base="${BEFORE_SHA}" head="${GITHUB_SHA}"
             fi
-            rows=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${base}...${head}" --jq ".files[]? | ${row}") \
+            rows=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${base}...${head}" \
+              --jq "if (.files | type) == \"array\" then .files[] | ${row} else error(\"Expected a comparison files array\") end") \
               || fail_open "Could not resolve changed files."
 
             # The compare endpoint reports at most 300 files and pagination does
@@ -1674,10 +1675,10 @@ jobs:
             '^apps/server/src/jones/workstreams/enrollment/|^apps/server/src/environment/[Nn]ativeStoreAuthority|^packages/shared/src/nodeSqliteClient|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
           # The Darwin-only worktree retirement and zsh idle-prompt cases, plus the
-          # manifests and test configuration that decide how they run. Linux runs
-          # the rest of these files on every server change.
+          # manifests, Vitest configuration and server setup files they load.
+          # Linux runs the rest of these files on every server change.
           detect darwin_server "Darwin server test sources or runtime configuration" \
-            '^apps/server/src/jones/workspaceRetirement/|^apps/server/src/jones/terminal/ShellIdlePrompt|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+            '^apps/server/src/jones/workspaceRetirement/|^apps/server/src/jones/terminal/ShellIdlePrompt|^apps/server/src/.*\.setup\.ts$|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
