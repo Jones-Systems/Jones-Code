@@ -2556,6 +2556,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly earlyStarts: Map<string, CodexSchema.V2TurnStartedNotification>;
           /** The failed turn this promptless start continues (upstream capacity retry). */
           readonly continuationOf?: ActiveCodexTurnContext;
+          /** The root turn registered by this start's accepted ACK. */
+          acknowledgedContext?: ActiveCodexTurnContext;
           startDispatched: boolean;
           lateStartDispatch?: CodexStartDispatch | undefined;
           pendingStartCancelled?: Deferred.Deferred<void> | undefined;
@@ -8428,6 +8430,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         // Jones: an unconfirmed native start is never replayed. When the start was
         // upstream's capacity continuation, the failed turn it continued ends here.
+        // An original start that became unknown after its ACK (buffer overflow or
+        // cancellation during replay) ends the root turn that ACK registered.
         const finishUnknownCapacityStart = Effect.fn("CodexAdapterV2.finishUnknownCapacityStart")(
           function* (request: CapacityRequest, status: "failed" | "interrupted" = "failed") {
             if (request.lateStartDispatch === undefined) nativeStartUnknown = true;
@@ -8436,7 +8440,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               type: "startUnknown",
               retryOrdinal: request.state.retryOrdinal,
             });
-            const context = request.continuationOf;
+            const context = request.continuationOf ?? request.acknowledgedContext;
             if (context === undefined || request.terminalEmitted) {
               releaseCapacityRequest(request);
               return;
@@ -8696,6 +8700,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             startedAt: codexTimestamp(started.turn.startedAt),
             waitForNativeStart: started.turn.startedAt === null,
           });
+          request.acknowledgedContext ??= context;
           capacityByTurn.set(started.turn.id, request);
           reduceCapacity(request, {
             type: "startAcknowledged",

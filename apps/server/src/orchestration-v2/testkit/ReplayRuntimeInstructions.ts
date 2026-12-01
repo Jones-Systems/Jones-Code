@@ -68,7 +68,18 @@ export function materializeReplayTranscriptRuntimeInstructions(
           // instructions for the model each prompt ran on.
           (lastPart.text === instructions || lastPart.text.startsWith("<runtime_info>"))
         ) {
-          return entry;
+          const recorded = rebuildUpstreamRuntimeInfo(lastPart.text, harness);
+          if (recorded === undefined) return entry;
+          return {
+            ...entry,
+            frame: {
+              ...frame,
+              params: {
+                ...frame.params,
+                prompt: [...prompt.slice(0, -1), { ...lastPart, text: recorded }],
+              },
+            },
+          };
         }
         return {
           ...entry,
@@ -140,4 +151,23 @@ function materializeMuseRuntimeInstructions(
       };
     }),
   };
+}
+
+const UPSTREAM_RUNTIME_INFO =
+  /^<runtime_info>In case you're asked: you are running in T3 Code through the (.+?) harness(?:, as (.+?))?(?: with (.+?) reasoning effort)?\. No need to mention this otherwise\./;
+
+/**
+ * Upstream records a mid-thread model switch with its identity-free T3 block for
+ * the prompt's model. Production sends this build's identity, so rebuild that
+ * block for the recorded model. Other recorded blocks are kept as recorded.
+ */
+function rebuildUpstreamRuntimeInfo(text: string, harness: string): string | undefined {
+  const match = UPSTREAM_RUNTIME_INFO.exec(text);
+  if (match === null || match[1] !== harness) return undefined;
+  return buildRuntimeInstructions({
+    appIdentity: APP_IDENTITY,
+    harness,
+    ...(match[2] === undefined ? {} : { model: match[2] }),
+    ...(match[3] === undefined ? {} : { reasoningEffort: match[3] }),
+  });
 }

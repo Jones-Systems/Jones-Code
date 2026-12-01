@@ -241,8 +241,16 @@ it.effect("preserves the result limit and first regex fallback across empty page
       expect(result.matches).toHaveLength(2);
       expect(result.truncated).toBe(true);
       expect(result.regexFallbackError).toBe("first compile failure");
-      expect(grep).toHaveBeenCalledTimes(2);
-      expect(grep).toHaveBeenCalledWith(
+      // An invalid case-insensitive regex retries its page literally, then continues
+      // literally from that page's native cursor.
+      expect(grep.mock.calls.map(([query, options]) => [query, options?.mode, options?.cursor]))
+        .toEqual([
+          ["(?i)[", "regex", null],
+          ["[", "plain", null],
+          ["[", "plain", next],
+        ]);
+      expect(grep).toHaveBeenNthCalledWith(
+        1,
         "(?i)[",
         expect.objectContaining({ mode: "regex", smartCase: false }),
       );
