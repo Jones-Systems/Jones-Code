@@ -1499,6 +1499,20 @@
       ]
     },
     {
+      "id": "jones-private-update-directory-modes",
+      "tests": [
+        "apps/server/src/jones/fleetUpdates/store.test.ts",
+        "apps/server/src/jones/hostService/systemServiceControl.test.ts",
+        "apps/server/src/jones/updates/http.test.ts",
+        "apps/server/src/jones/updates/preparation/nativeEffectsRecovery.test.ts",
+        "apps/server/src/jones/updates/preparation/sweep.test.ts",
+        "apps/server/src/jones/updates/stagedSelection.test.ts"
+      ],
+      "commands": [
+        "umask 0002 && cd apps/server && vp test run --maxWorkers=1 src/jones/fleetUpdates/store.test.ts src/jones/hostService/systemServiceControl.test.ts src/jones/updates/http.test.ts src/jones/updates/preparation/nativeEffectsRecovery.test.ts src/jones/updates/preparation/sweep.test.ts src/jones/updates/stagedSelection.test.ts"
+      ]
+    },
+    {
       "id": "jones-qualified-updates",
       "tests": [
         "apps/server/src/ServerSettingsPersistence.test.ts",

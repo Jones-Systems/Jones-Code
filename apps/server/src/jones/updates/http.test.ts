@@ -109,7 +109,7 @@ it.layer(NodeServices.layer)("settlement service and native evidence", (it) => {
         const version = "0.1.0-preview.20261022.1.1";
         const targetVersion = "0.1.0-preview.20261023.2.1";
         const active = `${baseDir}/runtime/versions/${version}`;
-        yield* fs.makeDirectory(`${active}/client`, { recursive: true });
+        yield* fs.makeDirectory(`${active}/client`, { recursive: true, mode: 0o700 });
         yield* fs.writeFileString(`${active}/t3`, "#!/bin/sh\nexit 0\n");
         yield* fs.chmod(`${active}/t3`, 0o700);
         yield* fs.writeFileString(`${active}/client/index.html`, "synthetic");
@@ -626,7 +626,7 @@ const nativeRecoveryFixture = Effect.gen(function* () {
   const version = "0.1.0-preview.20261126.1.1";
   const active = `${baseDir}/runtime/versions/${version}`;
   const candidate = `${baseDir}/candidate`;
-  yield* fs.makeDirectory(active, { recursive: true });
+  yield* fs.makeDirectory(active, { recursive: true, mode: 0o700 });
   yield* fs.makeDirectory(candidate);
   for (const directory of [active, candidate]) {
     yield* fs.writeFileString(`${directory}/t3`, "#!/bin/sh\nexit 0\n", { mode: 0o700 });

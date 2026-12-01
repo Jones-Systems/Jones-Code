@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off
 // Parent side of off-process update preparation. The serving process only spawns, watches and
 // reads bounded results; every hash, extraction and validation runs in the worker's group.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -426,7 +427,7 @@ export function makePreparationSupervisor(options: {
     if (job.kind === "stage" && (await unreleasedJobs()).length > 0)
       throw new PreparationWorkerError("unreaped");
     const jobs = preparationJobsDirectory(baseDir);
-    await NodeFSP.mkdir(jobs, { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(jobs, { recursive: true });
     const jobDir = NodePath.join(jobs, jobId);
     const lifecycle = preparationLifecycle(baseDir, jobId);
     // The owner lock covers the reservation, the caller's durable binding and the worker join.
@@ -439,9 +440,9 @@ export function makePreparationSupervisor(options: {
       const launch = await lifecycle.reserve(job.kind);
       await onReserved?.(jobId);
       signal?.throwIfAborted();
-      await NodeFSP.mkdir(jobDir, { mode: 0o700 });
+      await makePrivateDirectory(jobDir);
       try {
-        await NodeFSP.mkdir(NodePath.join(jobDir, "tmp"), { mode: 0o700 });
+        await makePrivateDirectory(NodePath.join(jobDir, "tmp"));
         const request: PreparationRequest = {
           protocol: PREPARATION_PROTOCOL,
           jobId,

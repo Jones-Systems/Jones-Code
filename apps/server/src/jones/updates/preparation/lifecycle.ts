@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -152,7 +153,7 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   const launchFile = NodePath.join(directory, `${jobId}.json`);
   const effectFile = NodePath.join(directory, `${jobId}.effects.json`);
   const save = async (file: string, value: Launch | Effects) => {
-    await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(directory, { recursive: true });
     await writeDurableJson(file, value, LIMIT);
   };
   // Order the asynchronous identity write before release, including a very short-lived child.
@@ -164,7 +165,7 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   };
   return {
     reserve: async (kind: PreparationJob["kind"]) => {
-      await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+      await makePrivateDirectory(directory, { recursive: true });
       await writeDurableJson(
         launchFile,
         { schema: 1, jobId, kind, state: "not-started" },

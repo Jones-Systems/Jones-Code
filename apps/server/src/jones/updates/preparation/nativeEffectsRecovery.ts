@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-global-process-runtime -- Standalone maintenance uses captured native host and process identity. */
 // @effect-diagnostics nodeBuiltinImport:off - Standalone native maintenance boundary.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -638,7 +639,7 @@ export async function recoverNativeEffects(
         return { schema: 1, state: "eligible", proofSha256, proofPath, evidence };
       if (expectedProof !== proofSha256) return fail();
       dependencies.beforeApply?.();
-      await NodeFSP.mkdir(proofRoot, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      await makePrivateDirectory(proofRoot).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "EEXIST") throw error;
       });
       await directory(proofRoot);

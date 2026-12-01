@@ -1,6 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Native staging is a Promise boundary with per-command cleanup timers.
 // Headless Darwin uses the same native service pointer and state pair as Linux.
 // Staging inspects the DMG/ASAR without launching Electron on the live home.
+import {
+  makePrivateDirectory,
+  makePrivateTempDirectory,
+} from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -209,11 +213,11 @@ export async function extractQualifiedDarwinRuntime(input: {
     input.artifact.candidate.architecture !== "arm64"
   )
     return invalid("The headless native runtime requires a Darwin arm64 artifact.");
-  const mountOwner = await NodeFSP.mkdtemp(
+  const mountOwner = await makePrivateTempDirectory(
     NodePath.join(input.baseDir, "runtime", ".jones-dmg-mount-"),
   );
   const mount = NodePath.join(mountOwner, "volume");
-  await NodeFSP.mkdir(mount, { mode: 0o700 });
+  await makePrivateDirectory(mount);
   let mountingAttempted = false;
   let stagingFailed = false;
   let stagingStep = "attach";

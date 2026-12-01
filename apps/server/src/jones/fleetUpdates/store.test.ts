@@ -1,7 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Synthetic native journal fixtures exercise filesystem custody and retain exact-root cleanup.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
+import * as NodeProcess from "node:process";
+import * as NodeUtil from "node:util";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
 import { createFleetHostStore } from "./store.ts";
@@ -27,6 +30,83 @@ async function fixture(run: (home: string) => Promise<void>) {
   }
 }
 describe("fleet host receipt storage", () => {
+  const checksUnixModes = typeof NodeProcess.getuid === "function";
+  it.skipIf(!checksUnixModes).each(["0000", "0002", "0022", "0077", "0177", "0777"])(
+    "creates private fleet and preparation directories with umask %s",
+    async (umask) =>
+      fixture(async (home) => {
+        // Set the process-wide mask in a dedicated child, isolated from the test runner.
+        const source = `
+          import assert from "node:assert/strict";
+          import { join } from "node:path";
+          import { lstat } from "node:fs/promises";
+          import { createJonesStageAttempt } from "@t3tools/shared/jones/jonesActions";
+          import { createFleetHostStore, ownedDirectory } from ${JSON.stringify(new URL("./store.ts", import.meta.url).href)};
+          import { preparationLifecycle } from ${JSON.stringify(new URL("../updates/preparation/lifecycle.ts", import.meta.url).href)};
+          const [home, mask, encodedEnrollment] = process.argv.slice(1);
+          const umask = Number.parseInt(mask, 8);
+          process.umask(umask);
+          const receipts = join(home, "nested", "receipts");
+          await ownedDirectory(receipts, true);
+          const { attemptRoot, directory } = await createJonesStageAttempt(receipts, "a".repeat(64));
+          for (const path of [attemptRoot, directory]) {
+            assert.equal((await lstat(path)).mode & 0o777, 0o700, path);
+          }
+          // Receipt files have a separate mode policy. Leave their owner read/write bits available.
+          process.umask(umask & 0o177);
+          const enrollment = JSON.parse(encodedEnrollment);
+          await createFleetHostStore(home).editEnrollment(() => enrollment);
+          assert.deepEqual(await createFleetHostStore(home).readEnrollment(), enrollment);
+          await preparationLifecycle(home, enrollment.enrollmentId).reserve("stage");
+        `;
+        await NodeUtil.promisify(NodeChildProcess.execFile)(
+          NodeProcess.execPath,
+          ["--input-type=module", "--eval", source, home, umask, JSON.stringify(enrollment)],
+          { cwd: import.meta.dirname, timeout: 15_000 },
+        );
+        for (const directory of [
+          "nested",
+          "nested/receipts",
+          "runtime",
+          "runtime/jones-fleet",
+          "runtime/jones-preparation",
+          "runtime/jones-preparation/lifecycle",
+        ]) {
+          const { mode } = await NodeFSP.lstat(NodePath.join(home, directory));
+          expect(mode & 0o777, directory).toBe(0o700);
+        }
+      }),
+  );
+
+  it
+    .skipIf(!checksUnixModes)
+    .each([
+      "group-writable runtime",
+      "group-writable receipt directory",
+      "symlinked receipt directory",
+    ])("keeps the existing %s outside fleet receipt custody", (kind) =>
+    fixture(async (home) => {
+      const runtime = NodePath.join(home, "runtime");
+      const receipts = NodePath.join(runtime, "jones-fleet");
+      const existing = kind === "group-writable runtime" ? runtime : receipts;
+      if (kind === "symlinked receipt directory") {
+        await NodeFSP.mkdir(runtime, { mode: 0o700 });
+        await NodeFSP.symlink(home, receipts);
+        await expect(createFleetHostStore(home).readEnrollment()).rejects.toThrow(
+          "Fleet receipt directory ownership is unknown",
+        );
+        expect(await NodeFSP.readlink(receipts)).toBe(home);
+        return;
+      }
+      await NodeFSP.mkdir(existing, { recursive: true, mode: 0o700 });
+      await NodeFSP.chmod(existing, 0o775);
+      await expect(createFleetHostStore(home).readEnrollment()).rejects.toThrow(
+        "Fleet receipt directory ownership is unknown",
+      );
+      expect((await NodeFSP.lstat(existing)).mode & 0o777).toBe(0o775);
+    }),
+  );
+
   it("retains enrollment across store recreation outside userdata", async () =>
     fixture(async (home) => {
       await createFleetHostStore(home).editEnrollment(() => enrollment);

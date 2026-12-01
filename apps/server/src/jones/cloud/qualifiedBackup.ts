@@ -1,5 +1,9 @@
 // The detached launcher must load this recovery boundary using Node built-ins only.
 // @effect-diagnostics nodeBuiltinImport:off
+import {
+  makePrivateDirectory,
+  makePrivateTempDirectory,
+} from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -64,7 +68,7 @@ const DARWIN_CLONE_ERRORS: Readonly<Record<number, string>> = {
 };
 
 async function cloneDarwinFile(source: string, target: string): Promise<void> {
-  const temporary = await NodeFSP.mkdtemp(
+  const temporary = await makePrivateTempDirectory(
     NodePath.join(NodePath.dirname(target), ".qualified-clone-"),
   );
   const cloned = NodePath.join(temporary, "file");
@@ -361,7 +365,7 @@ export async function inspectQualifiedBackup(
       ...measurement,
       clone: { status: "unknown", reason: "No existing state requires a recovery snapshot." },
     };
-  const probe = await NodeFSP.mkdtemp(NodePath.join(parent, ".clone-probe-"));
+  const probe = await makePrivateTempDirectory(NodePath.join(parent, ".clone-probe-"));
   try {
     const source = NodePath.join(probe, "source");
     await NodeFSP.writeFile(source, "qualified-clone-probe", { flag: "wx", mode: 0o600 });
@@ -394,7 +398,7 @@ export async function preflightQualifiedBackup(
 ): Promise<{ readonly method: "clone" | "copy"; readonly bytes: number }> {
   const parent = NodePath.join(baseDir, "runtime", "db-backup");
   await requireDirectory(NodePath.dirname(parent));
-  await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(parent, { recursive: true });
   await requireDirectory(parent);
   const measured = await inspectQualifiedBackup(baseDir, dbPath, adapter);
   if (measured.firstInstall)
@@ -546,7 +550,7 @@ export async function retainQualifiedAdvancedState(
 ): Promise<void> {
   const directory = NodePath.join(backupDir, "advanced-state");
   await requireDirectory(backupDir);
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   await requireDirectory(directory);
   const journalPath = NodePath.join(directory, "rename-journal.json");
   const completion = NodePath.join(directory, "paired-settings.json");

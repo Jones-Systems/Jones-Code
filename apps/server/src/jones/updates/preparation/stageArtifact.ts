@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off
 // Qualified staging of one downloaded artifact. It runs only inside the preparation worker,
 // so extraction, tree hashes and candidate validation never use the serving event loop.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -264,7 +265,7 @@ export async function stageQualifiedArtifact(input: {
   );
   if (binding.dbPath !== (await NodeFSP.realpath(input.dbPath)))
     throw new Error("This qualified staging binding does not match the running database.");
-  await NodeFSP.mkdir(NodePath.join(binding.baseDir, "runtime"), { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(NodePath.join(binding.baseDir, "runtime"), { recursive: true });
   // Scratch removal can fail after the stage is durable; the stage then stands and the leftover
   // is reported instead of failing a valid Download.
   return await withOwnedScratch(input.scratchParent, ".jones-extract-", async (scratch) => {

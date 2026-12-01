@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // Durable receipts live outside userdata so a native rollback cannot erase dispatch history.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
@@ -118,7 +119,7 @@ export async function syncDirectory(path: string) {
 }
 
 export async function ownedDirectory(path: string, privateMode: boolean) {
-  await NodeFSP.mkdir(path, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(path, { recursive: true });
   const stat = await NodeFSP.lstat(path);
   if (
     !stat.isDirectory() ||

@@ -711,6 +711,10 @@
       "types": "./src/jones/jonesActions.ts",
       "import": "./src/jones/jonesActions.ts"
     },
+    "./jones/privateUpdateDirectory": {
+      "types": "./src/jones/privateUpdateDirectory.ts",
+      "import": "./src/jones/privateUpdateDirectory.ts"
+    },
     "./jones/threadAttention": {
       "types": "./src/jones/threadAttention.ts",
       "import": "./src/jones/threadAttention.ts"
