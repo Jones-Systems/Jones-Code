@@ -3,6 +3,7 @@ import type {
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
   VoiceReviewDraft,
+  VoiceReviewRecentEntry,
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -57,6 +58,7 @@ import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { useVoiceReview } from "./useVoiceReview";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import {
+  draftTextDeadline,
   remainingSeconds,
   reviewedSendBlocker,
   VOICE_REVIEW_TEXT_LIMIT,
@@ -106,6 +108,9 @@ interface PendingDraftView {
   readonly draft: VoiceReviewDraft;
   readonly text: string;
   readonly effectiveText: string;
+  readonly unsavedText: string | null;
+  readonly unsavedInstructions: string | null;
+  readonly textDeadline: number;
   readonly instructions: string;
   readonly workstreamId: string | null;
   readonly sendOptions: PendingSendOptions;
@@ -184,6 +189,9 @@ class PendingDraftStore {
           draft,
           text: "",
           effectiveText: "",
+          unsavedText: null,
+          unsavedInstructions: null,
+          textDeadline: -Infinity,
           instructions: "",
           workstreamId: null,
           sendOptions: { kind: "checking" },
@@ -209,6 +217,9 @@ class PendingDraftStore {
           draft: actions.draft,
           text: actions.text,
           effectiveText: actions.composition.text,
+          unsavedText: actions.unsavedComposition.text,
+          unsavedInstructions: actions.unsavedComposition.instructions,
+          textDeadline: actions.textDeadline,
           instructions: actions.instructions,
           workstreamId: actions.workstreamId,
           sendOptions: actions.sendOptions,
@@ -238,7 +249,7 @@ class PendingDraftStore {
   deletedKey(key: string) {
     return this.deletedIds.some((id) => voiceItemKey(id) === key);
   }
-  sync(drafts: readonly VoiceReviewDraft[]) {
+  sync(drafts: readonly VoiceReviewDraft[], startedAt: number, brokerClock?: string) {
     this.listed = new Set(
       drafts.filter((draft) => !terminalStates.has(draft.state)).map(({ id }) => id),
     );
@@ -248,21 +259,22 @@ class PendingDraftStore {
       if (read === undefined || read.revision >= draft.revision) this.ended.delete(id);
     }
     for (const draft of drafts) {
+      const textDeadline = draftTextDeadline(draft, startedAt, brokerClock);
       const existing = this.controllers.get(draft.id);
       if (existing) {
-        existing.actions.receive(draft);
+        existing.actions.receive(draft, textDeadline);
         continue;
       }
       // A listing older than an ended draft this tab observed cannot revive it.
       if (!this.listed.has(draft.id) || this.ended.has(draft.id)) continue;
-      const actions = new VoiceReviewActions(draft, this.transport);
+      const actions = new VoiceReviewActions(draft, this.transport, textDeadline);
       this.controllers.set(draft.id, { actions, unsubscribe: actions.subscribe(this.publish) });
     }
     this.publish();
     // An unknown outcome rechecks itself when its prompt leaves Pending and after the settle
     // window, each at most once, on the next list read rather than on a timer.
     for (const [id, { actions }] of this.controllers) {
-      if (actions.claimAutoRecheck(this.listed.has(id))) void actions.reconcile();
+      if (actions.claimAutoRecheck(this.listed.has(id))) void actions.reconcile(false);
     }
   }
   act(id: string, action: PendingReviewAction, availableWorkstreamIds: ReadonlySet<string>) {
@@ -319,7 +331,12 @@ export function EnvironmentVoiceReview({
 }) {
   const { fetchList, transport, review } = useVoiceReview(environmentId);
   const gt = useGT();
-  const [drafts, setDrafts] = useState<readonly VoiceReviewDraft[]>([]);
+  const [sample, setSample] = useState<{
+    readonly drafts: readonly VoiceReviewDraft[];
+    readonly startedAt: number;
+    readonly brokerClock: string | undefined;
+  }>({ drafts: [], startedAt: -Infinity, brokerClock: undefined });
+  const { drafts } = sample;
   const [omittedDrafts, setOmittedDrafts] = useState(0);
   // The tag stays with the message so only a lasting failure blocks actions.
   const [readFailure, setReadFailure] = useState<{
@@ -343,11 +360,12 @@ export function EnvironmentVoiceReview({
       refreshing.current = true;
       return await (async () => {
         try {
+          const startedAt = performance.now();
           const pending = await fetchPending();
           if (!active) return;
           loadedOnce.current = true;
           setLoaded(true);
-          setDrafts(pending.drafts);
+          setSample({ drafts: pending.drafts, startedAt, brokerClock: pending.server_now });
           setOmittedDrafts(pending.omitted_draft_count ?? 0);
           setReadFailure(null);
         } catch (cause) {
@@ -363,7 +381,10 @@ export function EnvironmentVoiceReview({
       });
     };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") {
+        setNow(performance.now());
+        void refresh();
+      }
     };
     void refresh();
     const poll = window.setInterval(() => void refresh(), 3000);
@@ -381,8 +402,8 @@ export function EnvironmentVoiceReview({
   const pending = drafts.filter((draft) => !terminalStates.has(draft.state));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply committed server draft observations to the external action controllers.
   useEffect(() => {
-    store.sync(drafts);
-  }, [store, drafts]);
+    store.sync(sample.drafts, sample.startedAt, sample.brokerClock);
+  }, [store, sample]);
   const retainReleased = recentDraftIds !== undefined;
   // Drafts observed released, kept text-free until the recent read lists them, their text
   // expires, or the wait ends. Entries whose draft no read reports any more are dropped.
@@ -456,6 +477,8 @@ export function EnvironmentVoiceReview({
   const items: PromptItem[] = [];
   const releasedWaiting = new Set<string>();
   let counted = 0;
+  let nextExpiry = Infinity;
+  const showCapturedText = new Set<string>();
   const candidateIds = new Set([
     ...pending.map(({ id }) => id),
     ...[...views.values()].filter((view) => view.dirty).map((view) => view.draft.id),
@@ -477,12 +500,44 @@ export function EnvironmentVoiceReview({
     } else if (!terminalStates.has(draft.state) && pendingIds.has(id)) {
       counted++;
     }
-    items.push(pendingPromptItem(draft));
+    const listed = listedById.get(id);
+    const sameRevision = listed?.revision === draft.revision;
+    const deadline = Math.min(
+      view?.draft === draft ? view.textDeadline : Infinity,
+      sameRevision ? draftTextDeadline(listed, sample.startedAt, sample.brokerClock) : Infinity,
+    );
+    const retained =
+      !readFailure?.blocks &&
+      !view?.gone &&
+      draft.text !== null &&
+      (!sameRevision || listed.text !== null) &&
+      pendingIds.has(id) &&
+      draft.state !== "deleted" &&
+      draft.state !== "expired" &&
+      now < deadline;
+    if (retained) {
+      showCapturedText.add(id);
+      nextExpiry = Math.min(nextExpiry, deadline);
+    }
+    items.push(pendingPromptItem(retained ? draft : { ...draft, text: null }));
   }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Withdraw cached captured text at its earliest retention deadline.
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry) || nextExpiry <= now) return;
+    const timer = window.setTimeout(
+      () => setNow(performance.now()),
+      Math.max(0, Math.min(nextExpiry - performance.now(), 2_147_483_647)),
+    );
+    return () => window.clearTimeout(timer);
+  }, [nextExpiry, now]);
   // No count until a read succeeds, so a failed first read never shows as zero.
   const pendingCount = loaded ? counted : null;
   const qualifier: PromptCount["qualifier"] =
-    unavailable || error !== null ? "?" : drafts.length >= PENDING_LIMIT ? "+" : "";
+    unavailable || error !== null
+      ? "?"
+      : drafts.length >= PENDING_LIMIT || omittedDrafts > 0
+        ? "+"
+        : "";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the pending count to the page tabs when it changes.
   useEffect(() => {
     onPendingCountChange?.(pendingCount === null ? null : { count: pendingCount, qualifier });
@@ -554,7 +609,11 @@ export function EnvironmentVoiceReview({
     const status = releasedWaiting.has(draft.id)
       ? { ...observed, label: RELEASED_WAITING_LABEL }
       : observed;
-    const text = textFree(draft.id) ? draft.text : (view?.effectiveText ?? draft.text);
+    const text = textFree(draft.id)
+      ? draft.text
+      : showCapturedText.has(draft.id)
+        ? (view?.effectiveText ?? draft.text)
+        : view?.unsavedText;
     return {
       key: item.key,
       environmentId,
@@ -640,11 +699,19 @@ export function EnvironmentVoiceReview({
             ) : error ? null : (
               <Empty size="compact">
                 <EmptyHeader>
-                  <EmptyTitle>Nothing waiting for review.</EmptyTitle>
-                  <EmptyDescription>
-                    Prompts arrive from your voice source and from work queues connected to this
-                    server.
-                  </EmptyDescription>
+                  <EmptyTitle>
+                    {omittedDrafts > 0
+                      ? gt("No readable prompts in this sample.")
+                      : gt("Nothing waiting for review.")}
+                  </EmptyTitle>
+                  {omittedDrafts === 0 ? (
+                    <EmptyDescription>
+                      <T>
+                        Prompts arrive from your voice source and from work queues connected to this
+                        server.
+                      </T>
+                    </EmptyDescription>
+                  ) : null}
                 </EmptyHeader>
               </Empty>
             )
@@ -658,6 +725,7 @@ export function EnvironmentVoiceReview({
                 active={pane === undefined || pane === "pending"}
                 view={views.get(selectedItem.draft.id)}
                 textFree={textFree(selectedItem.draft.id)}
+                capturedTextRetained={showCapturedText.has(selectedItem.draft.id)}
                 now={now}
                 unavailable={blocked}
                 store={store}
@@ -720,6 +788,7 @@ function PendingPromptDetail({
   active,
   view,
   textFree,
+  capturedTextRetained,
   now,
   unavailable,
   store,
@@ -734,6 +803,7 @@ function PendingPromptDetail({
   view: PendingDraftView | undefined;
   /** Show only the item's text-free draft, ignoring any text the controller still holds. */
   textFree: boolean;
+  capturedTextRetained: boolean;
   now: number;
   unavailable: boolean;
   store: PendingDraftStore;
@@ -749,7 +819,7 @@ function PendingPromptDetail({
   const instructionsId = useId();
   const workstreamPickerId = useId();
   const [routingOpen, setRoutingOpen] = useState(false);
-  const draft = textFree ? item.draft! : newestDraft(view?.draft, item.draft ?? undefined)!;
+  const draft = item.draft!;
   const destination = displayText(draft.routing_target, "Destination not observed yet");
   const ownsEdit = view?.ownsEdit ?? false;
   const editing = ownsEdit && draft.state === "editing";
@@ -802,7 +872,12 @@ function PendingPromptDetail({
         : view.uncertain
           ? "Outcome unknown. Check the current state before acting again."
           : null;
-  const text = textFree ? (draft.text ?? "") : (view?.text ?? draft.text ?? "");
+  const text = textFree
+    ? (draft.text ?? "")
+    : capturedTextRetained
+      ? (view?.text ?? draft.text ?? "")
+      : (view?.unsavedText ?? "");
+  const instructions = capturedTextRetained ? view?.instructions : view?.unsavedInstructions;
   const blockedReason =
     reason ?? (view?.reviewRequired ? "Check the current state before acting again." : null);
   const editReason =
@@ -990,6 +1065,7 @@ function PendingPromptDetail({
               draftId={draft.id}
               currentRevision={draft.revision}
               fetchDiagnostics={fetchDiagnostics}
+              textRetained={capturedTextRetained}
             />
           ) : null}
         </PromptDisclosure>
@@ -1027,7 +1103,7 @@ function PendingPromptDetail({
           </label>
           <Textarea
             id={instructionsId}
-            value={textFree ? "" : (view?.instructions ?? "")}
+            value={textFree ? "" : (instructions ?? "")}
             readOnly={readonly}
             rows={2}
             maxLength={VOICE_REVIEW_TEXT_LIMIT}
@@ -1081,6 +1157,58 @@ export interface VoiceReviewMetadata {
   readonly review: ReturnType<typeof useVoiceReview>["review"];
 }
 
+interface RecentObservation {
+  readonly value: VoiceReviewRecentList;
+  /** Monotonic time at the start of the read, so its latency cannot extend retention. */
+  readonly startedAt: number;
+}
+
+function recentDeadline(entry: VoiceReviewRecentEntry, { value, startedAt }: RecentObservation) {
+  return draftTextDeadline(entry.draft, startedAt, value.server_now);
+}
+
+function expireRecent(observation: RecentObservation, now: number): RecentObservation {
+  let changed = false;
+  const entries = observation.value.entries.map((entry) => {
+    const deadline = recentDeadline(entry, observation);
+    const { draft } = entry;
+    const state =
+      draft.state === "deleted" || draft.state === "expired"
+        ? draft.state
+        : entry.text_state !== "available"
+          ? entry.text_state
+          : deadline === -Infinity || entry.text === null
+            ? "unavailable"
+            : now >= deadline
+              ? "expired"
+              : "available";
+    if (state === "available") return entry;
+    const readyLinks = entry.queue_delivery_links?.status === "ready";
+    if (
+      !readyLinks &&
+      state === entry.text_state &&
+      entry.text === null &&
+      entry.original_source_text === null &&
+      entry.text_origin === null &&
+      draft.text === null
+    )
+      return entry;
+    changed = true;
+    return {
+      ...entry,
+      draft: { ...draft, text: null },
+      text: null,
+      original_source_text: null,
+      text_origin: null,
+      text_state: state,
+      ...(readyLinks
+        ? { queue_delivery_links: null, queue_delivery_omission: "text_retention" as const }
+        : {}),
+    };
+  });
+  return changed ? { ...observation, value: { ...observation.value, entries } } : observation;
+}
+
 const RECENT_POLL_MS = 10_000;
 
 /**
@@ -1094,7 +1222,7 @@ export function useVoiceReviewMetadata(
   enabled: boolean,
 ): VoiceReviewMetadata {
   const { review } = useVoiceReview(environmentId);
-  const [recent, setRecent] = useState<VoiceReviewRecentList | null>(null);
+  const [observation, setObservation] = useState<RecentObservation | null>(null);
   const [registry, setRegistry] = useState<ThreadRegistryComposedSnapshot | null>(null);
   const [workstreams, setWorkstreams] = useState<ThreadRegistryWorkstreams | null>(null);
   const [recentFailed, setRecentFailed] = useState(false);
@@ -1106,14 +1234,30 @@ export function useVoiceReviewMetadata(
   const read = async () => {
     const fence = generation.current;
     const live = () => fence === generation.current;
+    const startedAt = performance.now();
     const prompts = review.recent().then(
       (value) => {
         if (!live()) return;
-        setRecent(value);
+        const receivedAt = performance.now();
+        setObservation((previous) =>
+          expireRecent(
+            {
+              value,
+              startedAt:
+                previous && Date.parse(value.server_now) <= Date.parse(previous.value.server_now)
+                  ? previous.startedAt
+                  : startedAt,
+            },
+            receivedAt,
+          ),
+        );
         setRecentFailed(false);
       },
       (cause: unknown) => {
-        if (live()) setRecentFailed(true);
+        if (live()) {
+          setRecentFailed(true);
+          if (pendingReadBlocks(cause)) setObservation(null);
+        }
         throw cause;
       },
     );
@@ -1178,5 +1322,37 @@ export function useVoiceReviewMetadata(
       document.removeEventListener("visibilitychange", poll);
     };
   }, [enabled]);
-  return { recent, registry, workstreams, recentFailed, labelsFailed, refresh, review };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Expire the cached projection independently of polling, including when a hidden page returns.
+  useEffect(() => {
+    if (!enabled || observation === null) return;
+    let timer: number | undefined;
+    const expire = () => {
+      window.clearTimeout(timer);
+      const now = performance.now();
+      setObservation((current) => (current === null ? null : expireRecent(current, now)));
+      let next = Infinity;
+      for (const entry of observation.value.entries) {
+        if (entry.text_state !== "available") continue;
+        const deadline = recentDeadline(entry, observation);
+        if (deadline > now) next = Math.min(next, deadline);
+      }
+      if (Number.isFinite(next))
+        timer = window.setTimeout(expire, Math.min(next - now, 2_147_483_647));
+    };
+    expire();
+    document.addEventListener("visibilitychange", expire);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", expire);
+    };
+  }, [enabled, observation]);
+  return {
+    recent: enabled ? (observation?.value ?? null) : null,
+    registry,
+    workstreams,
+    recentFailed,
+    labelsFailed,
+    refresh,
+    review,
+  };
 }

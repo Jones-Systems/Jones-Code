@@ -303,7 +303,10 @@ export function PromptEvidence({
           ]}
         />
       ) : null}
-      {entry && entry.original_source_text !== null && entry.original_source_text !== entry.text ? (
+      {item.text.kind === "available" &&
+      entry?.text_state === "available" &&
+      entry.original_source_text !== null &&
+      entry.original_source_text !== entry.text ? (
         <details>
           <summary className="cursor-pointer">Original transcript</summary>
           <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{entry.original_source_text}</p>

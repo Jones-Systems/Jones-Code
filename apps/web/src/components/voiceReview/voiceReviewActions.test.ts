@@ -71,7 +71,7 @@ function saved(text: string) {
 }
 
 const released = {
-  draft: draft({ revision: 4, state: "released", text: null }),
+  draft: draft({ revision: 4, state: "released", text: null, command_id: "command" }),
   edit_handle: null,
 } as const;
 
@@ -205,6 +205,60 @@ describe("voice review composition and actions", () => {
     expect(actions.text).toBe("remote update");
     expect(actions.instructions).toBe("");
     expect(actions.hasLocalWork).toBe(false);
+  });
+
+  it.each([
+    { state: "editing", revision: 3 },
+    { state: "paused", revision: 2 },
+  ] as const)(
+    "keeps local composition for an invalid save acknowledgement ($state, $revision)",
+    async ({ state, revision }) => {
+      const mutate = vi
+        .fn<VoiceReviewTransport["mutate"]>()
+        .mockResolvedValueOnce(lease)
+        .mockResolvedValueOnce({
+          draft: draft({ state, revision, text: "Local text" }),
+          edit_handle: null,
+        });
+      const actions = await legacyActions(held, {
+        mutate,
+        get: vi.fn().mockResolvedValue(editing),
+      });
+      actions.setText("Local text");
+      await idle(actions);
+      await actions.act("edit-save");
+      expect(actions.text).toBe("Local text");
+      expect(actions.hasChanges).toBe(true);
+      expect(actions.outcome).toBeNull();
+      expect(actions.uncertain).toBe(true);
+      expect(actions.draft).toEqual(editing);
+    },
+  );
+
+  it("keeps a conflict found by automatic readback until an explicit unchanged check", async () => {
+    const otherEdit = draft({ revision: 3, state: "paused", text: "Other tab's edit" });
+    const mutate = vi.fn<VoiceReviewTransport["mutate"]>().mockResolvedValueOnce(lease);
+    const get = vi.fn<VoiceReviewTransport["get"]>();
+    const actions = await legacyActions(held, { mutate, get });
+    actions.setText("Local text");
+    await idle(actions);
+    mutate.mockClear().mockRejectedValueOnce(new Error("lost save reply"));
+    get.mockResolvedValueOnce(editing).mockResolvedValue(otherEdit);
+    await actions.act("edit-save");
+    expect(actions.claimAutoRecheck(false)).toBe(true);
+    await actions.reconcile(false);
+    expect(actions.uncertain).toBe(false);
+    expect(actions.reviewRequired).toBe(true);
+    expect(actions.text).toBe("Local text");
+    await actions.act("edit-save");
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(held.id, "edit-save", {
+      expected_revision: editing.revision,
+      edit_handle: "opaque",
+      text: "Local text",
+    });
+    await actions.reconcile();
+    expect(actions.reviewRequired).toBe(false);
+    expect(actions.text).toBe("Local text");
   });
 
   it("never sends after a save conflict and keeps the local composition", async () => {

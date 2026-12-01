@@ -106,7 +106,13 @@ describe("Pending inline composition", () => {
         edit_handle: null,
       })
       .mockResolvedValueOnce({
-        draft: { ...editing, revision: revision + 3, state: "released", text: null },
+        draft: {
+          ...editing,
+          revision: revision + 3,
+          state: "released",
+          text: null,
+          command_id: "fixture-command",
+        },
         edit_handle: null,
       });
     const onDirtyChange = vi.fn();
@@ -673,7 +679,8 @@ describe("Pending inline composition", () => {
     expect(text()).toContain("Context coverage is not shown for this prompt.");
     expect(text()).toContain("Some context coverage details are not shown.");
     expect(text()).toContain("Some usage details are not shown.");
-    expect(text()).toContain("Only the most recent routing jobs are shown.");
+    expect(text()).toContain("Some routing jobs could not be shown.");
+    expect(text()).not.toContain("No routing jobs observed.");
     expect(text()).toContain("future_token");
     await screen.getByRole("button", { name: "Refresh diagnostics" }).click();
     expect(text()).toContain("Loading routing diagnostics…");
@@ -907,6 +914,41 @@ describe("Pending inline composition", () => {
     await act(() => vi.advanceTimersByTimeAsync(9_000));
     expect(voice.get).toHaveBeenCalledTimes(2);
     expect(voice.mutate).toHaveBeenCalledOnce();
+  });
+
+  it("keeps unsaved instructions while cached captured text expires", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    const current = {
+      ...draft,
+      expires_at: new Date(Date.parse(draft.server_now) + 5_000).toISOString(),
+    };
+    voice.list.mockResolvedValueOnce({ drafts: [current] }).mockRejectedValue(new Error("offline"));
+    voice.mutate.mockResolvedValueOnce({
+      draft: { ...current, state: "editing", revision: current.revision + 1 },
+      edit_handle: "lease",
+    });
+    await using screen = await render(pending(), { router: false });
+    const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
+    const field = screen.getByRole("textbox", { name: /Additional instructions/ });
+    expect((textarea.element() as HTMLTextAreaElement).value).toBe(current.text);
+    await act(() => input(field.element() as HTMLTextAreaElement, "Keep these local instructions"));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect((textarea.element() as HTMLTextAreaElement).value).toBe("");
+    expect((field.element() as HTMLTextAreaElement).value).toBe("Keep these local instructions");
+  });
+
+  it("reports an all-omitted Pending sample as a lower bound", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockResolvedValue({ drafts: [], omitted_draft_count: 2 });
+    const report = vi.fn();
+    await using screen = await render(
+      <EnvironmentVoiceReview environmentId={environmentId} onPendingCountChange={report} />,
+      { router: false },
+    );
+    expect(report).toHaveBeenLastCalledWith({ count: 0, qualifier: "+" });
+    expect(screen.container.textContent).toContain("No readable prompts in this sample.");
+    expect(screen.container.textContent).not.toContain("Nothing waiting for review.");
   });
 
   it("notes pending prompts the server could not read", async () => {

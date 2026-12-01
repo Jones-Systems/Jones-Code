@@ -30,9 +30,11 @@ function startAssignment(
   { thread, revision }: UnassignedThread,
   id: string,
 ) {
+  // A throttled expiry timer can leave this menu visible after its evidence expires.
+  if (Date.now() >= source.expiresAt) return null;
   const state = appAtomRegistry.get(controller.state);
   const live = readLivePersonalAssignments(thread.environmentId);
-  const current = sentThreadWorkstream(destination, source, state, live, Date.now());
+  const current = sentThreadWorkstream(destination, source, state, live);
   const key = personalThreadKey(thread);
   const option = sentAssignmentOptions(state, thread.environmentId).find((item) => item.id === id);
   if (

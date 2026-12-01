@@ -281,7 +281,11 @@ describe("voice review server bridge", () => {
   it("accepts scoped cookie bearer and DPoP principals across sessions and proof keys", async () =>
     withFixture(async (tokenFile) => {
       const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
-        Response.json(init?.method === "POST" ? { draft, edit_handle: null } : draft),
+        Response.json(
+          init?.method === "POST"
+            ? { draft: { ...draft, state: "paused", revision: 2 }, edit_handle: null }
+            : draft,
+        ),
       );
       const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
       for (const method of [
@@ -301,7 +305,10 @@ describe("voice review server bridge", () => {
             await expect(bridge.get(device, "capture")).resolves.toEqual(draft);
             await expect(
               bridge.mutate(device, "capture", "pause", { expected_revision: 1 }),
-            ).resolves.toEqual({ draft, edit_handle: null });
+            ).resolves.toEqual({
+              draft: { ...draft, state: "paused", revision: 2 },
+              edit_handle: null,
+            });
           }
         }
       }
@@ -429,6 +436,94 @@ describe("voice review server bridge", () => {
       ).rejects.toMatchObject({ _tag: "VoiceReviewUnavailableError" });
       expect(fetcher).toHaveBeenCalledTimes(2);
     }));
+  it.each([
+    { name: "retained", overrides: {}, elapsed: 0, retained: true },
+    { name: "expired", overrides: { expires_at: draft.server_now }, elapsed: 0, retained: false },
+    { name: "deleted", overrides: { state: "deleted" }, elapsed: 0, retained: false },
+    {
+      name: "malformed broker clock",
+      overrides: { server_now: "unknown" },
+      elapsed: 0,
+      retained: false,
+    },
+    { name: "malformed expiry", overrides: { expires_at: "unknown" }, elapsed: 0, retained: false },
+    {
+      name: "expires during the read",
+      overrides: { expires_at: "2026-10-02T00:00:01Z" },
+      elapsed: 1000,
+      retained: false,
+    },
+  ])(
+    "projects $name text on draft reads and acknowledgements",
+    ({ overrides, elapsed, retained }) =>
+      withFixture(async (tokenFile) => {
+        let time = 0;
+        const current = { ...draft, ...overrides };
+        const state = overrides.state === "deleted" ? "deleted" : "paused";
+        const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+          time += elapsed;
+          if (init?.method === "POST") {
+            return Response.json({
+              draft: {
+                ...current,
+                state: String(url).endsWith("/send-reviewed") ? "released" : state,
+                revision: 2,
+                command_id: "command",
+              },
+              edit_handle: null,
+            });
+          }
+          return Response.json(
+            String(url).includes("?scope")
+              ? { server_now: draft.server_now, drafts: [current] }
+              : current,
+          );
+        });
+        const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher, undefined, () => time);
+        const text = retained ? draft.text : null;
+        expect((await bridge.get(principal, draft.id)).text).toBe(text);
+        expect((await bridge.list(principal, "pending", 50)).drafts).toMatchObject([{ text }]);
+        expect(
+          (
+            await bridge.mutate(principal, draft.id, state === "deleted" ? "delete" : "pause", {
+              expected_revision: draft.revision,
+            })
+          ).draft.text,
+        ).toBe(text);
+        if (state !== "deleted") {
+          expect(
+            (
+              await bridge.sendReviewed(principal, draft.id, {
+                expected_revision: draft.revision,
+                workstream_id: null,
+              })
+            ).draft.text,
+          ).toBe(text);
+        }
+      }),
+  );
+
+  it.each([
+    { state: "held", revision: 2 },
+    { state: "paused", revision: 1 },
+  ])("rejects an unmatched pause acknowledgement at revision $revision ($state)", (overrides) =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
+        Response.json(
+          init?.method === "POST"
+            ? { draft: { ...draft, ...overrides }, edit_handle: null }
+            : draft,
+        ),
+      );
+      await expect(
+        makeVoiceReviewBridge(config(tokenFile), fetcher).mutate(principal, draft.id, "pause", {
+          expected_revision: draft.revision,
+        }),
+      ).rejects.toBeInstanceOf(VoiceReviewUnavailableError);
+      expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    }),
+  );
+
   it("rejects oversized response before decoding", async () =>
     withFixture(async (tokenFile) => {
       const fetcher = vi.fn<typeof fetch>(
@@ -862,6 +957,41 @@ describe("voice command queue receipt enrichment", () => {
           queue_delivery_links: null,
         });
       }
+    }));
+
+  it("withdraws retained text when the broker clock is unusable or enrichment outlasts retention", async () =>
+    withFixture(async (tokenFile) => {
+      let time = 0;
+      const nearExpiry = inlineEntry();
+      const entry = {
+        ...nearExpiry,
+        queue_delivery_links: undefined,
+        draft: { ...nearExpiry.draft, expires_at: "2026-10-02T00:00:01Z" },
+        original_source_text: "original transcript",
+      };
+      const fetcher = vi.fn<typeof fetch>(async (url) => {
+        if (String(url).includes("/recent?")) return Response.json(recent([entry]));
+        time += 1000;
+        return new Response(null, { status: 404 });
+      });
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher, undefined, () => time);
+      await expect(bridge.recent(principal)).resolves.toMatchObject({
+        entries: [
+          {
+            text: null,
+            text_state: "expired",
+            original_source_text: null,
+            text_origin: null,
+            draft: { text: null },
+            queue_delivery_omission: "text_retention",
+          },
+        ],
+      });
+      fetcher.mockResolvedValueOnce(Response.json({ ...recent([entry]), server_now: "unknown" }));
+      await expect(bridge.recent(principal)).resolves.toMatchObject({
+        entries: [{ text: null, text_state: "unavailable", original_source_text: null }],
+      });
+      expect(fetcher).toHaveBeenCalledTimes(3);
     }));
 
   it("degrades malformed inline receipt evidence to invalid_receipt without a legacy read", async () =>
@@ -1466,6 +1596,8 @@ describe("voice review responses across broker versions", () => {
         { ...draft, state: "expired" },
         { ...draft, state: "deleted" },
         { ...draft, server_now: draft.expires_at },
+        { ...draft, server_now: "unknown" },
+        { ...draft, expires_at: "unknown" },
       ]) {
         const result = await readDiagnostics(tokenFile, current, diagnosticsBody([job]));
         expect(JSON.stringify(result)).not.toContain(sentinel);
@@ -1473,6 +1605,26 @@ describe("voice review responses across broker versions", () => {
         expect(result.jobs[0]).toMatchObject({ manifest: {}, input_digest: "" });
         expect(result.unavailable).toContain("manifest");
       }
+    }));
+
+  it("withdraws the manifest when retention ends during the diagnostics read", async () =>
+    withFixture(async (tokenFile) => {
+      let time = 0;
+      const bridge = makeVoiceReviewBridge(
+        config(tokenFile),
+        async (url) => {
+          if (url === draftUrl)
+            return Response.json({ ...draft, expires_at: "2026-10-02T00:00:01Z" });
+          time += 1000;
+          return Response.json(diagnosticsBody([diagnosticsJob()]));
+        },
+        undefined,
+        () => time,
+      );
+      await expect(bridge.diagnostics(principal, draft.id)).resolves.toMatchObject({
+        jobs: [{ manifest: {}, input_digest: "", usage: { input_tokens: 12 } }],
+        unavailable: ["manifest"],
+      });
     }));
 
   it("projects manifest and usage to scalar fields inside retention", async () =>

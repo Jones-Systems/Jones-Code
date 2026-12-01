@@ -50,12 +50,12 @@ export function sentThreadWorkstream(
   source: SentReceiptSource | null,
   state: PersonalWorkstreamsState,
   live: ReadonlyMap<ThreadId, PersonalWorkstreamAssignment> | null,
-  now: number,
+  now?: number,
 ): SentThreadWorkstream {
   const receipt = destination.handoff;
   if (
     !source ||
-    source.expiresAt <= now ||
+    (now !== undefined && source.expiresAt <= now) ||
     !live ||
     !receipt ||
     destination.targetHostId !== source.hostId ||

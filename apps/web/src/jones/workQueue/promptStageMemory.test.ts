@@ -40,7 +40,7 @@ const queueItem = (overrides: Partial<Item> = {}): Item => ({
   native_handoff: proof,
   ...overrides,
 });
-const snapshot = (items: Item[], queueId = "queue"): WorkQueueMetadata => ({
+const snapshot = (items: Item[], queueId = "queue", observedAt = 2000): WorkQueueMetadata => ({
   schema: "codex.t3-work-queue-metadata/v2",
   source: {
     queue_id: queueId,
@@ -48,7 +48,7 @@ const snapshot = (items: Item[], queueId = "queue"): WorkQueueMetadata => ({
     environment_ref: "native-env",
     exporter_instance_id: "exporter",
   },
-  observed_at_ms: 2000,
+  observed_at_ms: observedAt,
   snapshot_token: "a".repeat(64),
   coverage: "complete",
   authority_effect: "none",
@@ -101,6 +101,7 @@ describe("prompt stage memory", () => {
       const second = sample(first.memory, {
         recent: [entry],
         snapshot: queue,
+        previousSnapshot: queue,
         nativeEnvironmentId: "native-env",
       });
       expect(second.result.queued).toEqual([]);
@@ -120,6 +121,7 @@ describe("prompt stage memory", () => {
       const third = sample(second.memory, {
         recent: [entry],
         snapshot: queue,
+        previousSnapshot: queue,
         nativeEnvironmentId: "native-env",
       });
       expect(third.result.sent.map((item) => item.key)).toEqual(["voice:released-1"]);
@@ -217,7 +219,7 @@ describe("prompt stage memory", () => {
     for (const entry of [lostLinks, { ...linked, queue_delivery_links: null }]) {
       const later = sample(first.memory, {
         recent: [entry],
-        snapshot: snapshot([]),
+        snapshot: snapshot([], "queue", 2001),
         nativeEnvironmentId: "native-env",
         queueSampleTrusted: true,
       });
@@ -237,7 +239,7 @@ describe("prompt stage memory", () => {
     const first = proved();
     const later = sample(first.memory, {
       recent: [linked],
-      snapshot: snapshot([]),
+      snapshot: snapshot([], "queue", 2001),
       nativeEnvironmentId: "native-env",
       queueSampleTrusted: true,
     });
@@ -272,7 +274,7 @@ describe("prompt stage memory", () => {
     };
     const unproved = sample(first.memory, {
       recent: [extra],
-      snapshot: snapshot([]),
+      snapshot: snapshot([], "queue", 2001),
       nativeEnvironmentId: "native-env",
       queueSampleTrusted: true,
     });
@@ -291,10 +293,83 @@ describe("prompt stage memory", () => {
     expect(placement(other.result)).toEqual(queuedOnly);
   });
 
+  it("treats a different exporter as a different source", () => {
+    const first = proved();
+    const queue = snapshot([], "queue", 2001);
+    const later = sample(first.memory, {
+      recent: [linked],
+      snapshot: { ...queue, source: { ...queue.source, exporter_instance_id: "restarted" } },
+      nativeEnvironmentId: "native-env",
+      queueSampleTrusted: true,
+    });
+    expect(placement(later.result)).toEqual(queuedOnly);
+    expect(later.memory.prompts.size).toBe(0);
+  });
+
+  it("requires an absence sample later than the one that proved the handoff", () => {
+    const first = proved();
+    for (const observedAt of [1999, 2000]) {
+      const later = sample(first.memory, {
+        recent: [lostLinks],
+        snapshot: snapshot([], "queue", observedAt),
+        nativeEnvironmentId: "native-env",
+        queueSampleTrusted: true,
+      });
+      expect(placement(later.result)).toEqual(queuedOnly);
+    }
+  });
+
+  it("requires the whole remembered delivery tuple when links remain ready", () => {
+    const first = proved();
+    const links = linked.queue_delivery_links!;
+    const delivery = links.deliveries[0]!;
+    for (const changed of [
+      { ...delivery, queue_request_id: "other-request" },
+      { ...delivery, destination: { ...delivery.destination, project_id: "other-project" } },
+    ]) {
+      const later = sample(first.memory, {
+        recent: [{ ...linked, queue_delivery_links: { ...links, deliveries: [changed] } }],
+        snapshot: snapshot([], "queue", 2001),
+        nativeEnvironmentId: "native-env",
+        queueSampleTrusted: true,
+      });
+      expect(placement(later.result)).toEqual(queuedOnly);
+    }
+  });
+
+  it("uses a queue-only receipt when lost links cannot be tied to the previous verified request", () => {
+    const first = proved();
+    const previousSnapshot = snapshot([queueItem()]);
+    const next = snapshot([queueItem()], "queue", 2002);
+    for (const [previous, current] of [
+      [previousSnapshot, snapshot([queueItem({ payload_sha256: "c".repeat(64) })], "queue", 2002)],
+      [snapshot([], "queue", 2001), next],
+      [null, next],
+    ] as const) {
+      const later = sample(first.memory, {
+        recent: [lostLinks],
+        snapshot: current,
+        previousSnapshot: previous,
+        nativeEnvironmentId: "native-env",
+        queueSampleTrusted: true,
+      });
+      expect(later.result.sent.map(({ key }) => key)).toEqual([queueItemKey("request")]);
+      expect(later.memory.prompts.size).toBe(0);
+      const restored = sample(later.memory, {
+        recent: [lostLinks],
+        snapshot: next,
+        previousSnapshot: current,
+        nativeEnvironmentId: "native-env",
+        queueSampleTrusted: true,
+      });
+      expect(restored.result.sent.map(({ key }) => key)).toEqual([queueItemKey("request")]);
+    }
+  });
+
   it("stays under Queued with empty memory, as after a reload", () => {
     const later = sample(emptyPromptStageMemory, {
       recent: [lostLinks],
-      snapshot: snapshot([]),
+      snapshot: snapshot([], "queue", 2001),
       nativeEnvironmentId: "native-env",
       queueSampleTrusted: true,
     });
@@ -317,7 +392,7 @@ describe("prompt stage memory", () => {
     expect(first.memory.prompts.get("released-1")?.complete).toBe(false);
     const later = sample(first.memory, {
       recent: [lostLinks],
-      snapshot: snapshot([]),
+      snapshot: snapshot([], "queue", 2001),
       nativeEnvironmentId: "native-env",
       queueSampleTrusted: true,
     });
@@ -333,7 +408,7 @@ describe("prompt stage memory", () => {
     ]) {
       const later = sample(first.memory, {
         recent: [entry],
-        snapshot: snapshot([]),
+        snapshot: snapshot([], "queue", 2001),
         nativeEnvironmentId: "native-env",
         queueSampleTrusted: true,
       });
@@ -350,7 +425,7 @@ describe("prompt stage memory", () => {
     for (const entry of [linked, lostLinks, linked]) {
       const later = sample(memory, {
         recent: [entry],
-        snapshot: snapshot([]),
+        snapshot: snapshot([], "queue", 2001),
         nativeEnvironmentId: "native-env",
         queueSampleTrusted: true,
       });

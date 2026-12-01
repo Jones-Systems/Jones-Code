@@ -2,30 +2,32 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useFrozenRows } from "../remoteAdmission/reviewHooks";
 import type { PromptWorkstreamLine } from "./promptWorkstreams";
-import { PromptRow, type PromptRowView } from "./PromptRow";
+import { PromptRow, type VisiblePromptRow } from "./PromptRow";
 
 export interface PromptListGroup {
   readonly key: string;
   readonly label: string;
-  readonly rows: readonly PromptRowView[];
+  readonly rows: readonly VisiblePromptRow[];
 }
 
 function usePromptFrozenRows(groups: readonly PromptListGroup[], viewKey: string | undefined) {
-  const rows = groups.flatMap((group) =>
-    group.rows.map((row) => ({ groupKey: group.key, groupLabel: group.label, viewKey, row })),
+  const positions = groups.flatMap((group) =>
+    group.rows.map(({ key }) => ({ groupKey: group.key, groupLabel: group.label, viewKey, key })),
   );
-  const frozen = useFrozenRows(rows, (record) => record.row.key);
+  const frozen = useFrozenRows(positions, (position) => position.key);
   if (!frozen.frozen || frozen.rows[0]?.viewKey !== viewKey || frozen.rows.length === 0)
     return { groups, handlers: frozen.handlers };
-  const latest = new Map(rows.map(({ row }) => [row.key, row]));
-  const pinned = new Map<string, { key: string; label: string; rows: PromptRowView[] }>();
+  const latest = new Map(
+    groups.flatMap((group) => group.rows.map((row) => [row.key, row] as const)),
+  );
+  const pinned = new Map<string, { key: string; label: string; rows: VisiblePromptRow[] }>();
   for (const record of frozen.rows) {
     let group = pinned.get(record.groupKey);
     if (!group) {
       group = { key: record.groupKey, label: record.groupLabel, rows: [] };
       pinned.set(record.groupKey, group);
     }
-    group.rows.push(latest.get(record.row.key) ?? { ...record.row, gone: true });
+    group.rows.push(latest.get(record.key) ?? { key: record.key, gone: true });
   }
   return { groups: [...pinned.values()], handlers: frozen.handlers };
 }
@@ -59,7 +61,7 @@ export function PromptMasterDetail({
   const wide = useMediaQuery("md");
   const container = useRef<HTMLDivElement>(null);
   const selectedShown = visibleGroups.some((group) =>
-    group.rows.some((row) => row.key === selectedKey),
+    group.rows.some((row) => !row.gone && row.key === selectedKey),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move keyboard focus to the expanded detail heading after a narrow-layout selection.
   useEffect(() => {
@@ -94,7 +96,7 @@ export function PromptMasterDetail({
                         onSelect={() => onSelect(row.key)}
                         onFilterWorkstream={onFilterWorkstream}
                       />
-                      {!wide && row.key === selectedKey ? (
+                      {!wide && !row.gone && row.key === selectedKey ? (
                         <div className="mt-2">{detail}</div>
                       ) : null}
                     </li>

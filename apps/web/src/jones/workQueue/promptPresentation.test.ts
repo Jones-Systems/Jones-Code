@@ -96,6 +96,36 @@ const handoff = (providerState?: "pending" | "running" | "error") => ({
   ...(providerState ? { providerState } : {}),
 });
 
+it("reports a split handoff total only when all siblings are accounted for", () => {
+  const entry = voiceReviewRecentFixture.entries[0]!;
+  const deliveries = Array.from({ length: 2 }, (_, index) => ({
+    delivery_id: `delivery-${index}`,
+    queue_request_id: `request-${index}`,
+    payload_sha256: "a".repeat(64),
+    destination: { backend: "t3", instance: "env", thread_id: "thread", project_id: null },
+  }));
+  const sent = item({
+    stage: "sent",
+    origin: "voice",
+    entry: { ...entry, queue_delivery_links: { status: "ready", reason: null, deliveries } },
+  });
+  expect(itemStatus(sent).label).toBe("1 handed off · total unknown");
+  expect(
+    itemStatus({
+      ...sent,
+      entry: {
+        ...entry,
+        queue_delivery_links: {
+          status: "ready",
+          reason: null,
+          deliveries,
+          unlinked_delivery_count: 0,
+        },
+      },
+    }).label,
+  ).toBe("1 of 2 handed off");
+});
+
 describe("pending draft status", () => {
   it("applies local state before the server state", () => {
     const held = draft({ state: "held" });
