@@ -144,6 +144,9 @@ function makeHarness(options: HarnessOptions = {}) {
   const generateThreadTitle = vi.fn(
     options.generateTitle ?? (() => Effect.succeed({ title: "Generated title" })),
   );
+  const closeTerminal = vi.fn(
+    (_input: Parameters<TerminalManager.TerminalManager["Service"]["close"]>[0]) => Effect.void,
+  );
   const externalServices = Layer.mergeAll(
     WorktreeSetupTracker.layer,
     layerNoTaskFolders,
@@ -151,7 +154,7 @@ function makeHarness(options: HarnessOptions = {}) {
       ? Layer.empty
       : Layer.succeed(RepoFreshness.RepoFreshness, options.repoFreshness),
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
-    Layer.mock(TerminalManager.TerminalManager)({ close: () => Effect.void }),
+    Layer.mock(TerminalManager.TerminalManager)({ close: closeTerminal }),
     // The project at /repo is a Git repository, as the Git workflow below reports.
     Layer.mock(CheckpointStore.CheckpointStore)({ isGitRepository: () => Effect.succeed(true) }),
     Layer.succeed(ProjectService.ProjectService, {
@@ -281,6 +284,7 @@ function makeHarness(options: HarnessOptions = {}) {
     ),
     createWorktree,
     removeWorktree,
+    closeTerminal,
     renameBranch,
     generateBranchName,
     generateThreadTitle,
@@ -1539,4 +1543,69 @@ it.live(
         ),
       );
     }),
+);
+
+// Only an app-owned delegated child's existing-worktree setup is observed and
+// prepared under Stop (DelegatedTaskWorkspace.test.ts covers that); a top-level
+// launch is unchanged.
+it.effect("leaves a top-level existing-worktree setup running in the background after Stop", () =>
+  Effect.gen(function* () {
+    const observed: Array<boolean> = [];
+    const harness = makeHarness({
+      // As the real runner does, report a completion only for an observed run.
+      runSetup: (input) =>
+        Effect.sync(() => observed.push(input.observeCompletion !== undefined)).pipe(
+          Effect.as({
+            status: "started" as const,
+            writeCompletion: Effect.void,
+            async: false,
+            scriptId: "setup",
+            scriptName: "Setup",
+            scriptCommand: "vp install",
+            terminalId: "setup",
+            cwd: "/repo-worktrees/existing",
+            ...(input.observeCompletion === undefined ? {} : { completion: Effect.never }),
+          }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:launch:existing-worktree-stop",
+          thread: "thread:launch:existing-worktree-stop",
+          message: "Start",
+          workspace: {
+            type: "existing_worktree",
+            worktreePath: "/repo-worktrees/existing",
+            branch: "feature/existing",
+          },
+        }),
+      );
+      // The agent is released without waiting for the unobserved setup.
+      yield* threads
+        .streamStoredEventsFrom({ threadId: launched.threadId, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" && stored.event.payload.status === "starting",
+          ),
+          Stream.runHead,
+        );
+      assert.deepEqual(observed, [false]);
+      yield* threads.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:stop:existing-worktree-stop"),
+        threadId: launched.threadId,
+      });
+      assert.equal(
+        (yield* threads.getThreadProjection(launched.threadId)).runs[0]?.status,
+        "interrupted",
+      );
+      // Stop leaves the setup terminal and the checkout alone.
+      assert.equal(harness.closeTerminal.mock.calls.length, 0);
+      assert.equal(harness.removeWorktree.mock.calls.length, 0);
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );

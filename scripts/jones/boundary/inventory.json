@@ -3926,6 +3926,8 @@
     "apps/server/src/jones/updates/launcherConnectComposition.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/delegationComposition.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/registrationComposition.test.ts": "jones-owned",
+    "apps/server/src/jones/mcp/registrationInventory.test.ts": "jones-owned",
+    "apps/server/src/jones/composition/serverComposition.test.ts": "jones-owned",
     "apps/web/src/jones/syncComposition/retainedControllers.browser.test.tsx": "jones-owned",
     "apps/desktop/src/app/DesktopLifecycle.test.ts": "jones-tests-in-upstream",
     "apps/server/src/assets/AssetAccess.test.ts": "jones-tests-in-upstream",

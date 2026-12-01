@@ -16,10 +16,12 @@ import {
   type ModelSelection,
   type OrchestrationV2ExecutionNode,
   ProjectId,
+  type PullRequestDetail,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderTurnId,
   RunId,
+  SourceControlProviderKind,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -66,6 +68,8 @@ import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+import * as PullRequestWatchReactor from "../../orchestration-v2/PullRequestWatchReactor.ts";
+import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
@@ -490,6 +494,58 @@ const queuedToolFixture = Effect.fnUntraced(function* (prefix: string) {
       );
     });
   return { ...fixture, turnId, now, queue, tool, writeTool, react, sessionSpy };
+});
+
+const watchedPullRequestDetail = (input: {
+  readonly projectId: ProjectId;
+  readonly number: number;
+  readonly at: string;
+}): PullRequestDetail => ({
+  provider: SourceControlProviderKind.make("github"),
+  capabilities: {
+    diff: true,
+    comment: true,
+    actions: [],
+    mergeMethods: [],
+    search: false,
+    checksAlwaysReport: true,
+    review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+    reviewers: { request: false, listCandidates: false },
+  },
+  viewerPermissions: {
+    actions: [],
+    comment: true,
+    resolve: true,
+    verdicts: [],
+    requestReviewers: false,
+  },
+  projectId: input.projectId,
+  projectTitle: "Watch wake",
+  workspaceRoot: "/workspace/watch",
+  repository: "pingdotgg/t3code",
+  number: input.number,
+  title: "Watched pull request",
+  body: "",
+  url: `https://github.com/pingdotgg/t3code/pull/${input.number}`,
+  author: { login: "agent-user", name: null, avatarUrl: null },
+  state: "open",
+  isDraft: false,
+  mergeability: "mergeable",
+  additions: 1,
+  deletions: 0,
+  changedFiles: 1,
+  headBranch: "feature",
+  headSha: "abc1234def",
+  baseBranch: "main",
+  createdAt: input.at,
+  updatedAt: input.at,
+  mergedAt: null,
+  closedAt: null,
+  reviewers: [],
+  labels: [],
+  checks: [{ name: "lint", status: "failure", description: null, url: null }],
+  mergeCapabilities: { merge: true, squash: true, rebase: true },
+  viewer: "agent-user",
 });
 
 it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
@@ -2178,5 +2234,112 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
           );
         }
       }),
+  );
+
+  it.effect("a restarted watch reactor reports news from the outage once and keeps stops", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projectId = ProjectId.make("pr-watch-restart-project");
+      yield* seedProject({
+        projectId,
+        title: "Watch restart",
+        workspaceRoot: "/workspace/watch-restart",
+        defaultModelSelection: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      });
+      const [watched, stopped] = ["watched", "stopped"].map((name) =>
+        ThreadId.make(`runtime-pull-request-watch-restart-${name}`),
+      );
+      for (const threadId of [watched!, stopped!]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`create:${threadId}`),
+          threadId,
+          projectId,
+          title: "Watch restart",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`watch:${threadId}`),
+          threadId,
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number: 11,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/11", source: "agent" },
+        });
+      }
+      let lint: "pending" | "success" = "pending";
+      // Each reactor starts with nothing in memory, as after a restart.
+      const restart = PullRequestWatchReactor.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.mock(PullRequestService.PullRequestService)({
+              detail: () =>
+                Effect.sync(() => ({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: 11,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  checks: [{ name: "lint", status: lint, description: null, url: null }],
+                })),
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+            }),
+          ),
+        ),
+      );
+      const summaries = (threadId: ThreadId) =>
+        Effect.map(orchestrator.getThreadRecords(threadId, ["messages"]), ({ messages }) =>
+          messages.flatMap((message) => message.notification?.summary ?? []),
+        );
+
+      yield* (yield* restart).sweep;
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`unwatch:${stopped}`),
+        threadId: stopped!,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 11,
+        watching: false,
+      });
+      // The checks finish while the server is down.
+      lint = "success";
+      yield* (yield* restart).sweep;
+      yield* (yield* restart).sweep;
+
+      assert.deepEqual(yield* summaries(watched!), ["#11: checks passed"]);
+      assert.isTrue(
+        (yield* orchestrator.getThreadShell(watched!))?.pullRequests?.[0]?.watch?.passed,
+      );
+      assert.deepEqual(yield* summaries(stopped!), []);
+      assert.isUndefined((yield* orchestrator.getThreadShell(stopped!))?.pullRequests?.[0]?.watch);
+      // Later cases share this layer and count reads of every watch.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make(`unwatch:${watched}`),
+        threadId: watched!,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 11,
+        watching: false,
+      });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });
