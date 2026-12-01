@@ -4,6 +4,8 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/hostService/",
     "packages/tailscale/src/jones/",
+    "apps/server/src/jones/cloud/serviceLog.ts",
+    "apps/server/src/jones/cloud/serviceLog.test.ts",
     "apps/server/src/jones/cloud/launcherPointer.ts",
     "apps/server/src/jones/cloud/launcherPointer.test.ts"
   ],
@@ -32,6 +34,10 @@
     },
     {
       "from": "apps/server/src/cloud/bootService.ts",
+      "to": "apps/server/src/jones/cloud/serviceLog.ts"
+    },
+    {
+      "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/serviceLog.ts"
     },
     {

@@ -637,6 +637,7 @@
     "apps/server/src/jones/cloud/qualifiedWriterObserverSocket.test.ts": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedWriterObserverSocket.ts": "jones-owned",
     "apps/server/src/jones/cloud/serviceLog.ts": "jones-owned",
+    "apps/server/src/jones/cloud/serviceLog.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailover.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailover.ts": "jones-owned",

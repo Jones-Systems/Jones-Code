@@ -26,11 +26,13 @@ import {
 } from "./jones/cloud/launcherPointer.ts";
 import { launcherHandoffProcessesQuiet } from "./jones/cloud/launcherHandoffProcesses.ts";
 import {
+  launcherFailureMessage,
   launcherDriftNotice,
   QualifiedCommitFailure,
   qualifiedRollbackRefusal,
   type QualifiedCommitAttempt,
 } from "./jones/cloud/qualifiedCommitAttempt.ts";
+import { BootServiceLog } from "./jones/cloud/serviceLog.ts";
 import {
   verifyStagedQualifiedRuntime,
   readStagedQualifiedReceipt,
@@ -458,16 +460,40 @@ async function boundServiceLog(logPath: string): Promise<void> {
   await NodeFSP.truncate(logPath, 0).catch(() => undefined);
 }
 
-async function serviceLogPath(
-  options: LauncherOptions,
+async function openManagedBootLog(
+  baseDir: string,
   serviceUnit: ServiceUnit | undefined,
-): Promise<string | undefined> {
-  if (options.logFile !== undefined) return options.logFile;
-  if (serviceUnit === undefined) return undefined;
-  const contents = await NodeFSP.readFile(serviceUnit.path)
-    .then(decodeServiceUnit)
-    .catch(() => undefined);
-  return contents === undefined ? undefined : serviceUnitLogPathOf(contents);
+): Promise<BootServiceLog | undefined> {
+  const redirected = isRegularFile(1) || isRegularFile(2);
+  if (!redirected && serviceUnit === undefined) return undefined;
+  const contents =
+    serviceUnit === undefined
+      ? undefined
+      : await NodeFSP.readFile(serviceUnit.path)
+          .then(decodeServiceUnit)
+          .catch(() => undefined);
+  const configured = contents === undefined ? undefined : serviceUnitLogPathOf(contents);
+  const logName = "boot-service.log";
+  if (redirected) {
+    const standard = NodePath.join(baseDir, "userdata", "logs", logName);
+    for (const logPath of new Set([configured, standard])) {
+      if (logPath === undefined || NodePath.basename(logPath) !== logName) continue;
+      const log = await BootServiceLog.open(logPath, [1, 2]).catch(() => undefined);
+      if (log !== undefined) return log;
+    }
+  }
+  // A foreground recovery launched with an installed unit still repairs its declared log.
+  const unitHome = contents === undefined ? undefined : serviceUnitBaseDirOf(contents);
+  if (
+    configured !== undefined &&
+    NodePath.basename(configured) === logName &&
+    unitHome !== undefined &&
+    NodePath.resolve(unitHome) === NodePath.resolve(baseDir)
+  ) {
+    const log = await BootServiceLog.open(configured, undefined).catch(() => undefined);
+    await log?.close();
+  }
+  return undefined;
 }
 
 const DB_FILE_SUFFIXES = ["", "-wal", "-shm"] as const;
@@ -707,7 +733,8 @@ async function copyWithoutOpening(source: string, destination: string): Promise<
 async function startOnlineDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
-  probe: Partial<BackupSpaceProbe> = {},
+  probe: Partial<BackupSpaceProbe> | undefined,
+  log: (line: string) => void,
 ): Promise<(() => Promise<void>) | undefined> {
   const backupDir = databaseBackupDir(baseDir, pending.id);
   if (await pathExists(backupDir)) return undefined;
@@ -722,7 +749,7 @@ async function startOnlineDatabaseBackup(
     NodeFSP.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
   const fallBack = async (cause: unknown) => {
     await discardStaging();
-    process.stderr.write(
+    log(
       `[service-launcher] Copying the database while the server runs failed; backing it up offline: ${cause instanceof Error ? cause.message : String(cause)}\n`,
     );
     return undefined;
@@ -1080,6 +1107,7 @@ async function cleanupTerminalDatabaseBackup(
   pending: PendingServiceUpdate,
   terminal?: "committed" | "rolled-back" | "failed-before-trial",
   required = false,
+  log: (line: string) => void = (line) => void process.stderr.write(line),
 ): Promise<void> {
   try {
     if (pending.qualified === undefined) await discardDatabaseBackup(baseDir, pending.id);
@@ -1093,7 +1121,7 @@ async function cleanupTerminalDatabaseBackup(
       );
   } catch (cause) {
     if (required) throw cause;
-    process.stderr.write(
+    log(
       `[service-launcher] Recovery payload cleanup did not finish${recoveryCleanupCategory(cause)}; the durable update outcome is unchanged and remaining recovery files were retained.\n`,
     );
   }
@@ -1290,24 +1318,22 @@ async function recoverServiceState(
   ) {
     throw new Error(missingServiceStateEvidence);
   }
-  // Exclude both a serving launcher and a concurrent qualified cache publication before selection.
-  return withQualifiedRuntimeLock(baseDir, "service-launcher-lock", () =>
-    withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
-      const release = await acquireServiceSelectionLock(statePath);
-      try {
-        const written = await readStateContents(statePath);
-        if (written !== undefined) return written;
-        if ((await recoveryStat(statePath)) !== undefined)
-          throw new Error(missingServiceStateEvidence);
-        const activeVersion = await installedRuntimeVersion(baseDir, serviceUnit);
-        if (activeVersion === undefined) throw new Error(missingServiceStateRuntime);
-        await writeServiceState(statePath, { protocol: SERVICE_LAUNCHER_PROTOCOL, activeVersion });
-        return NodeFSP.readFile(statePath, "utf8");
-      } finally {
-        release();
-      }
-    }),
-  );
+  // The caller holds the launcher lease. Exclude qualified cache publication before selection.
+  return withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
+    const release = await acquireServiceSelectionLock(statePath);
+    try {
+      const written = await readStateContents(statePath);
+      if (written !== undefined) return written;
+      if ((await recoveryStat(statePath)) !== undefined)
+        throw new Error(missingServiceStateEvidence);
+      const activeVersion = await installedRuntimeVersion(baseDir, serviceUnit);
+      if (activeVersion === undefined) throw new Error(missingServiceStateRuntime);
+      await writeServiceState(statePath, { protocol: SERVICE_LAUNCHER_PROTOCOL, activeVersion });
+      return NodeFSP.readFile(statePath, "utf8");
+    } finally {
+      release();
+    }
+  });
 }
 
 async function runtimeExists(baseDir: string, version: string): Promise<boolean> {
@@ -1504,7 +1530,8 @@ export class Launcher {
     readonly reserve: typeof reserveUpdateOperation;
   };
   readonly #now: () => number;
-  #state: ServiceState;
+  // Initialized under the launcher lease before ownership releases the recovery queue.
+  #state!: ServiceState;
   #child: ManagedChild | null = null;
   #timer: NodeJS.Timeout | undefined;
   #handoffHealthTimer: NodeJS.Timeout | undefined;
@@ -1529,6 +1556,7 @@ export class Launcher {
   readonly #stateDirOwnerPollMs: number;
   #stateDirFreeProbes = 0;
   readonly #output: number | undefined;
+  #bootLog: BootServiceLog | undefined;
   readonly #lockPath: string | undefined;
   #servingLock: { readonly close: () => void } | undefined;
   readonly #stopChildOverIpc: boolean;
@@ -1541,7 +1569,7 @@ export class Launcher {
 
   constructor(
     baseDir: string,
-    state: ServiceState,
+    state: ServiceState | undefined,
     options: {
       readonly backupSpaceProbe?: Partial<BackupSpaceProbe>;
       readonly serviceUnit?: ServiceUnit;
@@ -1579,7 +1607,7 @@ export class Launcher {
     // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
     this.#stopChildOverIpc = options.stopChildOverIpc ?? process.platform === "win32";
     this.#statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
-    this.#state = state;
+    if (state !== undefined) this.#state = state;
     this.#startupGateProtocol = options.startupGateProtocol;
     this.#preparedTimeoutMs = options.preparedTimeoutMs ?? PREPARED_TIMEOUT_MS;
     this.#backupAdapter = options.backupAdapter;
@@ -1605,7 +1633,7 @@ export class Launcher {
     return this.#now() - receivedAt > QUALIFIED_EXCHANGE_FENCE_MS;
   }
 
-  async run(): Promise<void> {
+  async run(loadState = () => readServiceState(this.#statePath)): Promise<void> {
     const ownership = Promise.withResolvers<void>();
     // Recovery queues before shutdown, but cannot inspect state until both launcher leases are held.
     this.#enqueue(async () => {
@@ -1629,10 +1657,26 @@ export class Launcher {
         return;
       }
       await withQualifiedRuntimeLock(this.#baseDir, "service-launcher-lock", async () => {
-        this.#state = await readServiceState(this.#statePath);
-        ownership.resolve();
-        await this.#completion.promise;
-        await this.#transitions;
+        // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
+        const platform = process.platform;
+        if (this.#output === undefined && (platform === "linux" || platform === "darwin")) {
+          this.#bootLog = await openManagedBootLog(this.#baseDir, this.#serviceUnit);
+        }
+        let failureLine: string | undefined;
+        try {
+          this.#state = await loadState();
+          ownership.resolve();
+          await this.#completion.promise;
+        } catch (cause) {
+          ownership.reject(cause);
+          if (this.#bootLog === undefined) throw cause;
+          await this.#completion.promise.catch(() => undefined);
+          failureLine = `[service-launcher] ${launcherFailureMessage(cause)}\n`;
+          this.#exitCode = 1;
+        } finally {
+          await this.#transitions;
+          await this.#bootLog?.close(failureLine);
+        }
       });
     } catch (cause) {
       ownership.reject(cause);
@@ -1677,20 +1721,19 @@ export class Launcher {
   }
 
   // Diagnostics are best-effort: a full log filesystem must not stop the launcher waiting for space.
-  #log(line: string): void {
+  readonly #log = (line: string): void => {
     try {
-      if (this.#output === undefined) process.stderr.write(line);
+      if (this.#bootLog !== undefined) this.#bootLog.write(line);
+      else if (this.#output === undefined) process.stderr.write(line);
       else NodeFS.writeSync(this.#output, line);
     } catch {}
-  }
+  };
 
   async #proposeRuntimeRetention(): Promise<void> {
     try {
       await proposeRuntimeStagingRetention(this.#baseDir);
     } catch {
-      process.stderr.write(
-        "[service-launcher] Runtime retention proposal held; generations preserved.\n",
-      );
+      this.#log("[service-launcher] Runtime retention proposal held; generations preserved.\n");
     }
   }
 
@@ -1709,7 +1752,7 @@ export class Launcher {
   }
 
   #recordDigestTiming(operationId: string | undefined, timing: QualifiedDigestTiming): void {
-    process.stderr.write(`${JSON.stringify(timing)}\n`);
+    this.#log(`${JSON.stringify(timing)}\n`);
     if (operationId === undefined) return;
     const records = this.#digestTimings.get(operationId) ?? [];
     if (
@@ -1736,7 +1779,7 @@ export class Launcher {
       this.#digestTimings.delete(update.id);
     } catch {
       // Diagnostics cannot change the committed pointer or replace the original update failure.
-      process.stderr.write("[service-launcher] Update timing evidence could not be retained.\n");
+      this.#log("[service-launcher] Update timing evidence could not be retained.\n");
     }
   }
 
@@ -1906,7 +1949,7 @@ export class Launcher {
     // The launcher that reserved an operation it never recorded as pending is gone.
     await settleAbandonedUpdateOperations(this.#baseDir, this.#state.update).catch(
       (cause: unknown) =>
-        process.stderr.write(
+        this.#log(
           `[service-launcher] Abandoned update operations remain unresolved: ${cause instanceof Error ? cause.message : String(cause)}\n`,
         ),
     );
@@ -1933,7 +1976,7 @@ export class Launcher {
         release();
       }
     } catch (error) {
-      process.stderr.write(
+      this.#log(
         `[service-launcher] Could not clear ${restartPending}: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     }
@@ -2096,6 +2139,8 @@ export class Launcher {
       reason === "launcher-restarted" && pending.phase === "accepted"
         ? "failed-before-trial"
         : undefined,
+      false,
+      this.#log,
     );
     if (startChild) await this.#startChild(next.activeVersion, "active", outcome);
   }
@@ -2122,7 +2167,7 @@ export class Launcher {
       });
     } catch {
       // Diagnostic failure must never replace the exception that deliberately restarts the launcher.
-      process.stderr.write(
+      this.#log(
         "[service-launcher] Pre-trial cause could not be retained; original failure preserved.\n",
       );
     }
@@ -2246,8 +2291,9 @@ export class Launcher {
       ...(update === undefined ? {} : { update }),
     };
     const spawnArguments = runtimeSpawnArguments(paths);
-    const appendStdout = this.#output === undefined && isRegularFile(1);
-    const appendStderr = this.#output === undefined && isRegularFile(2);
+    const bootLog = this.#bootLog;
+    const appendStdout = this.#output === undefined && (bootLog !== undefined || isRegularFile(1));
+    const appendStderr = this.#output === undefined && (bootLog !== undefined || isRegularFile(2));
     const child = NodeChildProcess.spawn(spawnArguments.command, spawnArguments.args, {
       env: {
         ...this.#environment,
@@ -2259,8 +2305,13 @@ export class Launcher {
           ? ["inherit", appendStdout ? "pipe" : "inherit", appendStderr ? "pipe" : "inherit", "ipc"]
           : ["ignore", this.#output, this.#output, "ipc"],
     });
-    if (child.stdout !== null) appendOutput(child.stdout, 1);
-    if (child.stderr !== null) appendOutput(child.stderr, 2);
+    if (bootLog !== undefined) {
+      if (child.stdout !== null) bootLog.pipe(child.stdout);
+      if (child.stderr !== null) bootLog.pipe(child.stderr);
+    } else {
+      if (child.stdout !== null) appendOutput(child.stdout, 1);
+      if (child.stderr !== null) appendOutput(child.stderr, 2);
+    }
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error) => reject(error);
       child.once("error", onError);
@@ -2440,7 +2491,7 @@ export class Launcher {
           ? last.status
           : "waiting";
     const notice = launcherDriftNotice(this.#launcherVersion, childVersion, status);
-    if (notice !== undefined) process.stderr.write(notice);
+    if (notice !== undefined) this.#log(notice);
   }
 
   async #publishCapability(child: ManagedChild): Promise<void> {
@@ -2530,7 +2581,7 @@ export class Launcher {
       )
         throw new Error("Launcher handoff qualified runtime identity differs.");
     } catch {
-      process.stderr.write(
+      this.#log(
         "[service-launcher] Automatic launcher handoff refused changed or unverifiable runtime bytes.\n",
       );
       await reply("unavailable");
@@ -2997,9 +3048,12 @@ export class Launcher {
     const finishOnlineBackup =
       pending.qualified !== undefined
         ? undefined
-        : await startOnlineDatabaseBackup(this.#baseDir, pending, this.#backupSpaceProbe).catch(
-            () => undefined,
-          );
+        : await startOnlineDatabaseBackup(
+            this.#baseDir,
+            pending,
+            this.#backupSpaceProbe,
+            this.#log,
+          ).catch(() => undefined);
     this.#child = null;
     await this.#terminate(child.process);
     await this.#retractCapability(child.process);
@@ -3122,7 +3176,7 @@ export class Launcher {
               qualified: { ...startupReceipt, generation: committed.id },
             }),
       });
-      await cleanupTerminalDatabaseBackup(this.#baseDir, pending, "committed");
+      await cleanupTerminalDatabaseBackup(this.#baseDir, pending, "committed", false, this.#log);
       await this.#proposeRuntimeRetention();
     } catch (cause) {
       const attempt = this.#qualifiedCommitAttempt;
@@ -3176,7 +3230,7 @@ export class Launcher {
         release();
       }
     } catch (error) {
-      process.stderr.write(
+      this.#log(
         `[service-launcher] Could not point ${unit.path} at t3@${version}: ${error instanceof Error ? error.message : String(error)}\n`,
       );
     }
@@ -3352,6 +3406,8 @@ export class Launcher {
           this.#baseDir,
           pending,
           status === "rolled-back" ? "rolled-back" : undefined,
+          false,
+          this.#log,
         );
       });
     if (pending.qualified !== undefined) await withStoppedServerOwnership(this.#baseDir, restore);
@@ -3394,18 +3450,7 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     const environment = await readServiceEnvironment(baseDir, managerEnvironment);
     const statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
     const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);
-    const contents =
-      (await readStateContents(statePath)) ??
-      (await recoverServiceState(baseDir, statePath, serviceUnit));
-    let state = parseServiceState(contents);
-    if (state === undefined) {
-      state = adoptLegacyServiceState(contents);
-      if (state === undefined) throw new Error("Service state is invalid or unsupported.");
-      if (!(await runtimeExists(baseDir, state.activeVersion))) {
-        throw new Error(`Selected t3@${state.activeVersion} runtime is missing or incomplete.`);
-      }
-    }
-    const logPath = await serviceLogPath(options, serviceUnit);
+    const logPath = options.logFile;
     if (logPath !== undefined) {
       await boundServiceLog(logPath);
       logTimer = setInterval(
@@ -3413,7 +3458,7 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
         SERVICE_LOG_CHECK_INTERVAL_MS,
       ).unref();
     }
-    const launcher = new Launcher(baseDir, state, {
+    const launcher = new Launcher(baseDir, undefined, {
       environment,
       startupGateProtocol: readJonesStartupGateProtocol(),
       ...(serviceUnit === undefined ? {} : { serviceUnit }),
@@ -3429,7 +3474,19 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       process.stdin.resume();
     }
     try {
-      await launcher.run();
+      await launcher.run(async () => {
+        const contents =
+          (await readStateContents(statePath)) ??
+          (await recoverServiceState(baseDir, statePath, serviceUnit));
+        const state = parseServiceState(contents);
+        if (state !== undefined) return state;
+        const legacy = adoptLegacyServiceState(contents);
+        if (legacy === undefined) throw new Error("Service state is invalid or unsupported.");
+        if (!(await runtimeExists(baseDir, legacy.activeVersion))) {
+          throw new Error(`Selected t3@${legacy.activeVersion} runtime is missing or incomplete.`);
+        }
+        return legacy;
+      });
       if (launcher.exitCode !== 0) process.exitCode = launcher.exitCode;
     } finally {
       if (watchConsole) {

@@ -746,7 +746,9 @@ setInterval(() => {}, 1_000);
       );
 
       const { size } = yield* fs.stat(plan.logPath);
-      expect(Number(size)).toBeLessThan(oversized);
+      expect(Number(size)).toBeLessThanOrEqual(10 * 1024 * 1024);
+      const archive = yield* fs.stat(`${plan.logPath}.1`);
+      expect(Number(archive.size)).toBe(10 * 1024 * 1024);
     }),
   );
 
