@@ -65,6 +65,7 @@ import {
 import {
   showPersonalFailure,
   showPersonalPositionRejected,
+  showPersonalPositionUnconfirmed,
   showPinnedUnpinFailure,
 } from "../jones/workstreams/personalNotifications";
 import {
@@ -2574,17 +2575,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           );
           return result._tag === "Success";
         },
+        live: {
+          thread: (row) => readThreadShell(scopeThreadRef(row.environmentId, row.id)),
+          state: () => appAtomRegistry.get(workstreamController.controller.state),
+        },
         onAssignmentFailure: showPersonalFailure,
         onPositionRejected: showPersonalPositionRejected,
-        onPositionFailure: (assignmentSaved) => {
-          toastManager.add({
-            type: "error",
-            title: "Thread position could not be saved",
-            description: assignmentSaved
-              ? "The Workstream assignment was saved, but the drop position could not be saved. Refresh before retrying."
-              : "The drop position could not be saved. Refresh before retrying.",
-          });
-        },
+        onPositionFailure: showPersonalPositionUnconfirmed,
       });
     },
   );
