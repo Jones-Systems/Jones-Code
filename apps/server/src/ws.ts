@@ -2022,6 +2022,8 @@ export const layerWsRpc = (
       // Jones: settings.json problems join the keybindings issues clients already receive.
       const settingsFileIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
         serverSettings.issues ?? Effect.succeed([]);
+      // Jones: while settings.json is unreadable, the snapshot carries the last settings and the issue.
+      const settingsForClients = serverSettings.getSettingsForClients ?? serverSettings.getSettings;
 
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
         readonly usageLimitsCommand: boolean;
@@ -2043,7 +2045,7 @@ export const layerWsRpc = (
             )
           : commandProviders;
         const settings = ServerSettings.redactServerSettingsForClient(
-          yield* serverSettings.getSettings,
+          yield* settingsForClients,
           settingsClient,
         );
         const environment = yield* serverEnvironment.getDescriptor;

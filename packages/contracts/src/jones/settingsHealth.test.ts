@@ -121,6 +121,26 @@ describe("a save refused over an unparseable settings file", () => {
     }
   });
 
+  it("names an unreadable file", () => {
+    const error = new ServerSettingsError({
+      settingsPath,
+      operation: "read-file",
+      settingsFileProblem: "unreadable",
+    });
+    expect(error.message).toBe(
+      `Settings were not saved: ${settingsPath} cannot be read. Fix its permissions or replace it, then try again.`,
+    );
+  });
+
+  it("applies the file reason only to a file read", () => {
+    const error = new ServerSettingsError({
+      settingsPath,
+      operation: "write-file",
+      settingsFileProblem: "invalid-json",
+    });
+    expect(error.message).toBe(`Server settings write-file failed at ${settingsPath}.`);
+  });
+
   it("still decodes on an older client, which shows its generic message", () => {
     const encoded = encodeSettingsError(
       new ServerSettingsError({

@@ -63,9 +63,15 @@ export const makeSettingsFileHealth = (settingsPath: string) => {
             ? null
             : { kind: "malformed", reason: malformedReason(raw) };
       }),
+    /**
+     * A file that vanished between the existence check and the read (a replace in progress) is
+     * not unreadable; the next load sees the replacement, so the state is left as it was.
+     */
     recordReadFailure: (cause: unknown) =>
       Effect.sync(() => {
-        problem = { kind: "unreadable", code: readFailureCode(cause) };
+        const code = readFailureCode(cause);
+        if (code === "ENOENT" || code === "NotFound") return;
+        problem = { kind: "unreadable", code };
       }),
     /** The parse failure a refused save names, when the file is malformed. */
     get malformedReason() {

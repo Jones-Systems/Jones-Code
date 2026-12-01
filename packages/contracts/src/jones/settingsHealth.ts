@@ -16,7 +16,7 @@ export const SettingsUnreadableIssue = Schema.Struct({
 });
 
 /**
- * Why a save was refused over a settings.json that does not parse. A string on the wire, so a
+ * Why a save was refused over a settings.json the server cannot use. A string on the wire, so a
  * newer server's reason still decodes; an unknown reason keeps the generic message.
  */
 export const SettingsFileProblem = Schema.String;
@@ -30,6 +30,8 @@ export const settingsFileProblemMessage = (
       return `Settings were not saved: ${settingsPath} is not valid JSON. Fix or remove the file, then try again.`;
     case "invalid-settings":
       return `Settings were not saved: ${settingsPath} does not match the settings format. Fix or remove the file, then try again.`;
+    case "unreadable":
+      return `Settings were not saved: ${settingsPath} cannot be read. Fix its permissions or replace it, then try again.`;
     default:
       return undefined;
   }

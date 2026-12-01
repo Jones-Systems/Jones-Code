@@ -6,13 +6,20 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
-import { malformedReason, readFailureCode, settingsFileIssue } from "./SettingsFileHealth.ts";
+import { ServerSettingsError } from "@t3tools/contracts";
+import {
+  makeSettingsFileHealth,
+  malformedReason,
+  readFailureCode,
+  settingsFileIssue,
+} from "./SettingsFileHealth.ts";
 
 const layerServerSettings = () =>
   ServerSettingsModule.layer.pipe(
@@ -31,6 +38,12 @@ const settingsLayer = () =>
 
 const issuesOf = (service: ServerSettingsModule.ServerSettingsService["Service"]) =>
   service.issues ?? Effect.succeed([]);
+
+const settingsForClients = (service: ServerSettingsModule.ServerSettingsService["Service"]) =>
+  service.getSettingsForClients ?? service.getSettings;
+
+// What a client receives for a refused save: the error as its RPC union encodes it.
+const encodeSettingsError = Schema.encodeSync(ServerSettingsError);
 
 describe("settings file problems", () => {
   it("tells broken JSON from JSON the settings schema rejects", () => {
@@ -53,6 +66,21 @@ describe("settings file problems", () => {
     assert.equal(readFailureCode(failure(undefined)), "PermissionDenied");
     assert.equal(readFailureCode(new Error("plain")), "Unknown");
   });
+
+  it.effect("does not call a file that vanished mid-read unreadable", () =>
+    Effect.gen(function* () {
+      const health = makeSettingsFileHealth("/x/settings.json");
+      const vanished = PlatformError.systemError({
+        _tag: "NotFound",
+        module: "FileSystem",
+        method: "readFileString",
+        cause: Object.assign(new Error("gone"), { code: "ENOENT" }),
+      });
+      yield* health.recordReadFailure(vanished);
+      assert.isFalse(health.unreadable);
+      assert.deepEqual(yield* health.issues, []);
+    }),
+  );
 
   it("describes the path and failure class, never the file's contents", () => {
     const path = "/home/me/.t3/userdata/settings.json";
@@ -185,6 +213,11 @@ describe("an unreadable settings file", () => {
         // The refused save names the unreadable file, and nothing is written over it.
         const refused = yield* Effect.flip(service.updateSettings({ defaultAutoPull: true }));
         assert.equal(refused.operation, "read-file");
+        assert.equal(refused.settingsFileProblem, "unreadable");
+        assert.equal(
+          refused.message,
+          `Settings were not saved: ${config.settingsPath} cannot be read. Fix its permissions or replace it, then try again.`,
+        );
         yield* fs.chmod(config.settingsPath, 0o600);
         assert.equal(
           yield* fs.readFileString(config.settingsPath),
@@ -193,3 +226,95 @@ describe("an unreadable settings file", () => {
       }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
   );
 });
+
+describe("a refused save over a malformed file", () => {
+  // Secret-looking values a hand edit could leave in the file.
+  const cases = [
+    {
+      label: "invalid JSON",
+      raw: `{ "apiKey": sk-SECRET-json-0123456789 }`,
+      secret: "sk-SECRET-json",
+    },
+    {
+      label: "schema-rejected JSON",
+      // Schema errors name the path, so a key the user chose (here an MCP server name) is quoted.
+      raw: `{ "mcpServers": { "sk-SECRET-schema-0123456789": { "command": 5 } } }`,
+      secret: "sk-SECRET-schema",
+    },
+  ];
+  it.effect.each(cases)("sends clients nothing from the file for $label", ({ raw, secret }) =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(config.settingsPath, raw);
+
+      const refused = yield* Effect.flip(service.updateSettings({ defaultAutoPull: true }));
+      assert.equal(refused.operation, "read-file");
+      const sent = JSON.stringify({
+        error: encodeSettingsError(refused),
+        issues: yield* issuesOf(service),
+      });
+      assert.include(sent, config.settingsPath);
+      assert.notInclude(sent, secret);
+      assert.equal(yield* fs.readFileString(config.settingsPath), raw);
+    }).pipe(Effect.provide(settingsLayer())),
+  );
+});
+
+describe("settings for a client's config snapshot", () => {
+  it.live("serve the last loaded settings while the file is unreadable", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+      yield* service.start;
+      yield* service.getSettings;
+      const changes = yield* service.subscribeChanges;
+
+      yield* fs.remove(config.settingsPath);
+      yield* fs.makeDirectory(config.settingsPath);
+      yield* changes.pipe(
+        Stream.mapEffect(() => issuesOf(service)),
+        Stream.filter((issues) => issues.some((issue) => issue.kind === "settings.unreadable")),
+        Stream.runHead,
+      );
+
+      assert.equal((yield* Effect.flip(service.getSettings)).operation, "read-file");
+      assert.equal((yield* settingsForClients(service)).responseStreamingMode, "turn");
+    }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
+  );
+
+  it.effect("fail, without falling back to defaults, when nothing was ever loaded", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.makeDirectory(config.settingsPath);
+
+      const error = yield* Effect.flip(settingsForClients(service));
+      assert.equal(error.operation, "read-file");
+    }).pipe(Effect.provide(settingsLayer())),
+  );
+});
+
+it.effect("tells subscribers when an unreadable file becomes readable without a watcher", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    // No `start`, so no file watcher: only the recovering read can publish the change.
+    const service = yield* ServerSettingsModule.ServerSettingsService;
+    const changes = yield* service.subscribeChanges;
+    yield* fs.makeDirectory(config.settingsPath);
+    yield* Effect.flip(service.getSettings);
+
+    yield* fs.remove(config.settingsPath, { recursive: true });
+    yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+    yield* service.getSettings;
+
+    const published = yield* changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+    assert.equal(published.responseStreamingMode, "turn");
+    assert.deepEqual(yield* issuesOf(service), []);
+  }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
+);
