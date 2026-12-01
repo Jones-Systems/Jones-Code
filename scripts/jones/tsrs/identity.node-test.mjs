@@ -262,7 +262,10 @@ NodeTest.test(
           const killCalls = () => kill.mock.calls.map((call) => call.arguments);
           controller.abort("SIGTERM");
           // runFork installs Effect's sleep during abort dispatch, before either tick.
-          NodeAssert.deepEqual(schedule.mock.calls.map((call) => call.arguments[1]), [10_000]);
+          NodeAssert.deepEqual(
+            schedule.mock.calls.map((call) => call.arguments[1]),
+            [10_000],
+          );
 
           await waitForMarker(termReceived);
           t.mock.timers.tick(9_999);
@@ -270,7 +273,11 @@ NodeTest.test(
           NodeAssert.equal(process.kill(pid, 0), true);
 
           t.mock.timers.tick(1);
-          NodeAssert.deepEqual(killCalls(), [[pid, "SIGTERM"], [pid, 0], [pid, "SIGKILL"]]);
+          NodeAssert.deepEqual(killCalls(), [
+            [pid, "SIGTERM"],
+            [pid, 0],
+            [pid, "SIGKILL"],
+          ]);
           NodeAssert.equal(kill.mock.calls.at(-1).result, true);
         },
       }),
@@ -279,8 +286,7 @@ NodeTest.test(
     try {
       NodeAssert.equal(await job, 143);
     } finally {
-      t.mock.restoreAll();
-      t.mock.timers.reset();
+      t.mock.reset();
       jobs.delete(job);
     }
     NodeAssert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
