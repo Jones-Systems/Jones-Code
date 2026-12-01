@@ -381,8 +381,14 @@ export const listen: Effect.Effect<
         }
         if (startup._tag !== "Failing") return;
         const { _tag, ...failure } = startup;
-        if (Option.isSome(yield* Ref.getAndSet(failureRef, Option.some(failure)))) {
-          yield* render;
+        const previous = yield* Ref.getAndSet(failureRef, Option.some(failure));
+        if (Option.isSome(previous)) {
+          // Copy uses the latest output; only a new reason reloads the open window.
+          if (
+            previous.value.reason !== failure.reason ||
+            previous.value.managedPolicy !== failure.managedPolicy
+          )
+            yield* render;
           return;
         }
         // The backend manager already logs each failure's reason.

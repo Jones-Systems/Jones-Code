@@ -23,16 +23,20 @@ export type ReadinessFailureDecision =
   | { readonly _tag: "AwaitMigration" }
   /** Report and keep the run: stopping a migration partway can be unsafe. */
   | { readonly _tag: "MigrationStalled"; readonly report: string }
-  /** Report, then stop this run so the manager's restart path replaces it. */
+  /** Report, then stop this silent run so the manager's restart path replaces it. */
   | { readonly _tag: "Restart"; readonly report: string }
-  /** Report and keep the run, so a late readiness still recovers without another restart. */
+  /** Report and keep the run: it is still producing output, or restarts are exhausted. */
   | { readonly _tag: "ReportAndWait"; readonly report: string };
 
 export interface ReadinessFailureInput {
   readonly migrating: boolean;
   readonly nowMs: number;
-  /** When the run started or last showed new migration progress. */
+  /** When the run started, or migrations last started, advanced or finished. */
   readonly lastMigrationActivityMs: number;
+  /** When the run started or last wrote stdout or stderr. */
+  readonly lastOutputMs: number;
+  /** The readiness wait that just expired. */
+  readonly readinessWindowMs: number;
   /** Restarts already counted since the last stable readiness. */
   readonly restartAttempt: number;
   readonly restartLimit: number;
@@ -55,7 +59,11 @@ export function decideReadinessFailure(input: ReadinessFailureInput): ReadinessF
       report: `The database upgrade has shown no progress for ${minutes(limit)}. It is still running, because stopping an upgrade partway can be unsafe.`,
     };
   }
-  if (!input.restartable) return { _tag: "ReportAndWait", report: READINESS_TIMEOUT_REPORT };
+  // A slow start that keeps logging, or just finished migrating, is still working. Only a run
+  // silent for the whole expired window counts as hung.
+  const silentFor = input.nowMs - Math.max(input.lastOutputMs, input.lastMigrationActivityMs);
+  if (!input.restartable || silentFor < input.readinessWindowMs)
+    return { _tag: "ReportAndWait", report: READINESS_TIMEOUT_REPORT };
   if (input.restartAttempt >= input.restartLimit) {
     return {
       _tag: "ReportAndWait",
@@ -69,13 +77,20 @@ export const readinessFailureAction = (
   decision: ReadinessFailureDecision,
 ): ReadinessFailureAction => (decision._tag === "Restart" ? "restart" : "wait");
 
-/** New migration output counts as progress only when the parsed step changes. */
-export function migrationProgressAdvanced(
-  previous: DatabaseMigrationProgress | null,
-  next: DatabaseMigrationProgress | null,
-): boolean {
-  if (previous === null || next === null) return previous !== next;
-  return previous.current !== next.current || previous.total !== next.total;
+export interface MigrationState {
+  readonly running: boolean;
+  readonly progress: DatabaseMigrationProgress | null;
+}
+
+/** Migration activity: migrations starting or finishing, or the parsed step changing. */
+export function migrationActivity(previous: MigrationState, next: MigrationState): boolean {
+  if (previous.running !== next.running) return true;
+  if (previous.progress === null || next.progress === null)
+    return previous.progress !== next.progress;
+  return (
+    previous.progress.current !== next.progress.current ||
+    previous.progress.total !== next.progress.total
+  );
 }
 
 export interface RunEndInput {

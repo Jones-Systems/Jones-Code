@@ -852,6 +852,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         )
       : undefined;
   // Cold WSL boots across /mnt/c can exceed one probe budget; retry while the backend is alive.
+  // Supervision restarts only a backend that wrote nothing for a whole expired window.
   const probeReadiness = Effect.fn("desktop.backendProcess.probeReadiness")(() =>
     awaitReady.pipe(
       Effect.flatMap(() => options.onReady?.(handle.pid) ?? Effect.void),
@@ -970,8 +971,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
   const migrationProgress = yield* Ref.make<DatabaseMigrationProgress | null>(null);
-  // Supervision clocks for the current run: its last migration progress and when it became ready.
+  // Supervision state for the current run: its last output, last migration activity, whether
+  // migrations are running, and when it became ready.
+  const outputAt = yield* Ref.make(0);
   const migrationActivityAt = yield* Ref.make(0);
+  const migrationRunning = yield* Ref.make(false);
   const readySince = yield* Ref.make<{ readonly runId: number; readonly atMs: number } | null>(
     null,
   );
@@ -1074,6 +1078,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           ready: false,
           config: Option.some(config.value),
           preflightFailureAttempt: resetFatalPreflightCounter ? 0 : latest.preflightFailureAttempt,
+          // An explicit start after a stop begins a fresh restart count.
+          restartAttempt: current.desiredRunning ? latest.restartAttempt : 0,
         }));
 
         const preflightFailure = config.value.preflightFailure;
@@ -1310,7 +1316,10 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 }));
                 yield* Ref.set(outputTail, "");
                 yield* Ref.set(migrationProgress, null);
-                yield* Ref.set(migrationActivityAt, yield* Clock.currentTimeMillis);
+                const startedAt = yield* Clock.currentTimeMillis;
+                yield* Ref.set(outputAt, startedAt);
+                yield* Ref.set(migrationActivityAt, startedAt);
+                yield* Ref.set(migrationRunning, false);
                 yield* spec.onMigrationProgress?.(null) ?? Effect.void;
                 outputDecoders = makeOutputDecoders();
                 yield* backendOutputLog.beginSession({
@@ -1359,6 +1368,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                       isRunningDatabaseMigrations(yield* Ref.get(outputTail)),
                     nowMs: yield* Clock.currentTimeMillis,
                     lastMigrationActivityMs: yield* Ref.get(migrationActivityAt),
+                    lastOutputMs: yield* Ref.get(outputAt),
+                    readinessWindowMs: error.timeoutMs,
                     restartAttempt: (yield* SubscriptionRef.get(state)).restartAttempt,
                     restartLimit: STARTUP_FAILURE_RESTART_ATTEMPTS,
                     restartable: config.value.jonesColdBackendPermit === undefined,
@@ -1387,6 +1398,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 }).pipe(
                   Effect.flatMap((output) =>
                     Effect.gen(function* () {
+                      const now = yield* Clock.currentTimeMillis;
+                      yield* Ref.set(outputAt, now);
                       const latest = yield* SubscriptionRef.get(state);
                       if (
                         !latest.ready &&
@@ -1400,8 +1413,15 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                             return [[previous, next] as const, next];
                           },
                         );
-                        if (BackendSupervision.migrationProgressAdvanced(previous, progress)) {
-                          yield* Ref.set(migrationActivityAt, yield* Clock.currentTimeMillis);
+                        const running = isRunningDatabaseMigrations(output);
+                        const wasRunning = yield* Ref.getAndSet(migrationRunning, running);
+                        if (
+                          BackendSupervision.migrationActivity(
+                            { running: wasRunning, progress: previous },
+                            { running, progress },
+                          )
+                        ) {
+                          yield* Ref.set(migrationActivityAt, now);
                         }
                         yield* spec.onMigrationProgress?.(progress) ?? Effect.void;
                       }

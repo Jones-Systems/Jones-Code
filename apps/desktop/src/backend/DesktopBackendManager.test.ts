@@ -1329,6 +1329,124 @@ describe("backend supervision", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("keeps a slow start that is still logging until it becomes ready", () =>
+    Effect.gen(function* () {
+      const reports = yield* Queue.unbounded<string>();
+      const ready = yield* Deferred.make<void>();
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                // Loading state on a busy machine: a log line every 30 s, ready at 3.5 minutes.
+                stdout: Stream.tick(Duration.seconds(30)).pipe(
+                  Stream.map(() => new TextEncoder().encode("loading projections\n")),
+                ),
+                getOutputFd: (fd) =>
+                  fd === 5
+                    ? Stream.fromEffect(
+                        Effect.sleep(Duration.seconds(210)).pipe(
+                          Effect.as(new TextEncoder().encode(`${readyLine}\n`)),
+                        ),
+                      )
+                    : Stream.empty,
+                exitCode: Effect.never,
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }),
+              }),
+            ),
+          ),
+        ),
+        onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        onStartupFailure: (failure) => Queue.offer(reports, failure.reason).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(211));
+      yield* Deferred.await(ready);
+      assert.equal(kills, 0);
+      assert.deepStrictEqual(yield* drain(reports), [
+        "The server started but did not become ready in time.",
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("waits a full window after a migration finishes before stopping a backend", () =>
+    Effect.gen(function* () {
+      let kills = 0;
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                getOutputFd: neverReadyControlChannel,
+                // A fresh database: migrations finish at 2:50 without a parsed step, then silence.
+                stdout: Stream.concat(
+                  Stream.make(new TextEncoder().encode(`${DATABASE_MIGRATIONS_STARTED_MESSAGE}\n`)),
+                  Stream.fromEffect(
+                    Effect.sleep(Duration.seconds(170)).pipe(
+                      Effect.as(
+                        new TextEncoder().encode(`${DATABASE_MIGRATIONS_FINISHED_MESSAGE}\n`),
+                      ),
+                    ),
+                  ),
+                ),
+                exitCode: Effect.never,
+                kill: () =>
+                  Effect.sync(() => {
+                    kills += 1;
+                  }),
+              }),
+            ),
+          ),
+        ),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(181));
+      assert.equal(kills, 0);
+      // The next expired window is silent from start to end, so the backend counts as hung.
+      yield* TestClock.adjust(Duration.minutes(3));
+      assert.equal(kills, 1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("starts a fresh restart count after an explicit stop and start", () =>
+    Effect.gen(function* () {
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.gen(function* () {
+              const killed = yield* Deferred.make<void>();
+              // Like the real spawner, closing the run's scope stops its child.
+              yield* Scope.addFinalizer(
+                yield* Scope.Scope,
+                Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+              );
+              return makeProcess({
+                exitCode: Effect.raceFirst(
+                  Effect.sleep(Duration.seconds(5)),
+                  Deferred.await(killed),
+                ).pipe(Effect.as(ChildProcessSpawner.ExitCode(1))),
+                kill: () => Deferred.succeed(killed, undefined).pipe(Effect.asVoid),
+              });
+            }),
+          ),
+        ),
+      });
+      yield* instance.start;
+      yield* TestClock.adjust(Duration.seconds(12));
+      assert.equal((yield* instance.snapshot).restartAttempt, 2);
+      yield* instance.stop();
+      yield* instance.start;
+      assert.equal((yield* instance.snapshot).restartAttempt, 0);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("reports a backend that crashes soon after each readiness", () =>
     Effect.gen(function* () {
       const reports = yield* Queue.unbounded<string>();

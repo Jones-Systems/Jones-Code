@@ -71,6 +71,7 @@
     "apps/web/src/closedViewStore.ts": "hook",
     "apps/web/src/reopenClosedView.ts": "hook",
     "apps/desktop/src/backend/DesktopBackendPool.test.ts": "jones-tests-in-upstream",
+    "apps/desktop/src/backend/DesktopBackendPool.ts": "accepted-shared",
     "apps/desktop/src/backend/DesktopHomeOwner.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ChatView.queuedEdit.browser.test.tsx": "jones-tests-in-upstream",

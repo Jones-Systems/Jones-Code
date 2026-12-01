@@ -5,15 +5,19 @@ import {
   MIGRATION_STALL_LIMIT_MS,
   READINESS_TIMEOUT_REPORT,
   decideReadinessFailure,
-  migrationProgressAdvanced,
+  migrationActivity,
   readinessFailureAction,
   restartAttemptAfterRunEnd,
 } from "./backendSupervision.ts";
 
+const WINDOW_MS = 180_000;
+// A run that has been silent, outside any migration, for the whole expired window.
 const base = {
   migrating: false,
   nowMs: 1_000_000,
-  lastMigrationActivityMs: 1_000_000,
+  lastMigrationActivityMs: 1_000_000 - WINDOW_MS,
+  lastOutputMs: 1_000_000 - WINDOW_MS,
+  readinessWindowMs: WINDOW_MS,
   restartAttempt: 0,
   restartLimit: 3,
   restartable: true,
@@ -32,6 +36,16 @@ describe("decideReadinessFailure", () => {
       report: "The server did not become ready after 3 restarts.",
     });
     expect(readinessFailureAction(exhausted)).toBe("wait");
+  });
+
+  it("keeps a run that wrote output or finished migrating within the expired window", () => {
+    const working = { _tag: "ReportAndWait", report: READINESS_TIMEOUT_REPORT };
+    expect(decideReadinessFailure({ ...base, lastOutputMs: base.nowMs - WINDOW_MS + 1 })).toEqual(
+      working,
+    );
+    expect(
+      decideReadinessFailure({ ...base, lastMigrationActivityMs: base.nowMs - 10_000 }),
+    ).toEqual(working);
   });
 
   it("reports without restarting a run the manager cannot restart", () => {
@@ -66,17 +80,21 @@ describe("decideReadinessFailure", () => {
   });
 });
 
-describe("migrationProgressAdvanced", () => {
-  it("counts only a change of parsed step", () => {
-    expect(migrationProgressAdvanced(null, null)).toBe(false);
-    expect(migrationProgressAdvanced(null, { current: 1, total: 3 })).toBe(true);
-    expect(migrationProgressAdvanced({ current: 1, total: 3 }, { current: 1, total: 3 })).toBe(
-      false,
-    );
-    expect(migrationProgressAdvanced({ current: 1, total: 3 }, { current: 2, total: 3 })).toBe(
-      true,
-    );
-    expect(migrationProgressAdvanced({ current: 3, total: 3 }, null)).toBe(true);
+describe("migrationActivity", () => {
+  const state = (running: boolean, current?: number) => ({
+    running,
+    progress: current === undefined ? null : { current, total: 3 },
+  });
+
+  it("counts a start, a finish or a new step, but not repeated output", () => {
+    expect(migrationActivity(state(true), state(true))).toBe(false);
+    expect(migrationActivity(state(true, 1), state(true, 1))).toBe(false);
+    expect(migrationActivity(state(false), state(true))).toBe(true);
+    expect(migrationActivity(state(true, 1), state(true, 2))).toBe(true);
+    expect(migrationActivity(state(true), state(true, 1))).toBe(true);
+    // A fresh database finishes without ever printing a parsed step.
+    expect(migrationActivity(state(true), state(false))).toBe(true);
+    expect(migrationActivity(state(true, 3), state(false))).toBe(true);
   });
 });
 

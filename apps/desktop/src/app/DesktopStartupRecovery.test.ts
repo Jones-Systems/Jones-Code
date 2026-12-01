@@ -358,10 +358,24 @@ it.effect("shows and copies the latest startup failure reason", () =>
       const refreshed = yield* Queue.take(loads);
       expect(refreshed).toContain("did not become ready after 3 restarts");
       expect(refreshed).toContain("latest run output");
+      // A repeat of the same reason does not reload the window for its new output alone.
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server did not become ready after 3 restarts.",
+        managedPolicy: false,
+        output: "repeated run output",
+      });
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server could not start (code=1).",
+        managedPolicy: false,
+        output: "newest run output",
+      });
+      expect(yield* Queue.take(loads)).toContain("could not start (code=1)");
       navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/copy");
       const text = yield* Deferred.await(copied);
-      expect(text).toContain("did not become ready after 3 restarts");
-      expect(text).toContain("latest run output");
+      expect(text).toContain("could not start (code=1)");
+      expect(text).toContain("newest run output");
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );
