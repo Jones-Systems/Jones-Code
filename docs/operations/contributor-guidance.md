@@ -533,8 +533,21 @@ same-repository pull requests to the default branch. Each PR and shard has
 its own archives. A cache hit needs matching inputs and recorded producer
 evidence. Each shard with hits reruns one of them fresh as an audit. The
 transfer-budget and service-control tests always run fresh. Shards using the
-cache path do not contribute timings. Main pushes run fresh and supply the
-shard weights. Manual, stacked, fork and unknown-scope runs also stay fresh.
+cache path do not contribute timings. Main pushes run fresh and publish timing
+weights for reviewed refreshes and explicit `weights_source_run_id` pins.
+Manual, stacked, fork and unknown-scope runs also stay fresh.
+
+Unpinned server runs use the [wall-time map at the tested revision](../../scripts/jones/server-shard-weights/fixed-weights.json).
+Adopting this map or a reviewed refresh can move tests between shards. Reruns
+at the same revision keep their assignment, and a new map digest starts a new
+result-cache archive scope. Newly discovered files enter at 0.6 seconds each.
+For a refresh, verify at least two successful first attempts of main CI and
+download their combined weight and all corresponding timing artifacts into
+one scratch directory per run, with each artifact in its named subdirectory.
+Run `node scripts/jones/server-shard-weights/aggregate-cli.ts --generate-fixed <run-directory> <run-directory>`
+to reproduce each input from complete fresh timings and print the mean map for
+review. Commit the generated map through a pull request.
+
 New archives require headroom within GitHub's included cache allowance. The
 [Jones PR cache capacity workflow](../../.github/workflows/jones-pr-cache-capacity.yml)
 checks usage during and after PR CI. Above 9 GiB, it deletes PR-scoped

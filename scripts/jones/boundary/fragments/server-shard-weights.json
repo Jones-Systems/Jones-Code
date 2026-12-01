@@ -12,6 +12,10 @@
     {
       "from": "apps/server/src/testUtils/weightedShardSequencer.ts",
       "to": "scripts/jones/server-shard-weights/envelope.ts"
+    },
+    {
+      "from": "apps/server/src/testUtils/weightedShardSequencer.ts",
+      "to": "scripts/jones/server-shard-weights/fixed.ts"
     }
   ]
 }

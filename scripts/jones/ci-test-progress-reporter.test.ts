@@ -196,7 +196,15 @@ describe("CI progress reporter", () => {
         related: [],
         targetedFiles: 0,
       },
-      weightsInput: { mode: "checked-in" },
+      weightsInput: {
+        mode: "checked-in",
+        digest: weightsDigest(
+          NodeFS.readFileSync(
+            new URL("server-shard-weights/fixed-weights.json", import.meta.url),
+            "utf8",
+          ),
+        ),
+      },
       manifest: ["src/first.test.ts", "src/second.test.ts"],
     });
     expect(records.at(-1)).toMatchObject({

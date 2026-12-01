@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { parseCapture } from "./aggregate.ts";
 import {
   CAPTURE_IDENTITY_FILES,
+  LEGACY_CAPTURE_IDENTITY_FILES,
   CAPTURE_SCHEMA,
   CaptureWriter,
   type CaptureHeader,
@@ -42,7 +43,7 @@ const header: CaptureHeader = {
   shardCount: 1,
   runner: { image: "ubuntu24", imageVersion: "20261012.1", release: "6.11" },
   tools: { node: "v24.13.1", vitest: "5.0.1", vitePlus: "1.0.0" },
-  identities: Object.fromEntries(CAPTURE_IDENTITY_FILES.map((path) => [path, "b".repeat(64)])),
+  identities: Object.fromEntries(LEGACY_CAPTURE_IDENTITY_FILES.map((path) => [path, "b".repeat(64)])),
   fileParallelism: false,
   filters: {
     filenamePatterns: [],
@@ -99,7 +100,8 @@ describe("CaptureWriter", () => {
 });
 
 describe("CAPTURE_IDENTITY_FILES", () => {
-  it.each(CAPTURE_IDENTITY_FILES)("names a file in the repository: %s", (path) => {
+  const paths = [...new Set([...CAPTURE_IDENTITY_FILES, ...LEGACY_CAPTURE_IDENTITY_FILES])];
+  it.each(paths)("names a file in the repository: %s", (path) => {
     expect(NodeFS.statSync(NodePath.join(repoRoot, path)).isFile()).toBe(true);
   });
 });
