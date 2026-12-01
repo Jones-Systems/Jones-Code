@@ -6,7 +6,8 @@ import * as Schema from "effect/Schema";
 /**
  * A newer Codex can send lifecycle notifications the generated schema rejects. Recovery keeps
  * what the adapter needs to match and settle the active turn and drops what this build cannot
- * read; the adapter's own turn matching and terminal idempotency still apply.
+ * read; the adapter's own turn matching and terminal idempotency still apply. An unknown turn
+ * status deliberately becomes a failure, so a turn this build cannot read never reports success.
  */
 export const CODEX_EVENT_UNDECODABLE = "codex_event_undecodable";
 
@@ -20,6 +21,7 @@ interface TurnErrorGuards {
 }
 
 const isTurnItem = Schema.is(CodexSchema.V2TurnCompletedNotification__ThreadItem);
+const isUserInput = Schema.is(CodexSchema.V2TurnCompletedNotification__UserInput);
 const isItemsView = Schema.is(CodexSchema.V2TurnCompletedNotification__TurnItemsView);
 
 const turnCompletedErrorGuards: TurnErrorGuards = {
@@ -56,6 +58,27 @@ function recoverTurnError(value: unknown, guards: TurnErrorGuards) {
   };
 }
 
+/**
+ * A user message proves Codex recorded the prompt, so an unreadable one is kept as a stand-in
+ * with its readable parts; dropping it would make an interrupted turn look like a dropped prompt
+ * and let Resume deliver the prompt again. Other unreadable items are dropped.
+ */
+function recoverTurnItem(item: unknown): ReadonlyArray<unknown> {
+  if (isTurnItem(item)) return [item];
+  if (!Predicate.isObject(item) || item.type !== "userMessage" || typeof item.id !== "string")
+    return [];
+  return [
+    {
+      type: "userMessage",
+      id: item.id,
+      content: Array.isArray(item.content) ? item.content.filter(isUserInput) : [],
+      ...(item.clientId === null || typeof item.clientId === "string"
+        ? { clientId: item.clientId }
+        : {}),
+    },
+  ];
+}
+
 function undecodableStatusMessage(status: unknown, nativeMessage: string | undefined) {
   const note =
     `Codex reported a turn status (${JSON.stringify(status) ?? "missing"}) this Jones Code ` +
@@ -73,8 +96,7 @@ function recoverTurnCompleted(params: unknown): unknown {
     threadId: params.threadId,
     turn: {
       id: turn.id,
-      // Readable items still prove delivery, such as the user message of a queued input.
-      items: Array.isArray(turn.items) ? turn.items.filter(isTurnItem) : [],
+      items: Array.isArray(turn.items) ? turn.items.flatMap(recoverTurnItem) : [],
       ...(isItemsView(turn.itemsView) ? { itemsView: turn.itemsView } : {}),
       ...(isOptionalInteger(turn.startedAt) ? { startedAt: turn.startedAt } : {}),
       ...(isOptionalInteger(turn.completedAt) ? { completedAt: turn.completedAt } : {}),

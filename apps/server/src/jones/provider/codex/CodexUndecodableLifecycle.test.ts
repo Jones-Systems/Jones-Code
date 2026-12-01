@@ -82,6 +82,30 @@ describe("CodexUndecodableLifecycle", () => {
     assert.isUndefined(recovered.turn.error);
   });
 
+  it("keeps an unreadable user message as a stand-in with its readable parts", () => {
+    const text = { type: "text", text: "Continue" } as const;
+    const raw = completed({
+      status: "interrupted",
+      items: [
+        {
+          type: "userMessage",
+          id: "user-1",
+          clientId: "client-1",
+          content: [text, { type: "futureInput", ref: "x" }],
+        },
+        { type: "userMessage", id: "user-2", content: "not a list" },
+        { type: "userMessage", content: [text] },
+      ],
+    });
+    assert.isFalse(isCompleted(raw));
+
+    const recovered = decodeCompleted(recover("turn/completed", raw));
+    assert.deepEqual(recovered.turn.items, [
+      { type: "userMessage", id: "user-1", clientId: "client-1", content: [text] },
+      { type: "userMessage", id: "user-2", content: [] },
+    ]);
+  });
+
   it("fails a turn with an unknown status and names the version mismatch", () => {
     const raw = completed({
       status: "suspended",
