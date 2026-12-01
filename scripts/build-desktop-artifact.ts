@@ -26,6 +26,7 @@ import gnomeCaptureBundle from "../apps/desktop/gnome-extension/bundle.json" wit
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
 import { requireJonesBuildTarget } from "./jones/platforms/supportedTargets.ts";
+import { lockStageDependencies, readStageLockfile } from "./jones/staging/lockedStageDependencies.ts";
 import {
   applyCompanionPackageVariant,
   companionPackageMetadata,
@@ -3782,7 +3783,10 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     );
   }
 
-  const stageDependencies =
+  const stageLockfile = yield* readStageLockfile(repoRoot);
+  // Desktop declarations win the merge, so they also win the lockfile lookup.
+  const stageDependencies = yield* lockStageDependencies(
+    stageLockfile,
     options.platform === "win"
       ? { ...resolvedDesktopRuntimeDependencies }
       : resolveMergedStageDependencies({
@@ -3791,7 +3795,9 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
           desktopDependencies: resolvedDesktopRuntimeDependencies,
           arch: options.arch,
           fffNodeVersion: serverPackageJson.dependencies["@ff-labs/fff-node"],
-        });
+        }),
+    ["apps/desktop", "apps/server"],
+  );
   const stagePatchedDependencies = createStagePatchedDependencies(
     workspacePatchedDependencies,
     stageDependencies,
@@ -3879,7 +3885,11 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       serverDistDir: distDirs.serverDist,
       arch: options.arch,
       appVersion,
-      runtimeExternalDependencies: resolvedServerRuntimeExternalDependencies,
+      runtimeExternalDependencies: yield* lockStageDependencies(
+        stageLockfile,
+        resolvedServerRuntimeExternalDependencies,
+        ["apps/server"],
+      ),
       fffNodeVersion: serverPackageJson.dependencies["@ff-labs/fff-node"],
       allowBuilds: workspaceAllowBuilds,
       patchedDependencies: workspacePatchedDependencies,

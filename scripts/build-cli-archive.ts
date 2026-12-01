@@ -24,6 +24,7 @@ import rootPackageJson from "../package.json" with { type: "json" };
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
 import { requireJonesBuildTarget } from "./jones/platforms/supportedTargets.ts";
+import { lockStageDependencies, readStageLockfile } from "./jones/staging/lockedStageDependencies.ts";
 import {
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
@@ -157,10 +158,14 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
       hint: "The archive stages fff's platform binary from this version.",
     });
   }
-  const dependencies = {
-    ...selectCliRuntimeExternalDependencies(serverDependencies),
-    ...resolveFffNativeDependencies(input.platform, input.arch, fffNodeVersion),
-  };
+  const dependencies = yield* lockStageDependencies(
+    yield* readStageLockfile(input.repoRoot),
+    {
+      ...selectCliRuntimeExternalDependencies(serverDependencies),
+      ...resolveFffNativeDependencies(input.platform, input.arch, fffNodeVersion),
+    },
+    ["apps/server"],
+  );
   const patchedDependencies = createStagePatchedDependencies(
     workspace.patchedDependencies ?? {},
     dependencies,
