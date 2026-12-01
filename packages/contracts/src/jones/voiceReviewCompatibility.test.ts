@@ -108,7 +108,16 @@ const baselineLinks = baselineStrict({
   unlinked_delivery_count: Schema.optional(
     baselineNonNegative.check(Schema.isLessThanOrEqualTo(200)),
   ),
-});
+}).check(
+  Schema.makeFilter((value) =>
+    value.status === "ready"
+      ? value.reason === null &&
+        value.deliveries.length + (value.unlinked_delivery_count ?? 0) <= 200
+      : value.reason !== null &&
+        value.deliveries.length === 0 &&
+        (value.unlinked_delivery_count === undefined || value.unlinked_delivery_count === 0),
+  ),
+);
 const baselineRegistryId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(4096));
 const baselineAssociation = Schema.Struct({
   subject: baselineRegistryId.check(Schema.isPattern(/^(thread|prompt):.+$/)),

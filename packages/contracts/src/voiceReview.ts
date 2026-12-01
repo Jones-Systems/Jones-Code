@@ -264,8 +264,9 @@ export const VoiceReviewQueueDeliveryLinks = Schema.Struct({
 export type VoiceReviewQueueDeliveryLinks = typeof VoiceReviewQueueDeliveryLinks.Type;
 
 /**
- * Whether the server withheld an entry's queue delivery links: "none" (nothing withheld),
- * "no_command" (the draft has no command) or "text_retention" (hidden with the retained text).
+ * Whether the server withheld an entry's queue delivery links: "none" (nothing withheld, even
+ * when the broker itself sent null links), "no_command" (the draft has no command) or
+ * "text_retention" (hidden with the retained text).
  */
 export const VoiceReviewQueueDeliveryOmission = Schema.Literals([
   "none",

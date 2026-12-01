@@ -1341,6 +1341,23 @@ describe("voice review responses across broker versions", () => {
       expect(result.entries[0]?.queue_delivery_omission).toBe("no_command");
     }));
 
+  it("drops a broker omission before projection, so it never reaches encode as unknown", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          recent([
+            entry({ queue_delivery_omission: "brand_new", queue_delivery_links: readyLinks }),
+            entry({ queue_delivery_omission: "brand_new", queue_delivery_links: null }),
+          ]),
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      const omissions = result.entries.map((item) => item.queue_delivery_omission);
+      expect(omissions).toEqual(["none", "none"]);
+      expect(omissions).not.toContain("unknown");
+      expect(JSON.stringify(encodeRecent(result))).not.toContain("brand_new");
+    }));
+
   it("returns diagnostics with the draft revision the server read", async () =>
     withFixture(async (tokenFile) => {
       const current = { ...draft, revision: 4 };

@@ -21,13 +21,20 @@ export const knownOr = <Known extends Schema.Top, const Fallback extends string 
     input: unknown,
   ) => Option.Option<Known["Encoded"]>;
   const isKnown = Schema.is(Schema.toType(known) as never) as (input: unknown) => boolean;
+  const fallbackJson = JSON.stringify(fallback);
+  const isEqualFallback = (input: unknown) =>
+    typeof input === "object" && input !== null && JSON.stringify(input) === fallbackJson;
   return Schema.Unknown.pipe(
     Schema.decodeTo(
       Schema.declare(
-        (input): input is Known["Type"] | Fallback => input === fallback || isKnown(input),
+        (input): input is Known["Type"] | Fallback =>
+          input === fallback || isKnown(input) || isEqualFallback(input),
       ),
       {
-        decode: SchemaGetter.transform((raw) => Option.getOrElse(decodeKnown(raw), () => fallback)),
+        // A fresh copy per decode, so no caller can change another caller's fallback.
+        decode: SchemaGetter.transform((raw) =>
+          Option.getOrElse(decodeKnown(raw), () => structuredClone(fallback)),
+        ),
         encode: SchemaGetter.transformEffect((value) =>
           Effect.fromOption(encodeKnown(value)).pipe(
             Effect.mapError(

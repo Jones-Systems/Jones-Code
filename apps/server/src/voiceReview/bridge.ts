@@ -199,7 +199,12 @@ const decodeBrokerRecentList = Schema.decodeUnknownSync(
     entries: Schema.Array(Schema.Unknown).check(Schema.isMaxLength(200)),
   }),
 );
-const decodeVoiceReviewRecentEntryOption = Schema.decodeUnknownOption(VoiceReviewRecentEntry);
+// The omission is this server's own annotation, so a broker-sent value is never decoded or kept.
+const { queue_delivery_omission: _brokerOmission, ...brokerRecentEntryFields } =
+  VoiceReviewRecentEntry.fields;
+const decodeVoiceReviewRecentEntryOption = Schema.decodeUnknownOption(
+  Schema.Struct(brokerRecentEntryFields),
+);
 const decodeThreadRegistrySnapshot = Schema.decodeUnknownSync(ThreadRegistrySnapshot);
 const decodeThreadRegistryComposedSnapshot = Schema.decodeSync(ThreadRegistryComposedSnapshot);
 const decodeThreadRegistryWorkstreams = Schema.decodeUnknownSync(ThreadRegistryWorkstreams);

@@ -611,6 +611,34 @@ describe("Pending inline composition", () => {
       .toBeVisible();
   });
 
+  it("marks a server-current reading stale after the caller's prompt advances", async () => {
+    const diagnostics = vi.fn(async (id: string) => ({
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: id,
+      source_id: draft.source_id,
+      draft_revision: 3,
+      current_draft_revision: 3,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: [],
+    }));
+    const view = (revision: number) => (
+      <RoutingDiagnostics
+        draftId={draft.id}
+        currentRevision={revision}
+        fetchDiagnostics={diagnostics}
+      />
+    );
+    await using screen = await render(view(3), { router: false });
+    await expect.element(screen.getByText("Routing: proposed · prompt revision 3")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Read at revision");
+    await act(() => screen.rerender(view(4)));
+    expect(screen.container.textContent).toContain(
+      "Read at revision 3; the prompt is now at revision 4. Refresh diagnostics.",
+    );
+    expect(diagnostics).toHaveBeenCalledOnce();
+  });
+
   it("says pending prompts could not be read when no read has succeeded", async () => {
     using _fixture = setupVoiceFixture();
     voice.list.mockRejectedValue(new Error("Pending read failed"));

@@ -26,6 +26,18 @@ describe("knownOr", () => {
     expect(Schema.encodeUnknownSync(schema)("red")).toBe("red");
   });
 
+  it("returns a fresh fallback on every decode", () => {
+    const Point = Schema.Struct({ x: Schema.Number });
+    const decode = Schema.decodeUnknownSync(knownOr(Point, { x: 0 }));
+    const first = decode("unreadable") as { x: number };
+    const second = decode(null);
+    expect(first).toEqual({ x: 0 });
+    expect(second).toEqual({ x: 0 });
+    expect(first).not.toBe(second);
+    first.x = 9;
+    expect(decode("unreadable")).toEqual({ x: 0 });
+  });
+
   it("applies the known schema's own decoding inside a struct", () => {
     const shape = Schema.Struct({
       size: knownOr(Schema.NumberFromString.check(Schema.isInt()), -1),
