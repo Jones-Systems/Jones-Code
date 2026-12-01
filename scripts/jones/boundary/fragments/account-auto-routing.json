@@ -12,6 +12,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
+    },
+    {
       "from": "apps/mobile/src/features/cloud/cloudAccountService.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
     },
