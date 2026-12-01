@@ -732,8 +732,14 @@
         "apps/web/src/components/voiceReview/voiceReviewActions.test.ts",
         "apps/server/src/voiceReview/composition.test.ts",
         "apps/server/src/voiceReview/native.test.ts",
-        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx"
+        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx",
+        "packages/contracts/src/jones/tolerantDecode.test.ts",
+        "packages/contracts/src/jones/voiceReviewCompatibility.test.ts"
       ]
+    },
+    {
+      "id": "voice-review-fixture",
+      "tests": ["apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"]
     },
     {
       "id": "work-queue-preview",
@@ -3817,6 +3823,15 @@
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     },
     {
+      "id": "usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
+      ],
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
+    },
+    {
       "id": "codex-undecodable-lifecycle",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
@@ -3824,6 +3839,25 @@
         "packages/effect-codex-app-server/src/client.test.ts"
       ],
       "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+    },
+    {
+      "id": "claude-start-refusal",
+      "tests": [
+        "packages/provider-core/src/server/jones/startRefusal.test.ts",
+        "apps/server/src/jones/provider/prePromptStartRetry.test.ts",
+        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "scope": "A Claude turn start that the adapter proves offered no prompt (the failure came before the turn attached) and whose cause clears within seconds, such as a continued session still busy with a background task, a query that ended before the turn, or a rejected live model, settings or permission-mode change, is started once more in the same attempt after a 2 s delay, with no new dispatch or command. A guarded task continuation never retries a refusal that would need a new Claude process. A stop request, a stopped attempt or a failed admission check during the delay prevents the retry. For a session busy with background work the main improvement is the truthful message; the single retry only helps when that work finishes within the delay. Named start refusals, and a Claude session that cannot start a new process until the previous one is confirmed stopped, show truthful messages instead of the generic retry text."
+    },
+    {
+      "id": "desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in a Jones module; the upstream manager applies its decisions, the recovery window keeps the latest report, and the pool comment is corrected."
     },
     {
       "id": "desktop-local-session",

@@ -111,8 +111,18 @@ export function voiceReviewError(error: unknown): string {
   }
 }
 
+/** Describes a failed pending-list read; only an earlier successful read is still on screen. */
+export function pendingReadError(error: unknown, loaded: boolean): string {
+  return voiceReviewReadError(
+    error,
+    loaded
+      ? m(msg("Pending prompts could not be refreshed. Showing the last read."))
+      : m(msg("Pending prompts could not be read. Check again shortly.")),
+  );
+}
+
 /** Describes a failed read, which changes nothing, so it never suggests an action may have applied. */
-export function voiceReviewReadError(
+function voiceReviewReadError(
   error: unknown,
   fallback = m(msg("Pending prompts could not be refreshed. Showing the last read.")),
 ): string {
@@ -608,7 +618,7 @@ export class VoiceReviewActions {
         this.reviewRequired = false;
         this.error = m(
           msg(
-            "No change was observed after every deadline. Your text is preserved; review the prompt and try again.",
+            "No change was observed after every request deadline passed. Your text is preserved; review the prompt and try again.",
           ),
         );
         return;

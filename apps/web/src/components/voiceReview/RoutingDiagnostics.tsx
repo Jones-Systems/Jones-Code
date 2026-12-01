@@ -53,6 +53,9 @@ export function RoutingDiagnostics({
       active = false;
     };
   }, [request]);
+  // The newest known revision: the server's, or the caller's after a later edit. Only a newer
+  // prompt makes the reading stale; an older caller view does not.
+  const newerRevision = Math.max(data?.current_draft_revision ?? 0, currentRevision ?? 0);
   return (
     <section className="flex min-w-0 flex-col gap-2" aria-label="Routing diagnostics">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -75,11 +78,11 @@ export function RoutingDiagnostics({
           <p>
             Routing: {data.routing_state} · prompt revision {data.draft_revision}
           </p>
-          {currentRevision !== undefined && currentRevision !== data.draft_revision ? (
+          {newerRevision > data.draft_revision ? (
             <p role="status">
               <T>
                 Read at revision <Var>{data.draft_revision}</Var>; the prompt is now at revision{" "}
-                <Var>{currentRevision}</Var>. Refresh diagnostics.
+                <Var>{newerRevision}</Var>. Refresh diagnostics.
               </T>
             </p>
           ) : null}

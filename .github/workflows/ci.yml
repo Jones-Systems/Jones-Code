@@ -968,7 +968,9 @@ jobs:
     needs: [linux_changes, server_weights]
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.server_weights.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Shard 1 runs ~17 min on an idle main; under concurrent PR load it crosses 20 min while still
+    # progressing, so 20 cancelled healthy shards. A hung test is still bounded by vitest's own timeouts.
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
