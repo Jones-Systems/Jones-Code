@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -75,6 +76,7 @@ const withoutRemoteTask = ({
 
 export const make = Effect.gen(function* () {
   const store = yield* Store.makeFollowUps;
+  const sql = yield* SqlClient.SqlClient;
   const threads = yield* Threads.ThreadManagementService;
   const links = yield* Links.PeerLinks;
   const peers = yield* Peers.PeerMcpClient;
@@ -241,6 +243,10 @@ export const make = Effect.gen(function* () {
     readonly capture: SendCapture;
     readonly requestDigest: string;
     readonly hasStableClientRequestId: boolean;
+    readonly directSend?: {
+      readonly requestDigest: string;
+      readonly legacyFollowUpKey: string;
+    };
     readonly targetCreatedAt: string;
     readonly targetModes: {
       readonly runtimeMode: Store.FollowUpEnvelope["send"]["limits"]["runtimeMode"];
@@ -249,21 +255,44 @@ export const make = Effect.gen(function* () {
   }) {
     const { scope, environmentId, capture } = input;
     if (scope.thread === undefined) return undefined;
+    const parentThreadId = scope.thread.threadId;
+    const caller = {
+      environmentId: scope.environmentId,
+      requestNamespace: scope.requestNamespace,
+      thread: scope.thread,
+    };
+    const forwardedKey = String(capture.arguments.clientRequestId);
+    const directKey = input.directSend === undefined ? undefined : forwardedKey;
+    const directSendRecorded =
+      directKey === undefined
+        ? Effect.succeed(false)
+        : store.directSendRecorded(environmentId, directKey);
+    if (yield* directSendRecorded) return undefined;
+    // Preserve local intent IDs and request bytes, including intents whose original
+    // wire key was credential-scoped. New envelopes use the direct wire key.
+    const intentKey = input.directSend?.legacyFollowUpKey ?? forwardedKey;
     const commandId = CommandId.make(
-      `command:remote-followup-v1:${encodeURIComponent(scope.requestNamespace)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(String(capture.arguments.clientRequestId))}`,
+      `command:remote-followup-v1:${encodeURIComponent(scope.requestNamespace)}:${encodeURIComponent(environmentId)}:${encodeURIComponent(intentKey)}`,
     );
-    const request = { environmentId, arguments: capture.arguments };
-    const existing = yield* store.find(commandId, request);
+    const request = {
+      environmentId,
+      arguments: { ...capture.arguments, clientRequestId: intentKey },
+    };
+    const findExisting = Effect.gen(function* () {
+      const exact = yield* store.find(commandId, request);
+      if (exact !== undefined || directKey === undefined) return exact;
+      return yield* store.findByCallerKey(caller.environmentId, parentThreadId, directKey, request);
+    });
+    const existing = yield* findExisting;
     if (existing !== undefined) {
       const port = yield* owner();
       return yield* port.inParentTransaction(
-        scope.thread.threadId,
+        parentThreadId,
         Effect.gen(function* () {
-          yield* port.assertParentCaller(
-            existing.envelope.scope,
-            existing.envelope.request.parentRunId,
-          );
-          return (yield* store.find(commandId, request))!;
+          const replay = yield* findExisting;
+          if (replay === undefined) return yield* pending();
+          yield* port.assertParentCaller(caller, replay.envelope.request.parentRunId);
+          return replay;
         }),
       );
     }
@@ -276,29 +305,90 @@ export const make = Effect.gen(function* () {
       )
     )
       return yield* pending();
-    const candidate = yield* threads
-      .getThreadRecords(scope.thread.threadId, ["subagents"])
-      .pipe(Effect.mapError(pending));
-    const isThere = (task: (typeof candidate.subagents)[number]) =>
+    const parentTasks = threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
+      Effect.map(({ subagents }) => subagents),
+      Effect.mapError(pending),
+    );
+    const isThere = (task: Effect.Success<typeof parentTasks>[number]) =>
       task.origin === "app_owned" &&
       task.remoteChild?.environmentId === environmentId &&
       task.remoteChild.threadId === capture.arguments.threadId;
-    if (!candidate.subagents.some((task) => isThere(task) && task.result !== null))
+    const followUpNeeded = Effect.gen(function* () {
+      if (yield* directSendRecorded) return false;
+      const children = (yield* parentTasks).filter(isThere);
+      if (children.some((task) => task.result !== null)) return true;
+      // Claim the direct route before transmission. A retry must keep it after the child settles.
+      if (directKey !== undefined && children.length > 0)
+        yield* store.recordDirectSend(environmentId, directKey);
+      return false;
+    });
+    if (
+      !(yield* directKey === undefined
+        ? followUpNeeded
+        : sql
+            .withTransaction(followUpNeeded)
+            .pipe(Effect.mapError((error) => (error._tag === "SqlError" ? pending() : error))))
+    )
       return undefined;
     if (!input.hasStableClientRequestId)
       return yield* denied(
         "Follow-ups require a stable clientRequestId before reservation; nothing was sent.",
       );
+    let probedGeneration: string | undefined;
+    if (directKey !== undefined && input.directSend !== undefined) {
+      // A preceding version could send straight to a running child without leaving
+      // a sender row. Consult the exact receiver receipt before reserving any work.
+      const generation = yield* links
+        .currentGeneration(environmentId)
+        .pipe(Effect.mapError(pending));
+      if (Option.isNone(generation)) return yield* pending();
+      probedGeneration = generation.value;
+      const capabilities = yield* peers.call({
+        environmentId,
+        expectedGeneration: generation.value,
+        tool: "orchestrator_capabilities",
+        arguments: {},
+        limits: capture.limits,
+        origin: capture.origin,
+        success: CapabilityReceipt,
+      });
+      if (capabilities.features.remoteFollowUpReceiptVersion === receiptVersion) {
+        const request = {
+          threadId: ThreadId.make(String(capture.arguments.threadId)),
+          clientRequestId: directKey,
+          requestDigest: input.directSend.requestDigest,
+        };
+        const receipt = yield* Peers.lookupSendReceipt(peers, {
+          environmentId,
+          expectedGeneration: generation.value,
+          origin: capture.origin,
+          limits: capture.limits,
+          request,
+          success: FollowUpReceipt,
+        });
+        if (
+          receipt.environmentId !== environmentId ||
+          receipt.threadId !== request.threadId ||
+          receipt.clientRequestId !== request.clientRequestId ||
+          receipt.requestDigest !== request.requestDigest
+        )
+          return yield* pending();
+        if (receipt.outcome === "accepted") {
+          yield* store.recordDirectSend(environmentId, directKey);
+          return { replayedSend: receipt.sent } as const;
+        }
+        if (receipt.outcome === "rejected")
+          return yield* denied("The peer refused the original send; no follow-up was reserved.");
+      }
+    }
     const port = yield* owner();
     return yield* port.inParentTransaction(
       scope.thread.threadId,
       Effect.gen(function* () {
-        const replay = yield* store.find(commandId, request);
+        if (yield* directSendRecorded) return undefined;
+        const replay = yield* findExisting;
         if (replay !== undefined) {
-          yield* port.assertParentCaller(
-            replay.envelope.scope,
-            replay.envelope.request.parentRunId,
-          );
+          yield* port.assertParentCaller(caller, replay.envelope.request.parentRunId);
           return replay;
         }
         const outstanding = yield* store.pendingForTarget(
@@ -331,11 +421,6 @@ export const make = Effect.gen(function* () {
           );
         if (previous.result === null && !(yield* store.isRecordedTask(previous.id)))
           return yield* pending();
-        const caller = {
-          environmentId: scope.environmentId,
-          requestNamespace: scope.requestNamespace,
-          thread: scope.thread!,
-        };
         yield* port.assertParentCaller(caller, run.id);
         yield* refuseUnsolicitedSupervision(parent.thread, input.targetModes);
         const link = yield* links.get(environmentId).pipe(Effect.mapError(pending));
@@ -345,6 +430,7 @@ export const make = Effect.gen(function* () {
         if (
           Option.isNone(link) ||
           Option.isNone(generation) ||
+          (probedGeneration !== undefined && generation.value !== probedGeneration) ||
           DateTime.isLessThanOrEqualTo(link.value.expiresAt, yield* DateTime.now)
         )
           return yield* denied("The original child link is unavailable; nothing was sent.");

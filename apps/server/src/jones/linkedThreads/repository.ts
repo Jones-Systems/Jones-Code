@@ -36,6 +36,26 @@ export const read = Effect.fn("LinkedThreadsRepository.read")(function* (linkId:
   const sql = yield* SqlClient.SqlClient;
   return (yield* sql<LinkRow>`SELECT * FROM jones_thread_links WHERE link_id = ${linkId}`)[0];
 }, Effect.mapError(storageFailure));
+export const ownsLaunch = Effect.fn("LinkedThreadsRepository.ownsLaunch")(function* (
+  caller: ThreadEndpointRef,
+  threadId: ThreadEndpointRef["threadId"],
+  commandId: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const matches = yield* sql<
+    Pick<LinkRow, "from_environment_id" | "from_thread_id" | "asserted_by">
+  >`
+    SELECT from_environment_id, from_thread_id, asserted_by FROM jones_thread_links
+    WHERE to_environment_id = ${caller.environmentId} AND to_thread_id = ${threadId}
+      AND kind = 'launch' AND basis = 'launch' AND launch_command_id = ${commandId} LIMIT 2`;
+  const [origin] = matches;
+  return (
+    matches.length === 1 &&
+    origin?.from_environment_id === caller.environmentId &&
+    origin.from_thread_id === caller.threadId &&
+    origin.asserted_by === `thread:${caller.threadId}`
+  );
+}, Effect.mapError(storageFailure));
 // Each existence probe uses the upstream thread primary key. Claims have no visible row until creation.
 export const touching = Effect.fn("LinkedThreadsRepository.touching")(function* (
   here: EnvironmentId,

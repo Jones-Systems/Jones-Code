@@ -265,6 +265,7 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
       Layer.succeed(Delivery.OriginDelivery, {
         isSending: () => false,
         prepare: () => Effect.die("Unexpected launch preparation"),
+        recorded: () => Effect.die("Unexpected launch read"),
         pending: () => Effect.die("Unexpected launch transmission"),
         release: () => Effect.die("Unexpected launch release"),
       }),

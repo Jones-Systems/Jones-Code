@@ -69,6 +69,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { McpSchema, McpServer, type Tool } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
@@ -661,7 +662,7 @@ const boxToolkitLayer = (thread: BoxThread) => {
             input.mode === "queue"
               ? { runId: boxQueuedRunId, status: "queued" as const, delivery: "queued" as const }
               : { runId: boxLaterRunId, status: "running" as const, delivery: "started" as const };
-          return yield* receipts.accept(
+          const result = yield* receipts.accept(
             shell.createdAt,
             accepted,
             Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
@@ -673,12 +674,12 @@ const boxToolkitLayer = (thread: BoxThread) => {
                   ordinal: input.mode === "queue" ? 3 : 2,
                 }),
               ),
-              Effect.as({
-                run: { id: accepted.runId, status: accepted.status },
-                delivery: accepted.delivery,
-              } as never),
             ),
           );
+          return {
+            run: { id: result.runId, status: result.status },
+            delivery: result.delivery,
+          } as never;
         }),
     });
   const layerBoxLaunches = Layer.mock(ThreadLaunch.ThreadLaunchService)({
@@ -1146,6 +1147,27 @@ const parentScope: McpInvocationContext.McpThreadInvocationScope = {
   issuedAt: 1,
 };
 
+const makeParentRegistry = McpSessionRegistry.layer.pipe(
+  Layer.provide(NodeCrypto.layer),
+  Layer.provide(
+    Layer.succeed(ServerEnvironment.ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(laptop.environmentId),
+      getDescriptor: Effect.die("The fixture only needs the environment ID"),
+    }),
+  ),
+  Layer.provideMerge(NodeHttpServer.layerTest),
+);
+const issueParentScope = Effect.fn("test.issueParentScope")(function* () {
+  const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const { config } = yield* registry.issue({
+    threadId: parentThreadId,
+    providerInstanceId: instanceId,
+  });
+  const scope = yield* registry.resolve(config.authorizationHeader.slice("Bearer ".length));
+  expect(scope?.registryIssued).toBe(true);
+  return scope!;
+});
+
 /** The laptop's parent thread, mid-turn when its agent delegates. */
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
@@ -1253,18 +1275,25 @@ const seedParent = (
     });
   });
 
-const delegateToBox = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+const delegateToBox = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  scope = parentScope,
+) =>
   laptopEnv
-    .call("delegate_task", {
-      task: "Run the full suite on the box.",
-      target: {
-        environmentId: box.environmentId,
-        providerInstanceId: instanceId,
-        model: "gpt-5.4",
+    .call(
+      "delegate_task",
+      {
+        task: "Run the full suite on the box.",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        },
+        mode: "async",
+        clientRequestId: "suite-on-box",
       },
-      mode: "async",
-      clientRequestId: "suite-on-box",
-    })
+      scope,
+    )
     .pipe(
       Effect.map((result) => {
         expect(result.isError, JSON.stringify(result.content)).toBe(false);
@@ -2269,6 +2298,112 @@ it.effect("the same key from a re-issued provider session of the thread replays 
       expect(changed.isError).toBe(true);
       expect(JSON.stringify(changed.content)).toContain("invalid_request");
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// B3: the thread's key finds its intent before any link, peer or parent-run check.
+it.effect(
+  "B3: a re-issued same-key delegate replays its task with the link gone and no active run",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const original = yield* issueParentScope();
+        const first = yield* delegateToBox(a, original);
+        const firstIntent = yield* a.intents.byTask(first.taskId);
+        const launches = (yield* Ref.get(thread.launchCalls)).length;
+        // The link is removed, so nothing can reach the box, and the parent's run ends.
+        yield* a.links.unlink(box.environmentId);
+        const now = yield* DateTime.now;
+        const projection = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const run = projection.runs.find((candidate) => candidate.id === parentRunId)!;
+        yield* a.sink.write({
+          commandId: CommandId.make("command:seed:laptop-parent-ended-b3"),
+          events: [
+            {
+              id: EventId.make("event:seed-run-ended-b3:laptop-parent"),
+              type: "run.updated",
+              threadId: parentThreadId,
+              runId: parentRunId,
+              nodeId: parentRootNode,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        const reissued = yield* issueParentScope();
+        expect(reissued.requestNamespace).not.toBe(original.requestNamespace);
+        // The MCP tool refuses a caller with no active run before delegation, so the runtime
+        // is called directly: an agent's own background work can still hold its credential.
+        const later = yield* a.remote.delegate(reissued, {
+          task: "Run the full suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "suite-on-box",
+        });
+        expect(later.taskId).toBe(first.taskId);
+        expect(firstIntent?.commandId).toBe(
+          `command:mcp:${encodeURIComponent(`thread:${parentThreadId}`)}:remote-delegate:suite-on-box`,
+        );
+        expect(yield* Ref.get(thread.launchCalls)).toHaveLength(launches);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+      }),
+    ).pipe(Effect.provide(makeParentRegistry)),
+);
+
+it.effect("replays a direct linked send after its delegated child completes", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* a.remote.start();
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      const child = yield* delegateToBox(a);
+      const attachedScope = { ...parentScope, registryIssued: true } as const;
+      const request = {
+        environmentId: box.environmentId,
+        threadId: child.remoteChild.threadId,
+        message: "Include the smoke test.",
+        clientRequestId: "send-before-child-completes",
+      };
+      const first = yield* a.call("t3_thread_send", request, attachedScope);
+      expect(first.isError, JSON.stringify(first.content)).toBe(false);
+      expect(yield* Ref.get(thread.sent)).toHaveLength(1);
+      yield* Ref.set(thread.reply, "Original task complete.");
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, child.taskId)).toMatchObject({ status: "completed" });
+
+      const retry = yield* a.call("t3_thread_send", request, attachedScope);
+      expect(retry.isError, JSON.stringify(retry.content)).toBe(false);
+      expect({
+        deliveries: (yield* Ref.get(thread.sent)).length,
+        tasks: (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.length,
+      }).toEqual({ deliveries: 1, tasks: 1 });
+      expect(retry.structuredContent).toEqual(first.structuredContent);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

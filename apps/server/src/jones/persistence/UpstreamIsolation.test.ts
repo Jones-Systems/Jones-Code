@@ -468,6 +468,7 @@ it.effect(
         [174, "TaskStopAttempts"],
         [175, "ProjectRootRecovery"],
         [176, "AutoAccountBindings"],
+        [177, "DirectRemoteChildSends"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

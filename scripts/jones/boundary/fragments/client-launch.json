@@ -10,13 +10,16 @@
     "apps/server/src/jones/mcp/clientLaunch/launchDefaults.ts",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunch.testkit.ts",
     "apps/server/src/jones/mcp/callerKeyNamespace.ts",
-    "apps/server/src/jones/mcp/callerKeyNamespace.test.ts"
+    "apps/server/src/jones/mcp/callerKeyNamespace.test.ts",
+    "apps/server/src/jones/mcp/delegateTaskKey.ts",
+    "apps/server/src/jones/mcp/delegateTaskKey.test.ts"
   ],
   "hookPaths": [
     "apps/server/src/mcp/toolkits/project/handlers.ts",
     "apps/server/src/mcp/McpToolAccess.ts",
     "apps/server/src/mcp/toolkits/project/handlers.test.ts",
-    "apps/server/src/mcp/toolkits/project/tools.ts"
+    "apps/server/src/mcp/toolkits/project/tools.ts",
+    "apps/server/src/peer/RemoteDelegation.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -59,6 +62,14 @@
     {
       "from": "apps/server/src/mcp/toolkits/project/handlers.test.ts",
       "to": "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/mcp/callerKeyNamespace.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/mcp/delegateTaskKey.ts"
     }
   ]
 }

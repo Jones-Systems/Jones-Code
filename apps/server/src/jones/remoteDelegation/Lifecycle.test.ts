@@ -1118,6 +1118,7 @@ it.effect(
         reissuedId,
         { task: "Inspect fixture" },
         reissuedEnvelope,
+        reissuedEnvelope.launch.clientRequestId,
       );
       assert.equal(retried.taskId, original.taskId);
       assert.isUndefined(yield* fixture.store.get(reissuedId));
@@ -1151,6 +1152,7 @@ it.effect(
         reissuedId,
         { task: "Inspect fixture" },
         reissuedEnvelope,
+        reissuedEnvelope.launch.clientRequestId,
       );
       assert.equal(retried.taskId, original.taskId);
       assert.equal(fixture.getCounts().launches, launches);

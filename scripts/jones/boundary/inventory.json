@@ -765,6 +765,8 @@
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.ts": "jones-owned",
+    "apps/server/src/jones/mcp/delegateTaskKey.test.ts": "jones-owned",
+    "apps/server/src/jones/mcp/delegateTaskKey.ts": "jones-owned",
     "apps/server/src/jones/mcp/organizationMetadata/OrganizationMetadataMcpService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts": "jones-owned",
     "apps/server/src/jones/mcp/organizationMetadata/handlers.test.ts": "jones-tests-in-upstream",

@@ -503,9 +503,10 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     commandId: CommandId,
     request: unknown,
     envelope: IntentStore.IntentEnvelope,
+    callerLaunchKey?: string,
   ) {
     // The thread's key can resolve to an intent saved under an earlier credential's id.
-    const intent = yield* store.prepare(commandId, request, envelope);
+    const intent = yield* store.prepare(commandId, request, envelope, callerLaunchKey);
     const reserved = yield* locked(intent.commandId, reserve(intent));
     yield* activate(intent.commandId, true);
     return { taskId: reserved.taskId! };

@@ -32,7 +32,6 @@ import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as Links from "./LinkedThreads.ts";
 import { actorFromCaller } from "./authorization.ts";
 import { mirrorLink, mirrorFailureState } from "./mirror.ts";
-import { linkedLaunchIntentRecorded } from "../peerTransport/Forwarding.ts";
 
 const SendTool = Tool.make("t3_thread_send", {
   parameters: OrchestratorMcpThreadSendInput,
@@ -202,11 +201,9 @@ const make = Effect.gen(function* () {
             environmentId: remote ? destinationEnvironmentId : null,
           },
           delivery: mirrorFailureState(result.failure) === "unavailable" ? "rejected" : "unknown",
-          // A retry of a linked launch with durable intent is refused, not resent.
           detail:
-            result.failure.code === "request_conflict" &&
-            result.failure.message === linkedLaunchIntentRecorded
-              ? "The launch already has durable intent in the linked environment and was not sent again. Its outcome arrives in this thread as a linked launch result notice; do not retry or launch a replacement."
+            result.failure.code === "request_conflict"
+              ? `${result.failure.message} Check t3_thread_links before attempting another handoff.`
               : "The launch did not return a confirmed destination. Retry only with this same key and request.",
         };
       destination = { environmentId: destinationEnvironmentId, threadId: result.success.threadId };

@@ -23,6 +23,7 @@ export interface OriginIntent {
   readonly fingerprint: string;
   readonly registered: boolean;
   readonly acknowledged: boolean;
+  readonly legacyWire?: boolean;
   readonly limits?: import("../../peer/PeerMcpClient.ts").PeerCallLimits;
 }
 const ReturnBindingRecord = Schema.Struct({
@@ -37,6 +38,7 @@ const OriginIntentRecord = Schema.Struct({
   fingerprint: Schema.String,
   registered: Schema.Boolean,
   acknowledged: Schema.Boolean,
+  legacyWire: Schema.optionalKey(Schema.Boolean),
   // Missing limits are retained for pre-existing observations; present limits
   // must remain valid caller authority, never an untyped JSON value.
   limits: Schema.optionalKey(

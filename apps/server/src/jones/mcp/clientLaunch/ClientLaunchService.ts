@@ -1,4 +1,5 @@
 import { claimForCaller } from "../../linkedThreads/launch.ts";
+import { ownsLaunch } from "../../linkedThreads/repository.ts";
 import {
   CommandId,
   ModelSelection,
@@ -40,7 +41,7 @@ import {
   type ClientLaunchRequest,
 } from "./ClientLaunchIdentity.ts";
 import { resolveLaunchDefaults } from "./launchDefaults.ts";
-import { callerKeyNamespace } from "../callerKeyNamespace.ts";
+import { launchCallerKeyNamespace, legacyLaunchKeyNamespaces } from "../callerKeyNamespace.ts";
 
 interface Claim {
   readonly request_digest: string;
@@ -110,6 +111,61 @@ const readReceipt = (commandId: CommandId) =>
     Effect.mapError(unavailable),
     Effect.map(Option.getOrUndefined),
   );
+
+/**
+ * Legacy spellings can name two callers. A claim has a launch link. A bare
+ * historical fence has only its timestamp, so it can be attributed only when
+ * the other possible caller did not exist at the time.
+ */
+const owningNamespace = Effect.fn("jones.clientLaunch.owningNamespace")(function* (
+  { scope, caller }: Caller,
+  clientRequestId: string,
+) {
+  const primary = launchCallerKeyNamespace(scope);
+  const aliases = legacyLaunchKeyNamespaces(scope);
+  if (scope.thread === undefined || aliases.length === 0) return primary;
+  const { commandId } = clientLaunchIds(primary, clientRequestId);
+  if ((yield* readReceipt(commandId)) !== undefined || (yield* readClaim(commandId)) !== undefined)
+    return primary;
+  const origin = { environmentId: scope.environmentId, threadId: scope.thread.threadId };
+  for (const namespace of aliases) {
+    const ids = clientLaunchIds(namespace, clientRequestId);
+    const claim = yield* readClaim(ids.commandId);
+    if (claim !== undefined) {
+      if (yield* ownsLaunch(origin, ids.threadId, ids.commandId).pipe(Effect.mapError(unavailable)))
+        return namespace;
+      continue;
+    }
+    const receipt = yield* readReceipt(ids.commandId);
+    if (
+      receipt?.status !== "rejected" ||
+      receipt.error !== fenceReason ||
+      receipt.threadId !== ids.threadId ||
+      receipt.commandType !== "thread.create" ||
+      caller === undefined ||
+      DateTime.isGreaterThan(caller.createdAt, receipt.acceptedAt)
+    )
+      continue;
+    const suffix = ":subagent";
+    const alternateId =
+      namespace === `thread:${origin.threadId}`
+        ? origin.threadId.slice(0, -suffix.length)
+        : `${origin.threadId}${suffix}`;
+    const sql = yield* SqlClient.SqlClient;
+    // Include deleted thread projections when checking who could have written the fence.
+    const [alternate] = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${alternateId} AND created_at <= ${DateTime.formatIso(receipt.acceptedAt)}`.pipe(
+      Effect.mapError(unavailable),
+    );
+    if (alternate !== undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "request_conflict",
+        message: "The launch key cannot be safely attributed to this caller.",
+      });
+    return namespace;
+  }
+  return primary;
+});
 
 export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
   namespace: string,
@@ -263,7 +319,7 @@ export const lookupForCaller = Effect.fn("jones.clientLaunch.lookupForCaller")(f
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* lookup(callerKeyNamespace(caller.scope), clientRequestId);
+  return yield* lookup(yield* owningNamespace(caller, clientRequestId), clientRequestId);
 });
 
 export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(function* (
@@ -271,7 +327,7 @@ export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(fun
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* fence(callerKeyNamespace(caller.scope), clientRequestId);
+  return yield* fence(yield* owningNamespace(caller, clientRequestId), clientRequestId);
 });
 
 export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
@@ -314,7 +370,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     });
   const projectId = input.projectId ?? caller.caller!.projectId;
   // A thread's key outlives the credential it was first used under.
-  const namespace = callerKeyNamespace(caller.scope);
+  const namespace = yield* owningNamespace(caller, input.clientRequestId);
   const ids = clientLaunchIds(namespace, input.clientRequestId);
   const digest = yield* Effect.try({
     try: () => clientLaunchDigest(input, projectId),

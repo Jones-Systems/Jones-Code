@@ -66,13 +66,22 @@ it.effect(
           expect(delivery.isSending("root")).toBe(true);
           expect((yield* store.get("root"))?.receiver_namespace).toBe("client:receiver-session");
           expect(intent(prepared).limits).toEqual(input.limits);
+          const inFlight = yield* Effect.scoped(delivery.prepare(input)).pipe(Effect.flip);
+          expect(inFlight.code).toBe("request_conflict");
+          expect(inFlight.message).toContain("in progress and was not sent again");
+          expect(delivery.isSending("root")).toBe(true);
           yield* delivery.pending("root", "sent_unknown");
         }),
       );
       expect(delivery.isSending("root")).toBe(false);
       yield* Effect.scoped(
         Effect.gen(function* () {
-          expect((yield* delivery.prepare(input)).transmit).toBe(false);
+          const retry = yield* delivery.prepare({
+            ...input,
+            binding: { ...input.binding, waiterRunId: "later-run" },
+          });
+          expect(retry.transmit).toBe(false);
+          expect(retry.return_binding_json).toBe((yield* store.get("root"))?.return_binding_json);
         }),
       );
       expect((yield* store.list()).length).toBe(1);
@@ -94,4 +103,26 @@ it.effect(
         Delivery.layer.pipe(Layer.provideMerge(peers(true)), Layer.provideMerge(memory)),
       ),
     ),
+);
+
+it.effect("an older peer's wire key is retained without scheduling observation", () =>
+  Effect.gen(function* () {
+    const delivery = yield* Delivery.OriginDelivery;
+    const sql = yield* SqlClient.SqlClient;
+    const prepared = yield* Effect.scoped(
+      delivery.prepare({ ...input, clientRequestId: "fwd:legacy", legacyWire: true }),
+    );
+    expect(prepared.transmit).toBe(true);
+    const stored = yield* makeOriginStore(sql).get(input.binding.rootObservationKey);
+    expect(stored?.client_request_id).toBe("fwd:legacy");
+    expect(stored?.link_generation).toBe("generation");
+    expect(stored?.state).toBe("released");
+    expect(intent(stored!)).toMatchObject({ legacyWire: true, registered: false });
+
+    const recorded = yield* Effect.gen(function* () {
+      const fresh = yield* Delivery.OriginDelivery;
+      return yield* fresh.recorded(input.binding.rootObservationKey);
+    }).pipe(Effect.provide(Delivery.layer.pipe(Layer.provide(peers()))));
+    expect(recorded).toEqual(stored);
+  }).pipe(Effect.provide(layer)),
 );

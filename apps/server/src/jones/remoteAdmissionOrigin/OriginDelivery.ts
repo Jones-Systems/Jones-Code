@@ -18,6 +18,8 @@ import {
 } from "./OriginStore.ts";
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+export const linkedLaunchIntentRecorded =
+  "This linked launch key already has durable intent here and was not sent again. Check this thread for a linked launch result notice or use t3_thread_links to find the destination. Do not launch a replacement.";
 
 export class OriginDelivery extends Context.Service<
   OriginDelivery,
@@ -28,11 +30,16 @@ export class OriginDelivery extends Context.Service<
       readonly binding: ReturnBinding;
       readonly fingerprint: string;
       readonly limits?: import("../../peer/PeerMcpClient.ts").PeerCallLimits;
+      readonly legacyWire?: boolean;
     }) => Effect.Effect<
       ObservationRow & { readonly transmit: boolean },
       OrchestratorMcpFailure,
       import("effect/Scope").Scope
     >;
+    /** Read-only: the origin row recorded under this observation key, if any. */
+    readonly recorded: (
+      key: string,
+    ) => Effect.Effect<ObservationRow | undefined, OrchestratorMcpFailure>;
     readonly isSending: (key: string) => boolean;
     readonly pending: (
       key: string,
@@ -51,22 +58,38 @@ const make = Effect.gen(function* () {
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const prepare = Effect.fn("OriginDelivery.prepare")(
     function* (input: Parameters<OriginDelivery["Service"]["prepare"]>[0]) {
-      if (sending.has(input.binding.rootObservationKey)) return yield* originConflict();
+      const key = input.binding.rootObservationKey;
       yield* Effect.acquireRelease(
-        Effect.sync(() => sending.add(input.binding.rootObservationKey)),
+        Effect.suspend(() => {
+          if (sending.has(key))
+            return Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "request_conflict",
+                message:
+                  "A linked launch with this key is in progress and was not sent again. Check the original call or this thread for its result. Do not launch a replacement.",
+              }),
+            );
+          sending.add(key);
+          return Effect.void;
+        }),
         () =>
           Effect.sync(() => {
-            sending.delete(input.binding.rootObservationKey);
+            sending.delete(key);
           }).pipe(Effect.andThen(changed)),
       );
+      if (!(yield* store.available)) return yield* originConflict();
+      // A new run cannot replace an earlier return binding or send its launch again.
+      const recorded = yield* store.get(key);
+      if (recorded) return { ...recorded, transmit: false };
       const peer = yield* peers.current(input.environmentId);
-      if (!peer || !(yield* store.available)) return yield* originConflict();
+      if (!peer) return yield* originConflict();
       const timestamp = yield* now;
       return yield* sql.withTransaction(
         Effect.gen(function* () {
-          const old = yield* store.get(input.binding.rootObservationKey);
+          const old = yield* store.get(key);
+          if (old) return { ...old, transmit: false };
           const row = yield* store.prepareInTransaction({
-            observation_key: input.binding.rootObservationKey,
+            observation_key: key,
             peer_environment_id: input.environmentId,
             link_generation: peer.generation,
             session_id: peer.receiverSessionId,
@@ -82,17 +105,19 @@ const make = Effect.gen(function* () {
             intent_json: encodeIntent({
               phase: "prepared",
               fingerprint: input.fingerprint,
-              registered: true,
+              registered: !input.legacyWire,
               acknowledged: false,
+              ...(input.legacyWire ? { legacyWire: true } : {}),
               limits: input.limits ?? peer.limits,
             }),
             result_json: null,
-            state: "intent",
+            // The wire key is durable even if the peer has no observation protocol.
+            state: input.legacyWire ? "released" : "intent",
             created_at: timestamp,
             updated_at: timestamp,
-            terminal_at: null,
+            terminal_at: input.legacyWire ? timestamp : null,
           });
-          return { ...row, transmit: old === undefined };
+          return { ...row, transmit: true };
         }),
       );
     },
@@ -112,6 +137,19 @@ const make = Effect.gen(function* () {
     },
     Effect.mapError((error) => (isOrchestratorMcpFailure(error) ? error : originConflict())),
   );
-  return OriginDelivery.of({ prepare, pending, release, isSending: (key) => sending.has(key) });
+  const recorded = Effect.fn("OriginDelivery.recorded")(
+    function* (key: string) {
+      if (!(yield* store.available)) return undefined;
+      return yield* store.get(key);
+    },
+    Effect.mapError(() => originConflict()),
+  );
+  return OriginDelivery.of({
+    prepare,
+    recorded,
+    pending,
+    release,
+    isSending: (key) => sending.has(key),
+  });
 });
 export const layer = Layer.effect(OriginDelivery, make);
