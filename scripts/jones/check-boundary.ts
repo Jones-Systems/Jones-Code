@@ -286,6 +286,54 @@ const testFilePattern = /\.(?:node-)?test\.(?:[cm]?[jt]sx?|py)$/;
 // These directories mirror the package globs in pnpm-workspace.yaml.
 const workspaceManifestPattern =
   /^(?:(?:apps|infra|packages)\/[^/]+|evals|oxlint-plugin-t3code|scripts)\/package\.json$/;
+const recipeValueOptions = new Set([
+  "--config",
+  "--dir",
+  "--filter",
+  "--grep",
+  "--maxWorkers",
+  "--project",
+  "--root",
+  "--test-concurrency",
+  "--test-name-pattern",
+  "--test-skip-pattern",
+  "--testNamePattern",
+  "-c",
+  "-t",
+]);
+
+function recipeCommands(command: string): string[][] {
+  const tokens = command.match(
+    /(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'\\])+|&&|\|\||[;&|\n]/g,
+  );
+  const commands: string[][] = [];
+  let words: string[] = [];
+  for (const token of tokens ?? []) {
+    if (
+      /^(?:&&|\|\||[;&|\n])$/.test(token) ||
+      (words[0] === "cd" && words.length === 2 && /^(?:'&&'|"&&")$/.test(token))
+    ) {
+      // Some recipes spell the separator after cd as a quoted &&.
+      commands.push(words);
+      words = [];
+    } else {
+      words.push(token);
+    }
+  }
+  commands.push(words);
+  return commands;
+}
+
+function unquoteRecipeWord(word: string): string {
+  return word.replace(
+    /"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|\\([\s\S])/g,
+    (_part, doubleQuoted?: string, singleQuoted?: string, escaped?: string) =>
+      doubleQuoted?.replace(/\\(?:(["\\$`])|\n)/g, "$1") ??
+      singleQuoted ??
+      (escaped === "\n" ? "" : escaped!),
+  );
+}
+
 // Reads the test file names a recipe command passes, with the directories they are relative to.
 // Commands are not evaluated: this follows `cd <dir> &&`, `--root <dir>` and
 // `--filter <package>`, and skips globs and quoted test-name patterns.
@@ -295,41 +343,51 @@ export function commandTestFiles(
 ): { file: string; bases: string[]; vitest: boolean }[] {
   const result: { file: string; bases: string[]; vitest: boolean }[] = [];
   let cwd = ".";
-  for (const segment of command.split(/\s+(?:&&|'&&'|"&&")\s+|\s*;\s+/)) {
-    const words = segment
-      .trim()
-      .split(/\s+/)
-      .map((word) => word.replace(/^['"]|['"]$/g, ""));
+  for (const words of recipeCommands(command)) {
     if (words[0] === "cd" && words.length === 2) {
-      cwd = NodePath.posix.join(cwd, words[1]!);
+      cwd = NodePath.posix.join(cwd, unquoteRecipeWord(words[1]!));
       continue;
     }
-    const program = words.find((word) => !/^\w+=/.test(word));
+    const programIndex = words.findIndex((word) => !/^\w+=/.test(word));
+    if (programIndex < 0) continue;
+    const program = unquoteRecipeWord(words[programIndex]!);
     // Vitest treats file arguments as filters on the collected paths.
-    const vitest =
-      /^(?:vp|vpr|vitest|pnpm)$/.test(program ?? "") &&
-      words.some((word) => word === "test" || word === "vitest");
+    let vitest = false;
+    const vitestProgram = /^(?:vp|vpr|vitest|pnpm)$/.test(program);
     let packageBases: string[] | undefined;
     let root: string | undefined;
-    if (vitest) {
-      words.forEach((word, index) => {
-        const [flag, inlineValue] = word.split("=", 2);
-        const value = inlineValue ?? words[index + 1];
-        if (flag === "--root" && value) root = value;
+    const files: string[] = [];
+    let positionalOnly = false;
+    for (let index = programIndex + 1; index < words.length; index += 1) {
+      const word = words[index]!;
+      if (!positionalOnly && word === "--") {
+        positionalOnly = true;
+        continue;
+      }
+      const equals = word.indexOf("=");
+      const flag = equals < 0 ? word : word.slice(0, equals);
+      if (!positionalOnly && recipeValueOptions.has(flag)) {
+        const rawValue = equals < 0 ? words[++index] : word.slice(equals + 1);
+        const value = rawValue === undefined ? undefined : unquoteRecipeWord(rawValue);
+        if (flag === "--root") root = value;
         if (flag === "--filter") {
           // An explicit filter with no match leaves the recipe with no search roots.
           packageBases ??= [];
           const directory = value ? packageDirectories.get(value) : undefined;
           if (directory) packageBases.push(directory);
         }
-      });
+        continue;
+      }
+      const value = unquoteRecipeWord(word);
+      if (!positionalOnly && vitestProgram && (value === "test" || value === "vitest"))
+        vitest = true;
+      if (testFilePattern.test(value) && /^[\w@.+/-]+$/.test(value))
+        files.push(NodePath.posix.normalize(value));
     }
-    const bases = (packageBases ?? [cwd]).map((base) =>
-      (root ? NodePath.posix.join(base, root) : base).replace(/([^/])\/+$/, "$1"),
+    const bases = ((vitest ? packageBases : undefined) ?? [cwd]).map((base) =>
+      (vitest && root ? NodePath.posix.join(base, root) : base).replace(/([^/])\/+$/, "$1"),
     );
-    for (const word of words)
-      if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
-        result.push({ file: NodePath.posix.normalize(word), bases, vitest });
+    for (const file of files) result.push({ file, bases, vitest });
   }
   return result;
 }

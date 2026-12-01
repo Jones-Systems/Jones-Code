@@ -191,6 +191,23 @@ test("workflow registration comes from a test runner's arguments, not a path men
   assert.deepEqual(check("      - run: python3 -B tools/check.test.py", "tools/check.test.py"), []);
 });
 
+test("escaped quotes keep the entire workflow test-name pattern out of file selection", () => {
+  const command = String.raw`node --test --test-name-pattern "matches \"quoted tool tools/a.node-test.mjs example\" text" tools/b.node-test.mjs`;
+  assert.deepEqual(
+    problemsFor(
+      {
+        ...base,
+        ".github/workflows/ci.yml": `      - run: ${command}`,
+        "tools/b.node-test.mjs": "",
+      },
+      [entry("tools/a.node-test.mjs"), entry("tools/b.node-test.mjs")],
+    ),
+    [
+      "tools/a.node-test.mjs: .github/workflows/ci.yml neither runs this glob nor runs every test it matches",
+    ],
+  );
+});
+
 test("a tracked package.json deleted in the working tree names nothing", () => {
   const texts = { ...base, "tools/package.json": "" };
   assert.deepEqual(problemsFor(texts, [entry("tools/*.node-test.mjs")]), []);

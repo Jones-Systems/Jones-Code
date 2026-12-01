@@ -555,6 +555,14 @@ describe("Jones boundary", () => {
     it("lets an unscoped Vitest recipe select a test by its path suffix", () => {
       expect(run([], ["vp test run src/jones/usage/view.test.ts"])).toEqual([]);
     });
+    it.each([
+      "-t 'does not resolve a scoped --filter recipe to another package'",
+      String.raw`-t "matches \"quoted --filter recipe gone.test.ts example\" text"`,
+      "-t '--filter'",
+      "-t --filter",
+    ])("keeps the test title out of file and workspace selection: %s", (title) => {
+      expect(run([], [`vp test run ${title} src/jones/usage/view.test.ts`])).toEqual([]);
+    });
     it.each(["cd apps/web/ && vp test run", "vp test run --root apps/web/"])(
       "accepts a trailing slash in a scoped recipe: %s",
       (command) => {
@@ -592,6 +600,7 @@ describe("Jones boundary", () => {
       ["cd", "cd apps/mobile && vp test run"],
       ["--root", "vp test run --root apps/mobile"],
       ["--filter", "vp run --filter @t3tools/mobile test"],
+      ["--filter with a quoted value", 'vp run --filter="@t3tools/mobile" test'],
       ["--filter for infra", "vp run --filter t3code-relay test"],
       ["--filter for an unknown package", "vp run --filter=t3code-realy test"],
     ])("does not resolve a scoped %s recipe to another package", (_label, command) => {

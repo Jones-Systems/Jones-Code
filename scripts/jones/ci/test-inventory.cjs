@@ -190,7 +190,7 @@ function workflowTestArguments(source) {
     const tokens =
       script
         .replace(/\\[ \t]*\n/g, " ")
-        .match(/(?:"[^"]*"|'[^']*'|[^\s;&|"'#])+|[;&|\n]|#[^\n]*/g) ?? [];
+        .match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|"'#])+|[;&|\n]|#[^\n]*/g) ?? [];
     let words = [];
     const collect = () => {
       const start = words.findIndex((word) => !/^\w+=/.test(word));
