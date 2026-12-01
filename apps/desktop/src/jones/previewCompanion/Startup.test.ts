@@ -224,6 +224,7 @@ function fixture(
         Effect.andThen(Deferred.succeed(authRequested, undefined)),
         Effect.as("synthetic-startup-bearer"),
       ),
+      getCurrentBearerToken: Effect.succeed("synthetic-startup-bearer"),
     }),
     Layer.mock(NetService.NetService, {
       canListenOnHost: () => count("port").pipe(Effect.as(true)),

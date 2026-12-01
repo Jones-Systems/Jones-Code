@@ -3814,6 +3814,14 @@
         "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
       ],
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
+    },
+    {
+      "id": "desktop-local-session",
+      "tests": [
+        "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
+        "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
+      ],
+      "scope": "The desktop keeps one bearer session for its local backend. Install and quit preparation for the primary backend reuse it instead of minting a desktop-bootstrap session, which the server would let revoke the renderer's. When the server reports the cached session unauthenticated (revoked from another device or expired), the desktop exchanges once more; the renderer asks again for each connection attempt so it picks up the replacement. Intended consequence: revoking the desktop session from another device no longer locks out the local desktop, which mints a new session on its next connection attempt, as a relaunch already did. Quit preparation uses the cached token without the check to stay within its 3 s budget."
     }
   ]
 }
