@@ -8,7 +8,10 @@ import {
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { sortActiveThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
+import {
+  activeThreadSortKey,
+  sortActiveThreadsByOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
 
 import { planWorkstreamThreadReorder } from "./personalThreadReorder";
 
@@ -145,9 +148,13 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
     );
     if (confirmUnpin) writable.add(movedId);
     if (!writable.has(movedId) || !writable.has(neighborId)) return false;
+    // The roster sorts by implied keys. Plan each member, visible or not, with the key it sorts by;
+    // the caller's map still reserves keys held by rows outside the plan.
+    const keysById = new Map(input.activeKeysById);
+    for (const [key, member] of membersByKey) keysById.set(key, activeThreadSortKey(member));
     const plan = planWorkstreamThreadReorder({
       activeOrder: [...membersByKey.keys()],
-      keysById: input.activeKeysById,
+      keysById,
       movedId,
       neighborId,
       after: input.after,

@@ -126,6 +126,12 @@ function press(
 }
 
 const insertion = () => document.querySelector("[data-personal-thread-insertion]");
+// A live pointer sensor blocks the context menu until it finishes, in sort and context drags alike.
+function dragLive() {
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  document.documentElement.dispatchEvent(event);
+  return event.defaultPrevented;
+}
 const positionNotice = () => page.getByText("Thread can't be placed here", { exact: true });
 
 async function beginDrag(from: HTMLElement) {
@@ -216,6 +222,7 @@ async function withSidebar(
     replaySavedOrder: () => Promise<void>;
     wakeAlpha: () => Promise<void>;
     wakeThread: (id: string) => Promise<void>;
+    retitle: (id: string) => Promise<void>;
     enableWorkstreams: () => Promise<void>;
     remount: () => Promise<void>;
   }) => Promise<void>,
@@ -370,6 +377,11 @@ async function withSidebar(
         threads[index] = { ...threads[index]!, snoozedUntil: null, ...woke };
         await refreshFakeShell();
       },
+      retitle: async (id) => {
+        const index = threads.findIndex((thread) => thread.id === id);
+        threads[index] = { ...threads[index]!, title: `${threads[index]!.title} (renamed)` };
+        await refreshFakeShell();
+      },
       enableWorkstreams: () =>
         act(() => {
           const current = appAtomRegistry.get(stateAtom);
@@ -431,13 +443,16 @@ it("reorders a woken snoozed-group member in Unassigned and restores its saved m
   );
 });
 
-it("keeps the project-filtered Alpha members in saved order when an unrelated drop would invert them", async () => {
+it("rejects a tied-key drop that would invert the project-filtered Alpha members", async () => {
   await withSidebar(
     {
       threads: [
-        makeThread("other"),
-        makeThread("sleep-anchor", { lastSnoozeWakeAt: DateTime.makeUnsafe("2026-03-18T00:00Z") }),
-        makeThread("sleep-tail", { projectId: outsideProject }),
+        makeThread("other", { activeOrderKey: "m" }),
+        makeThread("sleep-anchor", {
+          lastSnoozeWakeAt: DateTime.makeUnsafe("2026-03-18T00:00Z"),
+          activeOrderKey: "m",
+        }),
+        makeThread("sleep-tail", { projectId: outsideProject, activeOrderKey: "n" }),
         makeThread("a4", { activeOrderKey: "t" }),
       ],
       assignments: { "sleep-anchor": "alpha", "sleep-tail": "alpha" },
@@ -448,7 +463,7 @@ it("keeps the project-filtered Alpha members in saved order when an unrelated dr
       await selectProject("render");
       await vi.waitFor(() => expect(rows(null)).toEqual(["other", "sleep-anchor", "a4"]));
       expect(lane("alpha")).toBeUndefined();
-      expect(await dropAt(row("a4"), row("other"))).toBe(true);
+      expect(await dropAt(row("a4"), row("other"), true)).toBe(true);
       const saved = await finishDrop();
       const writes = activeWrites().map(({ threadId, orderKey }) => [threadId, orderKey]);
       const notices = positionNotice().elements().length;
@@ -459,11 +474,11 @@ it("keeps the project-filtered Alpha members in saved order when an unrelated dr
       const woken = rows("alpha");
       await remount();
       await vi.waitFor(() => expect(rows("alpha")).toHaveLength(2));
-      // Keyless siblings take implied keys, so the drop writes only the moved thread and cannot invert Alpha.
+      // Splitting the other/sleep-anchor tie would rekey sleep-anchor past sleep-tail, so the drop is rejected.
       expect({ saved, writes, notices, woken, remounted: rows("alpha") }).toEqual({
-        saved: true,
-        writes: [["a4", "0n"]],
-        notices: 0,
+        saved: false,
+        writes: [],
+        notices: 1,
         woken: ["sleep-anchor", "sleep-tail"],
         remounted: ["sleep-anchor", "sleep-tail"],
       });
@@ -585,7 +600,7 @@ it.each([
   { folders: false, fixedKey: null, tailKey: null },
   { folders: true, fixedKey: "d", tailKey: "p" },
 ])(
-  "keeps an out-of-project sibling fixed with folders=$folders",
+  "writes only the moved thread beside an out-of-project sibling with folders=$folders",
   async ({ folders, fixedKey, tailKey }) => {
     await withSidebar(
       {
@@ -607,22 +622,21 @@ it.each([
         expect(positionNotice().elements()).toHaveLength(0);
         await act(() => press(document, "pointerup", gap!, 0.5));
         const saved = await finishDrop();
-        expect(positionNotice().elements()).toHaveLength(fixedKey === null ? 1 : 0);
+        expect(positionNotice().elements()).toHaveLength(0);
         expect(assign).not.toHaveBeenCalled();
         expect(unpins()).toEqual([]);
-        const written = activeWrites().map(({ threadId }) => threadId);
+        const writes = activeWrites().map(({ threadId, orderKey }) => [threadId, orderKey]);
         await replaySavedOrder();
         await selectProject("All projects");
         await vi.waitFor(() => expect(rows("alpha")).toHaveLength(4));
         const clearFilter = rows("alpha");
-        const expected = fixedKey === null ? ["a1", "a2", "a3", "a4"] : ["a4", "a1", "a2", "a3"];
         await remount();
         await vi.waitFor(() => expect(rows("alpha")).toHaveLength(4));
-        expect({ saved, written, clearFilter, remounted: rows("alpha") }).toEqual({
-          saved: fixedKey !== null,
-          written: fixedKey === null ? [] : ["a4"],
-          clearFilter: expected,
-          remounted: expected,
+        expect({ saved, writes, clearFilter, remounted: rows("alpha") }).toEqual({
+          saved: true,
+          writes: [["a4", "0n"]],
+          clearFilter: ["a4", "a1", "a2", "a3"],
+          remounted: ["a4", "a1", "a2", "a3"],
         });
       },
     );
@@ -630,7 +644,7 @@ it.each([
 );
 
 it.each([null, "t"])(
-  "keeps a fixed project boundary when dropping a pin with retained key %s",
+  "places a pin beside a fixed out-of-project sibling with retained key %s",
   async (key) => {
     await withSidebar(
       {
@@ -650,7 +664,7 @@ it.each([null, "t"])(
         expect(positionNotice().elements()).toHaveLength(0);
         await act(() => press(document, "pointerup", gap!, 0.5));
         const saved = await finishDrop();
-        expect(positionNotice().elements()).toHaveLength(key === null ? 0 : 1);
+        expect(positionNotice().elements()).toHaveLength(0);
         await replaySavedOrder();
         await selectProject("All projects");
         await remount();
@@ -661,23 +675,15 @@ it.each([null, "t"])(
           unpinned: unpins().map(({ threadId }) => threadId),
           orderWrites: activeWrites().map(({ threadId }) => threadId),
           reloaded: rows("alpha"),
-        }).toEqual(
-          key === null
-            ? {
-                saved: true,
-                assignments: [["a2", "alpha"]],
-                unpinned: ["a2"],
-                orderWrites: [],
-                reloaded: ["a1", "a2", "a3"],
-              }
-            : {
-                saved: false,
-                assignments: [],
-                unpinned: [],
-                orderWrites: [],
-                reloaded: ["a1", "a3"],
-              },
-        );
+        }).toEqual({
+          saved: true,
+          assignments: [["a2", "alpha"]],
+          unpinned: ["a2"],
+          // The fake environment gives every thread one createdAt, so a1 and a3 tie on implied key and
+          // the retained key needs a1 rekeyed first. a3 is never written.
+          orderWrites: key === null ? [] : ["a1", "a2"],
+          reloaded: ["a1", "a2", "a3"],
+        });
       },
     );
   },
@@ -756,6 +762,8 @@ it.each([...shelfBoundaries, "pointerup"] as const)(
         await enableWorkstreams();
         await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
         expect(row("a2", true)).toBe(pin);
+        // The press predates the bridge, so the boundary did not cancel it and the new lanes did not either.
+        expect(dragLive()).toBe(true);
         const anchor = row("a1");
         if (release === "pointerup") await act(() => press(document, "pointermove", anchor, 0.8));
         const gap = insertion();
@@ -787,10 +795,69 @@ it.each([...shelfBoundaries, "pointerup"] as const)(
           pinWrites: 0,
           notices: 0,
         });
+        expect(dragLive()).toBe(false);
       },
     );
   },
 );
+
+it("keeps a shelf press alive when the Workstream bridge arrives late", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("a1"),
+        makeThread("a2", { pinnedAt: DateTime.makeUnsafe(at) }),
+        makeThread("a3"),
+        makeThread("a0", { pinnedAt: DateTime.makeUnsafe(at) }),
+      ],
+      assignments: { a1: "alpha", a3: "alpha" },
+      workstreamsReady: false,
+    },
+    async ({ assign, enableWorkstreams }) => {
+      expect(lane("alpha")).toBeUndefined();
+      const pin = row("a2", true);
+      await beginDrag(pin);
+      await enableWorkstreams();
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
+      expect(dragLive()).toBe(true);
+      const target = row("a0", true);
+      await act(() => press(document, "pointermove", target, 0.2));
+      await act(() => press(document, "pointerup", target, 0.2));
+      await vi.waitFor(() => expect(pinWrites().map(({ threadId }) => threadId)).toContain("a2"));
+      expect({
+        placements: placements.length,
+        assignments: assign.mock.calls.length,
+        activeWrites: activeWrites().length,
+      }).toEqual({ placements: 0, assignments: 0, activeWrites: 0 });
+    },
+  );
+});
+
+it("keeps a pin-shelf drag alive through a shell refresh before the drop", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("a1"),
+        makeThread("a2", { pinnedAt: DateTime.makeUnsafe(at) }),
+        makeThread("a3"),
+      ],
+      assignments: { a1: "alpha", a3: "alpha" },
+    },
+    async ({ assign, finishDrop, retitle }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
+      await beginDrag(row("a2", true));
+      await retitle("a1");
+      expect(dragLive()).toBe(true);
+      const anchor = row("a1");
+      await act(() => press(document, "pointermove", anchor, 0.8));
+      const gap = insertion();
+      await act(() => press(document, "pointerup", gap ?? anchor, gap ? 0.5 : 0.8));
+      expect(await finishDrop()).toBe(true);
+      expect(assign).toHaveBeenCalledOnce();
+      expect(unpins()).toHaveLength(1);
+    },
+  );
+});
 
 function ComposerDropTarget({ onDrop }: { onDrop: Parameters<typeof useThreadContextDrop>[3] }) {
   const target = useRef<HTMLDivElement>(null);

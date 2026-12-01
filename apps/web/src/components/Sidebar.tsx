@@ -2061,8 +2061,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     shiftGuardRef.current = shiftGuard;
     return () => {
       // Search replaces this list while the Sidebar stays mounted, and a drag
-      // whose rows are gone can never drop. The compiler memoizes this callback
-      // with no deps (it reads only refs), so the cleanup runs only on unmount.
+      // whose rows are gone can never drop. attachTreeRef keeps this ref's
+      // identity stable, so the cleanup runs only when the list unmounts.
       dragSensorRef.current?.cancel();
       motion.dispose();
       shiftGuard.dispose();
