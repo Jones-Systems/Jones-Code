@@ -863,3 +863,101 @@ it.effect("keyed external launch clamps an omitted runtime default to the caller
     }),
   ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
 );
+
+// A provider restart or re-issue gives the same thread a new credential; its keys stay the thread's.
+const threadCredentialCallers = Effect.fn("test.threadCredentialCallers")(function* (
+  parentKey = "parent",
+) {
+  const client = yield* caller;
+  const parent = yield* ClientLaunch.launch(
+    { ...input, clientRequestId: parentKey, message: undefined },
+    client,
+    modes,
+    gate,
+  );
+  const parentShell = yield* client.threads.getThreadShell(parent.threadId);
+  assert.isNotNull(parentShell);
+  return (credential: string): Caller => ({
+    ...client,
+    caller: parentShell!,
+    scope: {
+      ...client.scope,
+      client: undefined,
+      issuedAt: 1_700_000_000_000,
+      requestNamespace: credential,
+      thread: {
+        threadId: parent.threadId,
+        providerInstanceId: modelSelection.instanceId,
+        providerSessionId: credential,
+      },
+    },
+  });
+});
+
+it.effect("replays a keyed launch after the caller's credential is re-issued", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const request = { ...input, clientRequestId: "child" };
+    const first = yield* ClientLaunch.launch(request, credential("credential-1"), modes, gate);
+    const retried = yield* ClientLaunch.launch(request, credential("credential-2"), modes, gate);
+    assert.equal(retried.threadId, first.threadId);
+    assert.isTrue(retried.replayed);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    assert.lengthOf((yield* threads.getThreadProjection(first.threadId)).messages, 1);
+    const conflict = yield* ClientLaunch.launch(
+      { ...request, message: "Different work" },
+      credential("credential-3"),
+      modes,
+      gate,
+    ).pipe(Effect.flip);
+    assert.equal(conflict.code, "request_conflict");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect(
+  "fence reports launched for a key launched under an earlier credential of the same thread",
+  () =>
+    Effect.gen(function* () {
+      const credential = yield* threadCredentialCallers();
+      const launched = yield* ClientLaunch.launch(
+        { ...input, clientRequestId: "child" },
+        credential("credential-1"),
+        modes,
+        gate,
+      );
+      const fenced = yield* ClientLaunch.fenceForCaller(credential("credential-2"), "child");
+      assert.equal(fenced.state, "launched");
+      assert.equal(fenced.threadId, launched.threadId);
+    }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("lookup finds a launch made under an earlier credential", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const launched = yield* ClientLaunch.launch(
+      { ...input, clientRequestId: "child" },
+      credential("credential-1"),
+      modes,
+      gate,
+    );
+    const found = yield* ClientLaunch.lookupForCaller(credential("credential-2"), "child");
+    assert.equal(found.state, "launched");
+    assert.equal(found.threadId, launched.threadId);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("another thread using the same key gets its own launch", () =>
+  Effect.gen(function* () {
+    const first = yield* threadCredentialCallers("parent-1");
+    const second = yield* threadCredentialCallers("parent-2");
+    const request = { ...input, clientRequestId: "child" };
+    const one = yield* ClientLaunch.launch(request, first("credential-1"), modes, gate);
+    const other = yield* ClientLaunch.launch(request, second("credential-2"), modes, gate);
+    assert.notEqual(other.threadId, one.threadId);
+    assert.isFalse(other.replayed);
+    assert.equal(
+      (yield* ClientLaunch.lookupForCaller(second("credential-3"), "child")).threadId,
+      other.threadId,
+    );
+  }).pipe(Effect.provide(makeHarness().layer)),
+);

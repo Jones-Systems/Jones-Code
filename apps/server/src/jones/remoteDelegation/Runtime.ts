@@ -45,6 +45,7 @@ import { forkParked } from "../../serverActivation.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as RemoteLifecycle from "./Lifecycle.ts";
+import { delegateLaunchKey } from "./IntentStore.ts";
 import * as PeerMonitor from "./PeerMonitor.ts";
 import * as FinalText from "./FinalText.ts";
 import * as ObservationSupport from "./ObservationSupport.ts";
@@ -275,6 +276,18 @@ export const make = Effect.gen(function* () {
       );
       const replayed = yield* lifecycle.replay(commandId, input);
       if (replayed !== undefined) return replayed;
+      // A re-issued credential changes the command id; the thread's key still names its intent,
+      // which replays as it was, even when its parent run has since ended.
+      if (input.clientRequestId !== undefined) {
+        const previous = yield* lifecycle.byCallerKey(
+          scope.thread.threadId,
+          delegateLaunchKey(scope.thread.threadId, key),
+          input,
+        );
+        const resumed =
+          previous === undefined ? undefined : yield* lifecycle.replay(previous.commandId, input);
+        if (resumed !== undefined) return resumed;
+      }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
@@ -418,7 +431,7 @@ export const make = Effect.gen(function* () {
           ...(interactionMode === undefined ? {} : { interactionMode }),
           ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
           message: task,
-          clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+          clientRequestId: delegateLaunchKey(scope.thread.threadId, key),
           delegatedFrom: {
             environmentId: hereId,
             threadId: parent.thread.id,

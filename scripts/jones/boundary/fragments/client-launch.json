@@ -8,12 +8,15 @@
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts",
     "apps/server/src/jones/mcp/clientLaunch/launchDefaults.ts",
-    "apps/server/src/jones/mcp/clientLaunch/ClientLaunch.testkit.ts"
+    "apps/server/src/jones/mcp/clientLaunch/ClientLaunch.testkit.ts",
+    "apps/server/src/jones/mcp/callerKeyNamespace.ts",
+    "apps/server/src/jones/mcp/callerKeyNamespace.test.ts"
   ],
   "hookPaths": [
     "apps/server/src/mcp/toolkits/project/handlers.ts",
     "apps/server/src/mcp/McpToolAccess.ts",
-    "apps/server/src/mcp/toolkits/project/handlers.test.ts"
+    "apps/server/src/mcp/toolkits/project/handlers.test.ts",
+    "apps/server/src/mcp/toolkits/project/tools.ts"
   ],
   "tombstones": [],
   "allowedImports": [

@@ -2222,7 +2222,7 @@ it.effect("a task whose thread there waits on its own task ends with the answer 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("the same key from another provider session is another task", () =>
+it.effect("the same key from a re-issued provider session of the thread replays its task", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -2236,23 +2236,39 @@ it.effect("the same key from another provider session is another task", () =>
       yield* seedParent(a);
 
       const first = yield* delegateToBox(a);
-      const later = yield* a.call(
-        "delegate_task",
-        {
-          task: "Run the full suite on the box.",
-          target: { environmentId: box.environmentId },
-          clientRequestId: "suite-on-box",
+      // A provider restart re-issues the thread's credential, and with it the request namespace.
+      const reissued = {
+        ...parentScope,
+        requestNamespace: "provider-session:laptop-parent-2",
+        thread: { ...parentScope.thread, providerSessionId: "provider-session:laptop-parent-2" },
+      };
+      const request = {
+        task: "Run the full suite on the box.",
+        target: {
+          environmentId: box.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
         },
-        { ...parentScope, requestNamespace: "provider-session:laptop-parent-2" },
-      );
+        mode: "async",
+        clientRequestId: "suite-on-box",
+      };
+      const later = yield* a.call("delegate_task", request, reissued);
       expect(later.isError, JSON.stringify(later.content)).toBe(false);
       const second = later.structuredContent as {
         taskId: NodeId;
         remoteChild: { threadId: ThreadId };
       };
-      expect(second.taskId).not.toBe(first.taskId);
-      expect(second.remoteChild.threadId).not.toBe(first.remoteChild.threadId);
-      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(2);
+      expect(second.taskId).toBe(first.taskId);
+      expect(second.remoteChild.threadId).toBe(first.remoteChild.threadId);
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
+      const changed = yield* a.call(
+        "delegate_task",
+        { ...request, task: "Delete the suite on the box." },
+        reissued,
+      );
+      expect(changed.isError).toBe(true);
+      expect(JSON.stringify(changed.content)).toContain("invalid_request");
+      expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

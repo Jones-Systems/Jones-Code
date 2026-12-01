@@ -737,6 +737,8 @@
     "apps/server/src/jones/http/registration.ts": "jones-owned",
     "apps/server/src/jones/mcp/agentMessageHeader.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/agentMessageHeader.ts": "jones-owned",
+    "apps/server/src/jones/mcp/callerKeyNamespace.test.ts": "jones-owned",
+    "apps/server/src/jones/mcp/callerKeyNamespace.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunch.testkit.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts": "jones-owned",

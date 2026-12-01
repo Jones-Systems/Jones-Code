@@ -28,6 +28,7 @@ import {
   type ClientLaunchRequest,
 } from "./ClientLaunchIdentity.ts";
 import { resolveLaunchDefaults } from "./launchDefaults.ts";
+import { callerKeyNamespace } from "../callerKeyNamespace.ts";
 
 interface Claim {
   readonly request_digest: string;
@@ -188,7 +189,7 @@ export const lookupForCaller = Effect.fn("jones.clientLaunch.lookupForCaller")(f
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* lookup(caller.scope.requestNamespace, clientRequestId);
+  return yield* lookup(callerKeyNamespace(caller.scope), clientRequestId);
 });
 
 export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(function* (
@@ -196,7 +197,7 @@ export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(fun
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* fence(caller.scope.requestNamespace, clientRequestId);
+  return yield* fence(callerKeyNamespace(caller.scope), clientRequestId);
 });
 
 export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
@@ -231,7 +232,9 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: problem });
   }
   const projectId = input.projectId ?? caller.caller!.projectId;
-  const ids = clientLaunchIds(caller.scope.requestNamespace, input.clientRequestId);
+  // A thread's key outlives the credential it was first used under.
+  const namespace = callerKeyNamespace(caller.scope);
+  const ids = clientLaunchIds(namespace, input.clientRequestId);
   const digest = yield* Effect.try({
     try: () => clientLaunchDigest(input, projectId),
     catch: () =>
@@ -288,7 +291,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
         message: "The key belongs to a different launch request.",
       });
     originLink = yield* claimForCaller(caller, ids.threadId, ids.commandId, navigationExcluded);
-    const state = yield* lookup(caller.scope.requestNamespace, input.clientRequestId);
+    const state = yield* lookup(namespace, input.clientRequestId);
     if (state.threadDeleted)
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
@@ -431,7 +434,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       replayed = result.resumed;
     }
   }
-  const state = yield* lookup(caller.scope.requestNamespace, input.clientRequestId);
+  const state = yield* lookup(namespace, input.clientRequestId);
   const shell = yield* threads.getThreadShell(ids.threadId).pipe(Effect.mapError(unavailable));
   if (shell === null) return yield* unavailable();
   return {
