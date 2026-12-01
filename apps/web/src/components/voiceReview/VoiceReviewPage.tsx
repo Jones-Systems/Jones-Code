@@ -6,6 +6,7 @@ import type {
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -52,7 +53,7 @@ import {
   reviewedSendBlocker,
   VOICE_REVIEW_TEXT_LIMIT,
   VoiceReviewActions,
-  voiceReviewReadError,
+  pendingReadError,
   type PendingReviewAction,
   type PendingSendOptions,
   type VoiceReviewTransport,
@@ -215,8 +216,11 @@ export function EnvironmentVoiceReview({
   recentDraftIds?: ReadonlySet<string> | null | undefined;
 }) {
   const { fetchList, transport, review } = useVoiceReview(environmentId);
+  const gt = useGT();
   const [drafts, setDrafts] = useState<readonly VoiceReviewDraft[]>([]);
+  const [omittedDrafts, setOmittedDrafts] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const loadedOnce = useRef(false);
   const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(() => performance.now());
   const refreshing = useRef(false);
@@ -233,10 +237,12 @@ export function EnvironmentVoiceReview({
         try {
           const pending = await fetchPending();
           if (!active) return;
+          loadedOnce.current = true;
           setDrafts(pending.drafts);
+          setOmittedDrafts(pending.omitted_draft_count ?? 0);
           setError(null);
         } catch (cause) {
-          if (active) setError(voiceReviewReadError(cause));
+          if (active) setError(pendingReadError(cause, loadedOnce.current));
         }
       })().finally(() => {
         refreshing.current = false;
@@ -455,6 +461,14 @@ export function EnvironmentVoiceReview({
             </Button>
           </AlertAction>
         </Alert>
+      ) : null}
+      {omittedDrafts > 0 ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {gt(
+            "{count, plural, one {{count} prompt could not be read and is not shown.} other {{count} prompts could not be read and are not shown.}}",
+            { count: omittedDrafts },
+          )}
+        </p>
       ) : null}
       {qualifier !== "" && pending.length > 0 ? (
         <p className="text-xs text-muted-foreground">Searching {pending.length} loaded prompts.</p>
@@ -895,6 +909,7 @@ const RECENT_POLL_MS = 10_000;
  * Recent prompts and labels, polled every 10 s while visible; labels keep their last good value.
  * One read at a time: a tick is skipped while one runs. `refresh()` during a read queues one
  * trailing read and resolves with it, so a caller's write is never reconciled by an older read.
+ * A read superseded by unmount or disable rejects, so callers never reconcile against it.
  */
 export function useVoiceReviewMetadata(
   environmentId: EnvironmentId,
@@ -935,7 +950,7 @@ export function useVoiceReviewMetadata(
       threads,
       labels,
     ]);
-    if (!live()) return;
+    if (!live()) throw new Error("Metadata read superseded");
     setLabelsFailed(threadsResult.status === "rejected" || labelsResult.status === "rejected");
     if ([promptsResult, threadsResult, labelsResult].some(({ status }) => status === "rejected"))
       throw new Error("Metadata unavailable");
@@ -956,7 +971,9 @@ export function useVoiceReviewMetadata(
         .catch(() => undefined)
         .then(() => {
           if (trailing.current === next) trailing.current = null;
-          return fence === generation.current ? start() : undefined;
+          return fence === generation.current
+            ? start()
+            : Promise.reject(new Error("Metadata read superseded"));
         });
       trailing.current = next;
     }

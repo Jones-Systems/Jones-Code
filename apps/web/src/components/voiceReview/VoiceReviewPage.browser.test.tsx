@@ -581,6 +581,52 @@ describe("Pending inline composition", () => {
     expect(screen.container.textContent).toContain(
       "Read at revision 2; the prompt is now at revision 3. Refresh diagnostics.",
     );
+    // An older caller view is not newer than the reading.
+    await act(() => screen.rerender(view(1)));
+    expect(screen.container.textContent).not.toContain("Read at revision");
     expect(diagnostics).toHaveBeenCalledOnce();
+  });
+
+  it("prefers the revision the server read alongside the diagnostics", async () => {
+    const diagnostics = vi.fn(async (id: string) => ({
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: id,
+      source_id: draft.source_id,
+      draft_revision: 2,
+      current_draft_revision: 4,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: [],
+    }));
+    await using screen = await render(
+      <RoutingDiagnostics draftId={draft.id} currentRevision={2} fetchDiagnostics={diagnostics} />,
+      { router: false },
+    );
+    await expect
+      .element(
+        screen.getByText(
+          "Read at revision 2; the prompt is now at revision 4. Refresh diagnostics.",
+        ),
+      )
+      .toBeVisible();
+  });
+
+  it("says pending prompts could not be read when no read has succeeded", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockRejectedValue(new Error("Pending read failed"));
+    await using screen = await render(pending(), { router: false });
+    await expect
+      .element(screen.getByText("Pending prompts could not be read. Check again shortly."))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Showing the last read");
+  });
+
+  it("notes pending prompts the server could not read", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockResolvedValue({ drafts: [draft, second], omitted_draft_count: 2 });
+    await using screen = await render(pending(), { router: false });
+    await expect
+      .element(screen.getByText("2 prompts could not be read and are not shown."))
+      .toBeVisible();
   });
 });
