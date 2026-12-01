@@ -7,6 +7,13 @@ their service definition or select their own replacement. Local service commands
 may replace the launcher and state, optionally deferring the restart. Foreground
 CLI processes do not self-update.
 
+The [host and system adoption receipts](../operations/persistent-hosts.md) retain
+the launcher and child identity observed during adoption. A later qualified update
+can leave those versions, PIDs and capability observations historical. The system
+adoption receipt still identifies the unit it owns. To check the running build,
+compare the effective service definition and the durable active selection with a
+fresh server identity and a capability receipt bound to the current child PID.
+
 Both writers serialize state and unit writes through
 [file leases](../../apps/server/src/cloud/serviceSelectionLock.ts). The installer
 takes the state lease before the unit lease; the launcher never holds both, so a
@@ -73,6 +80,19 @@ ready to commit.
 
 A failed or timed-out trial returns to the old version. After commit, the target
 is authoritative and the service manager's ordinary restart policy applies.
+
+The retained migration plan lists the upstream and Jones migrations that were
+pending when preflight checked the selected target. Committed and rolled-back
+records can both carry nonzero counts. The counts describe the attempted build
+at preflight time. Check the live database's migration ledgers for current state.
+
+The qualified trial's startup receipt keeps `resumeHeld: true` as evidence that
+the child was parked when it reported `prepared`. The launcher records the
+committed selection before sending the bound `committed` grant over IPC. Use
+the child's matching `resume-dispatched.json` reservation as evidence that it
+accepted the grant, and the ready signal for the current runtime's readiness.
+The reservation records a dispatch claim. Individual resumptions have their own
+outcomes.
 
 The prepared deadline is long because migrations can scale with the database
 and block the trial's main thread, so it cannot report progress. A missed
@@ -259,6 +279,12 @@ it suppresses ordinary following of the leader at issue and of the plan target.
 A later different published leader source restores ordinary following. An
 unselected enrolled host is not implicitly a plan member. Builds outside a plan
 retain the ordinary follower path.
+
+The retained directive's target and issue time describe the manual review that
+was requested. The last enrolled Laptop publication has its own source and
+publication time, which can advance while the directive is retained. The host's
+policy uses the leader recorded at issue. The status payload exposes the directive
+target and time alongside the last reported publication.
 
 A server-only plan for the verified running Laptop generation adds no disposition
 for that source. It holds publication and legacy campaign dispatch for its

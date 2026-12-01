@@ -5852,5 +5852,9 @@
   "fbe568e6c3ad3fda": "Close requested · waiting for {environments}",
   "4eb557f7a26aa217": "Close requested",
   "faa0eb412474ef55": "Cancel close request",
-  "29ae6d3bd5b4ce16": "This operation ID is already bound to another request."
+  "29ae6d3bd5b4ce16": "This operation ID is already bound to another request.",
+  "b6d5102ee63a8d36": "Downloaded build",
+  "52c1f7d7f2b1ecbb": "Downloaded {build}",
+  "e865b47b00cd5d4d": "Last update target {version}",
+  "8a31def0d224a9b7": "Pending at preflight: {upstream} upstream, {jones} Jones"
 }

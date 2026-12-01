@@ -13388,5 +13388,10 @@
   "f4fa1f3a18fa9b8e": "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
   "ad6e0199a1ad10de": "Connection disabled",
   "97884c869683f97f": "{count, plural, one {{count} needs you} other {{count} need you}}",
-  "351cabb3e0b70884": "Idle"
+  "351cabb3e0b70884": "Idle",
+  "b6d5102ee63a8d36": "Downloaded build",
+  "52c1f7d7f2b1ecbb": "Downloaded {build}",
+  "e865b47b00cd5d4d": "Last update target {version}",
+  "e1d17b63f0da7124": "Pending at preflight",
+  "523b46df31a51fe0": "{upstream} upstream, {jones} Jones"
 }

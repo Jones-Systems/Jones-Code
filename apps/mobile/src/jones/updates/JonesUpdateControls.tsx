@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/jones/updates";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useGT } from "gt-react-native";
 import {
   useContext,
   useEffect,
@@ -54,6 +55,7 @@ export function JonesUpdateControls({
   readonly environmentId: EnvironmentId;
   readonly allowed: boolean;
 }) {
+  const gt = useGT();
   const observed = useAtomValue(jonesUpdates.observation(environmentId));
   const registry = useContext(RegistryContext);
   const action = useAtomCommand(jonesUpdates.action, { reportFailure: false, reportDefect: false });
@@ -150,6 +152,17 @@ export function JonesUpdateControls({
   const followerSummary = state === null ? undefined : jonesFollowerSummary(state);
   const candidate = state === null ? undefined : jonesCandidatePresentation(state);
   const alternative = state === null ? undefined : jonesAlternativePresentation(state);
+  const outcome = state?.outcome;
+  const migrationPlan = state?.migrationPlan;
+  const downloadedBuild = candidate?.version ?? candidate?.sourceSha;
+  const preflightTarget =
+    state?.stagedHandle !== undefined
+      ? downloadedBuild === undefined
+        ? gt("Downloaded build")
+        : gt("Downloaded {build}", { build: downloadedBuild })
+      : outcome === undefined
+        ? undefined
+        : gt("Last update target {version}", { version: outcome.targetVersion });
   const replacement = resolveJonesAlternativeAction({
     environmentId,
     observation,
@@ -253,15 +266,17 @@ export function JonesUpdateControls({
           <View className="gap-1">
             <Text className="text-sm text-foreground-muted">{presentation.outcomeMessage}</Text>
             <Text selectable className="text-sm text-foreground-muted">
-              {state?.outcome?.fromVersion} → {state?.outcome?.targetVersion}
+              {outcome?.fromVersion} → {outcome?.targetVersion}
             </Text>
           </View>
         ) : null}
-        {state?.migrationPlan ? (
+        {migrationPlan !== undefined ? (
           <Text className="text-sm text-foreground-muted">
-            {alternative === undefined ? "Pending migrations" : "Downloaded migrations"}:{" "}
-            {state.migrationPlan.pendingUpstream.length} upstream,{" "}
-            {state.migrationPlan.pendingJones.length} Jones
+            {gt("Pending at preflight: {upstream} upstream, {jones} Jones", {
+              upstream: migrationPlan.pendingUpstream.length,
+              jones: migrationPlan.pendingJones.length,
+            })}
+            {preflightTarget === undefined ? null : ` · ${preflightTarget}`}
           </Text>
         ) : null}
         {alternative !== undefined ? (

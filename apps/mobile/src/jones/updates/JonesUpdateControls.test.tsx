@@ -261,12 +261,42 @@ describe("mobile host update controls", () => {
     };
   };
 
+  it.each(["committed", "rolled-back"] as const)(
+    "attributes the %s preflight plan to its attempt when a newer build is offered",
+    async (status) => {
+      const offered = state();
+      await render({
+        ...offered,
+        outcome: { status, fromVersion: "previous", targetVersion: "attempted" },
+        migrationPlan: { pendingUpstream: [42], pendingJones: [7] },
+      });
+      expect(container.textContent).toContain("Available");
+      expect(container.textContent).toContain(
+        "Pending at preflight: 1 upstream, 1 Jones · Last update target attempted",
+      );
+    },
+  );
+
+  it("reports a zero preflight plan and omits the line when the host sends no plan", async () => {
+    const committed: JonesUpdateState = {
+      ...state(),
+      outcome: { status: "committed", fromVersion: "previous", targetVersion: "attempted" },
+    };
+    await render({ ...committed, migrationPlan: { pendingUpstream: [], pendingJones: [] } });
+    expect(container.textContent).toContain("Pending at preflight: 0 upstream, 0 Jones");
+    await render(committed);
+    expect(container.textContent).toContain("previous → attempted");
+    expect(container.textContent).not.toContain("Pending at preflight");
+  });
+
   it("shows separate retained and alternative builds and confirms exact replacement without installing", async () => {
     const retained = alternativeState();
     await render(retained);
     expect(container.textContent).toContain("Downloaded");
     expect(container.textContent).toContain("Alternative");
-    expect(container.textContent).toContain("Downloaded migrations: 1 upstream, 1 Jones");
+    expect(container.textContent).toContain(
+      `Pending at preflight: 1 upstream, 1 Jones · Downloaded ${retained.provenance?.version}`,
+    );
     harness.action.mockImplementation(async () =>
       success({ ...retained, provenance: retained.alternativeCandidate.provenance }),
     );
