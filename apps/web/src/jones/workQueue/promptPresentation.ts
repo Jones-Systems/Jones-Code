@@ -547,7 +547,9 @@ export function promptProgressSteps(
       status: queueItem ? "observed" : "not_observed",
       detail: queueItem
         ? `${queueState} · ${queueItem.lane === "high" ? "high" : "normal"} lane`
-        : "Queue intake not observed",
+        : item.confirmation === "remembered"
+          ? resolve(msg("No longer in the queue sample"))
+          : "Queue intake not observed",
       time: queueItem?.submitted_at_ms ?? null,
     },
     {
@@ -559,7 +561,9 @@ export function promptProgressSteps(
         : item.confirmation === "remembered"
           ? resolve(msg("Confirmed by an earlier sample · no longer in the queue sample"))
           : "Handoff not confirmed in this sample",
-      time: handoff?.sentAt ?? (item.confirmation === "remembered" ? item.time : null),
+      time:
+        handoff?.sentAt ??
+        (item.confirmation === "remembered" ? (destination?.rememberedSentAt ?? null) : null),
     },
     {
       key: "turn",

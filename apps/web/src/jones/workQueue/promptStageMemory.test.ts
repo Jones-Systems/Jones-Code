@@ -361,6 +361,8 @@ describe("prompt stage memory", () => {
       for (const destination of row.destinations) {
         expect(destination.handoff).toBeNull();
         expect(destination.queueItem).toBeNull();
+        // Each destination keeps the time its own handoff was confirmed.
+        expect(destination.rememberedSentAt).toBe(1500);
       }
       expect(later.result.confirmedRequests.size).toBe(0);
       // The record is carried forward unchanged, never rebuilt from its own Sent row.

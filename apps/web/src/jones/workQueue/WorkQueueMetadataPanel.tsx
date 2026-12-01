@@ -8,11 +8,13 @@ export type WorkQueueMetadataLoader = (signal: AbortSignal) => Promise<WorkQueue
 
 /** Delay before reading again after a stale, failed or unavailable result. */
 export const QUEUE_RETRY_MS = 30_000;
+/** How long before expiry the automatic re-read starts, at most; a quarter of a short TTL. */
+export const QUEUE_REFRESH_LEAD_MS = 5_000;
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Loads one environment's read-only queue sample; a refresh keeps the previous sample, marked
- * as earlier. While visible it reads again at expiry, a hidden page reads on return, and a
+ * as earlier. While visible it reads again shortly before expiry, a hidden page reads on return, and a
  * stale, failed or unavailable result retries after a fixed delay. Reads never overlap.
  */
 export function WorkQueueMetadataPanel({
@@ -29,8 +31,9 @@ export function WorkQueueMetadataPanel({
   const formatTime = usePromptTime();
   const [result, setResult] = useState<WorkQueueMetadataResult | null>(null);
   const [failed, setFailed] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [completedRead, setCompletedRead] = useState<AbortSignal | null>(null);
   const [observedAt, setObservedAt] = useState(Date.now);
+  const loading = completedRead === null;
   const active = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
   const refresh = async (read: WorkQueueMetadataLoader) => {
@@ -54,19 +57,20 @@ export function WorkQueueMetadataPanel({
       }
     })().finally(() => {
       if (active.current === controller) inFlight.current = false;
-      if (!controller.signal.aborted) setLoading(false);
+      // A distinct signal lets the timer effect see completion even when React batches away loading.
+      if (!controller.signal.aborted) setCompletedRead(controller.signal);
     });
   };
   const refreshOnMount = useEffectEvent(refresh);
   const [previousLoad, setPreviousLoad] = useState(() => load);
   if (previousLoad !== load) {
     setPreviousLoad(() => load);
-    setLoading(true);
+    setCompletedRead(null);
     setFailed(false);
     setResult(null);
   }
   const requestRefresh = () => {
-    setLoading(true);
+    setCompletedRead(null);
     return refresh(load);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load queue metadata for the mounted environment and abort the active read on unmount.
@@ -76,30 +80,29 @@ export function WorkQueueMetadataPanel({
       active.current?.abort();
     };
   }, [load]);
-  const needsRead = () =>
-    result === null
-      ? failed
-      : result.status !== "unconfigured" &&
-        (failed ||
-          !("snapshot" in result) ||
-          result.status === "stale" ||
-          result.expires_at_ms <= Date.now());
-  const automaticRefresh = useEffectEvent(() => {
+  // The expiry whose early read already started, so a read that returns the same cached sample
+  // waits for its expiry instead of reading again at once.
+  const earlyReadFor = useRef<number | null>(null);
+  const automaticRefresh = useEffectEvent((early?: number) => {
     if (inFlight.current) return;
     if (document.visibilityState !== "visible") {
-      // Present the sample as stale now; the visibility listener reads on return.
+      // Update the sample's age while the read waits for the page to become visible.
       setObservedAt(Date.now());
       return;
     }
-    setLoading(true);
+    if (early !== undefined) earlyReadFor.current = early;
+    setCompletedRead(null);
     void refresh(load);
   });
-  const returnToPage = useEffectEvent(() => {
-    if (document.visibilityState === "visible" && needsRead()) automaticRefresh();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the automatic re-read timer: at sample expiry while current, otherwise after a fixed retry delay.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Share the refresh deadline between the timer and the visibility listener so a hidden page can resume a due read.
   useEffect(() => {
-    if (loading || result?.status === "unconfigured" || (result === null && !failed)) return;
+    if (
+      completedRead === null ||
+      result?.status === "unconfigured" ||
+      (result === null && !failed)
+    ) {
+      return;
+    }
     const now = Date.now();
     const current =
       result !== null &&
@@ -107,15 +110,29 @@ export function WorkQueueMetadataPanel({
       !failed &&
       result.status !== "stale" &&
       result.expires_at_ms > now;
-    const delay = current ? result.expires_at_ms - now : QUEUE_RETRY_MS;
-    const timer = window.setTimeout(automaticRefresh, Math.min(delay, MAX_TIMER_MS));
-    return () => window.clearTimeout(timer);
-  }, [result, failed, loading]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the visibility listener so a sample that expired while hidden is read on return.
-  useEffect(() => {
+    // Read a little before expiry so a fresh sample usually lands while the old one is still
+    // current. Staleness itself still starts at the real expiry (the timer below).
+    const early =
+      current && earlyReadFor.current !== result.expires_at_ms ? result.expires_at_ms : undefined;
+    const lead =
+      current && early !== undefined
+        ? Math.min(QUEUE_REFRESH_LEAD_MS, Math.max(0, early - result.snapshot.observed_at_ms) / 4)
+        : 0;
+    const refreshAt = current ? result.expires_at_ms - lead : now + QUEUE_RETRY_MS;
+    const delay = Math.max(0, refreshAt - now);
+    const timer = window.setTimeout(() => automaticRefresh(early), Math.min(delay, MAX_TIMER_MS));
+    const returnToPage = () => {
+      if (document.visibilityState === "visible" && (!current || Date.now() >= refreshAt)) {
+        window.clearTimeout(timer);
+        automaticRefresh(early);
+      }
+    };
     document.addEventListener("visibilitychange", returnToPage);
-    return () => document.removeEventListener("visibilitychange", returnToPage);
-  }, []);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", returnToPage);
+    };
+  }, [result, failed, completedRead]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the metadata-expiry timer so a formerly current snapshot is marked stale at its deadline.
   useEffect(() => {
     if (!result || !("snapshot" in result) || result.expires_at_ms <= observedAt) return;
