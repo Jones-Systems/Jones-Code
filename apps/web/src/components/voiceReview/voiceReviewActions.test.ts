@@ -421,6 +421,26 @@ describe("voice review composition and actions", () => {
     expect(actions.draft.state).toBe("released");
   });
 
+  it("reports a failed current-state read as a stale read and keeps the outcome unconfirmed", async () => {
+    const paused = draft({ state: "paused" });
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockRejectedValueOnce(new Error("lost send reply"));
+    const get = vi.fn().mockRejectedValue(new Error("read failed"));
+    const actions = await legacyActions(paused, { mutate, get });
+    await actions.act("send-now");
+    expect(actions.uncertain).toBe(true);
+
+    await actions.reconcile();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(actions.uncertain).toBe(true);
+    expect(actions.error).toBe(
+      "The current state could not be read. Showing the last read; check again shortly.",
+    );
+    await actions.act("send-now");
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the edit lease and local text when an unconfirmed save settles as not applied", async () => {
     using clock = manualClock();
     const mutate = vi

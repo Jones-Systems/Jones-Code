@@ -592,14 +592,17 @@ export class VoiceReviewActions {
       const observation = await this.transport.get(this.draft.id);
       if (!this.receive(observation)) return;
       if (this.unconfirmedRevision !== null && observation.revision <= this.unconfirmedRevision) {
-        if (performance.now() - (this.unconfirmedSince ?? 0) < UNCONFIRMED_SETTLE_MS) {
+        // A missing timestamp never opens the window early.
+        const since = this.unconfirmedSince;
+        if (since === null || performance.now() - since < UNCONFIRMED_SETTLE_MS) {
           this.error = m(
             msg("Still unconfirmed. The prompt has not changed; check again shortly."),
           );
           return;
         }
-        // Every request deadline has passed without the revision moving, so the attempt did
-        // not apply. Local work and any lease stay; another attempt needs an explicit action.
+        // Every request deadline has passed and no change was observed, so settle as not
+        // applied. This is not proof the attempt never ran; a retry stays revision-guarded.
+        // Local work and any lease stay; another attempt needs an explicit action.
         this.clearUnconfirmed();
         this.reviewRequired = false;
         this.error = m(
