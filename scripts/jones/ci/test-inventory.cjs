@@ -23,6 +23,33 @@ const REPOSITORY_DIRECTORY = /^(?:apps|packages|scripts|native|infra|docs|\.gith
 // path-checked: brace lists, shell variables and expressions resolve only at run time.
 const TOKEN_SEPARATOR = /[\s'"`()<>;|&,=:\\]+/;
 const TOKEN_CHARACTERS = /^[A-Za-z0-9_.\-/+*]+$/;
+// Options that consume the following token when written without `=`.
+const RUNNER_VALUE_OPTIONS = new Set([
+  "--config",
+  "--dir",
+  "--filter",
+  "--grep",
+  "--include",
+  "--exclude",
+  "--import",
+  "--outputFile",
+  "--project",
+  "--reporter",
+  "--require",
+  "--root",
+  "--test-coverage-exclude",
+  "--test-coverage-include",
+  "--test-global-setup",
+  "--test-name-pattern",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-rerun-failures",
+  "--test-skip-pattern",
+  "--testNamePattern",
+  "-c",
+  "-r",
+  "-t",
+]);
 
 function trackedFiles(root = ROOT) {
   const listed = execFileSync("git", ["-C", root, "ls-files", "-z"], {
@@ -141,7 +168,8 @@ function workflowTestArguments(source) {
     const step = /^(\s*)(-\s+)?run:\s*(.*)$/.exec(lines[index]);
     if (!step) continue;
     const [, indent, dash, value] = step;
-    if (!/^[|>][-+]?$/.test(value)) {
+    const blockStyle = /^([|>])[-+]?(?:\s+#.*)?\s*$/.exec(value)?.[1];
+    if (!blockStyle) {
       scripts.push(value.replace(/^(['"])(.*)\1$/, "$2"));
       continue;
     }
@@ -153,7 +181,7 @@ function workflowTestArguments(source) {
       block.push(next.trim());
       index += 1;
     }
-    scripts.push(block.join(value.startsWith(">") ? " " : "\n"));
+    scripts.push(block.join(blockStyle === ">" ? " " : "\n"));
   }
 
   const argumentsPassed = new Set();
@@ -176,8 +204,21 @@ function workflowTestArguments(source) {
         (/^(?:vp|vpr|pnpm)$/.test(program ?? "") &&
           /^(?:run )?(?:--filter \S+ )*test(?: |$)|^exec vitest(?: |$)/.test(args.join(" ")));
       const python = /^python(?:3(?:\.\d+)?)?$/.test(program ?? "");
-      const testArgs = python ? [args.find((arg) => arg !== "-B")] : nodeTest || vitest ? args : [];
-      for (const arg of testArgs) if (arg) argumentsPassed.add(arg.replace(/^\.\//, ""));
+      if (python) {
+        const file = args.find((arg) => arg !== "-B");
+        if (file) argumentsPassed.add(file.replace(/^\.\//, ""));
+      } else if (nodeTest || vitest) {
+        let positionalOnly = false;
+        for (let index = 0; index < args.length; index += 1) {
+          const arg = args[index];
+          if (!positionalOnly && arg.startsWith("-")) {
+            if (arg === "--") positionalOnly = true;
+            if (RUNNER_VALUE_OPTIONS.has(arg)) index += 1;
+            continue;
+          }
+          argumentsPassed.add(arg.replace(/^\.\//, ""));
+        }
+      }
       words = [];
     };
     for (const token of tokens) {

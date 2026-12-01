@@ -171,12 +171,23 @@ test("workflow registration comes from a test runner's arguments, not a path men
     check("      - name: tools/a.node-test.mjs\n        run: true").join(),
     /neither runs/,
   );
-  assert.deepEqual(
-    check(
-      "      - run: |\n          node --test --test-concurrency=1 \\\n            tools/a.node-test.mjs",
-    ),
-    [],
-  );
+  for (const command of [
+    "node --test --test-name-pattern tools/a.node-test.mjs",
+    "vp test run -t 'tools/a.node-test.mjs'",
+    'vitest run --grep "tools/a.node-test.mjs"',
+  ]) {
+    assert.match(check(`      - run: ${command}`).join(), /neither runs/, command);
+    assert.deepEqual(check(`      - run: ${command} ./tools/a.node-test.mjs`), [], command);
+  }
+  for (const header of ["|", "| # Standalone smoke", "|- # Strip the final newline"]) {
+    assert.deepEqual(
+      check(
+        `      - run: ${header}\n          node --test --test-concurrency=1 \\\n            tools/a.node-test.mjs`,
+      ),
+      [],
+      header,
+    );
+  }
   assert.deepEqual(check("      - run: python3 -B tools/check.test.py", "tools/check.test.py"), []);
 });
 

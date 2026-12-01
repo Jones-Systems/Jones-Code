@@ -283,6 +283,9 @@ export function parseRegistry(features: unknown, checks: unknown): Registry {
   };
 }
 const testFilePattern = /\.(?:node-)?test\.(?:[cm]?[jt]sx?|py)$/;
+// These directories mirror the package globs in pnpm-workspace.yaml.
+const workspaceManifestPattern =
+  /^(?:(?:apps|infra|packages)\/[^/]+|evals|oxlint-plugin-t3code|scripts)\/package\.json$/;
 // Reads the test file names a recipe command passes, with the directories they are relative to.
 // Commands are not evaluated: this follows `cd <dir> &&`, `--root <dir>` and
 // `--filter <package>`, and skips globs and quoted test-name patterns.
@@ -306,19 +309,24 @@ export function commandTestFiles(
     const vitest =
       /^(?:vp|vpr|vitest|pnpm)$/.test(program ?? "") &&
       words.some((word) => word === "test" || word === "vitest");
-    const packageBases: string[] = [];
+    let packageBases: string[] | undefined;
     let root: string | undefined;
     if (vitest) {
       words.forEach((word, index) => {
         const [flag, inlineValue] = word.split("=", 2);
         const value = inlineValue ?? words[index + 1];
         if (flag === "--root" && value) root = value;
-        const directory = flag === "--filter" && value ? packageDirectories.get(value) : undefined;
-        if (directory) packageBases.push(directory);
+        if (flag === "--filter") {
+          // An explicit filter with no match leaves the recipe with no search roots.
+          packageBases ??= [];
+          const directory = value ? packageDirectories.get(value) : undefined;
+          if (directory) packageBases.push(directory);
+        }
       });
     }
-    const directories = packageBases.length ? packageBases : [cwd];
-    const bases = directories.map((base) => (root ? NodePath.posix.join(base, root) : base));
+    const bases = (packageBases ?? [cwd]).map((base) =>
+      (root ? NodePath.posix.join(base, root) : base).replace(/([^/])\/+$/, "$1"),
+    );
     for (const word of words)
       if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
         result.push({ file: NodePath.posix.normalize(word), bases, vitest });
@@ -328,7 +336,7 @@ export function commandTestFiles(
 function packageDirectories(tree: Tree): Map<string, string> {
   const result = new Map<string, string>();
   for (const [name, text] of tree) {
-    if (!/^(?:apps|packages)\/[^/]+\/package\.json$/.test(name) || !text) continue;
+    if (!workspaceManifestPattern.test(name) || !text) continue;
     const metadata: unknown = JSON.parse(text);
     if (metadata && typeof metadata === "object" && "name" in metadata)
       if (typeof metadata.name === "string")
@@ -749,11 +757,11 @@ export function runCli(args: string[]): number {
     .filter(Boolean);
   const tree = new Map<string, string>();
   for (const name of new Set(files)) {
-    if (!/^(?:apps|packages|scripts)\//.test(name) && !requiredSnapshots.has(name)) continue;
     // Scan only source, package metadata and explicitly bound resolution anchors.
     if (
-      !sourcePattern.test(name) &&
-      !/^(?:(?:apps|packages)\/[^/]+|apps\/mobile\/modules\/[^/]+)\/package\.json$/.test(name) &&
+      !(sourcePattern.test(name) && /^(?:apps|packages|scripts)\//.test(name)) &&
+      !workspaceManifestPattern.test(name) &&
+      !/^apps\/mobile\/modules\/[^/]+\/package\.json$/.test(name) &&
       !requiredSnapshots.has(name)
     )
       continue;
