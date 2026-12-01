@@ -10,15 +10,59 @@ export function qualificationDecision(predicates, required = []) {
   if (entries.length === 0)
     return { outcome: "unknown", passed: false, failed: [], unknown: ["predicates"] };
   const failed = entries.filter(([, value]) => value === false).map(([name]) => name);
+  // A comparison its own A/A did not support in the same run: neither pass nor fail.
+  const inconclusive = entries
+    .filter(([, value]) => value === "inconclusive")
+    .map(([name]) => name);
   const unknown = entries
-    .filter(([, value]) => value !== true && value !== false)
+    .filter(([, value]) => value !== true && value !== false && value !== "inconclusive")
     .map(([name]) => name);
   return {
-    outcome: failed.length ? "failed" : unknown.length ? "unknown" : "passed",
-    passed: failed.length === 0 && unknown.length === 0,
+    outcome: failed.length
+      ? "failed"
+      : inconclusive.length
+        ? "inconclusive"
+        : unknown.length
+          ? "unknown"
+          : "passed",
+    passed: failed.length === 0 && inconclusive.length === 0 && unknown.length === 0,
     failed,
+    inconclusive,
     unknown,
   };
+}
+
+/** A report outcome as an aggregate predicate value; anything else stays unknown. */
+export const outcomePredicate = (outcome) =>
+  outcome === "passed"
+    ? true
+    : outcome === "failed"
+      ? false
+      : outcome === "inconclusive"
+        ? "inconclusive"
+        : "unknown";
+
+/**
+ * Every command passed, except a non-zero exit already recorded by its own
+ * readable report (failed or inconclusive): that failure is the report's
+ * predicate, so counting the exit again would only duplicate it.
+ */
+export function commandsSucceeded(results, reports) {
+  return (
+    results.length > 0 &&
+    results.every(
+      (result) =>
+        result.outcome === "passed" ||
+        (result.capturedExit === true &&
+          result.code === 1 &&
+          reports.some(
+            (report) =>
+              report.name === result.name &&
+              report.error === undefined &&
+              ["failed", "inconclusive"].includes(report.outcome),
+          )),
+    )
+  );
 }
 
 export const requiredNativePredicates = [
