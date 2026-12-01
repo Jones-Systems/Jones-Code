@@ -31,8 +31,9 @@ export function WorkQueueMetadataPanel({
   const formatTime = usePromptTime();
   const [result, setResult] = useState<WorkQueueMetadataResult | null>(null);
   const [failed, setFailed] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [completedRead, setCompletedRead] = useState<AbortSignal | null>(null);
   const [observedAt, setObservedAt] = useState(Date.now);
+  const loading = completedRead === null;
   const active = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
   const refresh = async (read: WorkQueueMetadataLoader) => {
@@ -56,19 +57,20 @@ export function WorkQueueMetadataPanel({
       }
     })().finally(() => {
       if (active.current === controller) inFlight.current = false;
-      if (!controller.signal.aborted) setLoading(false);
+      // A distinct signal lets the timer effect see completion even when React batches away loading.
+      if (!controller.signal.aborted) setCompletedRead(controller.signal);
     });
   };
   const refreshOnMount = useEffectEvent(refresh);
   const [previousLoad, setPreviousLoad] = useState(() => load);
   if (previousLoad !== load) {
     setPreviousLoad(() => load);
-    setLoading(true);
+    setCompletedRead(null);
     setFailed(false);
     setResult(null);
   }
   const requestRefresh = () => {
-    setLoading(true);
+    setCompletedRead(null);
     return refresh(load);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load queue metadata for the mounted environment and abort the active read on unmount.
@@ -89,12 +91,18 @@ export function WorkQueueMetadataPanel({
       return;
     }
     if (early !== undefined) earlyReadFor.current = early;
-    setLoading(true);
+    setCompletedRead(null);
     void refresh(load);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Share the refresh deadline between the timer and the visibility listener so a hidden page can resume a due read.
   useEffect(() => {
-    if (loading || result?.status === "unconfigured" || (result === null && !failed)) return;
+    if (
+      completedRead === null ||
+      result?.status === "unconfigured" ||
+      (result === null && !failed)
+    ) {
+      return;
+    }
     const now = Date.now();
     const current =
       result !== null &&
@@ -124,7 +132,7 @@ export function WorkQueueMetadataPanel({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", returnToPage);
     };
-  }, [result, failed, loading]);
+  }, [result, failed, completedRead]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the metadata-expiry timer so a formerly current snapshot is marked stale at its deadline.
   useEffect(() => {
     if (!result || !("snapshot" in result) || result.expires_at_ms <= observedAt) return;

@@ -291,6 +291,44 @@ describe("submitted work metadata", () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(readsOnReturn).toBe(2);
   });
+  it.each(["rejection", "source_unavailable"] as const)(
+    "retries 30s after an immediate %s on tab return",
+    async (failure) => {
+      await using _fixture = await setupFixture1();
+      using visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      const load = vi
+        .fn<WorkQueueMetadataLoader>(async () => ready())
+        .mockResolvedValueOnce(ready());
+      if (failure === "rejection") {
+        load
+          .mockRejectedValueOnce(new Error("offline"))
+          .mockRejectedValueOnce(new Error("offline"));
+      } else {
+        const unavailable = { status: "unavailable", reason: failure } as const;
+        load.mockResolvedValueOnce(unavailable).mockResolvedValueOnce(unavailable);
+      }
+      await render(load);
+      await act(() => vi.advanceTimersByTimeAsync(55_000));
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(visibleText()).toContain("Stale sample");
+
+      visibility.mockReturnValue("hidden");
+      await act(() => document.dispatchEvent(new Event("visibilitychange")));
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(load).toHaveBeenCalledTimes(2);
+
+      visibility.mockReturnValue("visible");
+      await act(() => document.dispatchEvent(new Event("visibilitychange")));
+      expect(load).toHaveBeenCalledTimes(3);
+      expect(visibleText()).toContain("Stale sample");
+
+      await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 1));
+      expect(load).toHaveBeenCalledTimes(3);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(load).toHaveBeenCalledTimes(4);
+      expect(visibleText()).toContain("Ready sample");
+    },
+  );
   it("does not loop on an already-stale sample", async () => {
     await using _fixture = await setupFixture1();
     using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
