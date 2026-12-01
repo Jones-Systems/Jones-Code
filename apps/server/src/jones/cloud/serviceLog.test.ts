@@ -127,6 +127,55 @@ describe.skipIf(NodeOS.platform() === "win32")("boot service output", () => {
     });
   });
 
+  it("bounds the log and records an unreadable service.env failure once", async () => {
+    await withLogFixture(async (root, logPath, manager) => {
+      await NodeFSP.mkdir(NodePath.join(root, "runtime"), { mode: 0o700 });
+      await NodeFSP.mkdir(NodePath.join(root, "service.env"));
+      await manager.truncate(12 * mib);
+      await manager.writeFile("end of old active log\n");
+
+      expect(await startLauncher(root, "com.jones-code.service.plist", manager.fd)).toBe(1);
+
+      const contents = await NodeFSP.readFile(logPath, "utf8");
+      expect((await manager.stat()).size).toBeLessThanOrEqual(10 * mib);
+      expect(contents.match(/\[service-launcher\].*EISDIR/g)).toHaveLength(1);
+      expect((await NodeFSP.stat(`${logPath}.1`)).size).toBe(10 * mib);
+      expect(
+        (await NodeFSP.readFile(`${logPath}.1`, "utf8")).endsWith("end of old active log\n"),
+      ).toBe(true);
+    });
+  });
+
+  it.each(["missing", "symlinked", "group-writable"])(
+    "refuses a %s recovery directory before creating a launcher lease",
+    async (kind) => {
+      await withLogFixture(async (root, logPath, manager) => {
+        const runtime = NodePath.join(root, "runtime");
+        const target = kind === "symlinked" ? NodePath.join(root, "outside-runtime") : runtime;
+        if (kind !== "missing") {
+          await NodeFSP.mkdir(target, { mode: 0o700 });
+          if (kind === "symlinked") await NodeFSP.symlink(target, runtime);
+          if (kind === "group-writable") await NodeFSP.chmod(target, 0o770);
+        }
+
+        expect(await startLauncher(root, "com.jones-code.service.plist", manager.fd)).toBe(1);
+
+        const contents = await NodeFSP.readFile(logPath, "utf8");
+        if (kind === "missing") {
+          expect(contents).toContain(
+            "Service state is missing and no installed runtime was found.",
+          );
+          await expect(NodeFSP.lstat(runtime)).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          expect(contents).toContain(
+            "Service state is missing and retained runtime or recovery evidence requires reconciliation.",
+          );
+          expect(await NodeFSP.readdir(target)).toEqual([]);
+        }
+      });
+    },
+  );
+
   it.each(["systemd", "launchd"])("caps a legacy %s log even on a failed boot", async (system) => {
     await withLogFixture(async (root, logPath, manager) => {
       const unit = system === "systemd" ? "jones-code.service" : "com.jones-code.service.plist";

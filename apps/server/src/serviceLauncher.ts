@@ -1304,11 +1304,7 @@ async function installedRuntimeVersion(
   return newest;
 }
 
-async function recoverServiceState(
-  baseDir: string,
-  statePath: string,
-  serviceUnit: ServiceUnit | undefined,
-): Promise<string> {
+async function requireRecoveryRuntimeDirectory(baseDir: string, statePath: string): Promise<void> {
   const runtime = await recoveryStat(NodePath.dirname(statePath));
   if (runtime === undefined) throw new Error(missingServiceStateRuntime);
   if (
@@ -1318,6 +1314,14 @@ async function recoverServiceState(
   ) {
     throw new Error(missingServiceStateEvidence);
   }
+}
+
+async function recoverServiceState(
+  baseDir: string,
+  statePath: string,
+  serviceUnit: ServiceUnit | undefined,
+): Promise<string> {
+  await requireRecoveryRuntimeDirectory(baseDir, statePath);
   // The caller holds the launcher lease. Exclude qualified cache publication before selection.
   return withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
     const release = await acquireServiceSelectionLock(statePath);
@@ -1552,7 +1556,7 @@ export class Launcher {
   readonly #completion = Promise.withResolvers<void>();
   readonly #backupSpaceProbe: Partial<BackupSpaceProbe> | undefined;
   readonly #serviceUnit: ServiceUnit | undefined;
-  readonly #environment: Readonly<NodeJS.ProcessEnv>;
+  #environment: Readonly<NodeJS.ProcessEnv>;
   readonly #stateDirOwnerPollMs: number;
   #stateDirFreeProbes = 0;
   readonly #output: number | undefined;
@@ -1634,6 +1638,7 @@ export class Launcher {
   }
 
   async run(boot?: {
+    readonly loadEnvironment: () => Promise<Readonly<NodeJS.ProcessEnv>>;
     readonly loadState: () => Promise<ServiceState>;
     readonly openLog?: () => Promise<BootServiceLog | undefined>;
   }): Promise<void> {
@@ -1663,6 +1668,7 @@ export class Launcher {
         this.#bootLog = await boot?.openLog?.();
         let failureLine: string | undefined;
         try {
+          if (boot !== undefined) this.#environment = await boot.loadEnvironment();
           this.#state = await (boot?.loadState() ?? readServiceState(this.#statePath));
           ownership.resolve();
           await this.#completion.promise;
@@ -3447,7 +3453,6 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       T3CODE_HOME: baseDir,
       ...(options.serviceUnit === undefined ? {} : { [SERVICE_UNIT_ENV]: options.serviceUnit }),
     };
-    const environment = await readServiceEnvironment(baseDir, managerEnvironment);
     const statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
     const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);
     const logPath = options.logFile;
@@ -3459,7 +3464,6 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       ).unref();
     }
     const launcher = new Launcher(baseDir, undefined, {
-      environment,
       startupGateProtocol: readJonesStartupGateProtocol(),
       ...(serviceUnit === undefined ? {} : { serviceUnit }),
       ...(output === undefined ? {} : { output }),
@@ -3474,7 +3478,10 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       process.stdin.resume();
     }
     try {
+      // Lease acquisition can create the runtime directory or follow a directory symlink.
+      await requireRecoveryRuntimeDirectory(baseDir, statePath);
       await launcher.run({
+        loadEnvironment: () => readServiceEnvironment(baseDir, managerEnvironment),
         ...(output === undefined && (platform === "linux" || platform === "darwin")
           ? { openLog: () => openManagedBootLog(baseDir, serviceUnit) }
           : {}),
