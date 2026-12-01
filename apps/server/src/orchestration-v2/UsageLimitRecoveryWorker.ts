@@ -12,6 +12,10 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import {
+  limitRecoveryRefused,
+  limitResumeStartedWork,
+} from "../jones/orchestration/LimitResumeOutcome.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
 
@@ -120,27 +124,28 @@ const makeSweep = Effect.gen(function* () {
         preferences.snoozeLimitedThreads,
       );
       if (command === null) continue;
-      acted = true;
-      yield* Effect.gen(function* () {
+      // A refused arm or a declined resume leaves nothing to re-check until an event says so.
+      const progressed = yield* Effect.gen(function* () {
         if (command.type === "thread.metadata.update" && command.limitRecovery != null) {
           yield* orchestrator.autoArmLimitRecovery({
             commandId: command.commandId,
             threadId: command.threadId,
             limitRecovery: command.limitRecovery,
           });
-        } else {
-          yield* threads.dispatch(command);
+          return true;
         }
+        return limitResumeStartedWork(yield* threads.dispatch(command));
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration-v2.limit-recovery.dispatch-failed", {
             threadId: thread.id,
             cause,
-          }),
+          }).pipe(Effect.as(!limitRecoveryRefused(cause))),
         ),
       );
+      acted ||= progressed;
     }
-    // A sweep that acted, or failed to, re-checks on the next tick.
+    // A sweep that started work, or failed unexpectedly, re-checks on the next tick.
     if (acted) return;
     const wakeAt = yield* projections.getLimitRecoveryWakeAt(now);
     yield* due.record(readVersion, wakeAt ?? Infinity, nowMs);

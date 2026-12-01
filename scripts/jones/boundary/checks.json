@@ -6016,6 +6016,24 @@
       ]
     },
     {
+      "id": "jones-usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts",
+        "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts apps/server/src/jones/orchestration/LimitedChildResult.test.ts apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts -t \"scheduled usage-limit continuation\" --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts -t \"usage-limit\" --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/orchestration/LimitResumeOutcome.ts apps/server/src/jones/orchestration/LimitedChildResult.ts apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-codex-undecodable-lifecycle",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
@@ -6027,6 +6045,20 @@
         "vp lint apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts packages/effect-codex-app-server/src/client.ts",
         "vp run --filter effect-codex-app-server typecheck",
         "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts apps/desktop/src/backend/DesktopBackendManager.test.ts apps/desktop/src/app/DesktopStartupRecovery.test.ts",
+        "vp lint apps/desktop/src/jones/backendSupervision apps/desktop/src/backend/DesktopBackendManager.ts apps/desktop/src/app/DesktopStartupRecovery.ts",
+        "vp run --filter @t3tools/desktop typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
