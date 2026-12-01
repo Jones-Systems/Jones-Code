@@ -7,6 +7,7 @@ import type * as Scope from "effect/Scope";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import { backgroundRead } from "../jones/serverParallelism/readClassification.ts";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
+import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import { LifecycleError } from "../jones/workspaceLifecycle/Protocol.ts";
 import {
   backgroundWorkHoldsCompletion,
@@ -382,18 +383,21 @@ export const make = Effect.gen(function* () {
   // Repeated thread.settled retains settledAt; run the action only once per settlement.
   const settleActionRunAt = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
-  const retirementSql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const usageLimitRecovery = Option.isSome(sql)
+    ? makeUsageLimitRecoveryStore(sql.value)
+    : undefined;
   const retirementConfig = yield* Effect.serviceOption(RetirementConfig.ServerConfig);
   const retirementScope = yield* Effect.scope;
-  const retirement = Option.isSome(retirementSql)
+  const retirement = Option.isSome(sql)
     ? yield* RetirementReceipts.Receipts.pipe(
         Effect.provide(RetirementReceipts.layer),
-        Effect.provideService(SqlClient.SqlClient, retirementSql.value),
+        Effect.provideService(SqlClient.SqlClient, sql.value),
       )
     : null;
   const recordRetirementProposal = Effect.fn("ThreadSettlementServiceV2.recordRetirementProposal")(
     function* (thread: Pick<OrchestrationV2ThreadShell, "id" | "projectId">, worktreePath: string) {
-      if (Option.isNone(retirementSql) || Option.isNone(retirementConfig)) return;
+      if (Option.isNone(sql) || Option.isNone(retirementConfig)) return;
       const project = yield* projectStore.get(thread.projectId);
       if (Option.isNone(project)) return;
       const rules = resolveWorktreeCleanup(yield* settingsService.getSettings, thread.projectId);
@@ -407,7 +411,7 @@ export const make = Effect.gen(function* () {
         admit: Effect.void,
         revalidate: Effect.void,
       }).pipe(
-        Effect.provideService(SqlClient.SqlClient, retirementSql.value),
+        Effect.provideService(SqlClient.SqlClient, sql.value),
         Effect.provideService(RetirementConfig.ServerConfig, retirementConfig.value),
         Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
         Effect.catch(() => Effect.void),
@@ -447,33 +451,40 @@ export const make = Effect.gen(function* () {
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
-        if (isDelegatedAppThread(thread)) {
-          if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
-          // The store returns a subagent once its parent is done, or once its own run ended and
-          // the parent holds its result. A task delegated from a linked environment has no parent
-          // here, so it settles once its own work is done. Neither runs its own lookup.
-          const uuid = yield* random.uuidV4();
-          yield* orchestrator.dispatch({
-            type: "thread.auto-settle",
-            commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
-            threadId: thread.id,
-            snapshotAt: thread.updatedAt,
+        // Delegated threads qualify through their own and their parent's lifecycle in the store.
+        // A task delegated from a linked environment has no local parent or PR lookup.
+        let settledAt: DateTime.Utc | undefined;
+        if (!isDelegatedAppThread(thread)) {
+          // thread.auto-settle does not recheck settings, so read them per decision; reads are cached.
+          const serverSettings = yield* settingsService.getSettings;
+          const currentSettings = resolveProjectSettings(serverSettings, thread.projectId).settings;
+          const decisionNow = yield* DateTime.now;
+          const ordinarySettledAt = resolveAutoSettlementAt({
+            thread: settlementActivity(thread, serverSettings),
+            pullRequest,
+            nowMs: DateTime.toEpochMillis(decisionNow),
+            autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
+            autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
+            autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
           });
+          if (ordinarySettledAt === null) return thread;
+          settledAt = ordinarySettledAt;
+        }
+        // A recovery obligation can arrive after the candidate read, including during a PR lookup.
+        const recovery = yield* (
+          usageLimitRecovery?.getOpenForThread(thread.id).pipe(backgroundRead) ??
+          Effect.succeed(null)
+        );
+        if (recovery != null) {
+          yield* Effect.logDebug(
+            "automatic thread settlement held by provider usage-limit recovery",
+            {
+              threadId: thread.id,
+              reason: recovery.reason ?? recovery.state,
+            },
+          );
           return null;
         }
-        // thread.auto-settle does not recheck settings, so read them per decision; reads are cached.
-        const serverSettings = yield* settingsService.getSettings;
-        const currentSettings = resolveProjectSettings(serverSettings, thread.projectId).settings;
-        const decisionNow = yield* DateTime.now;
-        const settledAt = resolveAutoSettlementAt({
-          thread: settlementActivity(thread, serverSettings),
-          pullRequest,
-          nowMs: DateTime.toEpochMillis(decisionNow),
-          autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
-          autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
-          autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
-        });
-        if (settledAt === null) return thread;
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
         const uuid = yield* random.uuidV4();
@@ -482,7 +493,7 @@ export const make = Effect.gen(function* () {
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
-          settledAt,
+          ...(settledAt === undefined ? {} : { settledAt }),
         });
         return null;
       },

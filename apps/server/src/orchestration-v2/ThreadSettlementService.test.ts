@@ -7,9 +7,12 @@ import {
   GitManagerError,
   ProjectId,
   EventId,
+  NodeId,
   ProviderInstanceId,
+  ProviderThreadId,
   MessageId,
   RuntimeRequestId,
+  RunAttemptId,
   RunId,
   type OrchestrationV2Run,
   ThreadId,
@@ -39,6 +42,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
@@ -53,6 +57,7 @@ import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
+import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 
@@ -956,6 +961,153 @@ describe("ThreadSettlementServiceV2 worker", () => {
         ]);
       }).pipe(Effect.provide(fixture.layer));
     }),
+  );
+
+  it.effect("rechecks open recovery before settling a merged PR or a linked-environment task", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const recovery = makeUsageLimitRecoveryStore(sql);
+      const linkedAt = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+      const openLink = persistedLink("open", linkedAt);
+      const mergedLink = {
+        ...openLink,
+        snapshot: { ...openLink.snapshot!, state: "merged" as const, mergedAt: NOW },
+      };
+      const ordinary = makeThread("recovery-with-pr", {
+        status: "failed",
+        pullRequests: [mergedLink],
+      });
+      const delegated = makeThread("recovery-delegated", {
+        status: "failed",
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment-elsewhere"),
+          threadId: ThreadId.make("parent-elsewhere"),
+          title: "Parent",
+        },
+      });
+      const control = makeThread("pr-only", { pullRequests: [mergedLink] });
+      const reset = DateTime.makeUnsafe(NOW);
+      const exhausted = DateTime.add(reset, { hours: -1 });
+      for (const thread of [ordinary, delegated, control]) {
+        yield* projections.apply({
+          type: "thread.created",
+          id: EventId.make(`created:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: thread.createdAt,
+          payload: {
+            ...appThread(thread.id, null),
+            createdAt: thread.createdAt,
+            updatedAt: thread.updatedAt,
+            ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+            ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
+          },
+        });
+      }
+      for (const [thread, resetAt] of [
+        [ordinary, null],
+        [delegated, reset],
+      ] as const) {
+        const origin = {
+          threadId: thread.id,
+          runId: RunId.make(`run:${thread.id}`),
+          attemptId: RunAttemptId.make(`attempt:${thread.id}`),
+          rootNodeId: NodeId.make(`root:${thread.id}`),
+        };
+        const providerThreadId = ProviderThreadId.make(`provider:${thread.id}`);
+        yield* projections.apply({
+          type: "run.updated",
+          id: EventId.make(`failed-run:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: exhausted,
+          payload: {
+            id: origin.runId,
+            threadId: thread.id,
+            ordinal: 1,
+            providerInstanceId: thread.providerInstanceId,
+            modelSelection: thread.modelSelection,
+            userMessageId: MessageId.make(`message:${thread.id}`),
+            providerThreadId,
+            rootNodeId: origin.rootNodeId,
+            activeAttemptId: origin.attemptId,
+            status: "failed",
+            requestedAt: exhausted,
+            startedAt: exhausted,
+            completedAt: exhausted,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* projections.apply({
+          type: "run-attempt.updated",
+          id: EventId.make(`failed:${thread.id}`),
+          threadId: thread.id,
+          occurredAt: exhausted,
+          payload: {
+            id: origin.attemptId,
+            runId: origin.runId,
+            attemptOrdinal: 1,
+            rootNodeId: origin.rootNodeId,
+            providerInstanceId: thread.providerInstanceId,
+            providerThreadId,
+            providerTurnId: null,
+            reason: "initial",
+            status: "failed",
+            startedAt: exhausted,
+            completedAt: exhausted,
+          },
+        });
+        assert.isTrue(
+          yield* recovery.recordFailure({
+            ...origin,
+            evidenceId: `error:${thread.id}`,
+            observedAt: exhausted,
+            resetAt,
+          }),
+        );
+        if (resetAt !== null) {
+          assert.isTrue(
+            yield* recovery.arm({
+              ...origin,
+              generation: 1,
+              at: exhausted,
+              nextEligibleAt: resetAt,
+            }),
+          );
+        }
+      }
+      expect((yield* projections.getSettlementCandidates()).map((thread) => thread.id)).toEqual([
+        control.id,
+      ]);
+      expect(yield* projections.getSettlementCandidates(delegated.id)).toEqual([]);
+
+      const terminals: string[] = [];
+      const fixture = yield* makeHarness({
+        // The candidate snapshot predates the recovery rows. The decision must recheck them.
+        snapshot: makeSnapshot([ordinary, delegated, control]),
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          sidebarAutoSettleAfterDays: null,
+          sidebarAutoSettleOnMerge: true,
+        },
+        hasActiveSubprocess: ({ threadId }) =>
+          Effect.sync(() => {
+            terminals.push(threadId);
+            return false;
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          control.id,
+        ]);
+        expect(terminals).toEqual([control.id]);
+      }).pipe(
+        Effect.provide(fixture.layer.pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)))),
+      );
+    }).pipe(Effect.provide(projectionStoreSql)),
   );
 
   it.effect("settles an idle thread with an open persisted link on the inactivity sweep", () =>

@@ -1,10 +1,39 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "usage-limit-recovery-hardening",
-  "jonesOwnedPaths": [],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/usageLimitRecovery/Recovery.integration.test.ts",
+    "apps/server/src/jones/usageLimitRecovery/Store.test.ts",
+    "apps/server/src/jones/usageLimitRecovery/Store.ts",
+    "apps/server/src/jones/usageLimitRecovery/Transaction.ts"
+  ],
   "hookPaths": ["apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts"],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/usageLimitRecovery/Transaction.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/usageLimitRecovery/Transaction.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "to": "apps/server/src/jones/usageLimitRecovery/Store.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
+      "to": "apps/server/src/jones/persistence/JonesTablePresence.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
+      "to": "apps/server/src/jones/usageLimitRecovery/Store.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
+      "to": "apps/server/src/jones/usageLimitRecovery/Store.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/orchestration/LimitResumeOutcome.ts"

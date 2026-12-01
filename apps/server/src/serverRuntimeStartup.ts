@@ -453,10 +453,12 @@ export const runOrderedV2StartupPhases = Effect.fn(
   BootstrapContext,
   TrialError = never,
   TrialContext = never,
+  UsageRecoveryError = never,
 >(input: {
   readonly awaitTrialCommit?: Effect.Effect<void, TrialError, TrialContext>;
   readonly importLegacyShells: Effect.Effect<Import, ImportError, ImportContext>;
   readonly recover: Effect.Effect<Recovery, RecoveryError, RecoveryContext>;
+  readonly recoverUsageLimitObligations?: Effect.Effect<void, UsageRecoveryError>;
   readonly recoverCodexFailover: Effect.Effect<void, DelegationError, DelegationContext>;
   readonly recoverSelfSettlements: Effect.Effect<void, DelegationError, DelegationContext>;
   readonly recoverDelegatedTasks: Effect.Effect<void, DelegationError, DelegationContext>;
@@ -468,6 +470,7 @@ export const runOrderedV2StartupPhases = Effect.fn(
   yield* input.awaitTrialCommit ?? Effect.void;
   yield* input.importLegacyShells;
   const recovery = yield* input.recover;
+  yield* input.recoverUsageLimitObligations ?? Effect.void;
   yield* input.recoverCodexFailover;
   yield* input.recoverSelfSettlements;
   yield* input.recoverDelegatedTasks;
@@ -648,6 +651,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             );
           return yield* providerRuntimeRecovery.recover;
         }),
+      ),
+      recoverUsageLimitObligations: runStartupPhase(
+        "orchestration-v2.usage-limit-obligations.recover",
+        orchestrator.recoverUsageLimitObligations,
       ),
       recoverCodexFailover: runStartupPhase(
         "orchestration-v2.codex-failover.recover",

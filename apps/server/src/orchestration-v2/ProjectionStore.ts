@@ -232,7 +232,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
->;
+> & { readonly recoveryGeneration?: number };
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -5327,15 +5327,18 @@ export const layer = Layer.effect(
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
+        const durable = yield* jonesTables("jones_usage_limit_recoveries");
         const rows = yield* sql<{
           readonly payload_json: string;
           readonly run_id: string;
           readonly completed_at: string | null;
           readonly failure_payload_json: string;
           readonly last_error: string | null;
+          readonly recovery_generation: number | null;
         }>`
           SELECT t.payload_json, r.run_id, r.completed_at,
             item.payload_json AS failure_payload_json,
+            ${durable ? sql`recovery.generation` : sql`NULL`} AS recovery_generation,
             (
               SELECT json_extract(session.payload_json, '$.lastError')
               -- Keep bindings outermost: one provider instance can hold every session.
@@ -5369,6 +5372,20 @@ export const layer = Layer.effect(
             ORDER BY error.updated_at DESC, error.ordinal DESC, error.turn_item_id DESC
             LIMIT 1
           )
+          ${
+            durable
+              ? sql`INNER JOIN jones_usage_limit_recoveries recovery
+            ON recovery.thread_id = t.thread_id AND recovery.run_id = r.run_id
+            AND recovery.attempt_id = json_extract(r.payload_json, '$.activeAttemptId')
+            AND recovery.successor_run_id IS NULL
+            AND recovery.state IN ('held', 'waiting_reset')
+            AND recovery.reason IS NOT 'same_window'
+            AND recovery.reason IS NOT 'stopped'
+            AND recovery.reason IS NOT 'disarmed'
+            AND recovery.reason IS NOT 'goal_paused'
+            AND recovery.reason IS NOT 'workspace_changed'`
+              : sql``
+          }
           WHERE t.deleted_at IS NULL
             -- The sweep runs every scheduler tick. Without this list the latest-run
             -- lookup above sorts every run of every thread, tens of milliseconds
@@ -5449,6 +5466,9 @@ export const layer = Layer.effect(
             pendingRuntimeRequest: null,
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
+            ...(row.recovery_generation === null
+              ? {}
+              : { recoveryGeneration: row.recovery_generation }),
           });
         }
         return candidates;
@@ -9524,6 +9544,7 @@ export const layer = Layer.effect(
       sql
         .withTransaction(
           Effect.gen(function* () {
+            const durable = yield* jonesTables("jones_usage_limit_recoveries");
             const rows = yield* sql<SettlementThreadRow>`
             SELECT t.thread_id, t.payload_json,
               r.run_id AS latest_run_id,
@@ -9576,6 +9597,22 @@ export const layer = Layer.effect(
               AND json_extract(t.payload_json, '$.settledOverride') IS NULL
               AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
               AND json_extract(t.payload_json, '$.autoSettleDisabledAt') IS NULL
+              ${
+                durable
+                  ? sql`AND NOT EXISTS (
+                SELECT 1 FROM jones_usage_limit_recoveries recovery
+                WHERE recovery.thread_id = t.thread_id
+                  AND recovery.state IN ('held', 'waiting_reset', 'admitted', 'continuing')
+                  AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_run_attempts source
+                    JOIN orchestration_v2_projection_runs run
+                      ON run.run_id = source.run_id AND run.thread_id = source.thread_id
+                    WHERE source.attempt_id = recovery.attempt_id AND source.run_id = recovery.run_id
+                      AND source.thread_id = recovery.thread_id AND source.root_node_id = recovery.root_node_id
+                  )
+              )`
+                  : sql``
+              }
               AND (
                 json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
                 OR NOT EXISTS (
