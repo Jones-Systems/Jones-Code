@@ -3778,6 +3778,14 @@
         "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
       ],
       "scope": "The app shell dispatches matching history shortcuts before the composer can consume Command-arrow. Keybinding conditions, shortcut recording and active IME composition retain priority. The shared shell owns dispatch and the existing composer integration harness checks consecutive commands and caret movement."
+    },
+    {
+      "id": "history-navigation-focus",
+      "tests": [
+        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
+        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
+      ],
+      "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     }
   ]
 }
