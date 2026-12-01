@@ -70,6 +70,7 @@ describe("classifyStartRefusal", () => {
     );
     assert.equal(ended?.kind, "query_ended");
     assert.isTrue(ended?.transient);
+    assert.isTrue(ended?.needsNewProcess);
 
     const setting = classifyStartRefusal(
       startError({ _tag: "ClaudeAgentSdkQueryRunnerError", method: "setPermissionMode" }, true),

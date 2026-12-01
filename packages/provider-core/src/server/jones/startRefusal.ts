@@ -25,6 +25,8 @@ export interface StartRefusal {
   readonly prePrompt: boolean;
   /** Another start of the same attempt can plausibly succeed within seconds. */
   readonly transient: boolean;
+  /** A retry would run in a new Claude process, which a guarded continuation must not do. */
+  readonly needsNewProcess: boolean;
   readonly retryable: boolean;
   readonly message: string;
 }
@@ -84,6 +86,7 @@ function classify(node: object): Classified | undefined {
       if (reason === "unobserved_live_query") {
         return {
           kind: "busy_session",
+          needsNewProcess: false,
           transient: true,
           retryable: true,
           text: "Claude could not confirm the continued session: its existing process was still busy, for example with a background task, and had not reported its session yet.",
@@ -93,6 +96,7 @@ function classify(node: object): Classified | undefined {
       if (reason === "output_before_init") {
         return {
           kind: "output_before_init",
+          needsNewProcess: true,
           transient: true,
           retryable: true,
           text: "Claude produced output before confirming the continued session, so the session could not be verified.",
@@ -101,6 +105,7 @@ function classify(node: object): Classified | undefined {
       }
       return {
         kind: "session_mismatch",
+        needsNewProcess: false,
         transient: false,
         retryable: false,
         text: "Claude's session does not match the session this task continues.",
@@ -113,6 +118,7 @@ function classify(node: object): Classified | undefined {
         typeof reason === "string" && /^[a-z_]{1,40}$/u.test(reason) ? ` (${reason})` : "";
       return {
         kind: "continuation_unconfirmed",
+        needsNewProcess: false,
         transient: false,
         retryable: false,
         text: `The continued Claude session could not be confirmed${label}.`,
@@ -125,6 +131,7 @@ function classify(node: object): Classified | undefined {
       if (setting === undefined || field(node, "nativeOutcome") === "unknown") return undefined;
       return {
         kind: "live_setting_rejected",
+        needsNewProcess: false,
         transient: true,
         retryable: true,
         text: `Claude did not accept the ${setting} change before the turn started.`,
@@ -136,6 +143,7 @@ function classify(node: object): Classified | undefined {
       if (field(node, "detail") === CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL) {
         return {
           kind: "query_ended",
+          needsNewProcess: true,
           transient: true,
           retryable: true,
           text: "Claude's process ended before the turn could start.",
@@ -166,6 +174,7 @@ export function classifyStartRefusal(cause: unknown): StartRefusal | undefined {
     if (tag === "ProviderControlOutcomeUnknown") {
       return {
         kind: "process_stop_unconfirmed",
+        needsNewProcess: false,
         prePrompt,
         transient: false,
         retryable: false,
@@ -179,6 +188,7 @@ export function classifyStartRefusal(cause: unknown): StartRefusal | undefined {
     ) {
       return {
         kind: "process_stop_unconfirmed",
+        needsNewProcess: false,
         prePrompt,
         transient: false,
         retryable: false,
@@ -195,8 +205,20 @@ export function classifyStartRefusal(cause: unknown): StartRefusal | undefined {
   return undefined;
 }
 
-/** A refusal that one more start of the same attempt may safely clear. */
-export function isTransientPrePromptStartRefusal(cause: unknown): boolean {
+/**
+ * A refusal that one more start of the same attempt may safely clear. A guarded continuation
+ * (a required native session) has a per-attempt witness bound to one Claude process, so it
+ * retries only refusals that keep the live process.
+ */
+export function isTransientPrePromptStartRefusal(
+  cause: unknown,
+  options?: { readonly guarded?: boolean },
+): boolean {
   const refusal = classifyStartRefusal(cause);
-  return refusal !== undefined && refusal.prePrompt && refusal.transient;
+  return (
+    refusal !== undefined &&
+    refusal.prePrompt &&
+    refusal.transient &&
+    !(options?.guarded === true && refusal.needsNewProcess)
+  );
 }

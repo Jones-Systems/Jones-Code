@@ -4418,11 +4418,26 @@ export const layer: Layer.Layer<
               : session.startTurn(dispatchInput);
             yield* withNativeStartContext(
               retryPrePromptStartRefusalOnce(nativeStart, {
-                stillCurrent: isCurrentAttemptInStatus("running").pipe(
-                  Effect.tap((running) =>
-                    running
-                      ? (dispatchInput.revalidateStartAdmission ?? revalidateDispatch)
-                      : Effect.void,
+                guarded: requiredNativeSession !== undefined,
+                // Stop can leave the run running while it interrupts background work, so read
+                // the run's stop request too. A failed check still refuses before the prompt.
+                stillCurrent: Effect.gen(function* () {
+                  if (!(yield* isCurrentAttemptInStatus("running"))) return false;
+                  if (yield* projectionStore.hasRunInterruptRequest(projection.thread.id, run.id))
+                    return false;
+                  yield* dispatchInput.revalidateStartAdmission ?? revalidateDispatch;
+                  return true;
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterTurnStartError({
+                        driver: session.driver,
+                        threadId: projection.thread.id,
+                        providerThreadId: runningProviderThread.id,
+                        runId: run.id,
+                        cause,
+                        refusedBeforePrompt: true,
+                      }),
                   ),
                 ),
               }),

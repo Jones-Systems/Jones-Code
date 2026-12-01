@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { classifyStartRefusal } from "@t3tools/provider-core/server/jones/startRefusal";
 import { ProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -59,7 +60,10 @@ describe("retryPrePromptStartRefusalOnce", () => {
       Effect.gen(function* () {
         const { start, starts } = yield* makeStart([prePromptBusy]);
         const exit = yield* runWithClock(
-          retryPrePromptStartRefusalOnce(start, { stillCurrent: Effect.succeed(true) }),
+          retryPrePromptStartRefusalOnce(start, {
+            stillCurrent: Effect.succeed(true),
+            guarded: false,
+          }),
         );
         assert.deepEqual(exit, Exit.succeed("started"));
         assert.equal(yield* Ref.get(starts), 2);
@@ -71,7 +75,10 @@ describe("retryPrePromptStartRefusalOnce", () => {
       const second = startError(busy, true);
       const { start, starts } = yield* makeStart([prePromptBusy, second]);
       const exit = yield* runWithClock(
-        retryPrePromptStartRefusalOnce(start, { stillCurrent: Effect.succeed(true) }),
+        retryPrePromptStartRefusalOnce(start, {
+          stillCurrent: Effect.succeed(true),
+          guarded: false,
+        }),
       );
       assert.deepEqual(exit, Exit.fail(second));
       assert.equal(yield* Ref.get(starts), 2);
@@ -109,6 +116,7 @@ describe("retryPrePromptStartRefusalOnce", () => {
         const { start, starts } = yield* makeStart([failure]);
         const exit = yield* retryPrePromptStartRefusalOnce(start, {
           stillCurrent: Effect.succeed(true),
+          guarded: false,
         }).pipe(Effect.exit);
         assert.deepEqual(exit, Exit.fail(failure));
         assert.equal(yield* Ref.get(starts), 1);
@@ -118,13 +126,75 @@ describe("retryPrePromptStartRefusalOnce", () => {
 
   it.effect("returns the refusal when the attempt stopped during the delay", () =>
     Effect.gen(function* () {
-      const stopped = new EffectClaimLost({ effectId: "effect:stopped" });
-      for (const stillCurrent of [Effect.succeed(false), Effect.fail(stopped)]) {
-        const { start, starts } = yield* makeStart([prePromptBusy]);
-        const exit = yield* runWithClock(retryPrePromptStartRefusalOnce(start, { stillCurrent }));
-        assert.deepEqual(exit, Exit.fail(prePromptBusy));
-        assert.equal(yield* Ref.get(starts), 1);
-      }
+      const { start, starts } = yield* makeStart([prePromptBusy]);
+      const exit = yield* runWithClock(
+        retryPrePromptStartRefusalOnce(start, {
+          stillCurrent: Effect.succeed(false),
+          guarded: false,
+        }),
+      );
+      assert.deepEqual(exit, Exit.fail(prePromptBusy));
+      assert.equal(yield* Ref.get(starts), 1);
+    }),
+  );
+
+  it.effect("returns the recheck's own error when admission fails during the delay", () =>
+    Effect.gen(function* () {
+      const refused = new EffectClaimLost({ effectId: "effect:admission" });
+      const { start, starts } = yield* makeStart([prePromptBusy]);
+      const exit = yield* runWithClock(
+        retryPrePromptStartRefusalOnce(start, {
+          stillCurrent: Effect.fail(refused),
+          guarded: false,
+        }),
+      );
+      assert.deepEqual(exit, Exit.fail(refused));
+      assert.equal(yield* Ref.get(starts), 1);
+    }),
+  );
+
+  it.effect("a guarded continuation retries only refusals that keep the live process", () =>
+    Effect.gen(function* () {
+      const ended = startError(
+        new ProviderAdapter.ProviderAdapterProtocolError({
+          driver: ProviderDriverKind.make("claudeAgent"),
+          detail: "Claude provider query ended before the turn could start.",
+        }),
+        true,
+      );
+      const guardedEnded = yield* makeStart([ended]);
+      assert.deepEqual(
+        yield* retryPrePromptStartRefusalOnce(guardedEnded.start, {
+          stillCurrent: Effect.succeed(true),
+          guarded: true,
+        }).pipe(Effect.exit),
+        Exit.fail(ended),
+      );
+      assert.equal(yield* Ref.get(guardedEnded.starts), 1);
+      // The failure keeps its retryable classification for a manual retry.
+      assert.isTrue(classifyStartRefusal(ended)?.retryable);
+
+      const unguardedEnded = yield* makeStart([ended]);
+      assert.deepEqual(
+        yield* runWithClock(
+          retryPrePromptStartRefusalOnce(unguardedEnded.start, {
+            stillCurrent: Effect.succeed(true),
+            guarded: false,
+          }),
+        ),
+        Exit.succeed("started" as const),
+      );
+
+      const guardedBusy = yield* makeStart([prePromptBusy]);
+      assert.deepEqual(
+        yield* runWithClock(
+          retryPrePromptStartRefusalOnce(guardedBusy.start, {
+            stillCurrent: Effect.succeed(true),
+            guarded: true,
+          }),
+        ),
+        Exit.succeed("started" as const),
+      );
     }),
   );
 
@@ -132,7 +202,10 @@ describe("retryPrePromptStartRefusalOnce", () => {
     Effect.gen(function* () {
       const { start, starts } = yield* makeStart([prePromptBusy]);
       const fiber = yield* Effect.forkChild(
-        retryPrePromptStartRefusalOnce(start, { stillCurrent: Effect.succeed(true) }),
+        retryPrePromptStartRefusalOnce(start, {
+          stillCurrent: Effect.succeed(true),
+          guarded: false,
+        }),
       );
       yield* Effect.yieldNow;
       yield* Fiber.interrupt(fiber);
