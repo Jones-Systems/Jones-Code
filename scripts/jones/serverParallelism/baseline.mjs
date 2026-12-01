@@ -142,8 +142,10 @@ const churn = async (workingSet, label) => {
   const started = performance.now(),
     opensBefore = opens,
     evictionsBefore = evictions,
-    latency = [];
+    latency = [],
+    passDurationsMs = [];
   for (let round = 0; round < 3; round++) {
+    const passStarted = performance.now();
     for (const key of keys.slice(0, workingSet)) {
       const begin = performance.now();
       await request(key);
@@ -158,11 +160,15 @@ const churn = async (workingSet, label) => {
       latency.push(performance.now() - begin);
     }
     for (const hot of keys.slice(0, count)) await request(hot);
+    passDurationsMs.push(performance.now() - passStarted);
   }
   return {
     workingSet,
     durationMs: performance.now() - started,
     latency: percentiles(latency),
+    // Raw material for the report-only statistic forms (comparisonForms).
+    latencySamplesMs: latency,
+    passDurationsMs,
     opens: opens - opensBefore,
     evictions: evictions - evictionsBefore,
   };
@@ -278,7 +284,12 @@ try {
       await execute(sqlWork);
       windows.push({
         writer: percentiles(writer),
-        writerPacing: { paced: true, ...writerCoverage(computeSpan, writerSpan) },
+        writerSamplesMs: writer,
+        writerPacing: {
+          paced: true,
+          computeProgress: pacing.progress(),
+          ...writerCoverage(computeSpan, writerSpan),
+        },
         control: percentiles(control),
         loop: { p99: loop.percentile(99) / 1e6, max: loop.max / 1e6 },
       });
@@ -286,8 +297,10 @@ try {
       loop.disable();
     }
   }
-  // Matched residency first, in the candidate's position directly after the windows:
-  // per-key LRU at the candidate's 4N cap. The uncapped windows keep every index resident.
+  // Matched residency first, at the candidate's churn position after its steady
+  // windows (the candidate runs its serialized negative control in between):
+  // per-key LRU at the candidate's 4N cap. The uncapped windows follow without
+  // eviction, so their first pass re-opens the indexes the capped windows evicted.
   evicting = true;
   for (const workingSet of [4 * count + 1, 8 * count])
     cappedChurnWindows.push(await churn(workingSet, "churn-capped"));
@@ -322,9 +335,11 @@ try {
       p99: median(windows.map((w) => w.writer.p99)),
     },
     loop: { p99: median(windows.map((w) => w.loop.p99)) },
+    // Report-only: all transactions pooled across the windows (comparisonForms "pooled").
+    writerPooled: percentiles(windows.flatMap((w) => w.writerSamplesMs)),
     meaning: capped
       ? "Diagnostic only: same main-process workload with per-key LRU at the candidate's total residency cap; worker cohort rotation follows a different eviction policy"
-      : "Same candidate algorithms/native patch; serial main-process execution and default single-reader baseline, not a historical Git build. cappedChurnWindows (per-key LRU at the candidate's total cap) are the churn comparator; churnWindows keep every index resident",
+      : "Same candidate algorithms/native patch; serial main-process execution and default single-reader baseline, not a historical Git build. cappedChurnWindows (per-key LRU at the candidate's total cap) are the churn comparator; churnWindows run afterwards without eviction (their first pass re-opens indexes the capped windows evicted) and are not a comparator",
   };
 } catch (cause) {
   report = {

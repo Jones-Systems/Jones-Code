@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import { runNativeQualification } from "../../../apps/server/src/jones/serverParallelism/nativeQualification.ts";
 import { minimalWorkerEnvironment } from "../../../apps/server/src/jones/serverCompute/workerCommand.ts";
 import { qualificationDecision, requiredNativePredicates } from "./qualificationResult.mjs";
-import { baselineUsable } from "./calibration.mjs";
+import { baselineLimits, baselineUsable, nativeBaselineOptions } from "./calibration.mjs";
 import { runnerMacHelper, startMacResourceSampler } from "./macos-resource-sampler.mjs";
 const [manifestPath, output, profile, baselinePath] = process.argv.slice(2);
 if (
@@ -81,15 +81,8 @@ try {
     onShutdown: () => {
       cleanupProved = true;
     },
-    ...(usable
-      ? {
-          baselineWriterP99Ms: baseline.writer.p99,
-          baselineWriterP95Ms: baseline.writer.p95,
-          baselineLoopP99Ms: baseline.loop.p99,
-          // Matched residency: the per-key LRU baseline at the candidate's total cap.
-          baselineChurn: baseline.cappedChurnWindows,
-        }
-      : {}),
+    // The same limits A/A calibration scores against (matched-residency churn).
+    ...(usable ? nativeBaselineOptions(baselineLimits(baseline)) : {}),
   });
   const resourceObserver = await retireSampler();
   const predicates = resourceObserver

@@ -300,6 +300,7 @@ export const make = Effect.gen(function* () {
       usageLimitSources: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
+      accountAutoRouting: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,

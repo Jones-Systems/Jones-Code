@@ -79,6 +79,21 @@ test("missing or malformed classifier decisions fail Check even when fallback jo
   }
 });
 
+test("the Darwin server job is required when selected and may skip only when selected out", () => {
+  const job = "jones_darwin_server_tests";
+  assert.equal(NATIVE_GATES[job], "darwin_server");
+  const selected = green();
+  selected[job].result = "failure";
+  assert.deepEqual(failures(selected), [job]);
+  const selectedOut = green();
+  selectedOut[job].result = "skipped";
+  selectedOut.native_changes.outputs.darwin_server = "false";
+  assert.deepEqual(failures(selectedOut), []);
+  const unexplained = green();
+  unexplained[job].result = "skipped";
+  assert.deepEqual(failures(unexplained), [job]);
+});
+
 test("workflow enrolls every required job in Check and keeps the cache pilot advisory", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
@@ -199,6 +214,69 @@ test("test evidence rejects a passing report with no cases or with an empty test
   assert.equal(receipt(report(module("/repo/b.test.mjs")), { outcome: "failure" }).totalTests, 0);
 });
 
+function runNativeCompare(comparison) {
+  const workflow = readFileSync(
+    new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
+    "utf8",
+  );
+  const gate = workflow.indexOf("\n  native_changes:\n");
+  const runBlock = "\n        run: |\n";
+  const start = workflow.indexOf(runBlock, gate);
+  const end = workflow.indexOf("\n  mobile_native_static_analysis:", start);
+  assert.ok(gate >= 0 && start > gate && end > start);
+  const script = workflow.slice(start + runBlock.length, end).replace(/^ {10}/gm, "");
+  const mockGitHub = `
+    gh() {
+      [[ "$1" == api && "$2" == repos/fixture/repository/compare/main...fixture && "$3" == --jq ]] || return 1
+      jq -r "$4" <<< "$COMPARISON_FOR_TEST"
+    }
+  `;
+  const scratch = mkdtempSync(join(tmpdir(), "jones-native-gate-"));
+  const output = join(scratch, "outputs");
+  try {
+    execFileSync("bash", ["-c", mockGitHub + script], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        COMPARISON_FOR_TEST: JSON.stringify(comparison),
+        DEFAULT_BRANCH: "main",
+        EVENT_NAME: "workflow_dispatch",
+        FORCE_NATIVE: "false",
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: "fixture/repository",
+        GITHUB_SHA: "fixture",
+        PR_NUMBER: "",
+      },
+    });
+    return readFileSync(output, "utf8");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+for (const [name, comparison] of [
+  ["missing", {}],
+  ["null", { files: null }],
+  ["object", { files: {} }],
+]) {
+  test(`Darwin stays selected when comparison files are ${name}`, () => {
+    assert.match(runNativeCompare(comparison), /^darwin_server=true$/m);
+  });
+}
+
+test("a verified empty comparison can select Darwin out", () => {
+  assert.match(runNativeCompare({ files: [] }), /^darwin_server=false$/m);
+});
+
+for (const path of [
+  "apps/server/src/testUtils/gitConfig.setup.ts",
+  "apps/server/src/testUtils/managedServiceEnv.setup.ts",
+]) {
+  test(`Darwin is selected by a change to ${path}`, () => {
+    assert.match(runNativeCompare({ files: [{ filename: path }] }), /^darwin_server=true$/m);
+  });
+}
+
 test("native lint gate skips only Swift E2E inputs while preserving production and enrollment inputs", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),
@@ -209,25 +287,36 @@ test("native lint gate skips only Swift E2E inputs while preserving production a
   assert.ok(start >= 0 && end > start);
   const script = workflow.slice(start, end).replace(/^ {10}/gm, "");
   const cases = [
-    [["apps/mobile/e2e/xcuitest/PinWorkflowTests.swift"], false, false],
-    [["apps/mobile/e2e/android/Workflow.kt"], true, false],
-    [["apps/mobile/ios/T3Code/AppDelegate.swift"], true, false],
-    [["apps/mobile/modules/t3-terminal/ios/Terminal.swift"], true, false],
-    [["apps/mobile/.swiftlint.yml"], true, false],
-    [["apps/mobile/Brewfile"], true, false],
-    [["scripts/mobile-native-static-check.ts"], true, false],
-    [["package.json"], true, true],
-    [[".github/workflows/ci.yml"], true, true],
-    [["apps/mobile/e2e/PinTests.swift", "apps/mobile/ios/T3Code/AppDelegate.swift"], true, false],
+    [["apps/mobile/e2e/xcuitest/PinWorkflowTests.swift"], false, false, false],
+    [["apps/mobile/e2e/android/Workflow.kt"], true, false, false],
+    [["apps/mobile/ios/T3Code/AppDelegate.swift"], true, false, false],
+    [["apps/mobile/modules/t3-terminal/ios/Terminal.swift"], true, false, false],
+    [["apps/mobile/.swiftlint.yml"], true, false, false],
+    [["apps/mobile/Brewfile"], true, false, false],
+    [["scripts/mobile-native-static-check.ts"], true, false, false],
+    [["package.json"], true, true, true],
+    [[".github/workflows/ci.yml"], true, true, true],
+    [["pnpm-lock.yaml"], false, true, true],
+    [["apps/server/package.json"], false, false, true],
+    [["apps/server/src/jones/workspaceRetirement/DarwinFilesystem.ts"], false, false, true],
+    [["apps/server/src/jones/terminal/ShellIdlePrompt.ts"], false, false, true],
+    [["apps/server/src/jones/terminal/TerminalOutput.ts"], false, false, false],
+    [
+      ["apps/mobile/e2e/PinTests.swift", "apps/mobile/ios/T3Code/AppDelegate.swift"],
+      true,
+      false,
+      false,
+    ],
     [
       ["apps/mobile/e2e/PinTests.swift", "apps/server/src/jones/workstreams/enrollment/store.ts"],
       false,
       true,
+      false,
     ],
   ];
   const scratch = mkdtempSync(join(tmpdir(), "jones-native-gate-"));
   try {
-    for (const [paths, mobile, enrollment] of cases) {
+    for (const [paths, mobile, enrollment, darwinServer] of cases) {
       // Both names of a rename arrive as separate paths, including a production
       // file moved into e2e. Exercise the actual workflow shell, not a copied regex.
       execFileSync("bash", ["-c", 'set -euo pipefail; paths="$PATHS_FOR_TEST";\n' + script], {
@@ -242,6 +331,7 @@ test("native lint gate skips only Swift E2E inputs while preserving production a
       rmSync(join(scratch, "outputs"));
       assert.match(output, new RegExp(`^mobile=${mobile}$`, "m"), paths.join(", "));
       assert.match(output, new RegExp(`^enrollment=${enrollment}$`, "m"), paths.join(", "));
+      assert.match(output, new RegExp(`^darwin_server=${darwinServer}$`, "m"), paths.join(", "));
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

@@ -1,3 +1,7 @@
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { acquireRepos, releaseRepos } from "../jones/projectRootRecovery/Checkout.testkit.ts";
+import { command as gitCommand } from "../jones/workspaceRetirement/Conformance.testkit.ts";
+import { exists } from "../jones/workspaceRetirement/Filesystem.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import { LifecycleError } from "../jones/workspaceLifecycle/Protocol.ts";
 import { describe, expect, it, vi } from "@effect/vitest";
@@ -5,6 +9,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
+  GitCommandError,
   EnvironmentId,
   type OrchestrationV2ThreadProjection,
   type Project,
@@ -23,7 +28,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ServerConfig from "../config.ts";
@@ -121,10 +128,18 @@ interface HarnessOptions {
   readonly deleteLocalBranchFails?: boolean;
   readonly createWorktreeGate?: Effect.Effect<void>;
   readonly existsFails?: boolean;
+  /** Registers the project at a real checkout instead of the fixed `/repo/project`. */
+  readonly workspaceRoot?: string;
+  /** Provides the durable conversation handoff, which reads Git before the thread-bound path does. */
+  readonly durableHandoff?: boolean;
 }
 
 const makeHarness = (options: HarnessOptions = {}) => {
   const thread = options.thread === undefined ? {} : options.thread;
+  const activeProject =
+    options.workspaceRoot === undefined
+      ? project
+      : { ...project, workspaceRoot: options.workspaceRoot };
   const scope = makeScope(options.capabilities ?? new Set(["preview", "worktree"]));
   const dispatch = vi.fn((_: unknown) =>
     (options.dispatchGate ?? Effect.void).pipe(
@@ -188,7 +203,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
       ? (Effect.fail("simulated project read failure") as never)
       : Effect.succeed(
           id === projectId && options.projectMissing !== true
-            ? Option.some(project)
+            ? Option.some(activeProject)
             : Option.none(),
         ),
   );
@@ -324,6 +339,14 @@ const makeHarness = (options: HarnessOptions = {}) => {
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshStatus,
         } satisfies Partial<VcsStatusBroadcaster.VcsStatusBroadcaster["Service"]>),
+        options.durableHandoff === true
+          ? Layer.mock(ConversationPolicy.ConversationPolicy)({
+              ownsPath: () => false,
+              registerTurnAttachment: () => Effect.void,
+              lookup: () => Effect.succeed(null),
+              readHandoff: () => Effect.succeed(null),
+            })
+          : Layer.empty,
         NodeServices.layer,
         NodeCrypto.layer,
         options.existsFails
@@ -687,6 +710,138 @@ describe("t3_worktree_handoff", () => {
       expect(harness.dispatch).toHaveBeenCalled();
     });
   });
+});
+
+describe("project root recovery before the handoff reads Git", () => {
+  const repos = Effect.acquireRelease(Effect.promise(acquireRepos), (acquired) =>
+    Effect.promise(() => releaseRepos(acquired)),
+  );
+
+  const registerRoot = (workspaceRoot: string) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const timestamp = "2026-12-01T00:00:00.000Z";
+      yield* sql`INSERT INTO projection_projects ${sql.insert({
+        project_id: projectId,
+        title: "Worktree test project",
+        workspace_root: workspaceRoot,
+        scripts_json: "[]",
+        created_at: timestamp,
+        updated_at: timestamp,
+        deleted_at: null,
+      })}`;
+    });
+
+  const recoveryState = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ state: string }>`
+      SELECT state FROM jones_project_root_recoveries WHERE project_id = ${projectId}`;
+    return rows[0]?.state ?? null;
+  });
+
+  const recordedBranch = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ branch: string | null }>`
+      SELECT branch FROM jones_project_root_facts WHERE project_id = ${projectId}`;
+    return rows[0]?.branch ?? null;
+  });
+
+  // The incident: a cleanup tool removed the project root's worktree together with its registration.
+  const deleteRoot = (acquired: { readonly bare: string; readonly root: string }) =>
+    Effect.promise(() =>
+      gitCommand(acquired.bare, ["worktree", "remove", "--force", acquired.root]),
+    );
+
+  it.effect("recreates a deleted project root before the thread handoff runs Git in it", () =>
+    Effect.gen(function* () {
+      const acquired = yield* repos;
+      const presentAtGit: Array<boolean> = [];
+      const harness = makeHarness({
+        workspaceRoot: acquired.root,
+        git: {
+          localStatus: (input) =>
+            Effect.promise(() => exists(input.cwd)).pipe(
+              Effect.tap((present) => Effect.sync(() => presentAtGit.push(present))),
+              Effect.andThen(
+                Effect.succeed({
+                  isRepo: true,
+                  hasPrimaryRemote: true,
+                  isDefaultRef: false,
+                  refName: "dev",
+                  hasWorkingTreeChanges: false,
+                  workingTree: { files: [], insertions: 0, deletions: 0 },
+                }),
+              ),
+            ),
+        },
+      });
+      yield* registerRoot(acquired.root);
+      // A handoff in a present root records the facts a later recovery needs.
+      yield* runHandoff(harness, { branch: "feature/first", runSetupScript: false });
+      expect(yield* recordedBranch).toBe("work/adoption");
+      yield* deleteRoot(acquired);
+      const result = yield* runHandoff(harness, {
+        branch: "feature/second",
+        runSetupScript: false,
+      });
+      expect(result.branch).toBe("feature/second");
+      expect(presentAtGit).toEqual([true, true]);
+      expect(yield* recoveryState).toBe("recreated");
+      expect(harness.createWorktree).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cwd: acquired.root }),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("recreates a deleted project root before the durable handoff runs Git in it", () =>
+    Effect.gen(function* () {
+      const acquired = yield* repos;
+      const presentAtGit: Array<boolean> = [];
+      // Stops the handoff at its first Git read, which is all this case proves.
+      const harness = makeHarness({
+        workspaceRoot: acquired.root,
+        durableHandoff: true,
+        git: {
+          localStatus: (input) =>
+            Effect.promise(() => exists(input.cwd)).pipe(
+              Effect.tap((present) => Effect.sync(() => presentAtGit.push(present))),
+              Effect.andThen(
+                Effect.fail(
+                  new GitCommandError({
+                    operation: "test.localStatus",
+                    command: "git status",
+                    cwd: input.cwd,
+                    detail: "stop after the first Git read",
+                  }),
+                ),
+              ),
+            ),
+        },
+      });
+      yield* registerRoot(acquired.root);
+      const first = yield* runHandoff(harness, { branch: "feature/first" }).pipe(Effect.exit);
+      expectTypedFailure(first, { code: "operation_failed" });
+      expect(yield* recordedBranch).toBe("work/adoption");
+      yield* deleteRoot(acquired);
+      const second = yield* runHandoff(harness, { branch: "feature/first" }).pipe(Effect.exit);
+      expectTypedFailure(second, { code: "operation_failed" });
+      expect(presentAtGit).toEqual([true, true]);
+      expect(yield* recoveryState).toBe("recreated");
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("leaves an unrecoverable missing root to the handoff's own Git error", () =>
+    Effect.gen(function* () {
+      const acquired = yield* repos;
+      const missing = `${acquired.base}/never-recorded`;
+      const harness = makeHarness({ workspaceRoot: missing, notARepo: true });
+      yield* registerRoot(missing);
+      const exit = yield* runHandoff(harness, { branch: "feature/none" }).pipe(Effect.exit);
+      expectTypedFailure(exit, { code: "invalid_request" });
+      expect(yield* Effect.promise(() => exists(missing))).toBe(false);
+      expect(yield* recoveryState).toBeNull();
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
 });
 
 describe("t3_worktree_status", () => {

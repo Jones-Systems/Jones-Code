@@ -493,7 +493,9 @@ workflow and fails on failed or cancelled jobs, failed change detection, and
 unexplained skips. A skip is intentional only when a successful classifier
 explicitly selects that job out. Linux selection preserves full runs for main
 pushes, unknown or unreadable changes, and complete-stack qualification; the
-macOS enrollment and native-source gates remain independent. No branch
+macOS enrollment and native-source gates remain independent. The macOS
+`Jones Darwin Server Tests` job is one of them: it fails when a Darwin-only
+retirement or zsh case skips instead of passing. No branch
 protection or ruleset enforces it today; this contract does.
 
 Every other check is advisory:

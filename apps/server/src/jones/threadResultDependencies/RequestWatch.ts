@@ -3,7 +3,9 @@ import {
   ThreadId,
   type ThreadRequestObservation,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,7 +20,12 @@ import { makeDependencyStore } from "./DependencyStore.ts";
 import * as Changes from "./DependencyChanges.ts";
 import { terminalRun } from "./DependencyDuties.ts";
 import { readAdmissionObservation } from "./AdmissionObservation.ts";
+import { failedRunResult } from "./FailedRun.ts";
+import { makeCommit } from "./Transactions.ts";
 const encodeToken = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const FAILED_RUN_RECHECK_MS = 30_000;
+/** How long a failover is given to continue a failed run before its request ends. */
+const FAILED_RUN_GRACE_MS = 10 * 60_000;
 
 export class RequestWatch extends Context.Service<
   RequestWatch,
@@ -41,6 +48,7 @@ const make = Effect.gen(function* () {
   const store = makeDependencyStore(sql, makeJonesTablePresence(sql));
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const changes = yield* Changes.DependencyChanges;
+  const mutate = makeCommit(sql, store, changes);
   const observe: RequestWatch["Service"]["observe"] = Effect.fn("RequestWatch.observe")(
     (input) =>
       Effect.scoped(
@@ -59,8 +67,9 @@ const make = Effect.gen(function* () {
           );
           const subscribed = new Set<ThreadId>();
           const continuations = new Set<string>();
+          let rechecking = false;
           const read = Effect.gen(function* () {
-            const { row, admission } = yield* sql.withTransaction(
+            const { row: firstRow, admission } = yield* sql.withTransaction(
               Effect.gen(function* () {
                 return {
                   row: yield* store.requestByOperation(
@@ -71,6 +80,7 @@ const make = Effect.gen(function* () {
                 };
               }),
             );
+            let row = firstRow;
             const target = row?.targetThreadId ?? input.targetThreadId;
             if (target !== undefined && !subscribed.has(target)) {
               const cursor = yield* orchestrator.getThreadEventSequence(target);
@@ -99,14 +109,13 @@ const make = Effect.gen(function* () {
                 result = row.result;
               }
               if (row.state === "pending") {
+                const { messageId, targetThreadId } = row;
                 const records = yield* orchestrator.getThreadRecords(
-                  row.targetThreadId,
+                  targetThreadId,
                   ["messages", "runs", "runtimeRequests"],
-                  { messageIds: [row.messageId] },
+                  { messageIds: [messageId] },
                 );
-                const message = records.messages.find(
-                  (candidate) => candidate.id === row.messageId,
-                );
+                const message = records.messages.find((candidate) => candidate.id === messageId);
                 let run = records.runs.find((candidate) => candidate.id === message?.runId);
                 // Follow restarts for observation only. An unrelated or completed run never answers.
                 while (run !== undefined) {
@@ -134,6 +143,63 @@ const make = Effect.gen(function* () {
                       : run?.status === "cancelled" || run?.status === "interrupted"
                         ? "receiver_stopped"
                         : "receiver_idle_unanswered";
+                // A failed run will not answer, so once nothing is left to continue its work the
+                // request ends with the failure. The requester decides whether to send again; this
+                // never retries. A restart, a failover or a later run may still answer it.
+                const failed = run?.status === "failed" && !continuationPending;
+                // A later run's events wake this watch, so it is waited for without a limit.
+                const working = records.runs.some(
+                  (candidate) => !terminalRun(candidate.status) && candidate.queueHeld !== true,
+                );
+                const settling =
+                  failed &&
+                  !working &&
+                  (yield* Clock.currentTimeMillis) -
+                    (run?.completedAt == null ? 0 : DateTime.toEpochMillis(run.completedAt)) <
+                    FAILED_RUN_GRACE_MS &&
+                  (yield* orchestrator.delegatedTaskResultPending(targetThreadId));
+                if (settling) {
+                  // A failover that declines to continue records no event to wake this watch.
+                  if (!rechecking) {
+                    rechecking = true;
+                    yield* Effect.sleep(FAILED_RUN_RECHECK_MS).pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          rechecking = false;
+                        }),
+                      ),
+                      Effect.andThen(Queue.offer(triggers, undefined)),
+                      Effect.forkScoped,
+                    );
+                  }
+                } else if (failed && !working && run !== undefined) {
+                  const { turnItems } = yield* orchestrator.getThreadRecords(
+                    targetThreadId,
+                    ["turnItems"],
+                    { turnItemRunIds: [run.id], turnItemTypes: ["error"] },
+                  );
+                  yield* mutate(
+                    store.disposeRequests(
+                      targetThreadId,
+                      "dropped",
+                      messageId,
+                      failedRunResult(run, turnItems),
+                    ),
+                  );
+                  row =
+                    (yield* store.requestByOperation(
+                      input.originEnvironmentId,
+                      input.operationId,
+                    )) ?? row;
+                  if (row.state !== "pending") {
+                    state = "answered";
+                    observation = "delivery_unknown";
+                    outcome = row.state;
+                    result = row.result;
+                    // Later reads answer from the row alone; this read must carry their token.
+                    observedRun = null;
+                  }
+                }
                 if (
                   run &&
                   terminalRun(run.status) &&

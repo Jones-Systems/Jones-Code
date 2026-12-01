@@ -1274,6 +1274,124 @@ describe("Prompts environment composition", () => {
     expect(tabCount("queued")).toBe(1);
   });
 
+  /**
+   * A remembered Sent row whose scheduled refresh before expiry is held open. The first sample
+   * (t=0) lists the handed-off request; the read at t=55s drops it (fresh for another 60s); the
+   * read due at t=110s is held until `release`.
+   */
+  async function rememberedRowWithHeldRefresh() {
+    alphaOnly();
+    fixture.recent = recentList([releasedEntry()]);
+    let read: () => WorkQueueMetadataResult = () => queueSample("confirmed");
+    let hold: Promise<void> = Promise.resolve();
+    fixture.load.mockImplementation(async () => {
+      await hold;
+      return read();
+    });
+    await render();
+    await click("Sent");
+    read = () => queueSample("absent");
+    await advance(55_000);
+    expect(rowsIn("Sent prompts list").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("confirmed earlier, no longer in the queue sample"),
+    ]);
+    let release!: () => void;
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reads = fixture.load.mock.calls.length;
+    await advance(54_999);
+    expect(fixture.load).toHaveBeenCalledTimes(reads);
+    await advance(1);
+    return { reads, release: () => act(async () => release()) };
+  }
+  const rememberedText = "confirmed earlier, no longer in the queue sample";
+
+  it("keeps a remembered Sent row steady while the refresh before expiry is in flight", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    const { reads, release } = await rememberedRowWithHeldRefresh();
+    // The read started 5s before the sample expires and has not returned.
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    const steady = () => {
+      expect(tabCount("queued")).toBe(0);
+      expect(rowsIn("Sent prompts list").map((row) => row.textContent)).toEqual([
+        expect.stringContaining(rememberedText),
+      ]);
+    };
+    steady();
+    await advance(4_999);
+    steady();
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    await release();
+    steady();
+    // The sample it returned is fresh, so nothing is read again until shortly before it expires.
+    await advance(1_000);
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    steady();
+  });
+
+  it("drops a remembered row to Queued when the refresh is still pending at expiry", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    const { reads, release } = await rememberedRowWithHeldRefresh();
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    await advance(4_999);
+    expect(tabCount("queued")).toBe(0);
+    // The sample goes stale at its real expiry: the trust rule is unchanged.
+    await advance(1);
+    expect(fixture.load).toHaveBeenCalledTimes(reads + 1);
+    expect(tabCount("queued")).toBe(1);
+    expect(rowsIn("Sent prompts list")).toHaveLength(0);
+    await click("Queued");
+    expect(rowsIn("Queued prompts").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Linked prompt text"),
+    ]);
+    await click("Sent");
+    await release();
+    expect(tabCount("queued")).toBe(0);
+    expect(rowsIn("Sent prompts list").map((row) => row.textContent)).toEqual([
+      expect.stringContaining(rememberedText),
+    ]);
+  });
+
+  it("never bounces a remembered Sent row to Queued across scheduled refreshes", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    fixture.recent = recentList([releasedEntry()]);
+    // Reads in the first second return the handed-off request at once; every later read takes
+    // 3s and then reports the request gone.
+    const mockedNow = () => vi.getMockedSystemTime()!.getTime();
+    const start = mockedNow();
+    const slowReads: { startedAt: number; finish: () => void }[] = [];
+    fixture.load.mockImplementation(async () => {
+      if (mockedNow() - start < 1_000) return queueSample("confirmed");
+      await new Promise<void>((finish) => slowReads.push({ startedAt: mockedNow(), finish }));
+      return queueSample("absent");
+    });
+    await render();
+    await click("Sent");
+    const reads = fixture.load.mock.calls.length;
+    for (let second = 1; second <= 200; second += 1) {
+      await advance(1_000);
+      await act(async () => {
+        for (const read of slowReads.splice(0)) {
+          if (mockedNow() - read.startedAt >= 3_000) read.finish();
+          else slowReads.push(read);
+        }
+      });
+      expect(tabCount("queued"), `queued count after ${second}s`).toBe(0);
+      expect(rowsIn("Sent prompts list"), `Sent rows after ${second}s`).toHaveLength(1);
+    }
+    // The row became remembered and stayed, over several reads, each started before expiry.
+    expect(fixture.load.mock.calls.length - reads).toBeGreaterThanOrEqual(3);
+    expect(rowsIn("Sent prompts list")[0]!.textContent).toContain(rememberedText);
+  });
+
   it("shows Sent as loading until the first queue read settles", async () => {
     await using _fixture = await setupFixture1();
     alphaOnly();

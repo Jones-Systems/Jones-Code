@@ -66,7 +66,12 @@ import {
   percentiles,
   summarizeComputeObservations,
 } from "./combinedQualification.ts";
-import { comparativePredicates, splitComparativePredicates } from "./qualificationComparison.ts";
+import {
+  comparativePredicates,
+  comparisonForms,
+  splitComparativePredicates,
+  type ComparisonChurnWindow,
+} from "./qualificationComparison.ts";
 import { makeWriterPacing } from "./writerPacing.ts";
 import { syncFixture } from "./fixtureSync.ts";
 import { observerDuty } from "./observerSymmetry.ts";
@@ -81,11 +86,9 @@ export interface NativeQualificationOptions {
   readonly baselineWriterP99Ms?: number;
   readonly baselineWriterP95Ms?: number;
   readonly baselineLoopP99Ms?: number;
-  readonly baselineChurn?: readonly {
-    readonly workingSet: number;
-    readonly durationMs: number;
-    readonly latency: { readonly p99: number | null };
-  }[];
+  readonly baselineChurn?: readonly ComparisonChurnWindow[];
+  /** Baseline per-window writer samples; only the report-only pooled form reads them. */
+  readonly baselineWriterSamplesMs?: readonly (readonly number[] | undefined)[];
   readonly diagnostic?: {
     readonly mode: ObserverMode;
     readonly sink: DiagnosticSink;
@@ -908,8 +911,10 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         beforeReopens = coldReopens;
       await phaseCheckpoint();
       const latency: number[] = [],
+        passDurationsMs: number[] = [],
         failures: Record<string, number> = {};
       for (let round = 0; round < 3; round++) {
+        const passStarted = performance.now();
         for (const handle of keys.slice(0, workingSet)) {
           const begin = performance.now();
           try {
@@ -937,12 +942,16 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         }
         // Hot sibling traffic through surviving cached facades after rotation.
         for (const hot of keys.slice(0, count)) await request(hot);
+        passDurationsMs.push(performance.now() - passStarted);
       }
       await phaseCheckpoint();
       churnWindows.push({
         workingSet,
         durationMs: performance.now() - started,
         latency: percentiles(latency),
+        // Raw material for the report-only statistic forms (comparisonForms).
+        latencySamplesMs: latency,
+        passDurationsMs,
         failures,
         rotations: rotations - beforeRotations,
         demandReopens: coldReopens - beforeReopens,
@@ -1042,13 +1051,15 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           window.loop.p99 <= 50 &&
           window.loop.max <= 100,
       );
+    const comparisonBaseline = {
+      writerP99Ms: options.baselineWriterP99Ms,
+      writerP95Ms: options.baselineWriterP95Ms,
+      loopP99Ms: options.baselineLoopP99Ms,
+      churn: options.baselineChurn,
+      writerSamplesMs: options.baselineWriterSamplesMs,
+    };
     const comparison = splitComparativePredicates(
-      comparativePredicates(windowsResult, churnWindows, {
-        writerP99Ms: options.baselineWriterP99Ms,
-        writerP95Ms: options.baselineWriterP95Ms,
-        loopP99Ms: options.baselineLoopP99Ms,
-        churn: options.baselineChurn,
-      }),
+      comparativePredicates(windowsResult, churnWindows, comparisonBaseline),
     );
     const lifecycleSamples = observations.flatMap((event) =>
       "counts" in event ? [event.counts] : [],
@@ -1178,6 +1189,9 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
       },
       // Reported beside the gate; a failure here alone does not fail qualification.
       informationalPredicates: comparison.informational,
+      // Report-only statistic forms beside the gating predicates (owner decisions D1/D3).
+      comparisonForms: comparisonForms(windowsResult, churnWindows, comparisonBaseline),
+      writerPooled: percentiles(windowsResult.flatMap((window) => window.writerSamplesMs)),
       observations,
       computePhases: summarizeComputeObservations(observations),
       guardianRss: observations.filter((event) => event.phase === "resources"),

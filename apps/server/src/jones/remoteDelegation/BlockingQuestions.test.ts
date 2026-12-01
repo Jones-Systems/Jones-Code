@@ -4,11 +4,17 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   ProviderSessionId,
+  ProviderThreadId,
   RunId,
   RuntimeRequestId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { blockingQuestions, questionsChanged } from "./BlockingQuestions.ts";
+import {
+  blockingQuestions,
+  goalStopNote,
+  observedQuestionCount,
+  questionsChanged,
+} from "./BlockingQuestions.ts";
 
 const nodeId = NodeId.make("node:child");
 const runId = RunId.make("run:child");
@@ -72,4 +78,75 @@ it("refuses an unattributed or overflowing question set instead of reporting no 
       ),
     ),
   ).toBeUndefined();
+});
+
+const asked = {
+  ...request,
+  id: RuntimeRequestId.make("request:asked"),
+  responseCapability: { type: "message" as const },
+};
+
+it("reports a question asked without suspending the turn, and wakes a wait for it", () => {
+  const none = blockingQuestions(records([]))!;
+  const result = blockingQuestions(records([asked]))!;
+  expect(result.requests).toEqual([]);
+  expect(result.attention).toEqual({ messageRequests: [{ requestId: asked.id, runId }] });
+  expect(observedQuestionCount(result)).toBe(1);
+  // A wait holding the earlier token, or none, returns for it.
+  expect(questionsChanged(result, undefined)).toBe(true);
+  expect(questionsChanged(result, none.resumeToken)).toBe(true);
+  expect(questionsChanged(result, result.resumeToken)).toBe(false);
+  // Answering it wakes the wait again.
+  expect(questionsChanged(none, result.resumeToken)).toBe(true);
+  // One the task does not own, or that has no run, is left out without failing the read.
+  expect(blockingQuestions(records([asked]), new Set([RunId.make("run:other")]))?.attention).toBe(
+    undefined,
+  );
+  expect(blockingQuestions({ ...records([asked]), runs: [] })).toEqual(
+    blockingQuestions({ ...records([]), runs: [] }),
+  );
+});
+
+it("keeps the token earlier peers computed when nothing was asked in passing", () => {
+  expect(blockingQuestions(records([request]))?.resumeToken).toBe(
+    JSON.stringify([{ requestId: request.id, runId }]),
+  );
+  expect(blockingQuestions(records([]))?.resumeToken).toBe("[]");
+});
+
+const providerThreadId = ProviderThreadId.make("provider-thread:child");
+const withGoal = (
+  goal: { status: "active" | "paused" | "blocked" | "usage_limited"; resumeOnWake?: true },
+  runStatus: OrchestrationV2Run["status"] = "completed",
+) => ({
+  runtimeRequests: [],
+  nodes: [],
+  runs: [{ id: runId, rootNodeId: nodeId, status: runStatus, ordinal: 1 } as OrchestrationV2Run],
+  thread: { activeProviderThreadId: providerThreadId },
+  providerThreads: [{ id: providerThreadId, goal: { objective: "Ship it", ...goal } }],
+});
+
+it("reports a goal that stopped and that nothing will start again", () => {
+  const blocked = blockingQuestions(withGoal({ status: "blocked" }))!;
+  expect(blocked.attention).toEqual({
+    messageRequests: [],
+    goal: { status: "blocked", runId },
+  });
+  expect(goalStopNote(blocked)).toContain("goal is blocked");
+  expect(blockingQuestions(withGoal({ status: "usage_limited" }))?.attention?.goal?.status).toBe(
+    "usage_limited",
+  );
+  expect(blockingQuestions(withGoal({ status: "paused" }))?.attention?.goal?.status).toBe("paused");
+  // A wait is not woken for it: a stopped goal usually ends the task, which reports it.
+  expect(blocked.resumeToken).toBe("[]");
+  expect(questionsChanged(blocked, undefined)).toBe(false);
+});
+
+it("does not report a goal that is working, waiting to resume, or still in its turn", () => {
+  expect(blockingQuestions(withGoal({ status: "active" }))?.attention).toBeUndefined();
+  expect(
+    blockingQuestions(withGoal({ status: "paused", resumeOnWake: true }))?.attention,
+  ).toBeUndefined();
+  expect(blockingQuestions(withGoal({ status: "blocked" }, "running"))?.attention).toBeUndefined();
+  expect(goalStopNote(blockingQuestions(withGoal({ status: "active" })))).toBe("");
 });
