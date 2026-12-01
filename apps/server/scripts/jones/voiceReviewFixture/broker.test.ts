@@ -614,10 +614,6 @@ describe("blocked, reviewed-send and edit rules", () => {
   it("runs the edit lease through the real bridge", async () =>
     withHarness(async (harness) => {
       const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
-      await expect(
-        bridge.mutate(principal, "fx-blocked", "edit-begin", { expected_revision: 1 }),
-      ).rejects.toMatchObject({ _tag: "VoiceReviewConflictError" });
-
       const begun = await bridge.mutate(principal, "fx-held", "edit-begin", {
         expected_revision: 1,
       });
@@ -671,6 +667,102 @@ describe("blocked, reviewed-send and edit rules", () => {
         edit_handle: third.edit_handle!,
       });
       expect(sent.draft).toMatchObject({ state: "released", revision: 7 });
+    }));
+});
+
+describe("blocked edit and abandoned leases", () => {
+  const conflict = { _tag: "VoiceReviewConflictError" };
+
+  it("edits a route-required prompt and sends it only with a listed workstream", async () =>
+    withHarness(async (harness) => {
+      const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
+      const path = "/v1/prompt-review/drafts/fx-blocked";
+      const status = async (leaf: string, body: unknown) =>
+        (await harness.call(`${path}/${leaf}`, { body })).status;
+
+      // Picking a workstream starts an edit, as the client does for any open prompt.
+      const begun = await bridge.mutate(principal, "fx-blocked", "edit-begin", {
+        expected_revision: 1,
+      });
+      expect(begun.draft).toMatchObject({
+        state: "editing",
+        revision: 2,
+        reason: "route_required",
+      });
+      expect(begun.edit_handle).toMatch(/^fx-edit-/);
+      expect(await bridge.sendOptions(principal, "fx-blocked")).toMatchObject({
+        can_send_without_workstream: false,
+      });
+      expect(await status("send-now", { expected_revision: 2 })).toBe(409);
+
+      // Cancel restores the blocked prompt; save leaves it paused but still route-required.
+      const cancelled = await bridge.mutate(principal, "fx-blocked", "edit-cancel", {
+        expected_revision: 2,
+        edit_handle: begun.edit_handle!,
+      });
+      expect(cancelled.draft).toMatchObject({ state: "blocked", revision: 3 });
+      const second = await bridge.mutate(principal, "fx-blocked", "edit-begin", {
+        expected_revision: 3,
+      });
+      const text = `${FIXTURE_TEXT_PREFIX}Blocked prompt, edited.`;
+      const saved = await bridge.mutate(principal, "fx-blocked", "edit-save", {
+        expected_revision: 4,
+        text,
+        edit_handle: second.edit_handle!,
+      });
+      expect(saved.draft).toMatchObject({ state: "paused", reason: "route_required", text });
+      for (const action of ["play", "send-now"] as const)
+        await expect(
+          bridge.mutate(principal, "fx-blocked", action, { expected_revision: 5 }),
+        ).rejects.toMatchObject(conflict);
+      expect(await status("send-reviewed", { expected_revision: 5, workstream_id: null })).toBe(
+        409,
+      );
+      expect((await bridge.sendOptions(principal, "fx-blocked"))?.can_send_without_workstream).toBe(
+        false,
+      );
+
+      // A new edit, then a reviewed send carrying the handle and a listed workstream.
+      const third = await bridge.mutate(principal, "fx-blocked", "edit-begin", {
+        expected_revision: 5,
+      });
+      expect(
+        await status("send-reviewed", {
+          expected_revision: 6,
+          workstream_id: null,
+          edit_handle: third.edit_handle,
+        }),
+      ).toBe(409);
+      expect(await status("send-now", { expected_revision: 6 })).toBe(409);
+      const sent = await bridge.sendReviewed(principal, "fx-blocked", {
+        expected_revision: 6,
+        workstream_id: "inferred:fx-beta",
+        edit_handle: third.edit_handle!,
+      });
+      expect(sent.draft).toMatchObject({ state: "released", revision: 7, reason: null, text });
+    }));
+
+  it("lets Pause release an abandoned edit lease", async () =>
+    withHarness(async (harness) => {
+      const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
+      const begun = await bridge.mutate(principal, "fx-held", "edit-begin", {
+        expected_revision: 1,
+      });
+      // A reload loses the handle; Pause still clears the lease and leaves the prompt paused.
+      const paused = await bridge.mutate(principal, "fx-held", "pause", { expected_revision: 2 });
+      expect(paused).toMatchObject({
+        edit_handle: null,
+        draft: { state: "paused", revision: 3, remaining_ms: 150_000 },
+      });
+      await expect(
+        bridge.mutate(principal, "fx-held", "edit-save", {
+          expected_revision: 3,
+          text: `${FIXTURE_TEXT_PREFIX}Stale save.`,
+          edit_handle: begun.edit_handle!,
+        }),
+      ).rejects.toMatchObject(conflict);
+      const resumed = await bridge.mutate(principal, "fx-held", "play", { expected_revision: 3 });
+      expect(resumed.draft).toMatchObject({ state: "held", remaining_ms: 150_000 });
     }));
 });
 

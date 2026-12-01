@@ -61,7 +61,8 @@ The seed is a held prompt, a blocked prompt (`route_required`), a released promp
 
 - Pause, play and delete behave as expected. Send now works from held or paused; from blocked it returns 409.
 - The blocked prompt's send-options report `can_send_without_workstream: false`, and a reviewed send releases it only with a listed workstream. A reviewed send naming an unlisted workstream returns 422.
-- Edit works from held or paused. Begin stops the timer and returns an edit handle; save and cancel need that handle and leave the prompt paused. A reviewed send while editing needs the same handle. The seed has no prompt being edited elsewhere.
+- Edit works from held, paused or blocked, as the client starts one when you type or pick a workstream. Begin stops the timer and returns an edit handle; save and cancel need that handle. Save leaves the prompt paused; cancel leaves it paused, or blocked if it was blocked. A reviewed send while editing needs the same handle. Pause on a prompt being edited releases the lease and leaves it paused, so a reload mid-edit cannot strand it. The seed has no prompt being edited elsewhere.
+- The blocked prompt stays route-required through edit, save and cancel: play, send now and a reviewed send without a listed workstream return 409 until a reviewed send names one.
 
 ## Stop and clean up
 

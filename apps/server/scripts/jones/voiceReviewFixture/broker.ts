@@ -503,8 +503,9 @@ export const startVoiceReviewFixture = async (
       draft.pausedRemainingMs = Math.max(0, draft.dueAt - now);
       draft.dueAt = null;
     };
+    // The route requirement outlives an edit: only a reviewed send with a listed workstream clears it.
     const routeRequired = (draft: StoredDraft) =>
-      draft.state === "blocked" && draft.reason === "route_required";
+      isOpen(draft) && draft.reason === "route_required";
 
     const mutate = (id: string, action: string, body: unknown): Reply => {
       const draft = drafts.get(id);
@@ -525,7 +526,14 @@ export const startVoiceReviewFixture = async (
       if (action === "pause" && draft.state === "held" && draft.dueAt !== null) {
         stopTimer(draft, now);
         draft.state = "paused";
-      } else if (action === "edit-begin" && (draft.state === "held" || draft.state === "paused")) {
+      } else if (action === "pause" && draft.state === "editing") {
+        // Pause releases an abandoned edit lease, e.g. after a reload lost the handle.
+        draft.state = "paused";
+        draft.editHandle = null;
+      } else if (
+        action === "edit-begin" &&
+        (draft.state === "held" || draft.state === "paused" || draft.state === "blocked")
+      ) {
         stopTimer(draft, now);
         draft.state = "editing";
         editHandle = draft.editHandle = `fx-edit-${NodeCrypto.randomBytes(8).toString("hex")}`;
@@ -534,14 +542,19 @@ export const startVoiceReviewFixture = async (
           draft.text = fields.text;
           draft.edited = true;
         }
-        draft.state = "paused";
+        // Save leaves the prompt paused, as the client requires; cancel restores a blocked prompt.
+        draft.state = action === "edit-cancel" && routeRequired(draft) ? "blocked" : "paused";
         draft.editHandle = null;
-      } else if (action === "play" && draft.state === "paused") {
+      } else if (action === "play" && draft.state === "paused" && !routeRequired(draft)) {
         draft.dueAt = now + (draft.pausedRemainingMs ?? 0);
         draft.pausedRemainingMs = null;
         draft.state = "held";
-      } else if (action === "send-now" && (draft.state === "held" || draft.state === "paused")) {
-        // A blocked draft needs a destination, which send-now cannot supply.
+      } else if (
+        action === "send-now" &&
+        (draft.state === "held" || draft.state === "paused") &&
+        !routeRequired(draft)
+      ) {
+        // A route-required draft needs a destination, which send-now cannot supply.
         release(draft, now);
         return reply(200, { draft: present(draft), edit_handle: null });
       } else if (action === "delete" && isOpen(draft) && draft.state !== "editing") {
