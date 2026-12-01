@@ -277,12 +277,12 @@ export function EnvironmentVoiceReview({
     for (const draft of observedReleased) {
       const known = (next ?? released).get(draft.id);
       if (known === null || (known && known.revision >= draft.revision)) continue;
-      next ??= new Map(released);
+      if (next === null) next = new Map(released);
       next.set(draft.id, draft);
     }
     for (const [id, draft] of next ?? released) {
       if (draft === null || !recentDraftIds?.has(id)) continue;
-      next ??= new Map(released);
+      if (next === null) next = new Map(released);
       next.set(id, null);
     }
     if (next) setReleased(next);
