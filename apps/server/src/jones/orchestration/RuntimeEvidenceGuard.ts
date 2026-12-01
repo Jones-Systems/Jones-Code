@@ -102,6 +102,27 @@ function retainedRuntimeIdentity(
   return current;
 }
 
+/** Run finalization changes the thread status. The live roster has its own producer. */
+export function retainCursorBackgroundRoster(
+  stored: OrchestrationV2ProviderThread,
+  incoming: OrchestrationV2ProviderThread,
+): OrchestrationV2ProviderThread {
+  if (
+    stored.driver !== "cursor" ||
+    incoming.driver !== "cursor" ||
+    stored.id !== incoming.id ||
+    stored.appThreadId !== incoming.appThreadId ||
+    stored.providerInstanceId !== incoming.providerInstanceId ||
+    stored.providerSessionId !== incoming.providerSessionId
+  )
+    return incoming;
+  return {
+    ...incoming,
+    pendingBackgroundTasks: stored.pendingBackgroundTasks,
+    unconfirmedBackgroundTasks: stored.unconfirmedBackgroundTasks,
+  };
+}
+
 const decodeStoredThread = Schema.decodeUnknownOption(
   Schema.fromJsonString(OrchestrationV2ProviderThreadJson),
 );
@@ -149,6 +170,7 @@ export const makeRuntimeEvidenceGuard = (sql: SqlClient.SqlClient) => {
     /** One primary-key read per provider thread update; batches without one read nothing. */
     retainStoredIdentity: Effect.fnUntraced(function* (
       events: ReadonlyArray<RecordedLifecycleEvent>,
+      keepCursorRoster = false,
     ) {
       if (!events.some((event) => event.type === "provider-thread.updated")) return events;
       const known = new Map<string, OrchestrationV2ProviderThread | null>();
@@ -170,10 +192,16 @@ export const makeRuntimeEvidenceGuard = (sql: SqlClient.SqlClient) => {
         }
         const identity =
           stored === null ? undefined : retainedRuntimeIdentity(stored, event.payload);
+        const payload =
+          keepCursorRoster && stored !== null
+            ? retainCursorBackgroundRoster(stored, event.payload)
+            : event.payload;
         const next =
           identity === undefined
-            ? event
-            : { ...event, payload: { ...event.payload, runtimeIdentity: identity } };
+            ? payload === event.payload
+              ? event
+              : { ...event, payload }
+            : { ...event, payload: { ...payload, runtimeIdentity: identity } };
         known.set(next.payload.id, next.payload);
         retained.push(next);
       }
@@ -189,6 +217,7 @@ export const makeRuntimeEvidenceGuard = (sql: SqlClient.SqlClient) => {
       readonly reason: RuntimeEvidenceRejection;
       readonly events: ReadonlyArray<RecordedLifecycleEvent>;
       readonly settleRunOnLostEvidence: boolean;
+      readonly keepCursorRoster?: boolean;
     }) {
       const current = input.current;
       const report = {
@@ -207,7 +236,15 @@ export const makeRuntimeEvidenceGuard = (sql: SqlClient.SqlClient) => {
       yield* reportRejection({ ...report, settled: true });
       return input.events.map((event): RecordedLifecycleEvent =>
         event.type === "provider-thread.updated" && event.payload.id === current.id
-          ? { ...event, payload: { ...event.payload, runtimeIdentity: current.runtimeIdentity } }
+          ? {
+              ...event,
+              payload: {
+                ...(input.keepCursorRoster
+                  ? retainCursorBackgroundRoster(current, event.payload)
+                  : event.payload),
+                runtimeIdentity: current.runtimeIdentity,
+              },
+            }
           : event,
       );
     }),

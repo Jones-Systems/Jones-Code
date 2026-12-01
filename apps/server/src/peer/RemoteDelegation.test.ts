@@ -1,3 +1,6 @@
+import * as ScopedTaskStop from "../jones/remoteDelegation/StopIngress.ts";
+import * as LaunchCancellation from "../jones/remoteDelegation/LaunchCancellation.ts";
+import * as Access from "../mcp/McpToolAccess.ts";
 import * as InProcessMcp from "../mcp/McpHttpServer.ts";
 import * as DelegationIntents from "../jones/remoteDelegation/IntentStore.ts";
 import { acceptingSendReceipts } from "../jones/remoteDelegation/RemoteDelegation.testkit.ts";
@@ -66,7 +69,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer } from "effect/ai";
+import { McpSchema, McpServer, type Tool } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -307,6 +310,8 @@ const boxOrchestratorPorts: Pick<
     dispatch: unreachedBoxPort,
   },
 };
+
+type ScopedStopInput = Tool.Parameters<typeof ScopedTaskStop.StopDelegatedTaskTool>;
 
 const boxToolkitLayer = (thread: BoxThread) => {
   const runId = boxRunId;
@@ -721,7 +726,67 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ),
       ),
   });
-  return Layer.merge(McpHttpServer.layerOrchestratorToolkit, McpHttpServer.layerProjectRegistration)
+  // The box has a synthetic executor. Only the bound run and its exact receipt
+  // can reach it through this peer tool. The real writer is tested in ThreadStop.
+  const layerScopedStop = McpHttpServer.toolkitRegistration(
+    ScopedTaskStop.toolkit,
+    Access.toLayer(ScopedTaskStop.toolkit, {
+      t3_delegated_task_stop: Access.writesThreads(
+        ({ threadId }) => [threadId],
+        (input) =>
+          Effect.gen(function* () {
+            const projection = yield* projectionOf(input.threadId);
+            if (!projection?.runs.some(({ id }) => id === input.originalRunId))
+              return yield* new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "No bound run",
+              });
+            const commandId = JSON.stringify(input);
+            yield* recordStop(commandId, "thread.stop");
+            if (yield* Ref.getAndSet(thread.holdFirstStop, false)) {
+              yield* Deferred.succeed(thread.stopStarted, undefined);
+              yield* Deferred.await(thread.releaseStop);
+            }
+            yield* recordStop(commandId, "delegated-tasks");
+            return {
+              state: "accepted",
+              threadId: input.threadId,
+              originalRunId: input.originalRunId,
+              taskId: input.taskId,
+              generation: input.generation,
+            } as const;
+          }),
+      ),
+    }),
+  );
+  const layerLaunchCancellation = McpHttpServer.toolkitRegistration(
+    LaunchCancellation.toolkit,
+    Access.toLayer(LaunchCancellation.toolkit, {
+      t3_delegated_launch_cancel: Access.writes(
+        ({ projectId }) =>
+          Effect.gen(function* () {
+            const threadId = yield* Ref.get(thread.launched);
+            if (threadId !== null && !(yield* Ref.get(thread.runless)))
+              return { state: "started", projectId, threadId, runId } as const;
+            return { state: "unknown", projectId } as const;
+          }),
+        { linkedCallers: "allowed" },
+      ),
+    }),
+  ).pipe(
+    Layer.provide(
+      Layer.mock(AdmissionIntake.RemoteAdmissionIntake)({
+        isLiveClaim: () => false,
+        register: () => undefined,
+      }),
+    ),
+  );
+  return Layer.mergeAll(
+    McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerProjectRegistration,
+    layerScopedStop,
+    layerLaunchCancellation,
+  )
     .pipe(
       Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
       Layer.provide(NodeCrypto.layer),
@@ -853,9 +918,7 @@ const makeLaptop = (
     input: OrchestratorMcpThreadWaitInput,
   ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>,
   observeForwardedCall?: (toolName: string) => void,
-  observeStopCall?: (
-    input: Parameters<PeerForwarding.PeerForwarding["Service"]["interruptThread"]>[2],
-  ) => void,
+  observeStopCall?: (input: ScopedStopInput) => void,
   recoveryHooks?: {
     readonly openTasks?: (
       scan: ProjectionStore.ProjectionStoreV2["Service"]["getOpenRemoteDelegatedTasks"],
@@ -866,9 +929,7 @@ const makeLaptop = (
     readonly read?: (
       read: OrchestratorMcpThreadReadResult,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
-    readonly interrupt?: (
-      stop: ReturnType<PeerForwarding.PeerForwarding["Service"]["interruptThread"]>,
-    ) => ReturnType<PeerForwarding.PeerForwarding["Service"]["interruptThread"]>;
+    readonly afterScopedStop?: Effect.Effect<void>;
     /** Runs as each follow attempt here starts, on its follower's fiber. */
     readonly beforeFollow?: Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
   },
@@ -919,15 +980,21 @@ const makeLaptop = (
       observeForwardedCall === undefined &&
       observeStopCall === undefined &&
       recoveryHooks?.read === undefined &&
-      recoveryHooks?.interrupt === undefined
+      recoveryHooks?.afterScopedStop === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
             Effect.gen(function* () {
               const forwarding = yield* PeerForwarding.PeerForwarding;
-              const call: typeof forwarding.call = (scope, tool, environmentId, input) => {
+              const call: typeof forwarding.call = (scope, tool, environmentId, input, options) => {
                 observeForwardedCall?.(tool.name);
-                return forwarding.call(scope, tool, environmentId, input);
+                const forwarded = forwarding.call(scope, tool, environmentId, input, options);
+                if (tool.name !== "t3_delegated_task_stop") return forwarded;
+                observeStopCall?.(input as ScopedStopInput);
+                return forwarded.pipe(
+                  Effect.tap(() => recoveryHooks?.afterScopedStop ?? Effect.void),
+                  Effect.tapError(observeStopFailure ?? (() => Effect.void)),
+                );
               };
               return {
                 ...forwarding,
@@ -949,15 +1016,6 @@ const makeLaptop = (
                           : transformObservation(read),
                     ),
                   ),
-                interruptThread: (...args: Parameters<typeof forwarding.interruptThread>) => {
-                  observeStopCall?.(args[2]);
-                  return forwarding
-                    .interruptThread(...args)
-                    .pipe(
-                      (stop) => recoveryHooks?.interrupt?.(stop) ?? stop,
-                      Effect.tapError(observeStopFailure ?? (() => Effect.void)),
-                    );
-                },
               };
             }),
           ).pipe(Layer.provide(PeerForwarding.layer));
@@ -2607,15 +2665,12 @@ it.effect.each([false, true])(
           undefined,
           undefined,
           {
-            interrupt: (stop) =>
-              stop.pipe(
-                Effect.flatMap((result) => {
-                  stopAttempts++;
-                  return defect && stopAttempts === 1
-                    ? Effect.die("synthetic defect after remote stop")
-                    : Effect.succeed(result);
-                }),
-              ),
+            afterScopedStop: Effect.suspend(() => {
+              stopAttempts++;
+              return defect && stopAttempts === 1
+                ? Effect.die("synthetic defect after remote stop")
+                : Effect.void;
+            }),
           },
         );
         yield* linkTo(a.links, b, "full-access");
@@ -4404,66 +4459,75 @@ it.effect.each(["completed", "failed"] as const)(
     ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
 );
 
-it.effect("CSR-F1 fails and stops nonterminal legacy work after one bounded wait", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const thread = yield* makeBoxThread;
-      const b = yield* serveBox(thread);
-      const offers = yield* SubscriptionRef.make<
-        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
-      >([]);
-      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-      const delegated = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const before = yield* makeLaptop(database, offers);
-          yield* linkTo(before.links, b, "full-access");
-          yield* seedParent(before);
-          return yield* delegateToBox(before);
-        }),
-      );
-      const waits: Array<OrchestratorMcpThreadWaitInput> = [];
-      const after = yield* makeLaptop(
-        database,
-        offers,
-        undefined,
-        undefined,
-        undefined,
-        (_wait, input) =>
-          Effect.sync(() => {
-            waits.push(input);
-            return {
-              threadId: input.threadId,
-              runId: input.runId ?? null,
-              status: "running" as const,
-              timedOut: true,
-            };
+it.effect.each(["original", "replacement"] as const)(
+  "CSR-F1 records legacy wait failure and retains the original Stop authority on the %s link",
+  (link) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+        const delegated = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const before = yield* makeLaptop(database, offers, linking);
+            yield* linkTo(before.links, b, "full-access");
+            yield* seedParent(before);
+            return yield* delegateToBox(before);
           }),
-      );
-      yield* linkTo(after.links, b, "full-access");
-      yield* after.remote.start();
-      const failed = yield* taskResult(after, delegated.taskId).pipe(
-        Effect.timeout(Duration.seconds(3)),
-      );
-      expect(failed?.status).toBe("failed");
-      expect(failed?.result).toMatch(/observation.*unsupported/i);
-      expect(waits).toHaveLength(1);
-      expect(waits[0]).toMatchObject({
-        threadId: delegated.remoteChild.threadId,
-        runId: boxRunId,
-        timeoutMs: 50_000,
-      });
-      yield* Deferred.await(thread.interruptedOnce).pipe(Effect.timeout(Duration.seconds(8)));
-      expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
-      expect(waits).toHaveLength(1);
-      const current = (yield* after.orchestrator.getThreadProjection(
-        parentThreadId,
-      )).subagents.find((task) => task.id === delegated.taskId);
-      expect(current?.result).toBe(failed?.result);
-      expect(
-        yield* after.threads.readRemoteTaskObservation!(parentThreadId, delegated.taskId),
-      ).toBeUndefined();
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
+        );
+        const waits: Array<OrchestratorMcpThreadWaitInput> = [];
+        const after = yield* makeLaptop(
+          database,
+          offers,
+          link === "original" ? linking : undefined,
+          undefined,
+          undefined,
+          (_wait, input) =>
+            Effect.sync(() => {
+              waits.push(input);
+              return {
+                threadId: input.threadId,
+                runId: input.runId ?? null,
+                status: "running" as const,
+                timedOut: true,
+              };
+            }),
+        );
+        if (link === "replacement") yield* linkTo(after.links, b, "full-access");
+        yield* after.remote.start();
+        const failed = yield* taskResult(after, delegated.taskId).pipe(
+          Effect.timeout(Duration.seconds(3)),
+        );
+        expect(failed?.status).toBe("failed");
+        expect(failed?.remoteChild).toMatchObject({ stoppedThere: false, stopCount: 1 });
+        expect(failed?.result).toMatch(/observation.*unsupported/i);
+        expect(waits).toHaveLength(1);
+        expect(waits[0]).toMatchObject({
+          threadId: delegated.remoteChild.threadId,
+          runId: boxRunId,
+          timeoutMs: 50_000,
+        });
+        if (link === "original") {
+          yield* Deferred.await(thread.interruptedOnce).pipe(Effect.timeout(Duration.seconds(8)));
+          expect(yield* Ref.get(thread.stops)).toContain("thread.stop");
+        } else {
+          expect(yield* Ref.get(thread.stops)).toEqual([]);
+        }
+        expect(waits).toHaveLength(1);
+        const current = (yield* after.orchestrator.getThreadProjection(
+          parentThreadId,
+        )).subagents.find((task) => task.id === delegated.taskId);
+        expect(current?.result).toBe(failed?.result);
+        if (link === "replacement") expect(current?.remoteChild?.stoppedThere).toBe(false);
+        expect(
+          yield* after.threads.readRemoteTaskObservation!(parentThreadId, delegated.taskId),
+        ).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
 );
 
 it.effect(
@@ -4478,9 +4542,7 @@ it.effect(
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
         const stopRefused = yield* Deferred.make<OrchestratorMcpFailure>();
-        const stopRequests: Array<
-          Parameters<PeerForwarding.PeerForwarding["Service"]["interruptThread"]>[2]
-        > = [];
+        const stopRequests: ScopedStopInput[] = [];
         const a = yield* makeLaptop(
           database,
           offers,
@@ -4590,17 +4652,12 @@ it.effect(
         expect(acknowledged?.remoteChild?.stopCount).toBeUndefined();
         expect(Object.hasOwn(acknowledged?.remoteChild ?? {}, "stopCount")).toBe(false);
         expect(stopRequests.length).toBeGreaterThanOrEqual(2);
-        expect(
-          stopRequests.map(({ threadId, stop, clientRequestId }) => ({
-            threadId,
-            stop,
-            clientRequestId,
-          })),
-        ).toEqual(
+        expect(stopRequests).toEqual(
           Array.from({ length: stopRequests.length }, () => ({
             threadId: pending.remoteChild!.threadId,
-            stop: true,
-            clientRequestId: `stop:${pending.remoteChild!.threadId}`,
+            originalRunId: boxRunId,
+            taskId: delegated.taskId,
+            generation: 0,
           })),
         );
         expect(yield* Ref.get(thread.interrupted)).toBe(1);

@@ -906,7 +906,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       );
       assert.match(
         input.lockfile,
-        /'@cursor\/sdk@1\.5\.2': 38c103d5c83bd2276fa1b8788747df0b9aedb5ae0006aeb5bc351cd4cd32f95a\b/,
+        /'@cursor\/sdk@1\.5\.2': 36e758640184e5aa00b8137b56133d3578478681a0d0c4c7f855daa3305bee0a\b/,
       );
       const overrides = resolveCatalogDependencies(
         input.workspace.overrides ?? {},

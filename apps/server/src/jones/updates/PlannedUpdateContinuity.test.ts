@@ -1,5 +1,11 @@
+import { makeTaskStopStore, TASK_OWNED_STOP_RECEIPT } from "../remoteDelegation/StopScope.ts";
 import { expect, it } from "@effect/vitest";
-import { MessageId, RunId, type OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  RunId,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts";
 import { WORK_MODE_INTERVAL_MS } from "@t3tools/shared/jones/workMode";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -160,12 +166,40 @@ it.effect(
       yield* TestClock.adjust(WORK_MODE_INTERVAL_MS - 1);
       expect(yield* admission()).toBe("skipped");
       expect(dispatched).toBe(0);
+      yield* receipt("scoped-stop-for-older-run", TASK_OWNED_STOP_RECEIPT, threadId);
       yield* TestClock.adjust(1);
       expect(yield* admission()).toBe("dispatched");
       expect(dispatched).toBe(1);
       expect(yield* admission()).toBe("skipped");
       expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
         true,
+      );
+      yield* receipt("scoped-stop-for-captured-run", TASK_OWNED_STOP_RECEIPT, threadId);
+      const markers = yield* sql<{ sequence: number }>`
+        INSERT INTO orchestration_events
+          (event_id,command_id,stream_id,stream_version,aggregate_kind,event_type,occurred_at,actor_kind,payload_json,
+           metadata_json,application_event_version)
+        VALUES ('scoped-stop-marker','scoped-stop-for-captured-run',${threadId},1,'thread',
+          'turn-item.updated','1970-01-01T00:00:00.000Z','system',
+          json_object('type','run_interrupt_request','runId',${state.projection.runs[0]!.id}),'{}',2)
+        RETURNING sequence`;
+      yield* sql`UPDATE orchestration_command_receipts SET result_sequence=${markers[0]!.sequence}
+        WHERE command_id='scoped-stop-for-captured-run'`;
+      const stopCommandId = CommandId.make("scoped-stop-for-captured-run");
+      yield* makeTaskStopStore(sql).record({
+        commandId: stopCommandId,
+        threadId,
+        rootCommandId: stopCommandId,
+        runIds: [state.projection.runs[0]!.id],
+        unconfirmed: false,
+        effectCount: 0,
+      });
+      expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
+        false,
+      );
+      yield* sql`DELETE FROM orchestration_events WHERE sequence=${markers[0]!.sequence}`;
+      expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
+        false,
       );
       yield* receipt("later-noop-stop", "thread.runtime.stop", threadId);
       expect(yield* continuity.allowWorkStart(threadId, workModeCommand(candidate).messageId)).toBe(
@@ -207,7 +241,8 @@ it.effect(
     });
     return Effect.gen(function* () {
       const threadId = state.projection.thread.id;
-      yield* receipt("capture-anchor", "thread.visit", threadId);
+      yield* receipt("send-before-capture", "message.dispatch", threadId);
+      yield* receipt("scoped-stop-before-capture", TASK_OWNED_STOP_RECEIPT, threadId);
       const continuity = yield* Planned.make;
       yield* continuity.capture({ operationId, binding, continueRunningThreads: false });
       const wrong = proof("rolled-back");
@@ -227,6 +262,10 @@ it.effect(
           run.status === "queued" ? { ...run, queueHeld: true } : run,
         ),
       };
+      expect(yield* continuity.queueCommand(state.projection)).toBe(
+        `command:planned-update-queue:${operationId}:${threadId}`,
+      );
+      yield* receipt("scoped-stop-after-capture", TASK_OWNED_STOP_RECEIPT, threadId);
       expect(yield* continuity.queueCommand(state.projection)).toBe(
         `command:planned-update-queue:${operationId}:${threadId}`,
       );

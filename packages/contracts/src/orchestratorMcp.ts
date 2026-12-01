@@ -4,7 +4,11 @@ import {
   ThreadResultDependency,
   ThreadResultRequest,
 } from "./jones/threadResultDependency.ts";
-import { LinkedMessagePolicy, RemoteTaskObservation } from "./jones/remoteTaskObservation.ts";
+import {
+  LinkedMessagePolicy,
+  RemoteTaskObservation,
+  RemoteTaskSendProof,
+} from "./jones/remoteTaskObservation.ts";
 import { RemoteAdmissionDigest, RemoteAdmissionStatus } from "./jones/remoteAdmission.ts";
 import { SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
 import * as Effect from "effect/Effect";
@@ -714,6 +718,7 @@ export type OrchestratorMcpThreadSendReceiptLookupResult =
   typeof OrchestratorMcpThreadSendReceiptLookupResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
+  remoteTaskSend: Schema.optionalKey(RemoteTaskSendProof),
   childProgressForRunId: Schema.optional(RunId),
   observeBlockingQuestions: Schema.optional(Schema.Boolean),
   questionResumeToken: Schema.optional(Schema.String.check(Schema.isMaxLength(16_384))),
@@ -751,6 +756,14 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
       status: OrchestrationV2RunStatus,
       /** Present when the receiver selected the result from this original run's work. */
       originalRunId: Schema.optionalKey(RunId),
+      acceptedSend: Schema.optionalKey(
+        Schema.Struct({
+          messageId: MessageId,
+          replyItemId: Schema.NullOr(TurnItemId),
+          model: Schema.String,
+          executedModel: Schema.NullOr(Schema.String),
+        }),
+      ),
     }),
   ),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
@@ -954,6 +967,9 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
     remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
+    remoteTaskSendSettlementVersion: Schema.optional(Schema.String),
+    delegatedTaskStopVersion: Schema.optional(Schema.String),
+    delegatedLaunchCancellationVersion: Schema.optional(Schema.String),
     remoteAdmissionObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionPeerStatusVersion: Schema.optional(Schema.String),
     remoteAdmissionRetryObservationVersion: Schema.optional(Schema.String),

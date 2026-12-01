@@ -11002,6 +11002,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               emitProviderEvent({
                 type: "provider_turn.updated",
                 driver: CLAUDE_PROVIDER,
+                evidenceKind: terminalEvidenceKind,
                 providerTurn: {
                   ...providerTurnPayload({
                     context: input.context,

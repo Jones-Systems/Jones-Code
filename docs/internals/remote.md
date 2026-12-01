@@ -146,13 +146,46 @@ budget. Startup, identical-key replay and cancellation can reopen a recovery
 window without creating a replacement launch. The policy lives in
 [`remoteDelegation/Lifecycle`](../../apps/server/src/jones/remoteDelegation/Lifecycle.ts).
 
-A cancelled reservation must never submit its launch again. The sender checks
-its task and the accepted parent Stop under the same writer that records the
-launch claim. If the claim already exists, recovery can withdraw the exact
-held admission or read the original launch's retained evidence. Absence leaves
-the outcome unresolved, including on peers without the observation tool.
-A late confirmed binding retains its Stop obligation. The follower owns that
-obligation from the durable local cancellation through the peer's reply.
+A cancelled reservation never submits its launch again. The sender checks its
+task and accepted parent Stop in the writer transaction that records the launch
+claim. After a claim, the sender asks a capable receiver to reconcile the
+original key. The receiver reads the creation and first-message receipts and
+closes each unclaimed launch path in the same writer that admits it. A shell may
+remain after its first-message path is closed. A retained accepted first message
+returns its original run, so a late binding can still carry the Stop obligation.
+An existing launch with missing or contradictory receipts remains unresolved.
+An older receiver can withdraw a matching saved admission and still leaves launch
+reconciliation pending.
+
+The follower sends Stop only through the original link generation and only to a
+receiver that advertises task-scoped Stop. It names the original accepted run
+and the Stop generation. The receiver records control for that run, its proved
+automatic continuations, and tasks those runs own. A completion wake that
+steered into unrelated work does not confer ownership. A manual steering
+restart replaces the task's execution, even when it reuses the run ID. A linked
+follow-up accepted as an in-place restart can identify its own execution by its
+SEND receipt. Both peers need the named SEND settlement capability to report
+that result. The receiver selects the reply item for the accepted attempt, and
+a later owner restart cannot supply its answer. Cancelling an unstarted linked
+restart preserves the predecessor's provider turn and run-level result waits.
+The receiver records the exact stopped runs alongside the command receipt so later result-wait
+admission and planned restart recovery honor the scope after event pruning.
+The root Stop compares task birth receipts when earlier updates have been
+pruned. Missing birth evidence leaves the affected Stop unconfirmed. A queued
+wake with both stopped and surviving results waits in place for fan-out to
+remove the stopped results before provider admission. Queue promotion and
+native start both follow the recorded owner node of each wake member.
+The receiver confirms Stop after its scoped controls and captured linked
+descendants settle. An unavailable exact provider operation, an uncertain
+outcome, or an older peer leaves Stop owed. A foreground Stop requires
+provider settlement for the captured attempt and turn. Cursor confirms an
+individual shell from a witnessed exit for that shell and its owning attempt.
+Public whole-thread
+Stop remains available to callers that explicitly request it.
+Upgrade the sending environment before relying on this scope. Its older
+follower sends the public whole-thread operation without task or run identity.
+Upgrading only the receiver preserves that operation's whole-thread behavior.
+
 A held follow-up that arrives after cancellation is withdrawn by its exact
 admission ID and binding digest. Receipt lookup can prove a refusal from a
 matching admission that ended before dispatch. An unknown outcome keeps the

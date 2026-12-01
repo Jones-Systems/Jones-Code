@@ -26,6 +26,7 @@ export type SerializedBackgroundShellEvent =
     }
   | {
       readonly type: "ended";
+      readonly completionUnconfirmed?: true;
       readonly id: string;
       readonly pid: number | undefined;
       readonly command: string;
@@ -90,6 +91,7 @@ export type CursorWorkerRequest =
       readonly id: number;
       readonly type: "stopBackgroundShell";
       readonly sessionId: number;
+      readonly sendId: number;
       readonly shellId: string;
     }
   | {
@@ -183,6 +185,7 @@ export type CursorWorkerMessage =
       readonly sendId: number;
       readonly ok: true;
       readonly result: SerializedRunResult;
+      readonly backgroundShellRosterClosed?: true;
     }
   | {
       readonly type: "runNativeDone" | "runDone";
@@ -199,6 +202,7 @@ export type CursorWorkerMessage =
   | {
       readonly type: "backgroundShell";
       readonly sessionId: number;
+      readonly sendId: number;
       readonly event: SerializedBackgroundShellEvent;
     };
 

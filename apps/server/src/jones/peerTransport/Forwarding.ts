@@ -108,6 +108,7 @@ export const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     params: unknown,
     readOnly: boolean,
+    expectedGeneration?: string,
   ) {
     const waiterGeneration =
       scope.thread &&
@@ -384,7 +385,10 @@ export const make = Effect.gen(function* () {
       toolName === "t3_thread_launch" ||
       toolName === "t3_thread_import" ||
       toolName === "t3_thread_link" ||
-      toolName === "t3_thread_request_observe"
+      toolName === "t3_thread_request_observe" ||
+      (toolName === "t3_thread_wait" && args.remoteTaskSend !== undefined) ||
+      toolName === "t3_delegated_launch_cancel" ||
+      toolName === "t3_delegated_task_stop"
     )
       origin = {
         schemaVersion: "t3.linked-message-origin/v1",
@@ -453,14 +457,13 @@ export const make = Effect.gen(function* () {
         });
       }
     }
+    const generation = launchObservation?.link_generation ?? expectedGeneration;
     const invoke =
       followUpIntent === undefined
         ? peers.call({
             environmentId,
             tool: toolName,
-            ...(launchObservation === undefined
-              ? {}
-              : { expectedGeneration: launchObservation.link_generation }),
+            ...(generation === undefined ? {} : { expectedGeneration: generation }),
             arguments: args,
             limits,
             ...(origin === undefined ? {} : { origin }),

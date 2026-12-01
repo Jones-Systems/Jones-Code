@@ -943,6 +943,13 @@ export const layer: Layer.Layer<
             ? undefined
             : events.find((event) => event.type === "provider-thread.updated");
         const runtimeGuard = {
+          ...(input.event.type === "provider_thread.updated" &&
+          input.event.backgroundShellRosterClosedFor !== undefined &&
+          (input.writeIfRunCurrent !== undefined ||
+            input.writeIfProviderThreadOwner !== undefined ||
+            (input.event.sessionScoped === true && input.event.runtimeEvidence !== undefined))
+            ? { backgroundShellRosterClosedFor: input.event.backgroundShellRosterClosedFor }
+            : {}),
           ...(historicalInput === undefined ? {} : { historicalTerminal: historicalInput }),
           ...(observation === undefined
             ? "runtimeEvidence" in input.event && input.event.runtimeEvidence !== undefined
@@ -985,7 +992,19 @@ export const layer: Layer.Layer<
           ordinaryRejected = !ownerResult.committed;
           return ownerResult.storedEvents;
         }
-        if (input.writeIfRunCurrent === undefined) {
+        const localTerminal =
+          input.event.type === "provider_turn.updated" &&
+          input.event.evidenceKind === "local_failure" &&
+          input.event.providerTurn.runAttemptId !== null &&
+          input.runId !== undefined
+            ? {
+                runId: input.runId,
+                activeAttemptId: input.event.providerTurn.runAttemptId,
+                expectedStatus: "running" as const,
+              }
+            : undefined;
+        const currentRun = input.writeIfRunCurrent ?? localTerminal;
+        if (currentRun === undefined) {
           const update = events[0];
           return yield* eventSink
             .write({
@@ -1009,7 +1028,7 @@ export const layer: Layer.Layer<
           ...runtimeGuard,
           ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
           threadId: input.threadId,
-          ...input.writeIfRunCurrent,
+          ...currentRun,
           events,
         };
         const result = yield* (

@@ -33,6 +33,7 @@ export const envelope: Store.IntentEnvelope = {
   },
   environmentId: EnvironmentId.make("destination"),
   linkedAt: "2026-10-21T00:00:00.000Z",
+  linkGeneration: "original-fixture-generation",
   label: "Destination",
   launch: {
     title: "Remote fixture",

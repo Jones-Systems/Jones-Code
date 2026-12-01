@@ -3936,6 +3936,7 @@
     "apps/web/src/components/usage/UsageModelDialog.browser.test.tsx": "jones-tests-in-upstream",
     "apps/server/src/cli/server.ts": "accepted-shared",
     "patches/@ff-labs__fff-node@0.11.0.patch": "accepted-shared",
+    "patches/@cursor__sdk@1.5.2.patch": "accepted-shared",
     "apps/server/src/jones/cleanup/sharedAdmission/AccountJournalBootstrap.ts": "jones-owned",
     "apps/server/src/jones/cleanup/sharedAdmission/AccountJournalBootstrap.test.ts": "jones-owned",
     "apps/server/src/jones/cleanup/sharedAdmission/DatabaseIncarnation.ts": "jones-owned",

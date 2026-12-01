@@ -12,6 +12,7 @@ import {
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
   REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -50,12 +51,14 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
+      options?: { readonly expectedGeneration?: string; readonly existingTask?: true },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadReadInput,
+      expectedGeneration?: string,
     ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>;
     /** `t3_thread_interrupt` there. */
     readonly interruptThread: (
@@ -68,7 +71,7 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      options?: { readonly namedSettlementOnly: true },
+      options?: { readonly namedSettlementOnly: true; readonly expectedGeneration?: string },
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -124,7 +127,12 @@ const make = Effect.gen(function* () {
 
   const forward = yield* JonesForwarding.make;
 
-  const readThread: PeerForwarding["Service"]["readThread"] = (scope, environmentId, input) =>
+  const readThread: PeerForwarding["Service"]["readThread"] = (
+    scope,
+    environmentId,
+    input,
+    expectedGeneration,
+  ) =>
     forward<OrchestratorMcpThreadReadResult>(
       scope,
       "t3_thread_read",
@@ -133,6 +141,7 @@ const make = Effect.gen(function* () {
       environmentId,
       input,
       true,
+      expectedGeneration,
     );
 
   const interruptThread: PeerForwarding["Service"]["interruptThread"] = (
@@ -154,6 +163,7 @@ const make = Effect.gen(function* () {
     "PeerForwarding.waitForThread",
   )(function* (scope, environmentId, input, options) {
     let untilDelegatedWorkSettled = input.untilDelegatedWorkSettled;
+    const generation = options?.expectedGeneration;
     if (options?.namedSettlementOnly && untilDelegatedWorkSettled === true) {
       // Existing followers keep polling even when new linked work is disabled.
       const { features } = yield* forward<OrchestratorMcpCapabilitiesResult>(
@@ -164,7 +174,16 @@ const make = Effect.gen(function* () {
         environmentId,
         {},
         true,
+        generation,
       );
+      if (
+        input.remoteTaskSend !== undefined &&
+        features.remoteTaskSendSettlementVersion !== REMOTE_TASK_SEND_SETTLEMENT_VERSION
+      )
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The linked peer cannot confirm an exact restart result.",
+        });
       // Older peers apply this flag to the whole thread. Their explicit-run
       // wait still follows the original run's restart chain.
       if (features.remoteTaskNamedSettlementVersion !== REMOTE_TASK_NAMED_SETTLEMENT_VERSION)
@@ -187,6 +206,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(runId === undefined ? {} : { runId }),
           timeoutMs: chunk,
+          ...(input.remoteTaskSend === undefined ? {} : { remoteTaskSend: input.remoteTaskSend }),
           ...(untilDelegatedWorkSettled === undefined ? {} : { untilDelegatedWorkSettled }),
           ...(input.observeBlockingQuestions === undefined
             ? {}
@@ -199,6 +219,7 @@ const make = Effect.gen(function* () {
             : { childProgressForRunId: input.childProgressForRunId }),
         },
         true,
+        generation,
       );
       remaining -= chunk;
       if (!result.timedOut || remaining <= 0) return result;
@@ -222,7 +243,7 @@ const make = Effect.gen(function* () {
       : undefined;
   };
 
-  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params) => {
+  const call: PeerForwarding["Service"]["call"] = (scope, tool, environmentId, params, options) => {
     const forwardTool = (
       args: unknown,
     ): Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure> =>
@@ -234,6 +255,7 @@ const make = Effect.gen(function* () {
         environmentId,
         args,
         Context.get(tool.annotations, Tool.Readonly),
+        options?.expectedGeneration,
       );
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
@@ -248,7 +270,7 @@ const make = Effect.gen(function* () {
       : newest === undefined
         ? forwardTool(params)
         : readNewestOrRetry(forwardTool, newest, params);
-    return Effect.andThen(requireEnabled, forwarded);
+    return options?.existingTask === true ? forwarded : Effect.andThen(requireEnabled, forwarded);
   };
 
   /**

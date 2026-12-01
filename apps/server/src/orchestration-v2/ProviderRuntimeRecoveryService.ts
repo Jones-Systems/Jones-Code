@@ -1042,6 +1042,16 @@ export const make = Effect.gen(function* () {
             ...providerThread,
             status: needsIdle ? "idle" : providerThread.status,
             pendingBackgroundTasks: [],
+            ...(providerThread.driver === "cursor" && needsRosterClear
+              ? {
+                  unconfirmedBackgroundTasks: [
+                    ...(providerThread.unconfirmedBackgroundTasks ?? []),
+                    ...(providerThread.pendingBackgroundTasks ?? []).map(
+                      ({ taskId, runId, attemptId }) => ({ taskId, runId, attemptId }),
+                    ),
+                  ],
+                }
+              : {}),
             updatedAt: now,
           },
         });

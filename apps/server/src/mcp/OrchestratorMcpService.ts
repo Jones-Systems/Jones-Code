@@ -1,3 +1,7 @@
+import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
+import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
+import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngress.ts";
+import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "../jones/remoteDelegation/LaunchCancellation.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
 import { remoteAdmissionFeatures } from "../jones/mcp/remoteAdmissionFeatures.ts";
@@ -60,6 +64,7 @@ import {
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
   REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -3222,6 +3227,9 @@ const make = Effect.gen(function* () {
           structuredWorkflowOutput: true,
           remoteTaskObservationVersion: ObservationSupport.version,
           remoteTaskNamedSettlementVersion: REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+          remoteTaskSendSettlementVersion: REMOTE_TASK_SEND_SETTLEMENT_VERSION,
+          delegatedTaskStopVersion: DELEGATED_TASK_STOP_VERSION,
+          delegatedLaunchCancellationVersion: DELEGATED_LAUNCH_CANCELLATION_VERSION,
           ...(yield* sendIngress.capabilities(scope)),
           ...(resultDependencies === undefined ||
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))
@@ -4560,6 +4568,32 @@ const make = Effect.gen(function* () {
     waitForThread: Effect.fn("OrchestratorMcpService.waitForThread")(function* (scope, input) {
       const { parent, target } = yield* loadScopedThread(scope, input.threadId, []);
       const namedRun = input.runId === input.childProgressForRunId ? input.runId : undefined;
+      let delegatedResultForSend:
+        | {
+            messageId: MessageId;
+            origin: NonNullable<ReturnType<typeof delegatedPeerOrigin>>;
+          }
+        | undefined;
+      if (input.remoteTaskSend !== undefined) {
+        const origin = delegatedPeerOrigin(scope);
+        if (
+          origin === undefined ||
+          namedRun === undefined ||
+          input.untilDelegatedWorkSettled !== true ||
+          Option.isNone(dependencySql)
+        )
+          return yield* failure("capability_denied", "A linked task and named run are required.");
+        const receipt = yield* readTaskSendReceipt(
+          dependencySql.value,
+          scope,
+          target.thread,
+          namedRun,
+          input.remoteTaskSend,
+        ).pipe(Effect.mapError(unavailable));
+        if (receipt === undefined)
+          return yield* failure("request_conflict", "No accepted SEND matches this linked task.");
+        delegatedResultForSend = { messageId: receipt.messageId, origin };
+      }
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
@@ -4575,6 +4609,7 @@ const make = Effect.gen(function* () {
           ),
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(namedRun === undefined ? {} : { delegatedResultForRunId: namedRun }),
+          ...(delegatedResultForSend === undefined ? {} : { delegatedResultForSend }),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })
         .pipe(Effect.mapError(threadManagementFailure));
@@ -4643,6 +4678,7 @@ const make = Effect.gen(function* () {
                 ...(result.resultForRunId === undefined
                   ? {}
                   : { originalRunId: result.resultForRunId }),
+                ...(result.acceptedSend === undefined ? {} : { acceptedSend: result.acceptedSend }),
               },
             }),
         ...(result.run?.output === undefined ? {} : { output: result.run.output.value }),

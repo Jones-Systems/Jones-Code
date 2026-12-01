@@ -997,7 +997,13 @@ export const layer: Layer.Layer<
         );
         // Stopped runs capture rollback points for the next message; enqueue before later starts on this effect lane.
         const restoredHandoffEvents = yield* buildRestoredHandoffEvents();
+        // A live Cursor shell update may have committed after the run cached its snapshot.
+        const keepCursorBackgroundRoster =
+          input.providerThread.driver === "cursor"
+            ? { keepCursorBackgroundRoster: true as const }
+            : {};
         const finalization = {
+          ...keepCursorBackgroundRoster,
           ...(runtimeEvidence === undefined ? {} : { runtimeEvidence }),
           effects:
             input.terminal.status === "completed" ||
@@ -1168,6 +1174,7 @@ export const layer: Layer.Layer<
         } satisfies Parameters<typeof eventSink.writeWithEffects>[0];
         if (input.writeIfRunCurrent !== undefined) {
           const finalWrite = {
+            ...keepCursorBackgroundRoster,
             threadId: input.run.threadId,
             runId: input.run.id,
             activeAttemptId: input.writeIfRunCurrent.activeAttemptId,
@@ -1209,6 +1216,7 @@ export const layer: Layer.Layer<
             // the turn is written here because its own guarded update was rejected the same way.
             if (runtimeEvidence === undefined) return false;
             const lostEvidenceWrite = {
+              ...keepCursorBackgroundRoster,
               runtimeEvidence,
               settleRunOnLostRuntimeEvidence: true as const,
               ...(finalWrite.unlessInterruptRequested === undefined

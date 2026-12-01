@@ -44,6 +44,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import { awaitRestartTerminal } from "./RestartPreparation.ts";
+import { makeTaskStopStore } from "../remoteDelegation/StopScope.ts";
 import * as SqlError from "effect/sql/SqlError";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -60,7 +61,6 @@ import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/Provid
 
 const isProviderEventPublishError = Schema.is(ProviderEventIngestor.ProviderEventPublishError);
 const isProviderEventNormalizeError = Schema.is(ProviderEventIngestor.ProviderEventNormalizeError);
-const driver = ProviderDriverKind.make("codex");
 export const modes = [
   "current",
   "superseded-same-session",
@@ -103,6 +103,9 @@ export const historyScenario = ({
   reusedAccount = false,
   replacementChange = "generation",
   logicalCompanion = false,
+  localTerminalBeforeNative = false,
+  historicalCursorRoster = false,
+  lateCursorSeal = false,
 }: {
   readonly mode: (typeof modes)[number];
   readonly lockFailures?: number;
@@ -124,7 +127,11 @@ export const historyScenario = ({
     | "old-session"
     | "old-instance";
   readonly logicalCompanion?: boolean;
+  readonly localTerminalBeforeNative?: boolean;
+  readonly historicalCursorRoster?: boolean;
+  readonly lateCursorSeal?: boolean;
 }) => {
+  const driver = ProviderDriverKind.make(historicalCursorRoster ? "cursor" : "codex");
   const ordinaryRace = mode.startsWith("ordinary-") || normalizationFailure;
   const admissionFailure = new ProjectionStore.ProjectionStoreReadError({
     threadId: ThreadId.make("thread:restart-diagnostic"),
@@ -367,7 +374,7 @@ export const historyScenario = ({
     };
     const now = DateTime.makeUnsafe("2026-09-01T12:00:00Z");
     const terminalAt = DateTime.makeUnsafe("2026-09-01T12:00:05Z");
-    const providerInstanceId = ProviderInstanceId.make("codex");
+    const providerInstanceId = ProviderInstanceId.make(driver);
     const providerSessionId = ProviderSessionId.make("session:raw-terminal");
     const commandId = CommandId.make("command:restart-history");
     const accepts =
@@ -618,6 +625,10 @@ export const historyScenario = ({
         driver,
         threadId: ids.threadId,
         ...(missingEvidence ? {} : { runtimeEvidence: capture }),
+        evidenceKind: "provider_result" as const,
+        ...(historicalCursorRoster && !lateCursorSeal
+          ? { backgroundShellRosterQuiescent: true as const }
+          : {}),
         providerTurn: terminalTurn,
       },
       {
@@ -790,6 +801,25 @@ export const historyScenario = ({
           }),
         ],
       });
+    if (localTerminalBeforeNative) {
+      const localTerminal = ProviderEventOrigin.stampProviderEvent(
+        { ...terminalEvent, evidenceKind: "local_failure" as const },
+        ProviderEventOrigin.readProviderEventOrigin(terminalEvent)!,
+      );
+      const stored = yield* ingestor.ingestNormalized({
+        providerSessionId,
+        providerInstanceId,
+        threadId: ids.threadId,
+        runId: ids.runId,
+        nodeId: ids.rootNodeId,
+        event: localTerminal,
+      });
+      assert.isEmpty(stored);
+      assert.equal(
+        (yield* projections.getThreadProjection(ids.threadId)).providerTurns[0]?.status,
+        "running",
+      );
+    }
     const logicalTerminalForIngestion = ProviderEventOrigin.stampProviderEvent(
       {
         type: "turn.terminal" as const,
@@ -924,6 +954,19 @@ export const historyScenario = ({
       "turnItems",
     ]);
     const outboxBefore = yield* sql`SELECT * FROM orchestration_v2_effect_outbox`;
+    const stop = makeTaskStopStore(sql);
+    const stopId = CommandId.make("command:historical-terminal-stop");
+    yield* stop.record({
+      commandId: stopId,
+      rootCommandId: stopId,
+      threadId: ids.threadId,
+      runIds: [],
+      attemptIds: [attempt.id],
+      ...(historicalCursorRoster ? { backgroundAttemptIds: [attempt.id] } : {}),
+      unconfirmed: false,
+      effectCount: 0,
+    });
+    assert.isFalse(yield* stop.confirmed(ids.threadId, stopId));
     const sequence = yield* sink.latestSequence();
     const publishedAfter = () =>
       published.filter((stored) => stored.sequence > sequence).map((stored) => stored.id);
@@ -1045,6 +1088,8 @@ export const historyScenario = ({
     assert.deepEqual(after.turnItems, before.turnItems);
     assert.deepEqual(yield* sql`SELECT * FROM orchestration_v2_effect_outbox`, outboxBefore);
     const admitted = accepts && !exhausted && !missingEvidence && !logicalOnly;
+    if (mode !== "current")
+      assert.equal(yield* stop.confirmed(ids.threadId, stopId), admitted && !lateCursorSeal);
     const expectedReasons: Readonly<Record<string, string>> = {
       "wrong-session": "identity",
       "wrong-instance": "identity",
@@ -1102,7 +1147,9 @@ export const historyScenario = ({
         })
         .pipe(Stream.runCollect);
       assert.equal(persisted.length, 1);
-      assert.deepEqual(persisted[0]?.event, retainedInput!.terminal);
+      const terminal = retainedInput!.terminal;
+      assert.ok(terminal.type === "provider-turn.updated");
+      assert.deepEqual(persisted[0]?.event, terminal);
     }
     if (admitted && mode !== "current") {
       yield* Fiber.join(waiter);
@@ -1141,6 +1188,51 @@ export const historyScenario = ({
       assert.equal(repeated.length, 0);
       assert.equal((yield* sink.latestSequence()) - sequence, 1);
       assert.equal(publishedAfter().length, 1);
+    }
+    if (lateCursorSeal) {
+      const publishSeal = (runtimeEvidence: ProviderRuntimeEvidenceCapture) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId,
+          threadId: ids.threadId,
+          event: {
+            type: "provider_thread.updated",
+            driver,
+            providerThread: { ...providerThread, pendingBackgroundTasks: [] },
+            sessionScoped: true,
+            runtimeEvidence,
+            backgroundShellRosterClosedFor: attempt.id,
+          },
+        });
+      assert.isEmpty(yield* publishSeal({ ...capture, runtimeGeneration: "foreign-generation" }));
+      assert.isFalse(yield* stop.confirmed(ids.threadId, stopId));
+      assert.isNotEmpty(yield* publishSeal(capture));
+      assert.isTrue(yield* stop.confirmed(ids.threadId, stopId));
+      const running = { ...nextRun, status: "running" as const };
+      yield* sink.write({ events: [event("replacement-running", "run.updated", running)] });
+      const staleRoster: OrchestrationV2ProviderThread = {
+        ...providerThread,
+        status: "idle",
+        pendingBackgroundTasks: [
+          { taskId: "witnessed-exit", kind: "command", runId: run.id, attemptId: attempt.id },
+        ],
+      };
+      // Finalization already cached the run-scoped snapshot when the session recorded the exit.
+      const finalized = yield* sink.writeIfRunCurrent({
+        threadId: ids.threadId,
+        runId: ids.runId,
+        activeAttemptId: replacementAttemptId,
+        expectedStatus: "running",
+        runtimeEvidence: capture,
+        keepCursorBackgroundRoster: true,
+        events: [event("finalization-with-stale-roster", "provider-thread.updated", staleRoster)],
+      });
+      assert.isTrue(finalized.committed);
+      assert.isTrue(yield* stop.confirmed(ids.threadId, stopId));
+      const final = yield* projections.getThreadProjection(ids.threadId);
+      assert.deepEqual(final.runs, [running]);
+      assert.equal(final.providerThreads[0]?.status, "idle");
+      assert.isEmpty(final.providerThreads[0]!.pendingBackgroundTasks!);
     }
   }).pipe(
     Effect.provide(Layer.mergeAll(testLayer, Logger.layer([logger], { mergeWithExisting: false }))),

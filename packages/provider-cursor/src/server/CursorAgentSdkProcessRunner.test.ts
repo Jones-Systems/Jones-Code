@@ -32,10 +32,11 @@ const sendRunCompletion = (sendId, result) => {
     const nativeResult = mode === "different-native-run" ? { ...result, id: "another-run" } : result;
     send({ type: "runNativeDone", sendId, ok: true, result: nativeResult });
   }
-  send({ type: "runDone", sendId, ok: true, result });
+  send({ type: "runDone", sendId, ok: true, result, ...(mode === "background-roster-barrier" ? { backgroundShellRosterClosed: true } : {}) });
 };
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let oldShellSendId;
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
@@ -79,6 +80,9 @@ rl.on("line", (line) => {
       return;
     }
     send({ type: "delta", sendId: req.id, update: { type: "text-delta", text: "late" } });
+    if (mode === "background-roster-barrier" && req.listenBackgroundShells) {
+      send({ type: "backgroundShell", sessionId: req.sessionId, sendId: req.id, event: { type: "started", id: "sh-before-close", command: "sleep 60" } });
+    }
     sendRunCompletion(req.id, {
       id: "run-worker-1",
       requestId: "req-1",
@@ -91,13 +95,17 @@ rl.on("line", (line) => {
       rawWrite("", () => process.exit(0));
     }
     if (mode === "background-shell" && req.listenBackgroundShells) {
-      send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "started", id: "sh-1", pid: 4101, command: "sleep 60" } });
-      send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "started", id: "sh-2", pid: 4102, command: "tail -f" } });
+      if (req.message === "watch it") {
+        oldShellSendId = req.id;
+        send({ type: "backgroundShell", sessionId: req.sessionId, sendId: req.id, event: { type: "started", id: "sh-1", pid: 4101, command: "sleep 60" } });
+      } else {
+        send({ type: "backgroundShell", sessionId: req.sessionId, sendId: oldShellSendId, event: { type: "started", id: "sh-2", pid: 4102, command: "tail -f" } });
+      }
     }
     return;
   }
   if (req.type === "stopBackgroundShell") {
-    send({ type: "backgroundShell", sessionId: req.sessionId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", stopped: true, exitCode: undefined, outputPath: undefined } });
+    send({ type: "backgroundShell", sessionId: req.sessionId, sendId: oldShellSendId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", completionUnconfirmed: true, stopped: true, exitCode: undefined, outputPath: undefined } });
     send({ type: "response", id: req.id, ok: true, result: null });
     if (mode === "background-shell") {
       rawWrite("", () => process.exit(19));
@@ -749,8 +757,40 @@ describe("CursorAgentSdkProcessRunner", () => {
       ).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.live("publishes the closed shell roster only after queued starts are delivered", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: yield* HostProcess.ExecutablePath,
+            args: [yield* writeFakeWorker],
+            env: { FAKE_WORKER_MODE: "background-roster-barrier" },
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const session = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "held callback",
+          onBackgroundShell: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        });
+        yield* Deferred.await(entered);
+        assert.equal((yield* run.nativeWait).status, "finished");
+        assert.isFalse(yield* run.backgroundShellRosterClosed ?? Effect.succeed(false));
+        const waiting = yield* run.wait.pipe(Effect.forkChild({ startImmediately: true }));
+        assert.isUndefined(waiting.pollUnsafe());
+        yield* Deferred.succeed(release, undefined);
+        assert.equal((yield* Fiber.join(waiting)).status, "finished");
+        assert.isTrue(yield* run.backgroundShellRosterClosed ?? Effect.succeed(false));
+        yield* session.close;
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live(
-    "forwards background shell events across IPC, routes stop(), and ends orphans on worker crash",
+    "keeps late shell events and worker-loss cleanup with the original Cursor send over IPC",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -767,34 +807,47 @@ describe("CursorAgentSdkProcessRunner", () => {
           });
 
           const events: Array<object> = [];
+          const owners: string[] = [];
           const startedFirst = yield* Deferred.make<() => void>();
           const bothEnded = yield* Deferred.make<void>();
+          const releaseFirstListener = yield* Deferred.make<void>();
           let endedCount = 0;
+          const recordShell = (owner: string, event: CursorAgentSdk.CursorBackgroundShellEvent) =>
+            Effect.gen(function* () {
+              owners.push(owner);
+              if (event.type === "started") {
+                const { stop, ...started } = event;
+                events.push(started);
+                if (event.id === "sh-1") {
+                  yield* Deferred.succeed(startedFirst, stop);
+                  yield* Deferred.await(releaseFirstListener);
+                }
+                return;
+              }
+              events.push(event);
+              endedCount += 1;
+              if (endedCount === 2) yield* Deferred.succeed(bothEnded, undefined);
+            });
 
           const session = yield* runner.open(openInput);
           const run = yield* session.send({
             message: "watch it",
-            onBackgroundShell: (event) =>
-              Effect.gen(function* () {
-                if (event.type === "started") {
-                  const { stop, ...started } = event;
-                  events.push(started);
-                  if (event.id === "sh-1") yield* Deferred.succeed(startedFirst, stop);
-                  return;
-                }
-                events.push(event);
-                endedCount += 1;
-                if (endedCount === 2) yield* Deferred.succeed(bothEnded, undefined);
-              }),
+            onBackgroundShell: (event) => recordShell("first", event),
           });
           yield* run.wait;
 
-          // Stopping sh-1 triggers a worker-side ended event, then the fake worker crashes to
-          // verify sh-2 gets a synthesized ended(stopped: true) event.
+          // The SDK iterator's ended event lacks exit proof. Worker loss then retires sh-2 too.
           const stopFirst = yield* Deferred.await(startedFirst);
+          const next = yield* session.send({
+            message: "next send",
+            onBackgroundShell: (event) => recordShell("second", event),
+          });
+          yield* next.wait;
+          yield* Deferred.succeed(releaseFirstListener, undefined);
           stopFirst();
           yield* Deferred.await(bothEnded);
 
+          assert.deepEqual(owners, ["first", "first", "first", "first"]);
           assert.deepEqual(events, [
             { type: "started", id: "sh-1", pid: 4101, command: "sleep 60" },
             { type: "started", id: "sh-2", pid: 4102, command: "tail -f" },
@@ -803,6 +856,7 @@ describe("CursorAgentSdkProcessRunner", () => {
               id: "sh-1",
               pid: 4101,
               command: "sleep 60",
+              completionUnconfirmed: true,
               stopped: true,
               exitCode: undefined,
               outputPath: undefined,
@@ -812,6 +866,7 @@ describe("CursorAgentSdkProcessRunner", () => {
               id: "sh-2",
               pid: 4102,
               command: "tail -f",
+              completionUnconfirmed: true,
               stopped: true,
               exitCode: undefined,
               outputPath: undefined,

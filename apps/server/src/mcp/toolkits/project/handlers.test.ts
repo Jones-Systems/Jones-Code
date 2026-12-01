@@ -424,6 +424,7 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
   readonly callerThread?: OrchestrationV2ThreadShell;
   /** Command ids whose launch an earlier build already accepted. */
   readonly acceptedCommandIds?: ReadonlySet<string>;
+  readonly rejectedCommandIds?: ReadonlySet<string>;
   /** Fails the receipt read, as an unavailable store would. */
   readonly receiptReadFails?: boolean;
   readonly narrowedTo?: McpInvocationContext.ClientModes;
@@ -606,7 +607,9 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
   const storedReceipts = Context.get(built, CommandReceipts.CommandReceiptStoreV2);
   // Earlier-build acceptances and an unavailable store are simulated on the real store.
   const dependencies = Layer.succeedContext(
-    input.acceptedCommandIds === undefined && input.receiptReadFails !== true
+    input.acceptedCommandIds === undefined &&
+      input.rejectedCommandIds === undefined &&
+      input.receiptReadFails !== true
       ? built
       : Context.add(built, CommandReceipts.CommandReceiptStoreV2, {
           ...storedReceipts,
@@ -619,8 +622,10 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
                   }),
                 )
               : input.acceptedCommandIds?.has(commandId) === true
-                ? Effect.succeedSome({} as CommandReceipts.CommandReceiptV2)
-                : storedReceipts.getByCommandId(commandId),
+                ? Effect.succeedSome({ status: "accepted" } as CommandReceipts.CommandReceiptV2)
+                : input.rejectedCommandIds?.has(commandId) === true
+                  ? Effect.succeedSome({ status: "rejected" } as CommandReceipts.CommandReceiptV2)
+                  : storedReceipts.getByCommandId(commandId),
         }),
   );
   const receipt = (commandId: import("@t3tools/contracts").CommandId) =>
@@ -2442,6 +2447,43 @@ it.effect(
       expect(launched[1]?.commandId).toBe(
         "mcp:launch:cd0220b9ca42aaa97fde52795c9105489747f3786347088272dc8b23e173456d",
       );
+    }),
+);
+
+it.effect.each([true, false])(
+  "a linked keyed launch with an older refusal selects an existing accepted hash only (%s)",
+  (accepted) =>
+    Effect.gen(function* () {
+      const namespace = "client:session-1";
+      const clientRequestId = "fix-existing-key";
+      const hashed = yield* ProjectHandlers.linkedLaunchCommandId(namespace, clientRequestId).pipe(
+        Effect.provide(NodeCrypto.layer),
+      );
+      const legacy = ProjectHandlers.legacyLinkedLaunchCommandId(namespace, clientRequestId);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        linked: true,
+        rejectedCommandIds: new Set([legacy]),
+        acceptedCommandIds: new Set(accepted ? [hashed] : []),
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Fix",
+          projectId,
+          message: "Fix the bug",
+          clientRequestId,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(launched[0]?.commandId).toBe(accepted ? hashed : legacy);
     }),
 );
 

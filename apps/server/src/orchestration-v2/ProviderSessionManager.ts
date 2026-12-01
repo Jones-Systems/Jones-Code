@@ -1862,8 +1862,9 @@ export const layerWithOptions = (
                 providerSessionId,
                 providerThreadId: providerThread.id,
                 driver: providerThread.driver,
-                taskIds: new Set(
-                  (providerThread.pendingBackgroundTasks ?? []).map((task) => task.taskId),
+                runtimeGeneration: providerThread.runtimeIdentity?.runtimeGeneration,
+                capturedTasks: new Map(
+                  (providerThread.pendingBackgroundTasks ?? []).map((task) => [task.taskId, task]),
                 ),
                 lostTasks: noteLostWork ? (providerThread.pendingBackgroundTasks ?? []) : [],
                 lostItems: noteLostWork
@@ -1899,17 +1900,41 @@ export const layerWithOptions = (
         threadId,
         providerSessionId,
         providerThreadId,
-        taskIds,
+        capturedTasks,
+        runtimeGeneration,
       }: ReleasedProviderThread) {
-        if (taskIds.size === 0) return;
+        if (capturedTasks.size === 0) return;
         for (let attempt = 0; attempt < 3; attempt++) {
           const projection = yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]);
           const providerThread = projection.providerThreads.find(
             (candidate) => candidate.id === providerThreadId,
           );
-          const tasks = providerThread?.pendingBackgroundTasks ?? [];
-          const remaining = tasks.filter((task) => !taskIds.has(task.taskId));
-          if (providerThread === undefined || remaining.length === tasks.length) return;
+          if (
+            providerThread === undefined ||
+            (providerThread.driver === "cursor" &&
+              ((providerThread.providerSessionId !== null &&
+                providerThread.providerSessionId !== providerSessionId) ||
+                (providerThread.runtimeIdentity !== undefined &&
+                  providerThread.runtimeIdentity.runtimeGeneration !== runtimeGeneration)))
+          )
+            return;
+          const tasks = providerThread.pendingBackgroundTasks ?? [];
+          const fromReleasedSession = (task: (typeof tasks)[number]) => {
+            const captured = capturedTasks.get(task.taskId);
+            return (
+              captured !== undefined &&
+              (providerThread.driver !== "cursor" ||
+                (task.runId === captured.runId && task.attemptId === captured.attemptId))
+            );
+          };
+          const remaining = tasks.filter((task) => !fromReleasedSession(task));
+          if (remaining.length === tasks.length) return;
+          const unconfirmed =
+            providerThread.driver === "cursor"
+              ? tasks
+                  .filter(fromReleasedSession)
+                  .map(({ taskId, runId, attemptId }) => ({ taskId, runId, attemptId }))
+              : [];
           const now = yield* DateTime.now;
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
@@ -1924,6 +1949,14 @@ export const layerWithOptions = (
                 payload: {
                   ...providerThread,
                   pendingBackgroundTasks: remaining,
+                  ...(unconfirmed.length === 0
+                    ? {}
+                    : {
+                        unconfirmedBackgroundTasks: [
+                          ...(providerThread.unconfirmedBackgroundTasks ?? []),
+                          ...unconfirmed,
+                        ],
+                      }),
                   updatedAt: now,
                 },
               },
@@ -4685,6 +4718,20 @@ export const layerWithOptions = (
               (effect) => withRuntimeInvocation(input.threadId, effect),
             );
           }),
+          ...(runtime.stopTaskAndConfirm === undefined
+            ? {}
+            : {
+                stopTaskAndConfirm: (
+                  input: Parameters<NonNullable<typeof runtime.stopTaskAndConfirm>>[0],
+                ) =>
+                  observeActivity(
+                    providerSessionId,
+                    touchActivity(providerSessionId, { onlyIfRuntime: runtime }),
+                  ).pipe(
+                    Effect.andThen(assertControlTarget(input.providerThread, undefined, true)),
+                    Effect.andThen(runtime.stopTaskAndConfirm!(input)),
+                  ),
+              }),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
             observeActivity(

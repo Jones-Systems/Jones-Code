@@ -1,3 +1,4 @@
+import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import * as DurableFollowUp from "./FollowUp.ts";
 import {
   CommandId,
@@ -14,7 +15,6 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as Cause from "effect/Cause";
@@ -48,6 +48,7 @@ import * as RemoteLifecycle from "./Lifecycle.ts";
 import * as PeerMonitor from "./PeerMonitor.ts";
 import * as FinalText from "./FinalText.ts";
 import * as ObservationSupport from "./ObservationSupport.ts";
+import { DELEGATED_TASK_STOP_VERSION, StopDelegatedTaskTool } from "./StopIngress.ts";
 import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
 
 import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
@@ -83,7 +84,6 @@ export const make = Effect.gen(function* () {
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const random = yield* SecureRandom.SecureRandom;
-  const digest = yield* Digest.Digest;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
     Effect.flatMap((environment) => environment.getEnvironmentId),
   );
@@ -116,6 +116,7 @@ export const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     parentProjectId: ProjectId,
     requested: ProjectId | undefined,
+    expectedGeneration: string,
   ) {
     if (requested !== undefined) return requested;
     const here = yield* projects.getById(parentProjectId).pipe(
@@ -138,10 +139,16 @@ export const make = Effect.gen(function* () {
     let cursor: number | null = 0;
     while (cursor !== null) {
       const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
-        yield* forwarding.call(scope, ProjectToolkit.tools.t3_project_list, environmentId, {
-          cursor,
-          limit: 100,
-        });
+        yield* forwarding.call(
+          scope,
+          ProjectToolkit.tools.t3_project_list,
+          environmentId,
+          {
+            cursor,
+            limit: 100,
+          },
+          { expectedGeneration },
+        );
       matches.push(
         ...listed.projects.filter((project) => project.repositoryIdentity?.canonicalKey === key),
       );
@@ -170,8 +177,15 @@ export const make = Effect.gen(function* () {
       readonly providerInstanceId: ProviderInstanceId | undefined;
       readonly inheritedInstanceId: ProviderInstanceId;
     },
+    expectedGeneration: string,
   ) {
-    const { providers } = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
+    const { providers } = yield* forwarding.call(
+      scope,
+      RemoteCapabilitiesTool,
+      environmentId,
+      {},
+      { expectedGeneration },
+    );
     if (requested.providerInstanceId !== undefined) {
       const named = providers.find(
         (provider) => provider.providerInstanceId === requested.providerInstanceId,
@@ -291,6 +305,31 @@ export const make = Effect.gen(function* () {
           code: "invalid_request",
           message: "Pass isolation or workspaceStrategy, not both.",
         });
+      const linkGeneration = yield* links.currentGeneration(target.environmentId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Unable to capture the destination link.",
+            }),
+        ),
+      );
+      const link = yield* links.get(target.environmentId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Unable to read the destination link.",
+            }),
+        ),
+      );
+      if (link === undefined || linkGeneration === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "The destination is not linked.",
+        });
       // The destination resolves omitted worktree base/defaults in its normal launch service.
       // A parent commit or uncommitted files from this host never substitute for that base.
       const workspaceStrategy =
@@ -302,11 +341,16 @@ export const make = Effect.gen(function* () {
       const instanceId =
         target.driverKind === undefined
           ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
+          : yield* resolveRemoteInstance(
+              scope,
+              target.environmentId,
+              {
+                driverKind: target.driverKind,
+                providerInstanceId: target.providerInstanceId,
+                inheritedInstanceId: inherited.instanceId,
+              },
+              linkGeneration,
+            );
       const model =
         target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
       if (model === undefined) {
@@ -335,23 +379,9 @@ export const make = Effect.gen(function* () {
         target.environmentId,
         parent.thread.projectId,
         target.projectId ?? input.projectId,
+        linkGeneration,
       );
       const task = taskPrompt(input);
-      const link = yield* links.get(target.environmentId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.mapError(
-          () =>
-            new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: "Unable to read the destination link.",
-            }),
-        ),
-      );
-      if (link === undefined)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "The destination is not linked.",
-        });
       // A narrower destination cannot grant the provider's inherited native mode.
       let options = target.options ?? inheritedOptions;
       if (
@@ -378,6 +408,7 @@ export const make = Effect.gen(function* () {
         },
         environmentId: target.environmentId,
         linkedAt: DateTime.formatIso(link.linkedAt),
+        linkGeneration,
         label: link.label,
         launch: {
           projectId,
@@ -420,7 +451,7 @@ export const make = Effect.gen(function* () {
     taskId: NodeId,
     status: "completed" | "failed" | "cancelled" | "interrupted",
     result: string,
-    stoppedThere: "ran-out" | "stopped" | undefined,
+    stoppedThere: "ran-out" | "stopped" | "unconfirmed" | undefined,
     stopCount?: number,
     /** Only what the provider there reported for the result run; never the requested model. */
     executedModel?: string,
@@ -474,24 +505,75 @@ export const make = Effect.gen(function* () {
     issuedAt: 0,
   });
 
-  /**
-   * Stop all current work on the owned remote child thread: run, queued messages, PR watches and descendants.
-   * The follower supplies the durable Stop generation as the receiver's deduplication key.
-   */
-  const stopThere = (
+  const stopThere = Effect.fn("RemoteDelegation.stopThere")(function* (
     scope: ThreadScope,
+    taskId: NodeId,
     remote: OrchestrationV2RemoteTaskChild,
-    key: string,
-    reason?: string,
-  ) =>
-    forwarding
-      .interruptThread(scope, remote.environmentId, {
-        threadId: remote.threadId,
-        stop: true,
-        ...(reason === undefined ? {} : { reason }),
-        clientRequestId: `${key}:${remote.threadId}`,
-      })
-      .pipe(Effect.asVoid);
+  ) {
+    const unavailable = () =>
+      new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The exact linked task Stop remains owed.",
+      });
+    if (remote.runId === undefined) return yield* unavailable();
+    const followUp = yield* durableFollowUps.byTask(taskId);
+    const launch = followUp === undefined ? yield* lifecycle.byTask(taskId) : undefined;
+    const envelope = followUp?.envelope ?? launch?.envelope;
+    if (
+      envelope?.linkGeneration === undefined ||
+      envelope.environmentId !== remote.environmentId ||
+      envelope.scope.thread.threadId !== scope.thread.threadId
+    )
+      return yield* unavailable();
+    const options = { existingTask: true, expectedGeneration: envelope.linkGeneration } as const;
+    const { features } = yield* forwarding.call(
+      scope,
+      RemoteCapabilitiesTool,
+      remote.environmentId,
+      {},
+      options,
+    );
+    if (features.delegatedTaskStopVersion !== DELEGATED_TASK_STOP_VERSION)
+      return yield* unavailable();
+    const target = {
+      taskId,
+      threadId: remote.threadId,
+      originalRunId: remote.runId,
+      generation: remote.stopCount ?? 0,
+    };
+    let sendProof:
+      | {
+          readonly clientRequestId: string;
+          readonly requestDigest: string;
+          readonly threadCreatedAt: string;
+        }
+      | undefined;
+    if (followUp !== undefined) {
+      const key = followUp.envelope.send.arguments.clientRequestId;
+      if (typeof key !== "string") return yield* unavailable();
+      sendProof = {
+        clientRequestId: key,
+        requestDigest: followUp.envelope.requestDigest,
+        threadCreatedAt: followUp.envelope.targetCreatedAt,
+      };
+    }
+    const accepted = yield* forwarding
+      .call(
+        scope,
+        StopDelegatedTaskTool,
+        remote.environmentId,
+        { ...target, ...(sendProof === undefined ? {} : { followUp: sendProof }) },
+        options,
+      )
+      .pipe(Effect.mapError(unavailable));
+    if (
+      accepted.threadId !== target.threadId ||
+      accepted.originalRunId !== target.originalRunId ||
+      accepted.taskId !== target.taskId ||
+      accepted.generation !== target.generation
+    )
+      return yield* unavailable();
+  });
 
   const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
     scope: ThreadScope,
@@ -521,6 +603,8 @@ export const make = Effect.gen(function* () {
       runId: RunId,
       failed: boolean,
       probeSuccess: boolean,
+      acceptedSend?: LinkedDelegatedSendResult,
+      expectedGeneration?: string,
     ) {
       const observed: { listed: boolean; executedModel: string | undefined } = {
         listed: false,
@@ -528,10 +612,10 @@ export const make = Effect.gen(function* () {
       };
       const text = yield* FinalText.lastReply(
         (input) =>
-          forwarding.readThread(scope, remote.environmentId, input).pipe(
+          forwarding.readThread(scope, remote.environmentId, input, expectedGeneration).pipe(
             Effect.tap((read) =>
               Effect.sync(() => {
-                if (observed.listed) return;
+                if (acceptedSend !== undefined || observed.listed) return;
                 const run = read.recentRuns.find((candidate) => candidate.runId === runId);
                 if (run === undefined) return;
                 // The first read listing the run is the one the reply's model note uses.
@@ -544,8 +628,15 @@ export const make = Effect.gen(function* () {
         runId,
         failed,
         probeSuccess,
+        acceptedSend,
       );
-      return { text, executedModel: observed.executedModel };
+      return {
+        text,
+        executedModel:
+          acceptedSend === undefined
+            ? observed.executedModel
+            : (acceptedSend.executedModel ?? undefined),
+      };
     },
   );
 
@@ -574,7 +665,7 @@ export const make = Effect.gen(function* () {
   const noReply = "(The thread in the linked environment ended without a reply.)";
 
   // The follower retains stop debt across lost access and stops after consecutive defects.
-  // A missing thread alone proves no stop remains owed.
+  // Clearing debt requires an acknowledgement from the original bound receiver.
   const follow = (parentThreadId: ThreadId, taskId: NodeId): Effect.Effect<void> =>
     Effect.suspend(() => {
       let defects = 0;
@@ -635,26 +726,9 @@ export const make = Effect.gen(function* () {
               subagentIds: [taskId],
             });
             const task = subagents.find((candidate) => candidate.id === taskId);
-            if (task === undefined || (task.result !== null && error.code !== "thread_not_found"))
-              return yield* error;
-            const stopCount = task.remoteChild?.stopCount;
-            yield* complete(
-              parentThreadId,
-              taskId,
-              "failed",
-              reason,
-              error.code === "thread_not_found" ? "stopped" : undefined,
-              stopCount,
-            );
-            if (error.code !== "thread_not_found") {
-              yield* threads.dispatch({
-                type: "delegated_task.remote.stop",
-                commandId: CommandId.make(`command:remote-stop-unresolved:${taskId}`),
-                parentThreadId,
-                taskId,
-              });
-              return yield* error;
-            }
+            if (task === undefined || task.result !== null) return yield* error;
+            yield* complete(parentThreadId, taskId, "failed", reason, "unconfirmed");
+            return yield* error;
           }),
         ),
       }),
@@ -689,18 +763,7 @@ export const make = Effect.gen(function* () {
         ((task.status === "cancelled" || task.status === "interrupted") &&
           remote.stoppedThere !== true)
       ) {
-        const isFollowUp = yield* durableFollowUps.isRecordedTask(task.id);
-        const key = remote.stopCount === undefined ? "stop" : `stop-${remote.stopCount}`;
-        // Multiple follow-ups in one thread own separate stop debts.
-        const requestKey = isFollowUp
-          ? yield* digest
-              .digestHex(Digest.sha256, new TextEncoder().encode(task.id + "\n" + key))
-              .pipe(
-                Effect.map((digest) => `follow-up-stop:${digest}`),
-                Effect.orDie,
-              )
-          : key;
-        yield* stopThere(scope, remote, requestKey);
+        yield* stopThere(scope, taskId, remote);
         yield* complete(
           parentThreadId,
           taskId,
@@ -748,6 +811,26 @@ export const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
+    const intent = yield* durableFollowUps.byTask(taskId);
+    // A restart accepted as a queued next turn already owns a distinct run ID.
+    const restartedSend =
+      intent?.launched?.delivery === "restarted" && intent.launched.status !== "queued"
+        ? intent
+        : undefined;
+    const sendKey = restartedSend?.envelope.send.arguments.clientRequestId;
+    if (restartedSend !== undefined && typeof sendKey !== "string")
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The linked task's accepted restart identity is unavailable.",
+      });
+    const sendProof =
+      restartedSend !== undefined && typeof sendKey === "string"
+        ? {
+            clientRequestId: sendKey,
+            requestDigest: restartedSend.envelope.requestDigest,
+            threadCreatedAt: restartedSend.envelope.targetCreatedAt,
+          }
+        : undefined;
     const waited = yield* monitor(
       remote.environmentId,
       forwarding.waitForThread(
@@ -760,11 +843,19 @@ export const make = Effect.gen(function* () {
           untilDelegatedWorkSettled: true,
           childProgressForRunId: remote.runId,
           observeBlockingQuestions: true,
+          ...(sendProof === undefined ? {} : { remoteTaskSend: sendProof }),
           ...(previousObservation === undefined
             ? {}
             : { questionResumeToken: previousObservation.blockingQuestions.resumeToken }),
         },
-        { namedSettlementOnly: true },
+        {
+          namedSettlementOnly: true,
+          ...(restartedSend === undefined
+            ? {}
+            : {
+                expectedGeneration: restartedSend.envelope.linkGeneration,
+              }),
+        },
       ),
     ).pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
@@ -833,12 +924,23 @@ export const make = Effect.gen(function* () {
       runId: waited.runId,
       status: waited.status,
     };
+    const acceptedSend = exactResult?.acceptedSend;
+    if (
+      restartedSend !== undefined &&
+      (acceptedSend === undefined || acceptedSend.messageId !== restartedSend.launched?.messageId)
+    )
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The linked peer returned no result for the accepted restart.",
+      });
     const result = yield* lastReplyWithExecutedModel(
       scope,
       remote,
       resultRun.runId,
       resultRun.status === "failed",
       resultRun.status === "completed",
+      acceptedSend,
+      restartedSend?.envelope.linkGeneration,
     );
     yield* complete(
       parentThreadId,

@@ -1333,8 +1333,10 @@ const PendingBackgroundTaskFields = {
   parentTaskId: Schema.optional(TrimmedNonEmptyString),
   /** Native id of the turn item that started this work, when it is not `taskId`. */
   nativeItemId: Schema.optional(TrimmedNonEmptyString),
-  /** The run that was executing when the work first appeared, stamped by the projection. */
+  /** The run that started this work. Legacy adapter rosters infer it from the projection. */
   runId: Schema.optional(RunId),
+  /** Exact execution attribution when supplied by the provider adapter. */
+  attemptId: Schema.optional(RunAttemptId),
   /**
    * The agent declared it resumes when this work ends, so the thread holds like it does for a
    * subagent. Only the agent knows whether a command is a wait or a dev server it left running.
@@ -1404,6 +1406,16 @@ export const OrchestrationV2ProviderGoal = Schema.Struct({
 export type OrchestrationV2ProviderGoal = typeof OrchestrationV2ProviderGoal.Type;
 
 export const OrchestrationV2ProviderThread = Schema.Struct({
+  /** Captured shells whose transport or runtime ended without a witnessed exit. */
+  unconfirmedBackgroundTasks: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        taskId: TrimmedNonEmptyString,
+        runId: Schema.optional(RunId),
+        attemptId: Schema.optional(RunAttemptId),
+      }),
+    ),
+  ),
   runtimeIdentity: Schema.optional(RuntimeIdentityAttestation),
   id: ProviderThreadId,
   driver: ProviderDriverKind,
@@ -4333,13 +4345,10 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
-    /**
-     * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
-     * sets `remoteChild.stoppedThere` on a task this report completes. On a task already
-     * cancelled or stopped here only `stopped` does, since a run that ended by itself leaves
-     * the stop owed for whatever follows it.
+    /** `ran-out` confirms natural completion. `stopped` acknowledges a numbered Stop.
+     * `unconfirmed` records an outstanding Stop with the first result.
      */
-    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped"])),
+    stoppedThere: Schema.optional(Schema.Literals(["ran-out", "stopped", "unconfirmed"])),
     /** The stop generation this report acknowledges; absent for the original unnumbered stop. */
     stopCount: Schema.optional(NonNegativeInt),
   }),
