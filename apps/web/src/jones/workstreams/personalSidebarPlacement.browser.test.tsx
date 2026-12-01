@@ -459,10 +459,11 @@ it("keeps the project-filtered Alpha members in saved order when an unrelated dr
       const woken = rows("alpha");
       await remount();
       await vi.waitFor(() => expect(rows("alpha")).toHaveLength(2));
+      // Keyless siblings take implied keys, so the drop writes only the moved thread and cannot invert Alpha.
       expect({ saved, writes, notices, woken, remounted: rows("alpha") }).toEqual({
-        saved: false,
-        writes: [],
-        notices: 1,
+        saved: true,
+        writes: [["a4", "0n"]],
+        notices: 0,
         woken: ["sleep-anchor", "sleep-tail"],
         remounted: ["sleep-anchor", "sleep-tail"],
       });
@@ -486,7 +487,6 @@ it.each([
   const settled = scenario === "settled sibling";
   const otherLane = scenario === "different saved lane";
   const tailId = harmless ? "early-tail" : "sleep-tail";
-  const blocks = !harmless && !settled && !otherLane;
   const savedAlpha =
     settled || otherLane
       ? ["sleep-anchor"]
@@ -541,17 +541,12 @@ it.each([
         woken,
         remounted: rows("alpha"),
       }).toEqual({
-        saved: !blocks,
+        // Keyless siblings take implied keys, so only the moved thread is written and no saved lane inverts.
+        saved: true,
         assignments: [],
-        unpinned: [],
-        writes: blocks
-          ? []
-          : [
-              ["sleep-anchor", "n"],
-              ["other", "h"],
-              ["a4", "e"],
-            ],
-        notices: blocks ? 1 : 0,
+        unpinned: pinned ? ["a4"] : [],
+        writes: [["a4", "0n"]],
+        notices: 0,
         woken: savedAlpha,
         remounted: savedAlpha,
       });
@@ -560,7 +555,7 @@ it.each([
   );
 });
 
-it("rejects a saved-lane inversion from the second stationary write before the first write", async () => {
+it("writes only the moved thread beside keyless saved-lane siblings", async () => {
   await withSidebar(
     {
       threads: [
@@ -579,7 +574,7 @@ it("rejects a saved-lane inversion from the second stationary write before the f
         saved: await finishDrop(),
         writes: activeWrites().map(({ threadId, orderKey }) => [threadId, orderKey]),
         notices: positionNotice().elements().length,
-      }).toEqual({ saved: false, writes: [], notices: 1 });
+      }).toEqual({ saved: true, writes: [["a4", "0n"]], notices: 0 });
       expect(assign).not.toHaveBeenCalled();
       expect(unpins()).toEqual([]);
     },
@@ -625,7 +620,7 @@ it.each([
         await vi.waitFor(() => expect(rows("alpha")).toHaveLength(4));
         expect({ saved, written, clearFilter, remounted: rows("alpha") }).toEqual({
           saved: fixedKey !== null,
-          written: fixedKey === null ? [] : ["a1", "a4"],
+          written: fixedKey === null ? [] : ["a4"],
           clearFilter: expected,
           remounted: expected,
         });
