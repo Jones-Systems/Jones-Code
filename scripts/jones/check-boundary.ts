@@ -237,6 +237,120 @@ export function parseFragment(value: unknown): Fragment {
     allowedImports: edges(input.allowedImports),
   };
 }
+// Feature coverage and check recipes name the tests that prove each Jones feature.
+export type Registry = {
+  features: { id: string; tests: string[] }[];
+  groups: { id: string; tests: string[]; commands: string[] }[];
+};
+export function parseRegistry(features: unknown, checks: unknown): Registry {
+  const coverage = object(features, ["schema", "scopeReference", "baseline", "features"]);
+  const recipes = object(checks, ["schema", "groups"]);
+  if (
+    coverage.schema !== "jones.boundary-features/v1" ||
+    recipes.schema !== "jones.boundary-checks/v1" ||
+    !Array.isArray(coverage.features) ||
+    !Array.isArray(recipes.groups)
+  )
+    throw new Error("Invalid feature coverage or check recipes");
+  const id = (value: unknown) => {
+    if (typeof value !== "string" || !value) throw new Error("Invalid registry id");
+    return value;
+  };
+  // Registry test lists are path lists; a repeated entry is harmless here.
+  const tests = (value: unknown) => {
+    if (!Array.isArray(value)) throw new Error("Expected path array");
+    return value.map((entry) => safePath(entry));
+  };
+  return {
+    features: coverage.features.map((entry) => {
+      const feature = object(
+        entry,
+        entry && typeof entry === "object" && "scope" in entry
+          ? ["id", "tests", "scope"]
+          : ["id", "tests"],
+      );
+      return { id: id(feature.id), tests: tests(feature.tests) };
+    }),
+    groups: recipes.groups.map((entry) => {
+      const group = object(entry, ["id", "tests", "commands"]);
+      if (
+        !Array.isArray(group.commands) ||
+        !group.commands.every((command) => typeof command === "string")
+      )
+        throw new Error(`Invalid check commands: ${String(group.id)}`);
+      return { id: id(group.id), tests: tests(group.tests), commands: group.commands };
+    }),
+  };
+}
+const testFilePattern = /\.(?:node-)?test\.(?:[cm]?[jt]sx?|py)$/;
+// Reads the test file names a recipe command passes, with the directories they are relative to.
+// Commands are not evaluated: this follows `cd <dir> &&`, `--root <dir>` and
+// `--filter <package>`, and skips globs and quoted test-name patterns.
+export function commandTestFiles(
+  command: string,
+  packageDirectories: ReadonlyMap<string, string>,
+): { file: string; bases: string[]; vitest: boolean }[] {
+  const result: { file: string; bases: string[]; vitest: boolean }[] = [];
+  let cwd = ".";
+  for (const segment of command.split(/\s+(?:&&|'&&'|"&&")\s+|\s*;\s+/)) {
+    const words = segment
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/^['"]|['"]$/g, ""));
+    if (words[0] === "cd" && words.length === 2) {
+      cwd = NodePath.posix.join(cwd, words[1]!);
+      continue;
+    }
+    const program = words.find((word) => !/^\w+=/.test(word));
+    // Vitest treats file arguments as filters on the collected paths.
+    const vitest =
+      /^(?:vp|vpr|vitest|pnpm)$/.test(program ?? "") &&
+      words.some((word) => word === "test" || word === "vitest");
+    const bases = [cwd];
+    words.forEach((word, index) => {
+      const next = words[index + 1];
+      if (word === "--root" && next) bases.push(NodePath.posix.join(cwd, next));
+      const directory = word === "--filter" && next ? packageDirectories.get(next) : undefined;
+      if (directory) bases.push(directory);
+    });
+    for (const word of words)
+      if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
+        result.push({ file: word, bases, vitest });
+  }
+  return result;
+}
+function packageDirectories(tree: Tree): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const [name, text] of tree) {
+    if (!/^(?:apps|packages)\/[^/]+\/package\.json$/.test(name) || !text) continue;
+    const metadata: unknown = JSON.parse(text);
+    if (metadata && typeof metadata === "object" && "name" in metadata)
+      if (typeof metadata.name === "string")
+        result.set(metadata.name, NodePath.posix.dirname(name));
+  }
+  return result;
+}
+function registeredTestViolations(registry: Registry, tree: Tree): Violation[] {
+  const violations: Violation[] = [];
+  const missing = (path: string, detail: string) =>
+    violations.push({ code: "registered-test-missing", path, detail });
+  for (const feature of registry.features)
+    for (const test of feature.tests)
+      if (!tree.has(test)) missing(test, `features.json ${feature.id} tests`);
+  const directories = packageDirectories(tree);
+  const names = [...tree.keys()];
+  for (const group of registry.groups) {
+    for (const test of group.tests)
+      if (!tree.has(test)) missing(test, `checks.json ${group.id} tests`);
+    for (const command of group.commands)
+      for (const { file, bases, vitest } of commandTestFiles(command, directories)) {
+        const exact = bases.some((base) => tree.has(NodePath.posix.join(base, file)));
+        if (exact || (vitest && names.some((name) => name.endsWith(`/${file}`)))) continue;
+        missing(file, `checks.json ${group.id} command`);
+      }
+  }
+  return violations;
+}
 function owns(name: string, entries: string[]): boolean {
   return entries.some((entry) => (entry.endsWith("/") ? name.startsWith(entry) : name === entry));
 }
@@ -372,6 +486,7 @@ export function checkBoundary(
   upstreamPaths: ReadonlySet<string>,
   changedPaths: readonly string[],
   resolutionCases: ResolutionCase[] = [],
+  registry: Registry = { features: [], groups: [] },
 ) {
   const violations: Violation[] = [];
   const classified = new Map<string, Category>();
@@ -392,6 +507,13 @@ export function checkBoundary(
     for (const entry of fragment.hookPaths) {
       if (hooks.has(entry)) throw new Error(`Overlapping hook: ${entry}`);
       hooks.add(entry);
+      // A removed hook moves to tombstones; a stale entry would hide the lost integration.
+      if (!tree.has(entry))
+        violations.push({
+          code: "hook-path-missing",
+          path: entry,
+          detail: `Fragment ${fragment.feature} lists a hook that is not in the tree`,
+        });
     }
     for (const entry of fragment.tombstones) retired.add(entry);
     for (const { from, to } of fragment.allowedImports) allowed.add(`${from}\0${to}`);
@@ -439,6 +561,7 @@ export function checkBoundary(
         path: name,
         detail: "Retired path is present",
       });
+  violations.push(...registeredTestViolations(registry, tree));
   const aliases = packageAliases(tree);
   const acceptedUnsupported: {
     path: string;
@@ -667,6 +790,14 @@ export function runCli(args: string[]): number {
       ...git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
     ].filter(Boolean),
   );
+  const registry = parseRegistry(
+    JSON.parse(
+      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/features.json"), "utf8"),
+    ),
+    JSON.parse(
+      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/checks.json"), "utf8"),
+    ),
+  );
   const result = checkBoundary(
     inventory,
     fragments,
@@ -674,6 +805,7 @@ export function runCli(args: string[]): number {
     upstreamPaths,
     [...changed],
     resolutionCases,
+    registry,
   );
   if (
     git(root, ["rev-parse", "HEAD"]).trim() !== startingHead ||

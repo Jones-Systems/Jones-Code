@@ -65,6 +65,8 @@ import { makeDispatchGuard, DispatchGuardRejected } from "./DispatchGuard.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import { hasRetainedGoalStopTarget } from "../jones/goals/stopTarget.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
+import { limitedChildResultText } from "../jones/orchestration/LimitedChildResult.ts";
+import { disarmDeclinedLimitResume } from "../jones/orchestration/LimitResumeOutcome.ts";
 import {
   isCompletedRestartContinuation,
   restartHoldsEndedBy,
@@ -9372,6 +9374,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
       ) {
+        // A resume that can never qualify again must stop being a sweep candidate.
+        const disarmed = disarmDeclinedLimitResume({
+          recovery,
+          declinedCommandId: command.commandId,
+          sourceRunId: command.usageLimitContinuationOfRunId,
+          sourceRequestId: command.usageLimitRecoveryRequestId,
+          blockedRunId: run?.id,
+          blockedRunProviderInstanceId: run?.providerInstanceId,
+          failureClass: failure?.class,
+          failureResetAt: failure?.resetAt,
+          threadErrorClass: threadShellFromProjection(projection).lastErrorClass,
+          threadProviderInstanceId: projection.thread.providerInstanceId,
+        });
         yield* emit(
           events,
           command,
@@ -9381,13 +9396,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...projection.thread,
-            ...(recovery?.autoResume &&
-            recovery.requestId === command.usageLimitRecoveryRequestId &&
-            recovery.runId === command.usageLimitContinuationOfRunId &&
-            projection.thread.snoozedUntil != null &&
-            DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now)
-              ? { limitRecovery: { ...recovery, requestId: command.commandId } }
-              : {}),
+            ...(disarmed !== undefined
+              ? { limitRecovery: disarmed }
+              : recovery?.autoResume &&
+                  recovery.requestId === command.usageLimitRecoveryRequestId &&
+                  recovery.runId === command.usageLimitContinuationOfRunId &&
+                  projection.thread.snoozedUntil != null &&
+                  DateTime.toEpochMillis(projection.thread.snoozedUntil) >
+                    DateTime.toEpochMillis(now)
+                ? { limitRecovery: { ...recovery, requestId: command.commandId } }
+                : {}),
           },
         });
         return;
@@ -19872,7 +19890,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const limitedRun = { ...childRun, status: outcome };
+      const delivered = subagentResultForRun(childProjection, limitedRun);
+      // A limited child the server resumes itself must not tell its parent to resend.
+      const result = {
+        ...delivered,
+        text: limitedChildResultText({
+          text: delivered.text,
+          failure: latestRootProviderFailure(limitedRun, childProjection.turnItems),
+          runId: childRun.id,
+          runEndedAtMs: DateTime.toEpochMillis(childRun.completedAt ?? childRun.requestedAt),
+          // A cosmetic note must not abort result delivery; without settings, leave the text alone.
+          autoResumeEnabled: yield* serverSettings.getSettings.pipe(
+            Effect.map((settings) => settings.autoResumeLimitedThreads),
+            Effect.orElseSucceed(() => false),
+          ),
+          childArchived: childControls.thread.archivedAt !== null,
+          childSettled: childControls.thread.settledOverride === "settled",
+          childProviderInstanceId: childControls.thread.providerInstanceId,
+          runProviderInstanceId: childRun.providerInstanceId,
+          parentAbandoned:
+            parentTask.thread.settledOverride === "settled" ||
+            parentTask.thread.archivedAt !== null ||
+            parentTask.thread.deletedAt !== null,
+          recovery: childControls.thread.limitRecovery,
+        }),
+      };
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,

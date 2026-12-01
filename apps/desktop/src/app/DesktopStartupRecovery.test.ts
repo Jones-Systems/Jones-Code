@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -280,6 +281,101 @@ it.effect("installs the build the update action downloaded, not the one it offer
       yield* Deferred.await(shown);
       navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
       expect(yield* Deferred.await(installed)).toBe("0.1.5");
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+// Jones backend supervision: a later report must replace the reason the window opened with.
+it.effect("shows and copies the latest startup failure reason", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const loads = yield* Queue.unbounded<string>();
+      const copied = yield* Deferred.make<string>();
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: (url: string) => {
+          Queue.offerUnsafe(loads, decodeURIComponent(url));
+          return Promise.resolve();
+        },
+        once: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (_event: string, listener: typeof navigate) => {
+            navigate = listener;
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            FileSystem.layerNoop({ readFileString: () => Effect.succeed("0.1.3") }),
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              platform: "darwin",
+              processArch: "arm64",
+              stateDir: "/task/state",
+              logDir: "/task/logs",
+              path: { join: (...parts: string[]) => parts.join("/") },
+            } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              copyText: (text: string) => Deferred.succeed(copied, text),
+            } as unknown as ElectronShell.ElectronShell["Service"]),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({
+                latest: updateState({ status: "disabled" }),
+                changes: Stream.empty,
+              }),
+              check: () => Effect.void,
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server started but did not become ready in time.",
+        managedPolicy: false,
+        output: "first run output",
+      });
+      expect(yield* Queue.take(loads)).toContain("did not become ready in time");
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server did not become ready after 3 restarts.",
+        managedPolicy: false,
+        output: "latest run output",
+      });
+      const refreshed = yield* Queue.take(loads);
+      expect(refreshed).toContain("did not become ready after 3 restarts");
+      expect(refreshed).toContain("latest run output");
+      // A repeat of the same reason does not reload the window for its new output alone.
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server did not become ready after 3 restarts.",
+        managedPolicy: false,
+        output: "repeated run output",
+      });
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        reason: "The server could not start (code=1).",
+        managedPolicy: false,
+        output: "newest run output",
+      });
+      expect(yield* Queue.take(loads)).toContain("could not start (code=1)");
+      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/copy");
+      const text = yield* Deferred.await(copied);
+      expect(text).toContain("could not start (code=1)");
+      expect(text).toContain("newest run output");
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );
