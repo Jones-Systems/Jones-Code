@@ -28,9 +28,9 @@ describe("parseClaudeLimitNotice", () => {
       resetAt: "2026-12-02T14:00:00.000Z",
     },
     {
-      name: "the reset minute itself, which is not in the future",
+      name: "a reset passed more than the grace window ago, which rolls to tomorrow",
       text: "You've hit your limit · resets 9am (America/New_York)",
-      observed: "2026-12-01T14:00:00.000Z",
+      observed: "2026-12-01T14:16:00.000Z",
       resetAt: "2026-12-02T14:00:00.000Z",
     },
     {
@@ -77,8 +77,29 @@ describe("parseClaudeLimitNotice", () => {
     { name: "an unknown reset format", text: "You've hit your Fable limit · resets in 3 hours" },
     { name: "an impossible date", text: "You've hit your limit · resets Feb 30, 9am (UTC)" },
     { name: "a dated reset months away", text: "You've hit your limit · resets Jun 3, 9am (UTC)" },
-  ])("keeps the sentence but leaves the reset unknown for $name", ({ text }) => {
-    const notice = parseClaudeLimitNotice(text, at("2026-12-01T10:00:00.000Z"));
+    // A time that just passed is the window that cleared; rolling a day forward would be a guess.
+    {
+      name: "the reset minute itself",
+      text: "You've hit your limit · resets 9am (America/New_York)",
+      observed: "2026-12-01T14:00:00.000Z",
+    },
+    {
+      name: "a reset passed 30 seconds ago",
+      text: "You've hit your limit · resets 9am (America/New_York)",
+      observed: "2026-12-01T14:00:30.000Z",
+    },
+    {
+      name: "a reset passed 14 minutes ago",
+      text: "You've hit your limit · resets 9am (America/New_York)",
+      observed: "2026-12-01T14:14:00.000Z",
+    },
+    {
+      name: "a dated reset passed 30 seconds ago",
+      text: "You've hit your weekly limit · resets Dec 1, 9am (America/New_York)",
+      observed: "2026-12-01T14:00:30.000Z",
+    },
+  ])("keeps the sentence but leaves the reset unknown for $name", ({ text, observed }) => {
+    const notice = parseClaudeLimitNotice(text, at(observed ?? "2026-12-01T10:00:00.000Z"));
     expect(notice?.message.startsWith("You've hit your")).toBe(true);
     expect(notice?.resetAt).toBeNull();
   });
@@ -98,6 +119,9 @@ describe("parseClaudeLimitNotice", () => {
     );
     expect(parseClaudeLimitNotice("You've hit your limit", observed)?.message).toBe(
       "You've hit your limit.",
+    );
+    expect(parseClaudeLimitNotice("You've hit your Weekly limit", observed)?.message).toBe(
+      "You've hit your Weekly limit.",
     );
   });
 

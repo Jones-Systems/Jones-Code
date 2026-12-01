@@ -3,8 +3,8 @@ import * as Option from "effect/Option";
 
 /**
  * Claude Code's limit sentence, e.g. "You've hit your Fable limit · resets 9am (America/New_York)".
- * Its wall-clock reset resolves to the next such instant in that IANA zone after the observation;
- * a reset that cannot be read exactly stays unknown rather than guessed.
+ * Its wall-clock reset resolves to the next such instant in that IANA zone; a reset that cannot be
+ * read exactly, or that occurred just before the observation, stays unknown rather than guessed.
  */
 export interface ClaudeLimitNotice {
   /** The message to show: the CLI's sentence, plus a hedge when it names a model. */
@@ -20,6 +20,9 @@ const RESET_TIME =
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // A dated reset further out than this is not a usage window we can place in a year.
 const MAX_DATED_RESET_MS = 35 * 24 * 60 * 60 * 1000;
+// A stated time this recently passed is the window that just cleared, not tomorrow's.
+const RESET_GRACE_MS = 15 * 60 * 1000;
+const WINDOW_NAMES = new Set(["session", "weekly", "daily", "monthly", "5-hour", "usage"]);
 
 export function parseClaudeLimitNotice(
   text: string,
@@ -30,8 +33,9 @@ export function parseClaudeLimitNotice(
     if (match === null) continue;
     const sentence = line.trim().replace(/\.$/, "");
     const name = match[1];
-    // Window names are lowercase ("weekly", "5-hour"); a capitalized name is a model family.
-    const modelScoped = name !== undefined && /^\p{Lu}/u.test(name);
+    // Window names are lowercase ("weekly", "5-hour"); another capitalized name is a model family.
+    const modelScoped =
+      name !== undefined && /^\p{Lu}/u.test(name) && !WINDOW_NAMES.has(name.toLowerCase());
     return {
       message: modelScoped
         ? `${sentence}. Other Claude models may still be available.`
@@ -64,6 +68,7 @@ function resolveReset(text: string, observedAtMs: number): string | null {
       const reset = wallClock(year, month, Number(dayText));
       if (Option.isNone(reset)) return null;
       const resetMs = DateTime.toEpochMillis(reset.value);
+      if (resetMs <= observedAtMs && observedAtMs - resetMs < RESET_GRACE_MS) return null;
       if (resetMs > observedAtMs) {
         return resetMs - observedAtMs <= MAX_DATED_RESET_MS
           ? DateTime.formatIso(reset.value)
@@ -75,9 +80,14 @@ function resolveReset(text: string, observedAtMs: number): string | null {
   const reset = wallClock(today.year, today.month, today.day);
   if (Option.isNone(reset)) return null;
   // Adding calendar days keeps the wall-clock time across a DST change.
+  let previousMs = DateTime.toEpochMillis(DateTime.add(reset.value, { days: -1 }));
   for (const days of [0, 1, 2]) {
     const candidate = DateTime.add(reset.value, { days });
-    if (DateTime.toEpochMillis(candidate) > observedAtMs) return DateTime.formatIso(candidate);
+    const candidateMs = DateTime.toEpochMillis(candidate);
+    if (candidateMs > observedAtMs) {
+      return observedAtMs - previousMs < RESET_GRACE_MS ? null : DateTime.formatIso(candidate);
+    }
+    previousMs = candidateMs;
   }
   return null;
 }
