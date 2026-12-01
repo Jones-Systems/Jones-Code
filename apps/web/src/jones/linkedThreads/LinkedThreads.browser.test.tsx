@@ -304,7 +304,7 @@ it("fans out only to connected capable environments, counts a deduped union with
   expect(
     [...new Set(state.list.mock.calls.map(([target]) => target.environmentId))].sort(),
   ).toEqual(["failed", "origin", "receiver"]);
-  expect(screen.container.textContent).toContain("Linked (1+)");
+  expect(screen.container.textContent).toContain("Linked · 1+");
   expect(screen.container.querySelector("[data-thread-relationships-panel]")).not.toBeNull();
   expect(screen.container.querySelector("li")).toBeNull();
   await act(() => button(screen.container, "Continued").click());
@@ -388,7 +388,7 @@ it("keeps legacy environments lineage-only and still reads a capable receiver's 
       <Probe />
     </RegistryContext>,
   );
-  expect(screen.container.textContent).toContain("Linked (1)");
+  expect(screen.container.textContent).toContain("Linked · 1");
   expect(button(screen.container, "Link thread…")).toBeUndefined();
   expect(button(screen.container, "Copy handoff text…")).toBeUndefined();
 });
