@@ -24,6 +24,8 @@ import {
 } from "./qualifiedStartup.ts";
 import {
   archiveUpdateOperation,
+  assertNoUnreconciledUpdateOperations,
+  FailedOperationUnsettledError,
   operationBinding,
   publishUpdateOperationSettlement,
   readOperationReservation,
@@ -2170,6 +2172,7 @@ async function seedSettlementFixture(
   base: string,
   qualified: StagedQualifiedRuntime,
   pending = false,
+  reason = "launcher-restarted",
 ) {
   await reserveUpdateOperation(base, previousId, operationBinding(qualified));
   const update = {
@@ -2179,7 +2182,7 @@ async function seedSettlementFixture(
     qualified,
     ...(pending
       ? { status: "pending" as const, phase: "accepted" as const, dbPath: qualified.binding.dbPath }
-      : { status: "failed" as const, reason: "launcher-restarted" }),
+      : { status: "failed" as const, reason }),
   };
   const state: ServiceState = { protocol: 4, activeVersion: baseline, update };
   const backup = NodePath.join(base, "runtime", "db-backup", previousId);
@@ -2468,6 +2471,40 @@ it("serializes legacy reconciliation and returns the original reply for a repeat
         first,
         reconciliationRequest("32345678-1234-4234-8234-123456789abc"),
       ],
+    },
+  );
+});
+
+it("reconciles an earlier launcher's stage-promotion failure so a fresh Install is admitted", async () => {
+  await runScenario(
+    "commit",
+    async (base, failure) => {
+      assert.match(String(failure), /Active child exited unexpectedly/);
+      const { replies } = await readSettlementReplies(base);
+      assert.deepEqual(
+        replies.map((reply: { result: string }) => reply.result),
+        ["settled"],
+      );
+      const settled = await readUpdateOperationSettlement(base, previousId);
+      assert.equal(settled?.basis, "legacy-reconciled");
+      assert.equal(settled?.settlement, "no-effect");
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.activeVersion, baseline);
+      // The gate a fresh Install passes before acceptance.
+      await assertNoUnreconciledUpdateOperations(base, state.update);
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
+    },
+    undefined,
+    {
+      privateStage: true,
+      beforeLaunch: async (base, qualified) => {
+        const state = await seedSettlementFixture(base, qualified, false, "stage-promotion-failed");
+        await NodeAssert.rejects(
+          assertNoUnreconciledUpdateOperations(base, state.update),
+          FailedOperationUnsettledError,
+        );
+      },
+      settlementRequests: [reconciliationRequest()],
     },
   );
 });

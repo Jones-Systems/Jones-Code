@@ -189,12 +189,25 @@ export class QualifiedRuntimeBlockedError extends Error {
     | "integrity-mismatch"
     | "occupied-cache"
     | "busy";
-  constructor(reason: QualifiedRuntimeBlockedError["reason"], message: string) {
+  /** Another holder owns the lock now; it can clear without intervention. */
+  readonly contended: boolean;
+  constructor(
+    reason: QualifiedRuntimeBlockedError["reason"],
+    message: string,
+    options: { readonly contended?: boolean } = {},
+  ) {
     super(message);
     this.name = "QualifiedRuntimeBlockedError";
     this.reason = reason;
+    this.contended = options.contended === true;
   }
 }
+
+const contended = (): never => {
+  throw new QualifiedRuntimeBlockedError("busy", "Another updater already owns this home.", {
+    contended: true,
+  });
+};
 
 const blocked = (reason: QualifiedRuntimeBlockedError["reason"], message: string): never => {
   throw new QualifiedRuntimeBlockedError(reason, message);
@@ -324,7 +337,7 @@ export async function acquireQualifiedRuntimeLock(
   const runtime = NodePath.join(baseDir, "runtime");
   await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
   const lockPath = NodePath.join(runtime, `${name}.sqlite`);
-  if (localLocks.has(lockPath)) return blocked("busy", "Another updater already owns this home.");
+  if (localLocks.has(lockPath)) return contended();
   localLocks.add(lockPath);
   let database: NodeSqlite.DatabaseSync | undefined;
   const release = () => {
@@ -354,7 +367,7 @@ export async function acquireQualifiedRuntimeLock(
     try {
       database.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
     } catch {
-      return blocked("busy", "Another updater already owns this home.");
+      return contended();
     }
     return release;
   } catch (cause) {
@@ -1106,9 +1119,10 @@ async function acquireQualifiedRuntimeLockWithin(
     try {
       return await acquireQualifiedRuntimeLock(baseDir, name);
     } catch (cause) {
+      // Unknown lock ownership is also "busy" but will not clear by waiting.
       if (
         !(cause instanceof QualifiedRuntimeBlockedError) ||
-        cause.reason !== "busy" ||
+        !cause.contended ||
         NodePerfHooks.performance.now() + PROMOTION_LOCK_RETRY_MS > deadline
       )
         throw cause;
