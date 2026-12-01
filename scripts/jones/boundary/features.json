@@ -3817,6 +3817,15 @@
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     },
     {
+      "id": "usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
+      ],
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
+    },
+    {
       "id": "codex-undecodable-lifecycle",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
@@ -3833,6 +3842,15 @@
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
       ],
       "scope": "A Claude 429 whose result is Claude Code's own limit sentence, such as \"You've hit your Fable limit · resets 9am (America/New_York)\", keeps that sentence as the failure message instead of the generic rate-limit text, adds that other Claude models may still be available when the limit names a model, and resolves the stated wall-clock reset in its IANA zone to the next such instant. That reset is used only when no structured rate-limit window reported one, so usage-limit recovery can arm; an unreadable reset, or one that passed within the last 15 minutes, stays unknown. Known window names never get the model hedge. The client still hides the provider's own sentence for window-named limits, now including dated resets, but keeps a model-named sentence visible because the recovery notice does not name the model. The adapter case stays in the upstream adapter test because it needs the adapter harness."
+    },
+    {
+      "id": "desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in a Jones module; the upstream manager applies its decisions, the recovery window keeps the latest report, and the pool comment is corrected."
     },
     {
       "id": "desktop-local-session",
