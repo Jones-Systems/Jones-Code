@@ -3905,6 +3905,7 @@
     "scripts/jones/boundary/fragments/usage-limit-recovery-hardening.json": "jones-owned",
     "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts": "hook",
     "scripts/jones/boundary/fragments/codex-undecodable-lifecycle.json": "jones-owned",
+    "scripts/jones/boundary/fragments/claude-limit-notice.json": "jones-owned",
     "scripts/jones/boundary/fragments/claude-start-refusal.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-backend-supervision.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-local-session.json": "jones-owned",

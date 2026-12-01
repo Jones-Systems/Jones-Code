@@ -6050,6 +6050,21 @@
       ]
     },
     {
+      "id": "jones-claude-limit-notice",
+      "tests": [
+        "apps/server/src/jones/provider/claudeLimitNotice.test.ts",
+        "packages/client-runtime/src/jones/providerLimitNotice.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/claudeLimitNotice.test.ts packages/client-runtime/src/jones/providerLimitNotice.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/provider/claudeLimitNotice.ts packages/client-runtime/src/jones/providerLimitNotice.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts packages/client-runtime/src/state/threadExecution.ts",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-desktop-backend-supervision",
       "tests": [
         "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",

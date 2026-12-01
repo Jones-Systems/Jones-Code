@@ -12284,6 +12284,70 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // Jones: a model-scoped limit names its model and wall-clock reset only in Claude Code's sentence.
+  it.effect("keeps a model limit's sentence and resets it at the stated wall-clock time", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-01T12:00:00.000Z"));
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-model-limit"),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      const sentence = "You've hit your Fable limit · resets 9am (America/New_York)";
+      yield* Queue.offerAll(harness.sdkMessages, [
+        // Overage is allowed account-wide, so the structured window carries no usable reset.
+        claudeSdkFrame({
+          type: "rate_limit_event",
+          rate_limit_info: {
+            status: "rejected",
+            rateLimitType: "seven_day",
+            overageStatus: "allowed",
+            resetsAt: DateTime.toEpochMillis(now) / 1000 + 3 * 24 * 3600,
+          },
+          uuid: "00000000-0000-4000-8000-000000000661",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+        makeAssistantErrorFrame({
+          uuid: "00000000-0000-4000-8000-000000000662",
+          error: "rate_limit",
+          text: sentence,
+        }),
+        makeResultFrame({
+          uuid: "00000000-0000-4000-8000-000000000663",
+          result: sentence,
+          terminalReason: "api_error",
+          isError: true,
+          apiErrorStatus: 429,
+        }),
+      ]);
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.class, "usage_limit");
+      assert.equal(
+        terminal.failure.message,
+        `${sentence}. Other Claude models may still be available.`,
+      );
+      assert.equal(terminal.failure.resetAt, "2026-12-01T14:00:00.000Z");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect.each([
     { cooldown: " (reset after 1h2m3s)", seconds: 3723 },
     { cooldown: " (reset after 4m 6s) (last error: rate limited)", seconds: 246 },
