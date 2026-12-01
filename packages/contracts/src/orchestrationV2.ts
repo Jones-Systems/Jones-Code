@@ -1,6 +1,7 @@
 import { WorkspaceRetirementOutcome } from "./jones/workspaceRetirement.ts";
 import { AuthoredContextHandoff } from "./jones/authoredContextHandoff.ts";
 import { CheckoutRecoveryOffer } from "./jones/workspaceRecreation.ts";
+import { ActiveThreadExpectedPosition } from "./jones/activeThreadExpectedPosition.ts";
 import { GuardedThreadSettlement } from "./jones/guardedThreadSettlement.ts";
 import {
   OptionalDispatchDeliveryEvidence,
@@ -3760,6 +3761,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     orderKey: TrimmedNonEmptyString,
+    expectedPosition: Schema.optional(ActiveThreadExpectedPosition),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.visit"),

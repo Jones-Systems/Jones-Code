@@ -66,6 +66,7 @@ import {
   showPersonalFailure,
   showPersonalPositionRejected,
   showPersonalPositionUnconfirmed,
+  showPersonalPositionWaiting,
   showPinnedUnpinFailure,
 } from "../jones/workstreams/personalNotifications";
 import {
@@ -204,7 +205,10 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readDelegatedUnderParent,
+  readEnvironmentSupportsGuardedActiveReorder,
   readThreadShell,
+  readThreadShells,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
   useProjects,
@@ -725,6 +729,8 @@ function useSidebarThreads(input: {
     scopedProjectKeys === null
       ? scopedThreads
       : filterSidebarV2VisibleThreads(environmentThreads, null, delegatedUnderParent);
+  const readWorkstreamPlacementThreads = () =>
+    filterSidebarV2VisibleThreads(readThreadShells(), null, readDelegatedUnderParent());
   return {
     ...partition,
     pinnedThreads,
@@ -736,13 +742,12 @@ function useSidebarThreads(input: {
     workstreamSummaryThreads,
     workstreamRosterThreads: sidebarThreads,
     readWorkstreamReferenceThreads,
+    readWorkstreamPlacementThreads,
     readWorkstreamOrderRoster: () =>
-      scopedProjectKeys === null
-        ? workstreamSummaryThreads
-        : personalSidebarSummaryThreads(
-            applyWorkstreamSnoozes(readWorkstreamReferenceThreads()),
-            partition.snoozeNow,
-          ),
+      personalSidebarSummaryThreads(
+        applyWorkstreamSnoozes(readWorkstreamPlacementThreads()),
+        partition.snoozeNow,
+      ),
     snoozedWorkstreams: workstreamSnooze.snoozed,
     visibleWorkstreamState: workstreamSnooze.visibleState,
     statusFilter,
@@ -1544,6 +1549,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workstreamSummaryThreads,
     workstreamRosterThreads,
     readWorkstreamReferenceThreads,
+    readWorkstreamPlacementThreads,
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
     visibleWorkstreamState,
@@ -2550,12 +2556,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         state: visibleWorkstreamState,
         savedOrder: {
           state: workstreamController.state,
-          readRoster: () => personalSidebarUnsettledThreads(readWorkstreamReferenceThreads()),
+          readRoster: () => personalSidebarUnsettledThreads(readWorkstreamPlacementThreads()),
         },
         activeThreads,
         orderRoster: neighbor === null ? workstreamSummaryThreads : readWorkstreamOrderRoster(),
         activeKeysById,
-        // Project scope limits writes. The order roster also includes fixed out-of-scope siblings.
+        // Filters limit writes. The order roster also includes fixed siblings outside those filters.
         reorderableKeys:
           neighbor === null || workingShelfEnabled
             ? activeReorderableThreadKeys
@@ -2568,17 +2574,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         controller: workstreamController.controller,
         canOperate: canOperateThreads,
         unpin,
-        reorder: async (target, orderKey) => {
+        supportsExpectedPosition: (target) =>
+          readEnvironmentSupportsGuardedActiveReorder(target.environmentId),
+        reorder: async (target, orderKey, expectedPosition) => {
           const result = await reorderActiveThread(
             scopeThreadRef(target.environmentId, target.id),
             orderKey,
+            expectedPosition,
           );
           return result._tag === "Success";
         },
         live: {
-          thread: (row) => readThreadShell(scopeThreadRef(row.environmentId, row.id)),
           state: () => appAtomRegistry.get(workstreamController.controller.state),
+          visibility: (state, now) =>
+            projectWorkstreamSnoozes(state, {
+              utcMinute: now.slice(0, 16),
+              wakeClockMs: Date.parse(now),
+            }),
         },
+        onWaiting: showPersonalPositionWaiting,
         onAssignmentFailure: showPersonalFailure,
         onPositionRejected: showPersonalPositionRejected,
         onPositionFailure: showPersonalPositionUnconfirmed,

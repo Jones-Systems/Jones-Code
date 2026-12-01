@@ -13,7 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-sort";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   orderSafeWrites,
@@ -21,14 +21,14 @@ import {
   type PersonalThreadPlacementInput,
 } from "./personalThreadPlacement";
 
-const environmentId = EnvironmentId.make("placement-env");
+const primaryEnvironment = EnvironmentId.make("placement-env");
 const at = "2026-11-16T12:00:00.000Z";
 const shellKey = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 const failure: PersonalWorkstreamsFailure = {
   action: "assign",
   reason: "changed_elsewhere",
-  environmentId,
+  environmentId: primaryEnvironment,
   dedupeKey: "assign:moved:changed_elsewhere",
 };
 
@@ -41,6 +41,7 @@ function fixture(
   ],
   pinnedId?: string,
   movedId = "moved",
+  environmentId = primaryEnvironment,
 ) {
   let rows = ids.map(
     (id, index) =>
@@ -126,6 +127,7 @@ function fixture(
     activeKeysById: new Map(rows.map((thread) => [shellKey(thread), thread.activeOrderKey])),
     reorderableKeys: new Set(rows.map(shellKey)),
     allowReorder: true,
+    supportsExpectedPosition: () => true,
     controller,
     canOperate,
     reorder: async (thread, orderKey) => {
@@ -142,7 +144,6 @@ function fixture(
       return true;
     },
     live: {
-      thread: (current) => rows.find((thread) => shellKey(thread) === shellKey(current)) ?? null,
       state: () => state,
     },
     onAssignmentFailure: (cause) => assignmentFailures.push(cause),
@@ -178,6 +179,20 @@ function fixture(
     revokeAfterAssignment: () => (revokeAfterAssignment = true),
     setCreatedAt: (id: string, createdAt: string) => {
       rows = rows.map((thread) => (thread.id === id ? { ...thread, createdAt } : thread));
+    },
+    add: (id: string, orderKey: string, workstreamId: string) => {
+      const added = {
+        ...rows[0]!,
+        id: ThreadId.make(id),
+        activeOrderKey: orderKey,
+      };
+      rows = [...rows, added];
+      assignments.set(personalThreadKey(added), {
+        threadId: added.id,
+        workstreamId,
+        revision: 1,
+        updatedAt: at,
+      });
     },
     reassign: (id: string, workstreamId: string) => {
       assignments.set(personalThreadKey({ environmentId, id: ThreadId.make(id) }), {
@@ -1219,32 +1234,126 @@ describe("placement replay across every lane and write order", () => {
     expect(counts.multiWrite).toBeGreaterThan(0);
   });
 
-  it("aborts before the next write when a planned row is reassigned elsewhere", async () => {
-    const f = fixture(
-      ["a1", "a2", "a3", "a4", "b1", "b2"],
-      [...inLane(["a1", "a2", "a3", "a4"], "a"), ...inLane(["b1", "b2"], "b")],
-      undefined,
-      "a4",
-    );
-    keys(f, { a1: "m", a2: "m", a3: "m", a4: "t", b1: "j", b2: "lz" });
-    const input = f.input("a", "a1", true);
+  it.each(["reassignment of a3", "new lane member x"] as const)(
+    "aborts before the next write after %s",
+    async (change) => {
+      const f = fixture(
+        ["a1", "a2", "a3", "a4", "b1", "b2"],
+        [...inLane(["a1", "a2", "a3", "a4"], "a"), ...inLane(["b1", "b2"], "b")],
+        undefined,
+        "a4",
+      );
+      keys(f, { a1: "m", a2: "m", a3: "m", a4: "t", b1: "j", b2: "lz" });
+      const input = f.input("a", "a1", true);
+      expect(
+        await placePersonalThread({
+          ...input,
+          reorder: async (thread, key) => {
+            const saved = await input.reorder(thread, key);
+            if (f.orderWrites.length === 1) {
+              if (change === "reassignment of a3") f.reassign("a3", "b");
+              else f.add("x", "f", "a");
+            }
+            return saved;
+          },
+        }),
+      ).toBe(false);
+      expect(f.orderWrites).toEqual([{ id: "a1", orderKey: "dt" }]);
+      expect(f.groupOrder("b")).toEqual(
+        change === "reassignment of a3" ? ["b1", "b2", "a3"] : ["b1", "b2"],
+      );
+      if (change === "new lane member x") expect(f.groupOrder("a")).toContain("x");
+      expect(f.positionFailures).toHaveLength(1);
+      expect(f.positionFailures[0]!.assignmentSaved).toBe(false);
+      expect(String(f.positionFailures[0]!.cause)).toMatch(/changed elsewhere/);
+      expect(f.positionRejections).toEqual([]);
+    },
+  );
+
+  it("refuses a multi-write plan on an older environment before assigning or unpinning", async () => {
+    const f = fixture(["a1", "a2", "a3", "u1"], inLane(["a1", "a2", "a3"], "a"), "u1", "u1");
+    keys(f, { a1: "m", a2: "m", a3: "m", u1: "t" });
+    const unpin = vi.fn(async () => true);
     expect(
-      await placePersonalThread({
-        ...input,
-        reorder: async (thread, key) => {
-          const saved = await input.reorder(thread, key);
-          if (f.orderWrites.length === 1) f.reassign("a2", "b");
-          return saved;
-        },
-      }),
+      await placePersonalThread(
+        f.input("a", "a1", true, {
+          supportsExpectedPosition: () => false,
+          unpin,
+        }),
+      ),
     ).toBe(false);
-    expect(f.orderWrites).toEqual([{ id: "a1", orderKey: "dt" }]);
-    expect(f.groupOrder("b")).toEqual(["b1", "b2", "a2"]);
-    expect(f.positionFailures).toHaveLength(1);
-    expect(f.positionFailures[0]!.assignmentSaved).toBe(false);
-    expect(String(f.positionFailures[0]!.cause)).toMatch(/changed elsewhere/);
-    expect(f.positionRejections).toEqual([]);
+    expect(f.positionRejections).toHaveLength(1);
+    expect(f.assignmentWrites).toEqual([]);
+    expect(f.orderWrites).toEqual([]);
+    expect(unpin).not.toHaveBeenCalled();
   });
+
+  it.each(["assignment", "unpin", "reorder"] as const)(
+    "abandons a held %s after 10 seconds while retaining the write fence",
+    async (heldStage) => {
+      vi.useFakeTimers();
+      const gate = Promise.withResolvers<void>();
+      try {
+        const f = fixture(["a1", "a2", "a3", "u1"], inLane(["a1", "a2", "a3"], "a"), "u1", "u1");
+        keys(f, { a1: "m", a2: "m", a3: "m", u1: "t" });
+        const input = f.input("a", "a1", true);
+        const onWaiting = vi.fn();
+        const attempts: string[] = [];
+        const hold = async (stage: typeof heldStage) => {
+          attempts.push(stage);
+          if (stage === heldStage) await gate.promise;
+        };
+        const first = placePersonalThread({
+          ...input,
+          onWaiting,
+          controller: {
+            ...input.controller,
+            assign: async (...args) => {
+              await hold("assignment");
+              return input.controller.assign(...args);
+            },
+          },
+          unpin: async () => {
+            await hold("unpin");
+            f.unpin();
+            return true;
+          },
+          reorder: async (...args) => {
+            await hold("reorder");
+            return input.reorder(...args);
+          },
+        });
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(attempts.at(-1)).toBe(heldStage);
+        expect(onWaiting).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await first).toBe(false);
+        expect(onWaiting).toHaveBeenCalledTimes(1);
+
+        const same = () => placePersonalThread(f.input("b", null, false, { thread: f.row("a1") }));
+        expect(await same()).toBe(false);
+        const unrelated = fixture(
+          undefined,
+          undefined,
+          undefined,
+          "moved",
+          EnvironmentId.make("unrelated"),
+        );
+        expect(await placePersonalThread(unrelated.input("a", null))).toBe(true);
+
+        const acknowledgedPrefix = [...attempts];
+        gate.resolve();
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(attempts).toEqual(acknowledgedPrefix);
+        expect(onWaiting).toHaveBeenCalledTimes(1);
+        expect(f.orderWrites).toHaveLength(heldStage === "reorder" ? 1 : 0);
+        expect(await same()).toBe(true);
+      } finally {
+        gate.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("refuses an overlapping placement in the same environment without a notice", async () => {
     const ids = ["a1", "a2", "a3", "a4"];

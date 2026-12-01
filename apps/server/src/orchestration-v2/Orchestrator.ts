@@ -62,6 +62,7 @@ import { TerminalManager } from "../terminal/Manager.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { registeredDelegatedWorktree } from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { makeDispatchGuard, DispatchGuardRejected } from "./DispatchGuard.ts";
+import { matchesExpectedActivePosition } from "../jones/workstreams/personal/guardedReorder.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import { hasRetainedGoalStopTarget } from "../jones/goals/stopTarget.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
@@ -6225,6 +6226,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Thread ${command.threadId} is not active and cannot be reordered.`,
+      });
+    }
+    if (
+      command.type === "thread.active.reorder" &&
+      command.expectedPosition !== undefined &&
+      !matchesExpectedActivePosition(thread, command.expectedPosition)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The thread position changed before it could be saved.",
       });
     }
     if (command.type === "thread.pull-request.sync") {
