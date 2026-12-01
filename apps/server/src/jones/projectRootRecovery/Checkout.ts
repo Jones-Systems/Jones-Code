@@ -226,14 +226,7 @@ async function restoreWorktree(
       }
       reason = `branch ${branch} is checked out in another worktree`;
     } else if (await refExists(commonDir, `refs/remotes/origin/${branch}`)) {
-      await addWorktree(commonDir, root, [
-        "--track",
-        "-b",
-        branch,
-        "--",
-        root,
-        `origin/${branch}`,
-      ]);
+      await addWorktree(commonDir, root, ["--track", "-b", branch, "--", root, `origin/${branch}`]);
       return { type: "worktree", commonDir, checkout: { type: "tracking_branch", branch } };
     } else {
       reason = `branch ${branch} no longer exists`;

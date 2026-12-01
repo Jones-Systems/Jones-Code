@@ -466,8 +466,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         return [resolved, await NodeFSP.realpath(resolved).catch(() => resolved)];
       }),
     );
-    if (projectRoots.flat().some((root) => inside(root, current.path)))
-      reasons.add("project_root");
+    if (projectRoots.flat().some((root) => inside(root, current.path))) reasons.add("project_root");
     stage = "head";
     result.head = (await g(["rev-parse", "HEAD"])).toString().trim();
     result.branch =

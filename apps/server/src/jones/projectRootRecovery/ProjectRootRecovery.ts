@@ -1,9 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Resolves one registered project root path; Git and filesystem work stays in Checkout.ts.
 import * as NodePath from "node:path";
 import type {
+  NodeId,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
+  ProviderThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -263,9 +265,7 @@ export const beforeTurn = Effect.fn("ProjectRootRecovery.beforeTurn")(
     effect.pipe(
       Effect.catchTags({
         ProjectRootRecoveryError: (cause) =>
-          Effect.logWarning("Project folder recovery was unavailable", cause).pipe(
-            Effect.as(null),
-          ),
+          Effect.logWarning("Project folder recovery was unavailable", cause).pipe(Effect.as(null)),
       }),
     ),
 );
@@ -273,8 +273,8 @@ export const beforeTurn = Effect.fn("ProjectRootRecovery.beforeTurn")(
 export function noticeEvent(input: {
   readonly run: Pick<OrchestrationV2Run, "id" | "threadId" | "providerInstanceId">;
   readonly itemId: TurnItemId;
-  readonly nodeId: OrchestrationV2TurnItem["nodeId"];
-  readonly providerThreadId: OrchestrationV2TurnItem["providerThreadId"];
+  readonly nodeId: NodeId | null;
+  readonly providerThreadId: ProviderThreadId | null;
   readonly turnItems: ReadonlyArray<Pick<OrchestrationV2TurnItem, "runId" | "ordinal">>;
   readonly now: DateTime.Utc;
   readonly notice: Notice;

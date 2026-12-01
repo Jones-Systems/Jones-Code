@@ -121,9 +121,7 @@ describe("recreateRoot", () => {
         });
         expect(await branchOf(root)).toBe("work/adoption");
         expect(await headOf(root)).toBe(facts.head);
-        expect(await NodeFSP.readFile(NodePath.join(root, "README.md"), "utf8")).toBe(
-          "adoption\n",
-        );
+        expect(await NodeFSP.readFile(NodePath.join(root, "README.md"), "utf8")).toBe("adoption\n");
         expect(describeRecreated(root, result.recreated!)).toContain(
           "on its recorded branch work/adoption",
         );
