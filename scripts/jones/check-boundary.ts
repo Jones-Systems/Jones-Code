@@ -311,7 +311,7 @@ function recipeCommands(command: string): string[][] {
   for (const token of tokens ?? []) {
     if (
       /^(?:&&|\|\||[;&|\n])$/.test(token) ||
-      (words[0] === "cd" && words.length === 2 && /^(?:'&&'|"&&")$/.test(token))
+      (words.length === 2 && /^(?:'&&'|"&&")$/.test(token) && unquoteRecipeWord(words[0]!) === "cd")
     ) {
       // Some recipes spell the separator after cd as a quoted &&.
       commands.push(words);
@@ -344,7 +344,7 @@ export function commandTestFiles(
   const result: { file: string; bases: string[]; vitest: boolean }[] = [];
   let cwd = ".";
   for (const words of recipeCommands(command)) {
-    if (words[0] === "cd" && words.length === 2) {
+    if (words.length === 2 && unquoteRecipeWord(words[0]!) === "cd") {
       cwd = NodePath.posix.join(cwd, unquoteRecipeWord(words[1]!));
       continue;
     }
@@ -359,7 +359,7 @@ export function commandTestFiles(
     const files: string[] = [];
     let positionalOnly = false;
     for (let index = programIndex + 1; index < words.length; index += 1) {
-      const word = words[index]!;
+      const word = unquoteRecipeWord(words[index]!);
       if (!positionalOnly && word === "--") {
         positionalOnly = true;
         continue;
@@ -367,8 +367,7 @@ export function commandTestFiles(
       const equals = word.indexOf("=");
       const flag = equals < 0 ? word : word.slice(0, equals);
       if (!positionalOnly && recipeValueOptions.has(flag)) {
-        const rawValue = equals < 0 ? words[++index] : word.slice(equals + 1);
-        const value = rawValue === undefined ? undefined : unquoteRecipeWord(rawValue);
+        const value = equals < 0 ? unquoteRecipeWord(words[++index] ?? "") : word.slice(equals + 1);
         if (flag === "--root") root = value;
         if (flag === "--filter") {
           // An explicit filter with no match leaves the recipe with no search roots.
@@ -378,11 +377,9 @@ export function commandTestFiles(
         }
         continue;
       }
-      const value = unquoteRecipeWord(word);
-      if (!positionalOnly && vitestProgram && (value === "test" || value === "vitest"))
-        vitest = true;
-      if (testFilePattern.test(value) && /^[\w@.+/-]+$/.test(value))
-        files.push(NodePath.posix.normalize(value));
+      if (!positionalOnly && vitestProgram && (word === "test" || word === "vitest")) vitest = true;
+      if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
+        files.push(NodePath.posix.normalize(word));
     }
     const bases = ((vitest ? packageBases : undefined) ?? [cwd]).map((base) =>
       (vitest && root ? NodePath.posix.join(base, root) : base).replace(/([^/])\/+$/, "$1"),

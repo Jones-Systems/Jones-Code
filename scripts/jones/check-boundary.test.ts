@@ -560,6 +560,7 @@ describe("Jones boundary", () => {
       String.raw`-t "matches \"quoted --filter recipe gone.test.ts example\" text"`,
       "-t '--filter'",
       "-t --filter",
+      "'-t' '--filter'",
     ])("keeps the test title out of file and workspace selection: %s", (title) => {
       expect(run([], [`vp test run ${title} src/jones/usage/view.test.ts`])).toEqual([]);
     });
@@ -598,8 +599,13 @@ describe("Jones boundary", () => {
     });
     it.each([
       ["cd", "cd apps/mobile && vp test run"],
+      ["quoted cd", "'cd' apps/mobile && vp test run"],
+      ["quoted cd with a quoted separator", "'cd' apps/mobile '&&' vp test run"],
       ["--root", "vp test run --root apps/mobile"],
+      ["quoted --root", "vp test run '--root' apps/mobile"],
       ["--filter", "vp run --filter @t3tools/mobile test"],
+      ["quoted --filter", "vp run '--filter' @t3tools/mobile test"],
+      ["quoted --filter with an inline value", "vp run '--filter=@t3tools/mobile' test"],
       ["--filter with a quoted value", 'vp run --filter="@t3tools/mobile" test'],
       ["--filter for infra", "vp run --filter t3code-relay test"],
       ["--filter for an unknown package", "vp run --filter=t3code-realy test"],
