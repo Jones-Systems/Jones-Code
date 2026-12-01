@@ -1,3 +1,4 @@
+import { msg } from "gt-react";
 import { useEffect } from "react";
 import type {
   PersonalWorkstreamsFailure,
@@ -5,6 +6,7 @@ import type {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
+import { m } from "../../i18n/messages";
 import { useEnvironments } from "../../state/environments";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 
@@ -71,6 +73,15 @@ export function showPersonalAssignment(workstreamName: string | null, pinned: bo
       ...(pinned ? { description: "This thread remains in Pinned." } : {}),
     }),
   );
+}
+export function showPersonalPositionRejected() {
+  toastManager.add({
+    type: "warning",
+    title: m(msg("Thread can't be placed here")),
+    description: m(
+      msg("This position conflicts with saved thread order. Choose another position."),
+    ),
+  });
 }
 export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
   const persistent = ["offline", "read_only", "update_required"].includes(failure.reason);
