@@ -246,6 +246,7 @@ export const make = Effect.gen(function* () {
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
+      voiceReview: { version: 1 },
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,
       // Startup refuses to serve until Jones migrations, including the restore table, have run.
       settlementRestore: SETTLEMENT_RESTORE_CAPABILITY,

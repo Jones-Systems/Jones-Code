@@ -8,6 +8,10 @@ import {
   VoiceReviewSendOptions,
   VoiceReviewSendReviewedResult,
 } from "../voiceReview.ts";
+import {
+  ExecutionEnvironmentCapabilities,
+  ExecutionEnvironmentDescriptor,
+} from "../environment.ts";
 
 // Independent copy of the voice review response decoders that clients released before tolerant
 // decoding still run. Hand-written from that release; nothing here is derived from the schema
@@ -408,5 +412,63 @@ describe("voice review responses from a released server reach new clients", () =
     expect(decodeSendOptions(options)).toEqual(options);
     const result = { draft, edit_handle: null };
     expect(decodeSendReviewed(result)).toEqual(result);
+  });
+});
+
+// Released clients decode capabilities without the key; ordinary struct decoding strips it.
+const { voiceReview: _added, ...baselineCapabilityFields } =
+  ExecutionEnvironmentCapabilities.fields;
+const decodeBaselineDescriptor = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...ExecutionEnvironmentDescriptor.fields,
+    capabilities: Schema.Struct(baselineCapabilityFields),
+  }),
+);
+const decodeDescriptor = Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor);
+
+describe("projected diagnostics and the voice review capability reach released clients", () => {
+  const projectedJob = {
+    job_id: "job-1",
+    state: "completed",
+    input_digest: "",
+    manifest: {},
+    requested_model: "model",
+    observed_model: "model",
+    requested_effort: null,
+    observed_effort: null,
+    validation_outcome: "accepted",
+    void_reason: null,
+    usage: { input_tokens: 10, output_tokens: 2 },
+  };
+
+  it("decodes a projected diagnostics body under the frozen baseline decoder", () => {
+    const projected = {
+      schema: "voice.routing-diagnostics/v1",
+      draft_id: draft.id,
+      source_id: draft.source_id,
+      draft_revision: 1,
+      current_draft_revision: 1,
+      routing_state: "proposed",
+      jobs: [
+        projectedJob,
+        { ...projectedJob, job_id: "job-2", input_digest: "d", manifest: { attempt: 2 } },
+      ],
+      unavailable: ["jobs", "manifest", "manifest_detail", "usage_detail"],
+    };
+    const baseline = decodeBaselineDiagnostics(diagnosticsThroughNew(projected));
+    expect(baseline.jobs).toEqual(projected.jobs);
+    expect(baseline.unavailable).toEqual(projected.unavailable);
+  });
+
+  it("decodes a descriptor advertising voiceReview under the baseline capabilities struct", () => {
+    const wire = {
+      environmentId: "environment-1",
+      label: "Local",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "0.0.32",
+      capabilities: { repositoryIdentity: true, voiceReview: { version: 1 } },
+    };
+    expect(decodeBaselineDescriptor(wire).capabilities).toEqual({ repositoryIdentity: true });
+    expect(decodeDescriptor(wire).capabilities.voiceReview).toEqual({ version: 1 });
   });
 });

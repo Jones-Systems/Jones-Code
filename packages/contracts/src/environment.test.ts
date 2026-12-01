@@ -61,6 +61,25 @@ describe("ExecutionEnvironmentDescriptor", () => {
     });
   });
 
+  it("keeps the voice review capability absent on old descriptors and decodes later versions", () => {
+    expect(decodeDescriptor(descriptor).capabilities.voiceReview).toBeUndefined();
+    for (const version of [1, 2]) {
+      const advertised = {
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, voiceReview: { version } },
+      };
+      expect(decodeDescriptor(advertised)).toEqual(advertised);
+    }
+    for (const voiceReview of [true, { version: 0 }, {}]) {
+      expect(() =>
+        decodeDescriptor({
+          ...descriptor,
+          capabilities: { ...descriptor.capabilities, voiceReview },
+        }),
+      ).toThrow();
+    }
+  });
+
   it("keeps queued-run start opt-in without inferring it from other queue capabilities", () => {
     expect(decodeDescriptor(descriptor).capabilities.queuedRunStart).toBeUndefined();
     expect(

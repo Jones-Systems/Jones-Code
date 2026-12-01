@@ -33,6 +33,19 @@ export const voiceReviewConfigFromEnv = (env: NodeJS.ProcessEnv): VoiceReviewCon
   }
 };
 
+/**
+ * Retired allowlist variables. Access now comes from the session's scopes, so these are ignored.
+ * Names only: their values are never read.
+ */
+const IGNORED_LEGACY_VOICE_REVIEW_VARIABLES = [
+  "T3CODE_VOICE_REVIEW_ALLOWED_SESSION_IDS",
+  "T3CODE_VOICE_REVIEW_ALLOWED_DPOP_IDENTITIES",
+] as const;
+
+/** The retired voice review variables present in `env`, by name. */
+export const ignoredLegacyVoiceReviewVariables = (env: NodeJS.ProcessEnv): readonly string[] =>
+  IGNORED_LEGACY_VOICE_REVIEW_VARIABLES.filter((name) => Object.hasOwn(env, name));
+
 const NativeBindingName = Schema.String.check(
   Schema.isNonEmpty(),
   Schema.isMaxLength(256),
