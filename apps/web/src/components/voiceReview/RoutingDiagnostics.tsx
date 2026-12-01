@@ -1,7 +1,43 @@
 import type { VoiceReviewDiagnostics } from "@t3tools/contracts";
-import { T, Var } from "gt-react";
+import { msg, T, useGT, Var } from "gt-react";
 import { useEffect, useState } from "react";
+import { m } from "../../i18n/messages";
 import { Button } from "../ui/button";
+
+/** Readable copy for the server's withholding tokens; unknown tokens show as reported. */
+function unavailableLabel(token: string) {
+  switch (token) {
+    case "manifest":
+      return m(msg("Context coverage is not shown for this prompt."));
+    case "manifest_detail":
+      return m(msg("Some context coverage details are not shown."));
+    case "usage_detail":
+      return m(msg("Some usage details are not shown."));
+    case "jobs":
+      return m(msg("Only the most recent routing jobs are shown."));
+    default:
+      return token;
+  }
+}
+
+function errorTag(error: unknown) {
+  return typeof error === "object" && error !== null && "_tag" in error ? error._tag : null;
+}
+
+function diagnosticsError(error: unknown, previous: boolean) {
+  switch (errorTag(error)) {
+    case "VoiceReviewNotConfiguredError":
+      return m(msg("Voice review is not configured for this environment."));
+    case "VoiceReviewForbiddenError":
+      return m(msg("This session cannot read routing diagnostics."));
+    case "VoiceReviewNotFoundError":
+      return m(msg("Routing diagnostics are not available for this prompt."));
+    default:
+      return previous
+        ? m(msg("Routing diagnostics could not be refreshed. Showing the previous reading."))
+        : m(msg("Routing diagnostics unavailable. Refresh to try reading them again."));
+  }
+}
 
 /**
  * Read-only routing diagnostics for one draft, loaded when its disclosure opens. A reading
@@ -17,8 +53,10 @@ export function RoutingDiagnostics({
   currentRevision?: number | undefined;
   fetchDiagnostics: (id: string) => Promise<VoiceReviewDiagnostics>;
 }) {
+  const gt = useGT();
   const [data, setData] = useState<VoiceReviewDiagnostics | null>(null);
-  const [error, setError] = useState(false);
+  // The failed read's cause; its copy depends on whether an earlier reading is still shown.
+  const [error, setError] = useState<{ readonly cause: unknown } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
 
@@ -28,9 +66,10 @@ export function RoutingDiagnostics({
     request.refresh !== refresh ||
     request.fetchDiagnostics !== fetchDiagnostics
   ) {
+    // A refresh of the same prompt keeps its previous reading on screen until a new one arrives.
+    if (request.id !== draftId) setData(null);
     setRequest({ id: draftId, refresh, fetchDiagnostics });
-    setData(null);
-    setError(false);
+    setError(null);
     setLoading(true);
   }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load routing diagnostics for this request and ignore responses after its viewer retires.
@@ -42,8 +81,8 @@ export function RoutingDiagnostics({
         (value) => {
           if (active) setData(value);
         },
-        () => {
-          if (active) setError(true);
+        (cause: unknown) => {
+          if (active) setError({ cause });
         },
       )
       .finally(() => {
@@ -70,9 +109,7 @@ export function RoutingDiagnostics({
         </Button>
       </div>
       {loading ? <p role="status">Loading routing diagnostics…</p> : null}
-      {error ? (
-        <p role="alert">Routing diagnostics unavailable. Refresh to try reading them again.</p>
-      ) : null}
+      {error ? <p role="alert">{diagnosticsError(error.cause, data !== null)}</p> : null}
       {data ? (
         <>
           <p>
@@ -86,7 +123,15 @@ export function RoutingDiagnostics({
               </T>
             </p>
           ) : null}
-          {data.unavailable.length > 0 ? <p>Unavailable: {data.unavailable.join(", ")}</p> : null}
+          {data.unavailable.length > 0 ? (
+            <ul className="m-0 list-none space-y-1 p-0" aria-label={gt("Not shown")}>
+              {data.unavailable.map((token) => (
+                <li key={token} className="wrap-anywhere">
+                  {unavailableLabel(token)}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {data.jobs.length === 0 ? <p>No routing jobs observed.</p> : null}
           {data.jobs.map((job) => (
             <article key={job.job_id} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">

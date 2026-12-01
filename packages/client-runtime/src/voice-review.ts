@@ -113,6 +113,17 @@ export const mutateVoiceReviewDraft = Effect.fn("clientRuntime.voiceReview.mutat
     "send-now": "sendNow",
     delete: "delete",
   } as const;
+  // Validate lease-carrying payloads before any request, so a local failure is never mistaken
+  // for an outcome the server might have applied.
+  const notDispatched = () => new VoiceReviewNotDispatchedError({});
+  const editSave =
+    input.action === "edit-save"
+      ? yield* decodeEditSave(input.payload).pipe(Effect.mapError(notDispatched))
+      : null;
+  const editCancel =
+    input.action === "edit-cancel"
+      ? yield* decodeEditCancel(input.payload).pipe(Effect.mapError(notDispatched))
+      : null;
   return yield* unwrapReviewError(
     executeAuthenticatedEnvironmentHttpRequest({
       ...input,
@@ -125,13 +136,9 @@ export const mutateVoiceReviewDraft = Effect.fn("clientRuntime.voiceReview.mutat
         const args = { params, headers, payload: input.payload };
         switch (input.action) {
           case "edit-save":
-            return Effect.flatMap(decodeEditSave(input.payload), (payload) =>
-              client.editSave({ ...args, payload }),
-            );
+            return client.editSave({ ...args, payload: editSave! });
           case "edit-cancel":
-            return Effect.flatMap(decodeEditCancel(input.payload), (payload) =>
-              client.editCancel({ ...args, payload }),
-            );
+            return client.editCancel({ ...args, payload: editCancel! });
           default:
             return client[endpoint[input.action]](args);
         }
@@ -242,6 +249,58 @@ export const fetchThreadRegistrySnapshot = Effect.fn("clientRuntime.voiceReview.
   },
 );
 
+/** Most registry pages one read follows; beyond this the composed snapshot is partial. */
+const THREAD_REGISTRY_MAX_PAGES = 5;
+
+/**
+ * Reads the thread registry across `next_cursor` pages, up to {@link THREAD_REGISTRY_MAX_PAGES},
+ * keeping every page from one `snapshot_revision`. A revision change restarts the read once; a
+ * second change, or more pages than the cap, returns what was read marked `partial`.
+ */
+export const fetchThreadRegistrySnapshotPages = Effect.fn(
+  "clientRuntime.voiceReview.registrySnapshotPages",
+)(function* (input: VoiceReviewClientOptions & { readonly limit?: number }) {
+  const { limit } = input;
+  const page = (cursor?: string) =>
+    fetchThreadRegistrySnapshot({
+      ...input,
+      ...(limit === undefined ? {} : { limit }),
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+  for (let attempt = 0; ; attempt++) {
+    const first = yield* page();
+    const threads = [...first.threads];
+    const unavailable = new Set(first.unavailable);
+    let partial = first.partial;
+    let cursor = first.next_cursor;
+    let restart = false;
+    for (let pages = 1; cursor !== null && pages < THREAD_REGISTRY_MAX_PAGES; pages++) {
+      const next = yield* page(cursor);
+      if (next.snapshot_revision !== first.snapshot_revision) {
+        if (attempt === 0) {
+          restart = true;
+        } else {
+          partial = true;
+          cursor = null;
+        }
+        break;
+      }
+      threads.push(...next.threads);
+      for (const name of next.unavailable) unavailable.add(name);
+      partial ||= next.partial;
+      cursor = next.next_cursor;
+    }
+    if (restart) continue;
+    return {
+      ...first,
+      threads,
+      unavailable: [...unavailable],
+      partial: partial || cursor !== null,
+      next_cursor: cursor,
+    };
+  }
+});
+
 export const fetchThreadRegistryWorkstreams = Effect.fn(
   "clientRuntime.voiceReview.registryWorkstreams",
 )(function* (input: VoiceReviewClientOptions & {}) {
@@ -284,7 +343,9 @@ export const correctThreadRegistryAssociation = Effect.fn(
     readonly payload: typeof ThreadRegistryAssociationPayload.Type;
   },
 ) {
-  const payload = yield* decodeThreadRegistryAssociation(input.payload);
+  const payload = yield* decodeThreadRegistryAssociation(input.payload).pipe(
+    Effect.mapError(() => new VoiceReviewNotDispatchedError({})),
+  );
   return yield* unwrapReviewError(
     executeAuthenticatedEnvironmentHttpRequest({
       ...input,
