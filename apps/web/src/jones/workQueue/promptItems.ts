@@ -40,6 +40,8 @@ export interface PromptDestination {
   /** The queue request this delivery is proved to be, or the request itself for queue items. */
   readonly queueItem: WorkQueueItem | null;
   readonly handoff: ConfirmedSentPrompt | null;
+  /** Remembered rows only: when an earlier sample confirmed this destination's handoff. */
+  readonly rememberedSentAt?: number | null | undefined;
 }
 
 export interface PromptItem {
@@ -150,6 +152,7 @@ function deliveryDestination(
   delivery: LinkedDelivery,
   queueItem: WorkQueueItem | null,
   handoff: ConfirmedSentPrompt | null,
+  rememberedSentAt?: number | null,
 ): PromptDestination {
   return {
     key: delivery.delivery_id,
@@ -162,6 +165,7 @@ function deliveryDestination(
     instance: delivery.destination.instance || null,
     queueItem,
     handoff,
+    ...(rememberedSentAt === undefined ? {} : { rememberedSentAt }),
   };
 }
 
@@ -453,7 +457,7 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       text: entryText(entry),
       // No queue item and no receipt: nothing in this sample proves the handoff.
       destinations: deliveries.map((delivery) =>
-        deliveryDestination(rememberedDelivery(delivery), null, null),
+        deliveryDestination(rememberedDelivery(delivery), null, null, delivery.sentAt),
       ),
       unlinkedDeliveries: unlinkedCount(entry),
       time,

@@ -8,11 +8,13 @@ export type WorkQueueMetadataLoader = (signal: AbortSignal) => Promise<WorkQueue
 
 /** Delay before reading again after a stale, failed or unavailable result. */
 export const QUEUE_RETRY_MS = 30_000;
+/** How long before expiry the automatic re-read starts, at most; a quarter of a short TTL. */
+export const QUEUE_REFRESH_LEAD_MS = 5_000;
 const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * Loads one environment's read-only queue sample; a refresh keeps the previous sample, marked
- * as earlier. While visible it reads again at expiry, a hidden page reads on return, and a
+ * as earlier. While visible it reads again shortly before expiry, a hidden page reads on return, and a
  * stale, failed or unavailable result retries after a fixed delay. Reads never overlap.
  */
 export function WorkQueueMetadataPanel({
@@ -84,13 +86,17 @@ export function WorkQueueMetadataPanel({
           !("snapshot" in result) ||
           result.status === "stale" ||
           result.expires_at_ms <= Date.now());
-  const automaticRefresh = useEffectEvent(() => {
+  // The expiry whose early read already started, so a read that returns the same cached sample
+  // waits for its expiry instead of reading again at once.
+  const earlyReadFor = useRef<number | null>(null);
+  const automaticRefresh = useEffectEvent((early?: number) => {
     if (inFlight.current) return;
     if (document.visibilityState !== "visible") {
       // Present the sample as stale now; the visibility listener reads on return.
       setObservedAt(Date.now());
       return;
     }
+    if (early !== undefined) earlyReadFor.current = early;
     setLoading(true);
     void refresh(load);
   });
@@ -107,8 +113,16 @@ export function WorkQueueMetadataPanel({
       !failed &&
       result.status !== "stale" &&
       result.expires_at_ms > now;
-    const delay = current ? result.expires_at_ms - now : QUEUE_RETRY_MS;
-    const timer = window.setTimeout(automaticRefresh, Math.min(delay, MAX_TIMER_MS));
+    // Read a little before expiry so a fresh sample usually lands while the old one is still
+    // current. Staleness itself still starts at the real expiry (the timer below).
+    const early =
+      current && earlyReadFor.current !== result.expires_at_ms ? result.expires_at_ms : undefined;
+    const lead =
+      current && early !== undefined
+        ? Math.min(QUEUE_REFRESH_LEAD_MS, Math.max(0, early - result.snapshot.observed_at_ms) / 4)
+        : 0;
+    const delay = current ? Math.max(0, result.expires_at_ms - lead - now) : QUEUE_RETRY_MS;
+    const timer = window.setTimeout(() => automaticRefresh(early), Math.min(delay, MAX_TIMER_MS));
     return () => window.clearTimeout(timer);
   }, [result, failed, loading]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the visibility listener so a sample that expired while hidden is read on return.

@@ -2,6 +2,7 @@ import { act, fakeTimers, render as renderScreen, type Screen } from "../../../t
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { WorkQueueMetadata, WorkQueueMetadataResult } from "@t3tools/contracts";
 import {
+  QUEUE_REFRESH_LEAD_MS,
   QUEUE_RETRY_MS,
   WorkQueueMetadataPanel,
   type WorkQueueMetadataLoader,
@@ -97,6 +98,13 @@ describe("submitted work metadata", () => {
     }
   }
 
+  /** Text a sighted user sees: the screen-reader-only announcement is excluded. */
+  function visibleText() {
+    const copy = container.cloneNode(true) as HTMLElement;
+    for (const hidden of copy.querySelectorAll(".sr-only")) hidden.remove();
+    return copy.textContent;
+  }
+
   async function render(load: WorkQueueMetadataLoader, key = "environment-a") {
     await act(() => root.rerender(<WorkQueueMetadataPanel key={key} load={load} />));
   }
@@ -159,7 +167,7 @@ describe("submitted work metadata", () => {
         status === "stale" ? "Stale sample" : "Partial sample",
       );
       expect(container.textContent).toContain("Coverage: partial");
-      expect(container.textContent).toContain("Current queue may differ.");
+      expect(visibleText()).toContain("Current queue may differ.");
       expect(container.textContent).toContain("2 requests in this sample");
     },
   );
@@ -183,19 +191,66 @@ describe("submitted work metadata", () => {
       expect(container.textContent).not.toContain("Nothing in the queue");
     },
   );
-  it("reads again when the sample expires while visible", async () => {
+  it("reads again shortly before the sample expires while visible", async () => {
     await using _fixture = await setupFixture1();
     using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const load = vi.fn(async () => ready());
     await render(load);
     expect(container.textContent).toContain("Ready sample");
-    await act(() => vi.advanceTimersByTimeAsync(59_999));
+    // A 60s sample is read again 5s early.
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_REFRESH_LEAD_MS * 11 - 1));
     expect(load).toHaveBeenCalledTimes(1);
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(load).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Ready sample");
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(load).toHaveBeenCalledTimes(3);
+  });
+  it("reads a quarter of a short sample's lifetime early", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const load = vi.fn<WorkQueueMetadataLoader>(async () => ({
+      ...ready(),
+      expires_at_ms: vi.getMockedSystemTime()!.getTime() + 8_000,
+    }));
+    await render(load);
+    await act(() => vi.advanceTimersByTimeAsync(5_999));
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it("waits for expiry after an early read returns the same sample", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const cached = ready();
+    const load = vi.fn<WorkQueueMetadataLoader>(async () => ({ ...cached }));
+    await render(load);
+    await act(() => vi.advanceTimersByTimeAsync(55_000));
+    expect(load).toHaveBeenCalledTimes(2);
+    // No read loop while the cached sample is still current.
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(visibleText()).toContain("Ready sample");
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+  it("keeps the sample current while the early read is in flight and stale at expiry", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const slow = deferred<WorkQueueMetadataResult>();
+    const load = vi
+      .fn<WorkQueueMetadataLoader>()
+      .mockResolvedValueOnce(ready())
+      .mockReturnValueOnce(slow.promise);
+    await render(load);
+    await act(() => vi.advanceTimersByTimeAsync(55_000));
+    expect(visibleText()).toContain("Ready sample");
+    await act(() => vi.advanceTimersByTimeAsync(4_999));
+    expect(visibleText()).toContain("Ready sample");
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(visibleText()).toContain("Stale sample");
+    await act(() => slow.resolve(ready()));
+    expect(visibleText()).toContain("Ready sample");
   });
   it("does not read while hidden and reads on return", async () => {
     await using _fixture = await setupFixture1();
@@ -376,7 +431,7 @@ describe("submitted work metadata", () => {
       expect(container.textContent).toContain(
         status === "stale" ? "Stale sample" : "Partial sample",
       );
-      expect(container.textContent).toContain("Current queue may differ.");
+      expect(visibleText()).toContain("Current queue may differ.");
     },
   );
 });
