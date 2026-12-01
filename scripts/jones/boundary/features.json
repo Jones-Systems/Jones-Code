@@ -1815,10 +1815,14 @@
     {
       "id": "scheduled-task-model-settings",
       "tests": [
+        "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
+        "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
-        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts"
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts",
+        "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
-      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses."
+      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload."
     },
     {
       "id": "scheduled-wake-coalescing",

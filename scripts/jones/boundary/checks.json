@@ -2917,11 +2917,17 @@
     {
       "id": "jones-scheduled-task-model-settings",
       "tests": [
+        "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
+        "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
-        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts"
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts",
+        "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
       "commands": [
-        "vp test run apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx apps/mobile/src/features/settings/scheduledTaskDraft.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web test src/components/settings/ScheduledTasksSettings.browser.test.tsx --project browser --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
