@@ -1,3 +1,4 @@
+import { deadlineStore } from "@t3tools/client-runtime/clock";
 import {
   useEffect,
   useEffectEvent,
@@ -56,7 +57,7 @@ import {
   VoiceWorkstreamCorrectionSession,
 } from "../../components/voiceReview/RecentVoicePrompts";
 import { useVoiceReview } from "../../components/voiceReview/useVoiceReview";
-import { WorkQueueMetadataPanel } from "./WorkQueueMetadataPanel";
+import { WorkQueueMetadataPanel, type QueueSampleDeadline } from "./WorkQueueMetadataPanel";
 import { SentPrompts } from "./SentPrompts";
 import { SentAssignmentDetails } from "./SentWorkstreamAssignment";
 import {
@@ -563,20 +564,21 @@ function EnvironmentPrompts({
     | undefined;
 }) {
   const { environmentId } = environment;
-  const [metadata, setMetadata] = useState<WorkQueueMetadataResult | null>(null);
+  const [queueObservation, setQueueObservation] = useState<{
+    readonly result: WorkQueueMetadataResult | null;
+    readonly expiry: QueueSampleDeadline | null;
+  } | null>(null);
+  const receiveQueueObservation = useStableCallback(
+    (result: WorkQueueMetadataResult | null, expiry: QueueSampleDeadline | null) =>
+      setQueueObservation({ result, expiry }),
+  );
+  const metadata = queueObservation?.result ?? null;
+  const expiry = queueObservation?.expiry ?? null;
+  const deadline = deadlineStore(expiry?.wallMs ?? null);
+  const expired = useSyncExternalStore(deadline.subscribe, deadline.getSnapshot);
   const [queueFailed, setQueueFailed] = useState(false);
   const [pendingCount, setPendingCount] = useState<PromptCount | null>(null);
-  const [now, setNow] = useState(Date.now);
   const snapshot = metadata && "snapshot" in metadata ? metadata.snapshot : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own metadata expiry timing so cached queue evidence stops being presented as current.
-  useEffect(() => {
-    if (!metadata || !("snapshot" in metadata) || metadata.expires_at_ms <= now) return;
-    const timer = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.max(0, Math.min(metadata.expires_at_ms - Date.now(), 2_147_483_647)),
-    );
-    return () => window.clearTimeout(timer);
-  }, [metadata, now]);
   const voiceConfigured = sources.voice === "configured";
   const voice = useVoiceReviewMetadata(environmentId, voiceConfigured);
   const [correctionSession] = useState(() => new VoiceWorkstreamCorrectionSession(voice.review));
@@ -591,11 +593,7 @@ function EnvironmentPrompts({
   });
   const unavailable = !environment.entry.enabled || environment.connection.phase !== "connected";
   const queueConfigured = !unavailable && sources.queue === "configured";
-  const stale =
-    unavailable ||
-    queueFailed ||
-    metadata?.status === "stale" ||
-    (metadata !== null && "snapshot" in metadata && metadata.expires_at_ms <= now);
+  const stale = unavailable || queueFailed || metadata?.status === "stale" || expired;
   // A fresh, complete sample from a readable source: a request it omits has left the queue.
   const queueSampleTrusted =
     snapshot !== null && !stale && metadata?.status === "ready" && snapshot.coverage === "complete";
@@ -605,6 +603,7 @@ function EnvironmentPrompts({
     snapshot,
     nativeEnvironmentId,
     memory: stageMemory.memory,
+    previousSnapshot: stageMemory.snapshot,
     queueSampleTrusted,
   };
   const built = buildPromptItems(itemsInput);
@@ -689,13 +688,17 @@ function EnvironmentPrompts({
         queueConfigured &&
         !stale &&
         built.sourceBound &&
-        snapshot &&
         metadata &&
-        "snapshot" in metadata
-          ? { environmentId, hostId: snapshot.source.host_id, expiresAt: metadata.expires_at_ms }
+        "snapshot" in metadata &&
+        expiry
+          ? {
+              environmentId,
+              hostId: metadata.snapshot.source.host_id,
+              expiry,
+              serverExpiresAt: metadata.expires_at_ms,
+            }
           : null
       }
-      observedAt={now}
       voice={voiceConfigured ? voice : null}
       correctionSession={correctionSession}
       unavailable={unavailable}
@@ -808,7 +811,7 @@ function EnvironmentPrompts({
         <div hidden={pane === "pending"} className="min-w-0">
           <EnvironmentWorkQueue
             environmentId={environmentId}
-            onResult={setMetadata}
+            onResult={receiveQueueObservation}
             onFailedChange={setQueueFailed}
           >
             {pane === "queued" ? stage("queued") : null}
@@ -883,7 +886,6 @@ function PromptStageList({
   nativeEnvironmentId,
   queueEnvironmentRef,
   sentReceiptSource,
-  observedAt,
   voice,
   correctionSession,
   unavailable,
@@ -901,7 +903,6 @@ function PromptStageList({
   nativeEnvironmentId: string | null;
   queueEnvironmentRef: string | null;
   sentReceiptSource: SentReceiptSource | null;
-  observedAt: number;
   voice: VoiceReviewMetadata | null;
   correctionSession: VoiceWorkstreamCorrectionSession;
   unavailable: boolean;
@@ -964,13 +965,7 @@ function PromptStageList({
             [
               item.key,
               item.destinations.map((destination) =>
-                sentThreadWorkstream(
-                  destination,
-                  sentReceiptSource,
-                  personal,
-                  liveAssignments,
-                  observedAt,
-                ),
+                sentThreadWorkstream(destination, sentReceiptSource, personal, liveAssignments),
               ),
             ] as const,
         )
@@ -1328,6 +1323,7 @@ function PromptItemDetail({
                 draftId={draft.id}
                 currentRevision={draft.revision}
                 fetchDiagnostics={voice.review.diagnostics}
+                textRetained={item.text.kind === "available"}
               />
             ) : null}
           </PromptDisclosure>
@@ -1353,13 +1349,18 @@ function EnvironmentWorkQueue({
   children,
 }: {
   environmentId: EnvironmentId;
-  onResult: (result: WorkQueueMetadataResult | null) => void;
+  onResult: (result: WorkQueueMetadataResult | null, expiry: QueueSampleDeadline | null) => void;
   onFailedChange: (failed: boolean) => void;
   children?: ReactNode;
 }) {
   const load = useWorkQueueMetadata(environmentId);
   return (
-    <WorkQueueMetadataPanel load={load} onResult={onResult} onFailedChange={onFailedChange}>
+    <WorkQueueMetadataPanel
+      environmentId={environmentId}
+      load={load}
+      onResult={onResult}
+      onFailedChange={onFailedChange}
+    >
       {children}
     </WorkQueueMetadataPanel>
   );

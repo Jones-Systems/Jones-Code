@@ -1,6 +1,11 @@
+import { recordServerClock } from "@t3tools/client-runtime/clock";
 import { act, fakeTimers, render as renderScreen, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { WorkQueueMetadata, WorkQueueMetadataResult } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type WorkQueueMetadata,
+  type WorkQueueMetadataResult,
+} from "@t3tools/contracts";
 import {
   QUEUE_REFRESH_LEAD_MS,
   QUEUE_RETRY_MS,
@@ -8,6 +13,7 @@ import {
   type WorkQueueMetadataLoader,
 } from "./WorkQueueMetadataPanel";
 
+const environmentId = EnvironmentId.make("environment");
 const TEST_NOW = Date.parse("2026-10-21T12:00:00Z");
 
 function deferred<T>() {
@@ -106,7 +112,9 @@ describe("submitted work metadata", () => {
   }
 
   async function render(load: WorkQueueMetadataLoader, key = "environment-a") {
-    await act(() => root.rerender(<WorkQueueMetadataPanel key={key} load={load} />));
+    await act(() =>
+      root.rerender(<WorkQueueMetadataPanel environmentId={environmentId} key={key} load={load} />),
+    );
   }
   const ready = (): WorkQueueMetadataResult => ({
     status: "ready",
@@ -146,13 +154,20 @@ describe("submitted work metadata", () => {
     const result = ready();
     await act(() =>
       root.rerender(
-        <WorkQueueMetadataPanel load={async () => result} onResult={onResult}>
+        <WorkQueueMetadataPanel
+          environmentId={environmentId}
+          load={async () => result}
+          onResult={onResult}
+        >
           <p>Supplied queue rows</p>
         </WorkQueueMetadataPanel>,
       ),
     );
     expect(container.textContent).toContain("Supplied queue rows");
-    expect(onResult).toHaveBeenLastCalledWith(result);
+    expect(onResult).toHaveBeenLastCalledWith(result, {
+      wallMs: TEST_NOW + 60_000,
+      monotonicMs: expect.any(Number),
+    });
   });
   it.each(["partial", "stale"] as const)(
     "keeps %s rows visible with their sample status",
@@ -206,6 +221,56 @@ describe("submitted work metadata", () => {
     await act(() => vi.advanceTimersByTimeAsync(60_000));
     expect(load).toHaveBeenCalledTimes(3);
   });
+  it.each([-3_600_000, 3_600_000])(
+    "calibrates a server skew of %s ms before refreshing or expiring a sample",
+    async (offset) => {
+      await using _fixture = await setupFixture1();
+      using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      recordServerClock(environmentId, {
+        serverTimeMs: TEST_NOW + offset,
+        requestedAtMs: TEST_NOW,
+        receivedAtMs: TEST_NOW,
+      });
+      try {
+        const cached: WorkQueueMetadataResult = {
+          status: "ready",
+          snapshot: { ...sample(), observed_at_ms: TEST_NOW + offset },
+          expires_at_ms: TEST_NOW + offset + 60_000,
+        };
+        const load = vi.fn<WorkQueueMetadataLoader>().mockResolvedValue(cached);
+        await render(load);
+        expect(visibleText()).toContain("Ready sample");
+        await act(() => vi.advanceTimersByTimeAsync(55_000));
+        expect(load).toHaveBeenCalledTimes(2);
+        expect(visibleText()).toContain("Ready sample");
+        await act(() => vi.advanceTimersByTimeAsync(5_000));
+        expect(visibleText()).toContain("Stale sample");
+      } finally {
+        recordServerClock(environmentId, {
+          serverTimeMs: undefined,
+          requestedAtMs: TEST_NOW,
+          receivedAtMs: TEST_NOW,
+        });
+      }
+    },
+  );
+
+  it("bounds an uncalibrated sample by its TTL and never renews the same sample", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const cached: WorkQueueMetadataResult = {
+      status: "ready",
+      snapshot: { ...sample(), observed_at_ms: TEST_NOW + 3_600_000 },
+      expires_at_ms: TEST_NOW + 3_660_000,
+    };
+    const load = vi.fn<WorkQueueMetadataLoader>().mockResolvedValue(cached);
+    await render(load);
+    await act(() => vi.advanceTimersByTimeAsync(55_000));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(visibleText()).toContain("Stale sample");
+  });
+
   it("reads a quarter of a short sample's lifetime early", async () => {
     await using _fixture = await setupFixture1();
     using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -402,7 +467,13 @@ describe("submitted work metadata", () => {
       if (failure === "rejection") load.mockRejectedValueOnce(new Error("offline"));
       else load.mockResolvedValueOnce({ status: "unavailable", reason: failure });
       await act(() =>
-        root.rerender(<WorkQueueMetadataPanel load={load} onFailedChange={onFailedChange} />),
+        root.rerender(
+          <WorkQueueMetadataPanel
+            environmentId={environmentId}
+            load={load}
+            onFailedChange={onFailedChange}
+          />,
+        ),
       );
       expect(container.textContent).toContain("Ready sample");
       expect(onFailedChange).toHaveBeenLastCalledWith(false);

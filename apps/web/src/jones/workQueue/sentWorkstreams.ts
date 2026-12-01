@@ -9,11 +9,13 @@ import type { PromptDestination } from "./promptItems";
 import { workstreamFilterKey } from "./promptSearch";
 import type { PromptWorkstreamLine } from "./promptWorkstreams";
 import { displayText } from "./PromptRow";
+import type { QueueSampleDeadline } from "./WorkQueueMetadataPanel";
 
 export interface SentReceiptSource {
   readonly environmentId: EnvironmentId;
   readonly hostId: string;
-  readonly expiresAt: number;
+  readonly expiry: QueueSampleDeadline;
+  readonly serverExpiresAt: number;
 }
 
 export type SentThreadWorkstream =
@@ -50,12 +52,12 @@ export function sentThreadWorkstream(
   source: SentReceiptSource | null,
   state: PersonalWorkstreamsState,
   live: ReadonlyMap<ThreadId, PersonalWorkstreamAssignment> | null,
-  now: number,
+  now?: number,
 ): SentThreadWorkstream {
   const receipt = destination.handoff;
   if (
     !source ||
-    source.expiresAt <= now ||
+    (now !== undefined && source.expiry.wallMs <= now) ||
     !live ||
     !receipt ||
     destination.targetHostId !== source.hostId ||

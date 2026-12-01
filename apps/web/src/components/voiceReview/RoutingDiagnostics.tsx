@@ -14,7 +14,7 @@ function unavailableLabel(token: string) {
     case "usage_detail":
       return m(msg("Some usage details are not shown."));
     case "jobs":
-      return m(msg("Only the most recent routing jobs are shown."));
+      return m(msg("Some routing jobs could not be shown."));
     default:
       return token;
   }
@@ -60,11 +60,13 @@ export function RoutingDiagnostics({
   draftId,
   currentRevision,
   fetchDiagnostics,
+  textRetained = true,
 }: {
   draftId: string;
   /** The prompt revision the caller currently shows, when known. */
   currentRevision?: number | undefined;
   fetchDiagnostics: (id: string) => Promise<VoiceReviewDiagnostics>;
+  textRetained?: boolean;
 }) {
   const gt = useGT();
   const [data, setData] = useState<VoiceReviewDiagnostics | null>(null);
@@ -73,15 +75,16 @@ export function RoutingDiagnostics({
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
 
-  const [request, setRequest] = useState({ id: draftId, refresh, fetchDiagnostics });
+  const [request, setRequest] = useState({ id: draftId, refresh, fetchDiagnostics, textRetained });
   if (
     request.id !== draftId ||
     request.refresh !== refresh ||
+    request.textRetained !== textRetained ||
     request.fetchDiagnostics !== fetchDiagnostics
   ) {
     // A refresh of the same prompt keeps its previous reading on screen until a new one arrives.
-    if (request.id !== draftId) setData(null);
-    setRequest({ id: draftId, refresh, fetchDiagnostics });
+    if (request.id !== draftId || request.textRetained !== textRetained) setData(null);
+    setRequest({ id: draftId, refresh, fetchDiagnostics, textRetained });
     setError(null);
     setLoading(true);
   }
@@ -92,7 +95,15 @@ export function RoutingDiagnostics({
       .fetchDiagnostics(request.id)
       .then(
         (value) => {
-          if (active) setData(value);
+          if (active)
+            setData(
+              request.textRetained
+                ? value
+                : {
+                    ...value,
+                    jobs: value.jobs.map((job) => ({ ...job, manifest: {}, input_digest: "" })),
+                  },
+            );
         },
         (cause: unknown) => {
           if (!active) return;
@@ -149,7 +160,9 @@ export function RoutingDiagnostics({
               ))}
             </ul>
           ) : null}
-          {data.jobs.length === 0 ? <p>No routing jobs observed.</p> : null}
+          {data.jobs.length === 0 && !data.unavailable.includes("jobs") ? (
+            <p>No routing jobs observed.</p>
+          ) : null}
           {data.jobs.map((job) => (
             <article key={job.job_id} className="flex min-w-0 flex-col gap-2 rounded-md border p-3">
               <h4 className="font-medium wrap-anywhere">
@@ -170,15 +183,21 @@ export function RoutingDiagnostics({
                 <dd className="wrap-anywhere">{job.validation_outcome ?? "Not observed"}</dd>
                 <dt>Void reason</dt>
                 <dd className="wrap-anywhere">{job.void_reason ?? "None reported"}</dd>
-                <dt>Input digest</dt>
-                <dd className="break-all">{job.input_digest}</dd>
+                {textRetained && job.input_digest !== "" ? (
+                  <>
+                    <dt>Input digest</dt>
+                    <dd className="break-all">{job.input_digest}</dd>
+                  </>
+                ) : null}
               </dl>
-              <details>
-                <summary className="cursor-pointer">Context coverage and provenance</summary>
-                <pre className="whitespace-pre-wrap wrap-anywhere">
-                  {JSON.stringify(job.manifest, null, 2)}
-                </pre>
-              </details>
+              {textRetained && Object.keys(job.manifest).length > 0 ? (
+                <details>
+                  <summary className="cursor-pointer">Context coverage and provenance</summary>
+                  <pre className="whitespace-pre-wrap wrap-anywhere">
+                    {JSON.stringify(job.manifest, null, 2)}
+                  </pre>
+                </details>
+              ) : null}
               <details>
                 <summary className="cursor-pointer">Reported usage</summary>
                 <pre className="whitespace-pre-wrap wrap-anywhere">

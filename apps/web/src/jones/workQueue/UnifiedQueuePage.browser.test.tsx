@@ -12,6 +12,7 @@ import {
   type VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { recordServerClock } from "@t3tools/client-runtime/clock";
 import {
   newPersonalWorkstream,
   WorkstreamsPersonalError,
@@ -416,6 +417,49 @@ describe("Prompts environment composition", () => {
     await expect
       .element(root.getByRole("button", { name: "Assign Workstream" }))
       .not.toBeInTheDocument();
+  });
+
+  it.each(["wall", "monotonic"] as const)(
+    "refuses an assignment click after the %s deadline, before a throttled timer runs",
+    async (clock) => {
+      await using _fixture = await setupFixture1();
+      using workstreams = sentAssignmentFixture();
+      await renderSent();
+      await root.getByRole("button", { name: "Unassigned", exact: true }).click();
+      await root.getByRole("button", { name: /unassigned-thread/ }).click();
+      await root.getByRole("button", { name: "Assign Workstream" }).click();
+      const option = page.getByRole("menuitem", { name: "Local Workstream" });
+      await expect.element(option).toBeVisible();
+      using _clockOverride =
+        clock === "monotonic"
+          ? vi.spyOn(performance, "now").mockReturnValue(performance.now() + 60_000)
+          : undefined;
+      if (clock === "wall") vi.setSystemTime(Date.now() + 60_000);
+      await act(() => (option.element() as HTMLElement).click());
+      expect(workstreams.assign).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses an assignment click when a clock correction expires the open menu's sample", async () => {
+    await using _fixture = await setupFixture1();
+    using workstreams = sentAssignmentFixture();
+    const alpha = EnvironmentId.make("alpha");
+    const now = vi.getMockedSystemTime()!.getTime();
+    const bounds = { requestedAtMs: now, receivedAtMs: now };
+    recordServerClock(alpha, { ...bounds, serverTimeMs: now });
+    try {
+      await renderSent();
+      await root.getByRole("button", { name: "Unassigned", exact: true }).click();
+      await root.getByRole("button", { name: /unassigned-thread/ }).click();
+      await root.getByRole("button", { name: "Assign Workstream" }).click();
+      const option = page.getByRole("menuitem", { name: "Local Workstream" });
+      await expect.element(option).toBeVisible();
+      recordServerClock(alpha, { ...bounds, serverTimeMs: now + 60_001 });
+      await act(() => (option.element() as HTMLElement).click());
+      expect(workstreams.assign).not.toHaveBeenCalled();
+    } finally {
+      recordServerClock(alpha, { ...bounds, serverTimeMs: undefined });
+    }
   });
 
   it("keeps a concurrent manual winner without replaying the assignment", async () => {
@@ -1194,6 +1238,53 @@ describe("Prompts environment composition", () => {
   async function advance(ms: number) {
     await act(() => vi.advanceTimersByTimeAsync(ms));
   }
+
+  it("withdraws text and original transcript when an unsuccessful poll spans retention", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    const entry = releasedEntry({ original_source_text: "Original retained transcript" });
+    fixture.recent = recentList([
+      {
+        ...entry,
+        draft: {
+          ...entry.draft,
+          expires_at: new Date(Date.parse(entry.draft.server_now) + 15_000).toISOString(),
+        },
+      },
+    ]);
+    await render();
+    await click("Queued");
+    expect(container.textContent).toContain("Linked prompt text");
+    const row = rowsIn("Queued prompts")[0]!.querySelector("button")!;
+    await act(() => row.click());
+    expect(container.textContent).toContain("Original retained transcript");
+    await act(() => row.focus());
+    fixture.recent = null;
+    await advance(10_000);
+    expect(container.textContent).toContain("Linked prompt text");
+    await advance(5_000);
+    expect(container.textContent).not.toContain("Linked prompt text");
+    expect(container.textContent).not.toContain("Original retained transcript");
+    await expect
+      .element(page.elementLocator(row))
+      .toHaveAccessibleName("Moved · refresh for current state");
+  });
+
+  it("withdraws a previous recent sample when its source refuses the next read", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    fixture.recent = recentList([releasedEntry()]);
+    await render();
+    await click("Queued");
+    expect(container.textContent).toContain("Linked prompt text");
+    fixture.recentRead.mockRejectedValue({ _tag: "VoiceReviewForbiddenError" });
+    await advance(10_000);
+    expect(container.textContent).not.toContain("Linked prompt text");
+  });
 
   it("moves a released prompt from Queued to Sent on the next automatic queue read", async () => {
     await using _fixture = await setupFixture1();

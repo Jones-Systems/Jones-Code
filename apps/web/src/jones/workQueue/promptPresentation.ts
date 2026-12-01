@@ -444,8 +444,19 @@ export function itemStatus(item: PromptItem, resolve: MessageResolver = m): Prom
           ),
         ),
       };
+    const links = item.entry?.queue_delivery_links;
+    const handedOff = item.destinations.length;
+    const total =
+      links?.status === "ready" && links.unlinked_delivery_count !== undefined
+        ? links.deliveries.length + links.unlinked_delivery_count
+        : null;
     return {
-      label: "Handed off",
+      label:
+        item.origin === "queue" || total === handedOff
+          ? resolve(msg("Handed off"))
+          : total === null
+            ? resolve(msg("{handedOff} handed off · total unknown", { handedOff }))
+            : resolve(msg("{handedOff} of {total} handed off", { handedOff, total })),
       tone: turn ? "warning" : "success",
       explanation: null,
     };

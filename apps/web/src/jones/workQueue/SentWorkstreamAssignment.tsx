@@ -1,5 +1,6 @@
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { PersonalWorkstreamsState } from "@t3tools/client-runtime/jones/workstreams/personal";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { ChevronDownIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
@@ -30,9 +31,17 @@ function startAssignment(
   { thread, revision }: UnassignedThread,
   id: string,
 ) {
+  // A throttled expiry timer can leave this menu visible after its evidence expires.
+  const now = Date.now();
+  if (
+    performance.now() >= source.expiry.monotonicMs ||
+    now >= source.expiry.wallMs ||
+    toServerClock(source.environmentId, now) >= source.serverExpiresAt
+  )
+    return null;
   const state = appAtomRegistry.get(controller.state);
   const live = readLivePersonalAssignments(thread.environmentId);
-  const current = sentThreadWorkstream(destination, source, state, live, Date.now());
+  const current = sentThreadWorkstream(destination, source, state, live);
   const key = personalThreadKey(thread);
   const option = sentAssignmentOptions(state, thread.environmentId).find((item) => item.id === id);
   if (

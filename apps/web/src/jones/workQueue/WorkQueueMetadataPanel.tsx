@@ -1,5 +1,13 @@
-import type { WorkQueueMetadataResult } from "@t3tools/contracts";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { deadlineStore, toServerClock } from "@t3tools/client-runtime/clock";
+import type { EnvironmentId, WorkQueueMetadataResult } from "@t3tools/contracts";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Button } from "../../components/ui/button";
 import { queueUnavailableMessage } from "./promptPresentation";
 import { usePromptTime } from "./PromptRow";
@@ -12,27 +20,41 @@ export const QUEUE_RETRY_MS = 30_000;
 export const QUEUE_REFRESH_LEAD_MS = 5_000;
 const MAX_TIMER_MS = 2_147_483_647;
 
+export interface QueueSampleDeadline {
+  readonly wallMs: number;
+  readonly monotonicMs: number;
+}
+
 /**
  * Loads one environment's read-only queue sample; a refresh keeps the previous sample, marked
  * as earlier. While visible it reads again shortly before expiry, a hidden page reads on return, and a
  * stale, failed or unavailable result retries after a fixed delay. Reads never overlap.
  */
 export function WorkQueueMetadataPanel({
+  environmentId,
   load,
   onResult,
   onFailedChange,
   children,
 }: {
+  environmentId: EnvironmentId;
   load: WorkQueueMetadataLoader;
-  onResult?: (result: WorkQueueMetadataResult | null) => void;
+  onResult?: (result: WorkQueueMetadataResult | null, expiry: QueueSampleDeadline | null) => void;
   onFailedChange?: (failed: boolean) => void;
   children?: ReactNode;
 }) {
   const formatTime = usePromptTime();
-  const [result, setResult] = useState<WorkQueueMetadataResult | null>(null);
+  const [observation, setObservation] = useState<{
+    readonly result: WorkQueueMetadataResult;
+    readonly expiry: QueueSampleDeadline | null;
+  } | null>(null);
+  const result = observation?.result ?? null;
+  const expiry = observation?.expiry ?? null;
+  const expiresAt = expiry?.wallMs ?? null;
   const [failed, setFailed] = useState(false);
   const [completedRead, setCompletedRead] = useState<AbortSignal | null>(null);
-  const [observedAt, setObservedAt] = useState(Date.now);
+  const deadline = deadlineStore(expiresAt);
+  const expired = useSyncExternalStore(deadline.subscribe, deadline.getSnapshot);
   const loading = completedRead === null;
   const active = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -46,10 +68,38 @@ export function WorkQueueMetadataPanel({
         const next = await read(controller.signal);
         if (!controller.signal.aborted) {
           const transient = next.status === "unavailable" && next.reason === "source_unavailable";
-          setObservedAt(Date.now());
-          setResult((previous) =>
-            transient && previous && "snapshot" in previous ? previous : next,
-          );
+          const receivedAt = Date.now();
+          const receivedAtMonotonic = performance.now();
+          const serverNow = toServerClock(environmentId, receivedAt);
+          setObservation((previous) => {
+            if (transient && previous && "snapshot" in previous.result) return previous;
+            if (!("snapshot" in next)) return { result: next, expiry: null };
+            const ttl = next.expires_at_ms - next.snapshot.observed_at_ms;
+            const remaining = Math.max(0, Math.min(ttl, next.expires_at_ms - serverNow));
+            const deadline = {
+              wallMs: receivedAt + remaining,
+              monotonicMs: receivedAtMonotonic + remaining,
+            };
+            const prior = previous?.result;
+            const sameSample =
+              prior &&
+              "snapshot" in prior &&
+              prior.expires_at_ms === next.expires_at_ms &&
+              prior.snapshot.observed_at_ms === next.snapshot.observed_at_ms &&
+              prior.snapshot.snapshot_token === next.snapshot.snapshot_token &&
+              prior.snapshot.source.exporter_instance_id ===
+                next.snapshot.source.exporter_instance_id;
+            return {
+              result: next,
+              expiry:
+                sameSample && previous?.expiry
+                  ? {
+                      wallMs: Math.min(deadline.wallMs, previous.expiry.wallMs),
+                      monotonicMs: Math.min(deadline.monotonicMs, previous.expiry.monotonicMs),
+                    }
+                  : deadline,
+            };
+          });
           setFailed(transient);
         }
       } catch {
@@ -67,7 +117,7 @@ export function WorkQueueMetadataPanel({
     setPreviousLoad(() => load);
     setCompletedRead(null);
     setFailed(false);
-    setResult(null);
+    setObservation(null);
   }
   const requestRefresh = () => {
     setCompletedRead(null);
@@ -85,11 +135,7 @@ export function WorkQueueMetadataPanel({
   const earlyReadFor = useRef<number | null>(null);
   const automaticRefresh = useEffectEvent((early?: number) => {
     if (inFlight.current) return;
-    if (document.visibilityState !== "visible") {
-      // Update the sample's age while the read waits for the page to become visible.
-      setObservedAt(Date.now());
-      return;
-    }
+    if (document.visibilityState !== "visible") return;
     if (early !== undefined) earlyReadFor.current = early;
     setCompletedRead(null);
     void refresh(load);
@@ -109,7 +155,8 @@ export function WorkQueueMetadataPanel({
       "snapshot" in result &&
       !failed &&
       result.status !== "stale" &&
-      result.expires_at_ms > now;
+      expiresAt !== null &&
+      expiresAt > now;
     // Read a little before expiry so a fresh sample usually lands while the old one is still
     // current. Staleness itself still starts at the real expiry (the timer below).
     const early =
@@ -118,7 +165,7 @@ export function WorkQueueMetadataPanel({
       current && early !== undefined
         ? Math.min(QUEUE_REFRESH_LEAD_MS, Math.max(0, early - result.snapshot.observed_at_ms) / 4)
         : 0;
-    const refreshAt = current ? result.expires_at_ms - lead : now + QUEUE_RETRY_MS;
+    const refreshAt = current ? expiresAt - lead : now + QUEUE_RETRY_MS;
     const delay = Math.max(0, refreshAt - now);
     const timer = window.setTimeout(() => automaticRefresh(early), Math.min(delay, MAX_TIMER_MS));
     const returnToPage = () => {
@@ -132,30 +179,25 @@ export function WorkQueueMetadataPanel({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", returnToPage);
     };
-  }, [result, failed, completedRead]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the metadata-expiry timer so a formerly current snapshot is marked stale at its deadline.
+  }, [result, failed, completedRead, expiresAt]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Recheck the shared deadline even while an early read is still running.
   useEffect(() => {
-    if (!result || !("snapshot" in result) || result.expires_at_ms <= observedAt) return;
-    const remaining = result.expires_at_ms - Date.now();
-    const timer = window.setTimeout(
-      () => setObservedAt(Date.now()),
-      Math.max(0, Math.min(remaining, MAX_TIMER_MS)),
-    );
-    return () => window.clearTimeout(timer);
-  }, [result, observedAt]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed asynchronous metadata results to the containing queue section.
+    const returnToPage = () => {
+      if (document.visibilityState === "visible") deadline.refresh();
+    };
+    document.addEventListener("visibilitychange", returnToPage);
+    return () => document.removeEventListener("visibilitychange", returnToPage);
+  }, [deadline]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the result together with its calibrated deadline for the containing queue section.
   useEffect(() => {
-    onResult?.(result);
-  }, [result, onResult]);
+    onResult?.(result, expiry);
+  }, [result, expiry, onResult]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish a failed refresh so the containing section treats the retained sample as stale.
   useEffect(() => {
     onFailedChange?.(failed);
   }, [failed, onFailedChange]);
   const snapshot = result && "snapshot" in result ? result.snapshot : null;
-  const stale =
-    failed ||
-    result?.status === "stale" ||
-    (result !== null && "snapshot" in result && result.expires_at_ms <= observedAt);
+  const stale = failed || result?.status === "stale" || expired;
   // Announce only failures and the move to stale. Routine loads and refreshes change the
   // visible line, but repeating them on every automatic read would be noise.
   const announcement =

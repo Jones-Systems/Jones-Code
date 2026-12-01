@@ -122,6 +122,30 @@ export const VoiceReviewAction = Schema.Literals([
   "delete",
 ]);
 export type VoiceReviewAction = typeof VoiceReviewAction.Type;
+/** Validate the acknowledged transition before adopting its draft or edit lease. */
+export function acknowledgesVoiceReviewAction(
+  action: VoiceReviewAction,
+  expectedRevision: number,
+  { draft, edit_handle }: VoiceReviewMutationResult,
+): boolean {
+  if (draft.revision <= expectedRevision) return false;
+  if (action === "edit-begin") return draft.state === "editing" && edit_handle !== null;
+  if (edit_handle !== null) return false;
+  switch (action) {
+    case "pause":
+    case "edit-save":
+      return draft.state === "paused";
+    case "play":
+      return draft.state === "held";
+    case "edit-cancel":
+      return draft.state === "paused" || draft.state === "blocked";
+    case "send-now":
+      return draft.state === "released" && !!draft.command_id;
+    case "delete":
+      return draft.state === "deleted";
+  }
+}
+
 // Requests reject unknown keys, so a new request field needs a server capability the client
 // checks first.
 const strictPayload = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
@@ -255,6 +279,8 @@ export const VoiceReviewQueueDeliveryLinks = Schema.Struct({
   Schema.makeFilter((value) =>
     value.status === "ready"
       ? value.reason === null &&
+        new Set(value.deliveries.map((delivery) => delivery.delivery_id)).size ===
+          value.deliveries.length &&
         value.deliveries.length + (value.unlinked_delivery_count ?? 0) <= 200
       : value.reason !== null &&
         value.deliveries.length === 0 &&
