@@ -719,7 +719,8 @@ export class VoiceReviewActions {
       }
       await this.perform(
         async () => {
-          if (this.editHandle !== null || this.needsSave) {
+          const needsSave = legacyPromptText(composition) !== (this.draft.text ?? "");
+          if (this.editHandle !== null || needsSave) {
             const revision = await this.save(capturedTextVisible);
             if (revision === null) return;
             if (action === "send-now")

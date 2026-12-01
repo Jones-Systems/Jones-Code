@@ -173,6 +173,44 @@ describe("voice review composition and actions", () => {
     ]);
   });
 
+  it("saves the re-entered prompt before a legacy send when saved instructions have expired from view", async () => {
+    using clock = manualClock();
+    const text = held.text!;
+    const instructions = "Use examples.";
+    const savedText = `${text}\n\nAdditional instructions:\n${instructions}`;
+    const firstSave = saved(savedText);
+    const mutate = vi
+      .fn<VoiceReviewTransport["mutate"]>()
+      .mockResolvedValueOnce(lease)
+      .mockResolvedValueOnce(firstSave)
+      .mockResolvedValueOnce({
+        draft: draft({ revision: 4, state: "editing", text: savedText }),
+        edit_handle: "second-lease",
+      })
+      .mockResolvedValueOnce({
+        draft: draft({ revision: 5, state: "paused", text, edited: true }),
+        edit_handle: null,
+      })
+      .mockResolvedValueOnce({ ...released, draft: { ...released.draft, revision: 6 } });
+    const actions = await legacyActions(held, { mutate, get: vi.fn() });
+    actions.setInstructions(instructions);
+    await idle(actions);
+    await actions.act("edit-save");
+    expect(actions.draft).toBe(firstSave.draft);
+    mutate.mockClear();
+
+    clock.advance(Date.parse(held.expires_at) - Date.parse(held.server_now));
+    actions.setText(text);
+    await actions.act("send-now");
+
+    expect(mutate.mock.calls).toEqual([
+      [held.id, "edit-begin", { expected_revision: 3 }],
+      [held.id, "edit-save", { expected_revision: 4, text, edit_handle: "second-lease" }],
+      [held.id, "send-now", { expected_revision: 5 }],
+    ]);
+    expect(actions.draft.state).toBe("released");
+  });
+
   it("updates clean fields from refresh and keeps both dirty fields across a lost lease", async () => {
     const remote = draft({ revision: 3, state: "paused", text: "remote update" });
     const mutate = vi.fn<VoiceReviewTransport["mutate"]>().mockResolvedValueOnce(lease);
