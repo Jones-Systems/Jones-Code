@@ -221,12 +221,14 @@ it.each(["browser", "hash"] as const)(
       screen.container.querySelector<HTMLElement>('[aria-label="Open exact request"]')!.click(),
     );
     await vi.waitFor(() =>
+      expect(router.state.location).toMatchObject({
+        pathname: "/requests",
+        search: { receiver, request: unknown.record.id, binding: unknown.record.bindingDigest },
+      }),
+    );
+    await vi.waitFor(() =>
       expect(f.client.lookup).toHaveBeenCalledWith(unknown.record.id, unknown.record.bindingDigest),
     );
-    expect(router.state.location).toMatchObject({
-      pathname: "/requests",
-      search: { receiver, request: unknown.record.id, binding: unknown.record.bindingDigest },
-    });
     await act(() =>
       screen.container.querySelector<HTMLElement>('[aria-label="Open exact thread"]')!.click(),
     );

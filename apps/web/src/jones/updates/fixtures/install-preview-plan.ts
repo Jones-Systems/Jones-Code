@@ -900,12 +900,15 @@ export function createScriptedInstallPlan(input: {
         throw new Error("Fixture recovery is unsupported.");
       const previous = receipts.get(command.input.operationId);
       if (previous !== undefined) return previous;
+      // One clock read: the receipt validator rejects acceptedAt later than updatedAt, which two
+      // separate reads allow whenever the clock ticks between them.
+      const receivedAt = iso();
       const receipt: JonesOperationReceipt = {
         protocol: 1,
         ...command.input,
         phase: command.action === "operationFence" ? "fenced" : "running",
-        updatedAt: iso(),
-        ...(command.action === "operationFence" ? {} : { acceptedAt: iso(), jobId: uuid() }),
+        updatedAt: receivedAt,
+        ...(command.action === "operationFence" ? {} : { acceptedAt: receivedAt, jobId: uuid() }),
       };
       publishReceipt(receipt);
       return receipt;
