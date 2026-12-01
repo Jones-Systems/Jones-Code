@@ -271,6 +271,15 @@ NodeTest.test(
       validateSources(sourceFixture),
       sources.replace(/^URIs:.*$/gm, `URIs: ${candidate}`),
     );
+    for (const region of ["us-east-2", "us-west-2", "eu-central-1", "us-gov-west-1"]) {
+      NodeAssert.equal(
+        validateSources({
+          ...sourceFixture,
+          mirrors: mirrors.replace("azure.archive", `${region}.ec2.archive`),
+        }),
+        sources.replace(/^URIs:.*$/gm, `URIs: ${candidate}`),
+      );
+    }
     const withHeader = `# Image-owned Ubuntu configuration\n\n${sources}`;
     NodeAssert.equal(
       validateSources({ ...sourceFixture, sources: withHeader }),
@@ -287,6 +296,19 @@ NodeTest.test(
       { sources: sources.replaceAll("ubuntu-archive-keyring.gpg", "other.gpg") },
       { mirrors: mirrors.replace("priority:3", "priority:4") },
       { mirrors: mirrors.replace("azure.archive.ubuntu.com", "other.example") },
+      {
+        mirrors: mirrors.replace(
+          "azure.archive.ubuntu.com",
+          "us-west-2.ec2.archive.ubuntu.com.evil",
+        ),
+      },
+      { mirrors: mirrors.replace("azure.archive.ubuntu.com", "evil.ec2.archive.ubuntu.com") },
+      {
+        mirrors: mirrors.replace(
+          "http://azure.archive.ubuntu.com",
+          "https://azure.archive.ubuntu.com",
+        ),
+      },
       { sources: `${sources}Trusted: yes\n` },
       { sources: `${sources}Check-Valid-Until: no\n` },
       { sources: sources.replace("Components: main", "Snapshot: test\nComponents: main") },

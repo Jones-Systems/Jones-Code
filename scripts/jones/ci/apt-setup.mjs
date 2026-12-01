@@ -8,10 +8,10 @@ export const workspace = "/var/lib/jones-ci-apt";
 const pockets = ["noble", "noble-updates", "noble-backports", "noble-security"];
 const components = ["main", "restricted", "universe", "multiverse"];
 const keyring = "/usr/share/keyrings/ubuntu-archive-keyring.gpg";
-const primaryMirrorLines = [
-  "http://azure.archive.ubuntu.com/ubuntu/ priority:1",
-  "http://us-east-2.ec2.archive.ubuntu.com/ubuntu/ priority:1",
-];
+// GitHub-hosted runners use the Azure mirror or the regional EC2 mirror of
+// whichever AWS region the runner lands in (us-east-2, us-west-2, ...).
+const primaryMirrorPattern =
+  /^http:\/\/(?:azure\.archive|[a-z]{2}(?:-gov)?-[a-z]+-\d\.ec2\.archive)\.ubuntu\.com\/ubuntu\/ priority:1$/;
 const fallbackMirrorLines = [
   "https://archive.ubuntu.com/ubuntu/ priority:2",
   "https://security.ubuntu.com/ubuntu/ priority:3",
@@ -72,7 +72,7 @@ export function validateSources({ osRelease, architecture, mirrors, sources }) {
     .split("\n")
     .map((line) => line.trim().replace(/\s+/g, " "));
   if (
-    !primaryMirrorLines.includes(primary) ||
+    !primaryMirrorPattern.test(primary ?? "") ||
     fallbacks.length !== fallbackMirrorLines.length ||
     !fallbackMirrorLines.every((line, index) => line === fallbacks[index])
   ) {
