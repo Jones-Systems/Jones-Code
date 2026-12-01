@@ -612,6 +612,14 @@
       "scope": "Client guidance for unequal Jones preview sources includes an explicit download and confirmed install toward the full source baked into the running client. Exact-source capability and endpoint preserve legacy offered-build fallback only for a matching source. Stale, disconnected, unprivileged and mismatched staged states refuse actions. Existing source-scoped dismissal remains. Synthetic production-controller fixtures and browser interactions cover download, confirmation, refusal and lost-response reconciliation; no mobile comparison or native host installation is claimed."
     },
     {
+      "id": "running-agents",
+      "tests": [
+        "apps/web/src/jones/runningAgents/model.test.ts",
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+      ],
+      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine marks the total with a question mark. Hover and keyboard focus show a per-machine breakdown. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill. The only shared edit is one pill render and import in SidebarChrome."
+    },
+    {
       "id": "thread-status-filter",
       "tests": [
         "apps/web/src/components/Sidebar.statusFilter.test.tsx",
