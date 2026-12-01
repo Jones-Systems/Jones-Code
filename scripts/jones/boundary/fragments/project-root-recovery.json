@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "project-root-recovery",
+  "jonesOwnedPaths": ["apps/server/src/jones/projectRootRecovery/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      "to": "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.ts"
+    }
+  ]
+}

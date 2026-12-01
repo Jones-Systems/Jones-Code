@@ -495,10 +495,22 @@ earlier version is retired when its stage is removed. A replacement still in
 progress holds both of its builds.
 
 Install publishes the selected private payload into the shared version cache
-after the launcher durably accepts the exact handle. An older launcher uses the
-shared cache and limits new staging allocations until it can account for earlier
-ones. Shared versions remain available to other installers, launchers, and
-rollback. The staging cleanup only removes private update allocations.
+after the launcher durably accepts the exact handle and stops the old server.
+An older launcher uses the shared cache and limits new staging allocations
+until it can account for earlier ones. Shared versions remain available to
+other installers, launchers, and rollback. The staging cleanup only removes
+private update allocations.
+
+Publication waits up to 5 seconds for another updater's runtime lock. If it
+still cannot publish, the launcher records the cause and exits. The service
+manager restarts it, and restart recovery records the Install as failed with no
+effect and starts the previous server, so Install can be retried. The server is
+down for that wait plus the restart delay: 5 seconds under systemd or launchd,
+and up to 1 minute on Windows. An earlier launcher instead left the old server
+running but unable to start work, with the failure recorded as
+`stage-promotion-failed`. Once that host's launcher is refreshed to a version
+with this recovery, Reconcile settles the record as a failure with no effect,
+and Install can proceed. A server update alone does not refresh the launcher.
 
 Install still validates the exact staged source, candidate startup gate, database
 migration compatibility and snapshot capacity before accepting or stopping the

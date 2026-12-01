@@ -10,6 +10,7 @@ import {
   imports,
   parseFragment,
   parseInventory,
+  parseRegistry,
   parseResolutionCases,
   regularPath,
   runCli,
@@ -485,5 +486,119 @@ describe("Jones boundary", () => {
     );
     expect(result.violations[0]?.code).toBe("unresolved-import");
     expect(result.acceptedUnsupported).toEqual([]);
+  });
+  describe("registered tests and hooks", () => {
+    const webTest = "apps/web/src/jones/usage/view.test.ts";
+    const nodeTest = "scripts/jones/usage.node-test.mjs";
+    const webPackage = "apps/web/package.json";
+    function registry(tests: string[], commands: string[]) {
+      return parseRegistry(
+        {
+          schema: "jones.boundary-features/v1",
+          scopeReference: "docs/operations/upstream-sync.md",
+          baseline: "612e95df23c30e9cb08f20475d501f76393e5457",
+          features: [
+            { id: "usage", tests, scope: "Usage." },
+            { id: "unscoped", tests: [] },
+          ],
+        },
+        {
+          schema: "jones.boundary-checks/v1",
+          groups: [{ id: "jones-usage", tests, commands }],
+        },
+      );
+    }
+    function run(tests: string[], commands: string[], fragments = [fragment()]) {
+      const tree = new Map([
+        [hook, 'import {value} from "~/jones/usage/view";'],
+        [implementation, "export const value = 1;"],
+        [webTest, ""],
+        [nodeTest, ""],
+        [webPackage, JSON.stringify({ name: "@t3tools/web" })],
+      ]);
+      return checkBoundary(
+        inventory(),
+        fragments,
+        tree,
+        new Set([hook]),
+        [],
+        [],
+        registry(tests, commands),
+      ).violations;
+    }
+    it("accepts registered tests and command paths that exist", () => {
+      expect(
+        run(
+          [webTest, nodeTest],
+          [
+            `vp test run ${webTest} -t 'usage view' --maxWorkers=1`,
+            `node --test --test-concurrency=1 ${nodeTest}`,
+            "cd apps/web && vp test run --project unit src/jones/usage/view.test.ts",
+            "cd apps/web '&&' vp test run src/jones/usage/view.test.ts",
+            "vp run --filter @t3tools/web test src/jones/usage/view.test.ts",
+            "vp test run --root apps/web --config vite.config.ts src/jones/usage/view.test.ts",
+            // Vitest file arguments are filters, so a root-relative suffix still selects the file.
+            "vp test run src/jones/usage/view.test.ts",
+            "node --test scripts/jones/*.node-test.mjs",
+            "node scripts/jones/check-boundary.ts --strict",
+          ],
+        ),
+      ).toEqual([]);
+    });
+    it("reports a registered test that is no longer in the tree", () => {
+      const gone = "packages/shared/src/gone.test.ts";
+      expect(run([webTest, gone], [])).toEqual([
+        {
+          code: "registered-test-missing",
+          path: gone,
+          detail: "features.json usage tests",
+        },
+        {
+          code: "registered-test-missing",
+          path: gone,
+          detail: "checks.json jones-usage tests",
+        },
+      ]);
+    });
+    it.each([
+      ["a root path", "vp test run packages/shared/src/gone.test.ts --maxWorkers=1"],
+      ["a path after cd", "cd apps/web && vp test run src/jones/usage/gone.test.ts"],
+      ["a package path", "vp run --filter @t3tools/web test src/jones/usage/gone.test.ts"],
+      ["a node:test path", "node --test --test-concurrency=1 scripts/jones/gone.node-test.mjs"],
+      // node --test takes exact paths, unlike a Vitest filter.
+      ["an inexact node:test path", "node --test jones/usage.node-test.mjs"],
+    ])("reports a missing test file named in a command: %s", (_label, command) => {
+      expect(run([], [command]).map(({ code, detail }) => [code, detail])).toEqual([
+        ["registered-test-missing", "checks.json jones-usage command"],
+      ]);
+    });
+    it("reports a missing hook, and accepts it once moved to tombstones", () => {
+      const removed = "apps/web/src/components/RemovedNotice.tsx";
+      const inv = inventory();
+      inv.paths[removed] = "hook";
+      const listed = fragment();
+      listed.hookPaths = [hook, removed];
+      const tree = new Map([
+        [hook, 'import {value} from "~/jones/usage/view";'],
+        [implementation, "export const value = 1;"],
+      ]);
+      expect(checkBoundary(inv, [listed], tree, new Set([hook]), []).violations).toEqual([
+        {
+          code: "hook-path-missing",
+          path: removed,
+          detail: "Fragment usage lists a hook that is not in the tree",
+        },
+      ]);
+      inv.paths[removed] = "upstream-deleted";
+      const retired = fragment();
+      retired.tombstones = [removed];
+      expect(checkBoundary(inv, [retired], tree, new Set([hook]), [])).toMatchObject({
+        violations: [],
+      });
+    });
+    it("rejects malformed registries instead of skipping them", () => {
+      expect(() => parseRegistry({ schema: "jones.boundary-features/v1" }, {})).toThrow("exactly");
+      expect(() => registry(["../outside.test.ts"], [])).toThrow("Unsafe repository path");
+    });
   });
 });
