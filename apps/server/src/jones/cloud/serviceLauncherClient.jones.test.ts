@@ -26,7 +26,6 @@ class FakeLauncherProcess {
   readonly connected = true;
   readonly env: Record<string, string | undefined>;
   readonly sent: ServiceLauncherChildMessage[] = [];
-  readonly sentSignal = Promise.withResolvers<void>();
   readonly #listeners = new Map<string, Set<(...args: ReadonlyArray<unknown>) => void>>();
 
   constructor(context: unknown) {
@@ -35,7 +34,6 @@ class FakeLauncherProcess {
 
   send = (message: ServiceLauncherChildMessage, callback?: (error: Error | null) => void) => {
     this.sent.push(message);
-    this.sentSignal.resolve();
     callback?.(null);
     return true;
   };
@@ -58,6 +56,19 @@ class FakeLauncherProcess {
     for (const listener of this.#listeners.get("message") ?? []) listener(message);
   }
 }
+
+// Each request under test sends its IPC synchronously, before its first asynchronous
+// boundary, so one scheduler turn lets a forked request reach the launcher. A missing
+// message fails at once instead of waiting for a reply that never comes; the test then
+// ends, interrupting the forked request.
+const expectSent = (host: FakeLauncherProcess, count: number) =>
+  Effect.gen(function* () {
+    yield* Effect.yieldNow;
+    expect(
+      host.sent.length,
+      `the client should have sent ${count} launcher message(s) without waiting`,
+    ).toBeGreaterThanOrEqual(count);
+  });
 
 const makeClient = (host: FakeLauncherProcess, currentVersion: string) =>
   Effect.gen(function* () {
@@ -136,7 +147,7 @@ it.effect(
           .pipe(Effect.result),
         { startImmediately: true },
       );
-      yield* Effect.promise(() => host.sentSignal.promise);
+      yield* expectSent(host, 1);
       yield* TestClock.adjust(Duration.seconds(30));
       expect((yield* Fiber.join(install))._tag).toBe("Failure");
       const retire = yield* Effect.forkChild(client.retireUpdate!(input), {
@@ -193,9 +204,18 @@ it.effect(
         _tag: "ServiceLauncherRejectedError",
         reason: expect.stringMatching(/^recovery-policy-unsupported:/),
       });
-      const directRefusal = yield* old
-        .requestUpdate({ ...input, stateRecovery: "clone-required" })
-        .pipe(Effect.flip);
+      // The direct request must be refused before anything reaches the launcher. Fork it so a
+      // regression that sends IPC fails here instead of waiting for a reply that never comes.
+      const direct = yield* Effect.forkChild(
+        old.requestUpdate({ ...input, stateRecovery: "clone-required" }).pipe(Effect.flip),
+        { startImmediately: true },
+      );
+      yield* Effect.yieldNow;
+      const settled = direct.pollUnsafe();
+      if (settled === undefined) yield* Fiber.interrupt(direct);
+      expect(oldHost.sent).toEqual([]);
+      expect(settled, "the strict-policy request should be refused without waiting").toBeDefined();
+      const directRefusal = yield* Fiber.join(direct);
       expect(directRefusal).toMatchObject({
         _tag: "ServiceLauncherRejectedError",
         reason: expect.stringMatching(/^recovery-policy-unsupported:/),
@@ -214,7 +234,7 @@ it.effect(
         ),
         { startImmediately: true },
       );
-      yield* Effect.promise(() => host.sentSignal.promise);
+      yield* expectSent(host, 1);
       expect(host.sent).toEqual([
         { type: "request-update", ...input, stateRecovery: "clone-required" },
       ]);
@@ -249,7 +269,7 @@ it.effect(
       const legacy = yield* Effect.forkChild(legacyClient.requestUpdate(input), {
         startImmediately: true,
       });
-      yield* Effect.promise(() => legacyHost.sentSignal.promise);
+      yield* expectSent(legacyHost, 1);
       expect(legacyHost.sent.at(-1)).toEqual({ type: "request-update", ...input });
       legacyHost.emit({ type: "update-accepted", updateId: input.operationId });
       yield* Fiber.join(legacy);
@@ -314,7 +334,7 @@ it.effect(
         client.requestUpdate({ ...input, stateRecovery: "clone-or-copy" }),
         { startImmediately: true },
       );
-      yield* Effect.promise(() => host.sentSignal.promise);
+      yield* expectSent(host, 1);
       expect(host.sent).toEqual([{ type: "request-update", ...input }]);
       host.emit({ type: "update-accepted", updateId: input.operationId });
       expect(yield* Fiber.join(request)).toBe(input.operationId);
@@ -341,7 +361,7 @@ it.effect(
       const host = new FakeLauncherProcess(context);
       const client = yield* makeClient(host, "1.0.0");
       const ready = yield* client.markRuntimeReady!.pipe(Effect.forkChild);
-      yield* Effect.promise(() => host.sentSignal.promise);
+      yield* expectSent(host, 1);
       const sent = host.sent[0];
       expect(sent?.type).toBe("runtime-ready");
       if (sent?.type !== "runtime-ready") return yield* Effect.die("Missing ready message");

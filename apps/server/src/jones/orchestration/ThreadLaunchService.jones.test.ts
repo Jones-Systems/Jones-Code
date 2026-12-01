@@ -30,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -1583,8 +1584,10 @@ it.effect("leaves a top-level existing-worktree setup running in the background 
           },
         }),
       );
-      // The agent is released without waiting for the unobserved setup.
-      yield* threads
+      // The agent is released without waiting for the unobserved setup. An observed setup
+      // whose completion never arrives would hold the agent, so bound the wait in real time
+      // and let the `observed` assertion report that regression.
+      const started = yield* threads
         .streamStoredEventsFrom({ threadId: launched.threadId, eventType: "run.updated" })
         .pipe(
           Stream.filter(
@@ -1592,8 +1595,18 @@ it.effect("leaves a top-level existing-worktree setup running in the background 
               stored.event.type === "run.updated" && stored.event.payload.status === "starting",
           ),
           Stream.runHead,
+          Effect.timeoutOption("10 seconds"),
+          TestClock.withLive,
         );
-      assert.deepEqual(observed, [false]);
+      assert.deepEqual(
+        observed,
+        [false],
+        "a top-level existing-worktree setup must not be observed",
+      );
+      assert.isTrue(
+        Option.isSome(started),
+        "the agent was not released while the setup was running",
+      );
       yield* threads.dispatch({
         type: "thread.stop",
         commandId: CommandId.make("command:stop:existing-worktree-stop"),
