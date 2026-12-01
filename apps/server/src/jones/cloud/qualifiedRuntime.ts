@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeWorkerThreads from "node:worker_threads";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { confirmedPrivateStagePath, privateStagePath } from "./stageStorage.ts";
@@ -1091,13 +1092,48 @@ export async function verifyStagedQualifiedRuntime(
   return staged;
 }
 
-/** The launcher calls this after persisting acceptance and before stopping the active child. */
+/** How long promotion waits for a short-lived holder, such as a preparation sweep. */
+export const PROMOTION_LOCK_WAIT_MS = 5_000;
+const PROMOTION_LOCK_RETRY_MS = 100;
+
+async function acquireQualifiedRuntimeLockWithin(
+  baseDir: string,
+  name: string,
+  waitMs: number,
+): Promise<() => void> {
+  const deadline = NodePerfHooks.performance.now() + waitMs;
+  for (;;) {
+    try {
+      return await acquireQualifiedRuntimeLock(baseDir, name);
+    } catch (cause) {
+      if (
+        !(cause instanceof QualifiedRuntimeBlockedError) ||
+        cause.reason !== "busy" ||
+        NodePerfHooks.performance.now() + PROMOTION_LOCK_RETRY_MS > deadline
+      )
+        throw cause;
+      await NodeTimersPromises.setTimeout(PROMOTION_LOCK_RETRY_MS);
+    }
+  }
+}
+
+/**
+ * Publishes an accepted private stage before its trial starts. It waits a
+ * bounded time for a busy runtime lock, then refuses; the launcher records the
+ * cause and exits so restart recovery settles the accepted Install.
+ */
 export async function promotePrivateStagedRuntime(
   stage: StagedQualifiedRuntime,
   options: QualifiedDigestOptions,
+  lockWaitMs = PROMOTION_LOCK_WAIT_MS,
 ): Promise<void> {
   const { baseDir, activeVersion } = stage.binding;
-  await withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
+  const release = await acquireQualifiedRuntimeLockWithin(
+    baseDir,
+    "qualified-runtime-lock",
+    lockWaitMs,
+  );
+  try {
     const verified = await verifyStagedQualifiedRuntime(
       baseDir,
       activeVersion,
@@ -1136,7 +1172,9 @@ export async function promotePrivateStagedRuntime(
         await directory.close();
       }
     }
-  });
+  } finally {
+    release();
+  }
 }
 
 /** Enrolls an independently verified bootstrap payload; never replaces an occupied runtime. */

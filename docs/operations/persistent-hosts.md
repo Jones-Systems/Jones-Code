@@ -493,6 +493,10 @@ after the launcher durably accepts the exact handle. An older launcher uses the
 shared cache and limits new staging allocations until it can account for earlier
 ones. Shared versions remain available to other installers, launchers, and
 rollback. The staging cleanup only removes private update allocations.
+Publication waits up to 5 seconds for another updater's runtime lock. If it
+still cannot publish, the launcher records the cause, stops the old server and
+exits. The service manager restarts it; restart recovery records the Install as
+failed with no effect and starts the previous server, so Install can be retried.
 
 Install still validates the exact staged source, candidate startup gate, database
 migration compatibility and snapshot capacity before accepting or stopping the
