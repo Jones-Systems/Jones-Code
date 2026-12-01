@@ -7210,6 +7210,52 @@ it.effect.each(["missing", "file"] as const)(
 );
 
 it.effect(
+  "reports a deleted workspace before admission checks that also depend on it",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const root = yield* fileSystem.makeTempDirectoryScoped();
+      const cwd = `${root}/removed-project-root`;
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const threadId = ThreadId.make("thread-removed-project-root");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              now: yield* DateTime.now,
+            }),
+          ],
+        });
+        // Production admission resolves the workspace path and fails when it is gone.
+        const admission = makeTestAdmission();
+        admission.withdraw();
+        const error = yield* manager
+          .open({
+            ...admission.input,
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy: { ...runtimePolicy, cwd },
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(error, ProviderWorkspaceMissingError);
+        assert.include(error.message, cwd);
+        assert.equal(admission.checks(), 0);
+        assert.equal((yield* Ref.get(state)).openCount, 0);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
   "rejects a deleted workspace before reusing a live session without changing its state",
   () =>
     Effect.gen(function* () {

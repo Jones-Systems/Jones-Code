@@ -6200,6 +6200,21 @@ export const layerWithOptions = (
                     providerSessionId: input.providerSessionId,
                     cause: "Original admission is required before managed session use.",
                   });
+                // Read-only and first: admission and retirement checks resolve the
+                // workspace too, and would report a deleted folder as a generic open failure.
+                const cwd = input.runtimePolicy.cwd;
+                if (cwd !== null) {
+                  const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
+                    Effect.map((stat) => stat.type === "Directory"),
+                    Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
+                  );
+                  if (!workspaceIsDirectory) {
+                    return yield* new ProviderWorkspaceMissingError({
+                      threadId: input.threadId,
+                      cwd,
+                    });
+                  }
+                }
                 yield* input.revalidateStartAdmission.pipe(
                   Effect.mapError(
                     (cause) =>
@@ -6216,19 +6231,6 @@ export const layerWithOptions = (
                   source: (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId))
                     ?.runtime,
                 });
-                const cwd = input.runtimePolicy.cwd;
-                if (cwd !== null) {
-                  const workspaceIsDirectory = yield* fileSystem.stat(cwd).pipe(
-                    Effect.map((stat) => stat.type === "Directory"),
-                    Effect.catch((error) => Effect.succeed(error.reason._tag !== "NotFound")),
-                  );
-                  if (!workspaceIsDirectory) {
-                    return yield* new ProviderWorkspaceMissingError({
-                      threadId: input.threadId,
-                      cwd,
-                    });
-                  }
-                }
                 const key = sessionKey(input.providerSessionId);
                 const live = (yield* Ref.get(sessions)).get(key);
                 if (live !== undefined) yield* releaseForLinkedEnvironments(live);
