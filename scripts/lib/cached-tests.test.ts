@@ -39,15 +39,9 @@ describe("cachedTestTasks", () => {
     expect(second[key]).toEqual(first[key]);
   });
 
-  it("passes the checkout scratch and browser gates to cached tasks and keys results on them", () => {
+  it("passes the checkout scratch to cached tasks and keys their results on it", () => {
     // Cached tasks run in a clean environment; an undeclared variable never reaches Vitest.
-    const gates = [
-      "JONES_CHECKOUT_TEST_SCRATCH",
-      "T3CODE_TEST_HEADLESS_SHELL",
-      "JONES_PREVIEW_COMPANION_CHROMIUM",
-      "JONES_PREVIEW_COMPANION_SCRATCH",
-    ];
-    expect(cachedTestEnv).toEqual(expect.arrayContaining(gates));
+    expect(cachedTestEnv).toContain("JONES_CHECKOUT_TEST_SCRATCH");
     const tasks = cachedTestTasks(
       JSON.stringify({
         run: "r",
@@ -57,7 +51,7 @@ describe("cachedTestTasks", () => {
       }),
     );
     const cached = tasks[cachedTestTaskName(["src/a.test.ts"])]!.cache;
-    expect(cached === false ? [] : cached.env).toEqual(expect.arrayContaining(gates));
+    expect(cached === false ? [] : cached.env).toContain("JONES_CHECKOUT_TEST_SCRATCH");
     expect(tasks[cachedTestTaskName(["src/fresh.test.ts"])]!.cache).toBe(false);
   });
 

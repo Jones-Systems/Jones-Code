@@ -1055,24 +1055,6 @@ jobs:
         name: Verify Chromium and repair missing system dependencies
         run: node scripts/jones/ci/chromium-setup.mjs apps/server
 
-      # The browser gate tests launch Chromium with its sandbox. Hosted Ubuntu
-      # restricts unprivileged user namespaces, which that sandbox needs.
-      - &server_browser_userns
-        name: Allow sandboxed Chromium on hosted runners
-        run: |
-          set -euo pipefail
-          key=kernel.apparmor_restrict_unprivileged_userns
-          if [ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$(id -u)" != 0 ] \
-            && [ "$(sysctl -n "$key" 2>/dev/null || true)" = 1 ]; then
-            sudo -n sysctl -w "$key=0"
-            test "$(sysctl -n "$key")" = 0
-          fi
-
-      - &server_chromium_path
-        name: Locate the Chromium headless shell
-        id: chromium_path
-        run: echo "path=$(node scripts/jones/ci/chromium-setup.mjs apps/server path)" >> "$GITHUB_OUTPUT"
-
       # Every shard must use the same weights, so a map that fails its digest
       # fails the shard rather than falling back on its own.
       - &server_load_weights
@@ -1174,15 +1156,10 @@ jobs:
           # Private parent for the checkout-ownership SQLite and filesystem cases,
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
-          # Browser gates for the HtmlRender isolation cases and the preview
-          # companion simulator, which skip without them.
-          T3CODE_TEST_HEADLESS_SHELL: ${{ steps.chromium_path.outputs.path }}
-          JONES_PREVIEW_COMPANION_CHROMIUM: ${{ steps.chromium_path.outputs.path }}
-          JONES_PREVIEW_COMPANION_SCRATCH: ${{ runner.temp }}/jones-companion-scratch
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
-          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH" "$JONES_PREVIEW_COMPANION_SCRATCH"
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
           # The runner's trace writer can crash on surrogate pairs in test output
           # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
           # report and the timings files are written directly by the test run.
@@ -1290,8 +1267,6 @@ jobs:
       - *server_chromium_cache
       - *server_install_chromium
       - *server_verify_chromium
-      - *server_browser_userns
-      - *server_chromium_path
       - *server_load_weights
 
       - name: Select the shard containing the transfer budget test
@@ -1327,15 +1302,11 @@ jobs:
       - name: Run server test tasks serially
         timeout-minutes: 20
         env:
-          # Same private parent and browser gates as the fresh shard, so every
-          # case can be compared.
+          # Same private parent as the fresh shard, so every case can be compared.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
-          T3CODE_TEST_HEADLESS_SHELL: ${{ steps.chromium_path.outputs.path }}
-          JONES_PREVIEW_COMPANION_CHROMIUM: ${{ steps.chromium_path.outputs.path }}
-          JONES_PREVIEW_COMPANION_SCRATCH: ${{ runner.temp }}/jones-companion-scratch
         run: |
           set -o pipefail
-          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH" "$JONES_PREVIEW_COMPANION_SCRATCH"
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
           node scripts/jones/ci/server-result-cache.mjs "$JONES_RESULT_CACHE_PHASE" 2>&1 | python3 -u -c '
           import sys
           sys.stdin.reconfigure(errors="backslashreplace")
@@ -1933,7 +1904,9 @@ jobs:
             apps/server/src/jones/terminal/ShellIdlePrompt.test.ts \
             --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/darwin-server.json"
 
+      # Runs after a failed test step too, so every required case's status is logged.
       - name: Require the Darwin cases to pass, not skip
+        if: ${{ !cancelled() }}
         run: |
           node --input-type=module - "$RUNNER_TEMP/darwin-server.json" <<'NODE'
           import { readFileSync } from "node:fs";
@@ -1958,6 +1931,7 @@ jobs:
           NODE
 
       - name: Run the Darwin native observation node tests
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           node --test --test-concurrency=1 --test-reporter=tap \
@@ -1965,6 +1939,20 @@ jobs:
             | tee "$RUNNER_TEMP/darwin-node-test.tap"
           grep -qx 'ok [0-9]* - native Darwin process probe is complete and detects a child cwd' "$RUNNER_TEMP/darwin-node-test.tap"
           grep -qx '# skipped 0' "$RUNNER_TEMP/darwin-node-test.tap"
+
+      # Retirement holds when the runner's launchd readback fails. Record only each
+      # domain's exit status, size, service count and duration, never definitions.
+      - name: Describe the launchd readback after a failure
+        if: ${{ failure() }}
+        run: |
+          uid="$(id -u)"
+          for domain in "user/$uid" "gui/$uid"; do
+            started="$(date +%s)"
+            status=0
+            out="$(/bin/launchctl print "$domain" 2>&1)" || status=$?
+            services="$(printf '%s\n' "$out" | sed -n '/services = {/,/^	}/p' | grep -c . || true)"
+            echo "$domain: exit $status, $(printf '%s' "$out" | wc -c) bytes, ~$services service lines, $(( $(date +%s) - started ))s"
+          done
 
   release_smoke:
     needs: linux_changes

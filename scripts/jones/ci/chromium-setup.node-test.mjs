@@ -90,7 +90,10 @@ function registry(path) {
 
 NodeTest.test("path names the installed headless shell and refuses a missing one", () => {
   const shell = "/cache/ms-playwright/chromium_headless_shell-1/chrome-headless-shell";
-  NodeAssert.equal(headlessShellPath(registry(shell), (path) => path === shell), shell);
+  NodeAssert.equal(
+    headlessShellPath(registry(shell), (path) => path === shell),
+    shell,
+  );
   NodeAssert.throws(() => headlessShellPath(registry(shell), () => false), /not installed at/);
   NodeAssert.throws(() => headlessShellPath(registry(null), () => true), /not installed\.$/);
   NodeAssert.throws(
