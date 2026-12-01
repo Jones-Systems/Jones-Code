@@ -267,6 +267,13 @@ honoring those holds. Older renderers receive a withheld publication result
 while a hold applies. Existing Laptop rollout dispositions still govern their
 sources.
 
+A Laptop that a manual install activated publishes only with ordinary-recovery
+proof: its exact launched receipt, the live desktop owner and the same ready
+backend run. When that proof is missing, Laptop evidence carries
+`ordinaryRecoveryUnproved`, a bounded code naming the first failed check, and an
+`unproved` withheld publication message repeats it. The code is diagnostic only
+and grants no proof.
+
 Ordinary automatic activation waits for 30 minutes without client input, at least
 15 minutes since the previous automatic activation, and no work a restart would
 cut. Its time is recorded before dispatch and its final check runs under the
@@ -357,6 +364,17 @@ removed-job list is not release proof. Unknown exit or mount cleanup retains the
 admission hold and defers shared cleanup. Once release is proved, sweep can remove
 unpublished Actions attempts and abandoned `.jones-stage-*` runtime copies, keeping
 the two newest completed downloads.
+
+A Darwin stage whose DMG detach cannot be proved stays `cleanup-unconfirmed`, and
+that hold refuses the download of any build that could recover it.
+[Native-effects recovery](../../apps/server/src/jones/updates/preparation/nativeEffectsRecovery.ts)
+therefore accepts holds from its own stamped `jonesSource` as well as from listed
+earlier sources. A build cannot list its own commit, and same-build acceptance is
+sound only because producer and recovery ship together. The
+[parity test](../../apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts)
+must keep driving the producer into the held state that recovery proves. Add a
+source to the list only after its producer is shown to meet that contract. An
+unstamped build accepts listed sources only.
 
 ### Verification cost evidence
 

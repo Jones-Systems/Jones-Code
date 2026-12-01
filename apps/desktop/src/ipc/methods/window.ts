@@ -242,7 +242,8 @@ export const getLocalEnvironmentBearerToken = DesktopIpc.makeIpcMethod({
   result: Schema.String,
   handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken")(function* () {
     const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-    return yield* localAuth.getBearerToken;
+    // Jones: the renderer asks again for each connection attempt; see currentBearerToken.ts.
+    return yield* localAuth.getCurrentBearerToken;
   }),
 });
 

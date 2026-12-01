@@ -7765,7 +7765,7 @@
   "77fdf9a4e5c0285d": "백그라운드에서 원격 브랜치 상태를 새로 고칩니다.",
   "a28418c4fb8f07c2": "초",
   "ec045fc4902f8611": "제공자 상태 확인 간격",
-  "bae66b38e31db722": "제공자 사용 가능 여부, 버전, 인증 상태를 새로 고칩니다. 모델 카탈로그 업데이트는 제공자 업데이트 확인을 따릅니다.",
+  "5d3ebd4294343103": "Refresh provider availability, versions, and auth state. Model catalogs come with the installed build.",
   "4105164e21ea3baf": "호스트 전원 모니터",
   "c0885aae4883a1ae": "클라이언트가 활성 상태인 동안 호스트 전원 상태를 확인합니다.",
   "dd81334a29f184d5": "유휴 호스트 모니터",
@@ -10293,7 +10293,7 @@
   "9aa7262bf9fbe4ad": "선택한 대상의 스트리밍 모드가 서로 다릅니다.",
   "6d906218686b3dd9": "응답 스트리밍 기본값으로 재설정",
   "e48e93f44d89ea86": "업데이트",
-  "e6267e91cd042010": "설치된 제공자 CLI의 새 버전을 확인하고 모델 카탈로그 업데이트를 가져옵니다. 끄면 새 모델이 표시되지 않을 수 있습니다.",
+  "cb4dfe3ab9ca0bc0": "Check installed provider CLIs for newer available versions. Model catalogs come with the installed build, so this does not download model catalog updates.",
   "2bc0086d479dff21": "제공자 업데이트 확인 기본값으로 재설정",
   "615928bec4a7836f": "제공자 버전 확인",
   "4cae745392800cef": "선택한 환경에서 업데이트, 충돌, 머신 재시작 후 중단된 스레드를 자동으로 재개합니다.",
@@ -13308,5 +13308,11 @@
   "1223cefb22cd28f2": "Move {count} threads to Workstream",
   "553ecbb14a58179a": "Move to Workstream",
   "f150890047973351": "Completed {completed} of {count} thread moves",
-  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads."
+  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads.",
+  "6b2c1ffa65525987": "{count, plural, one {{count} agent running} other {{count} agents running}}",
+  "f53db3280ae98550": "Running agents unavailable: no machine is connected",
+  "f4fa1f3a18fa9b8e": "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
+  "ad6e0199a1ad10de": "Connection disabled",
+  "97884c869683f97f": "{count, plural, one {{count} needs you} other {{count} need you}}",
+  "351cabb3e0b70884": "Idle"
 }

@@ -7800,7 +7800,7 @@
   "77fdf9a4e5c0285d": "Actualiser l’état des branches distantes en arrière-plan.",
   "a28418c4fb8f07c2": "secondes",
   "ec045fc4902f8611": "Intervalle de santé des fournisseurs",
-  "bae66b38e31db722": "Actualise la disponibilité, les versions et l’état d’authentification des fournisseurs. Les mises à jour du catalogue de modèles suivent les vérifications de mise à jour des fournisseurs.",
+  "5d3ebd4294343103": "Refresh provider availability, versions, and auth state. Model catalogs come with the installed build.",
   "4105164e21ea3baf": "Moniteur d’alimentation de l’hôte",
   "c0885aae4883a1ae": "Interroger l’état d’alimentation de l’hôte quand des clients sont actifs.",
   "dd81334a29f184d5": "Moniteur de l’hôte inactif",
@@ -10339,7 +10339,7 @@
   "9aa7262bf9fbe4ad": "Les cibles sélectionnées utilisent des modes d’affichage progressif différents.",
   "6d906218686b3dd9": "Réinitialiser le streaming des réponses à la valeur par défaut",
   "e48e93f44d89ea86": "Mises à jour",
-  "e6267e91cd042010": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
+  "cb4dfe3ab9ca0bc0": "Check installed provider CLIs for newer available versions. Model catalogs come with the installed build, so this does not download model catalog updates.",
   "2bc0086d479dff21": "Réinitialiser la vérification des mises à jour des fournisseurs à la valeur par défaut",
   "615928bec4a7836f": "Vérifier les versions des fournisseurs",
   "4cae745392800cef": "Reprend automatiquement les fils interrompus après une mise à jour, un plantage ou un redémarrage de la machine dans les environnements sélectionnés.",
@@ -13375,5 +13375,11 @@
   "1223cefb22cd28f2": "Move {count} threads to Workstream",
   "553ecbb14a58179a": "Move to Workstream",
   "f150890047973351": "Completed {completed} of {count} thread moves",
-  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads."
+  "d42683dbfb728c69": "Check the Workstream and try again for any remaining threads.",
+  "6b2c1ffa65525987": "{count, plural, one {{count} agent running} other {{count} agents running}}",
+  "f53db3280ae98550": "Running agents unavailable: no machine is connected",
+  "f4fa1f3a18fa9b8e": "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
+  "ad6e0199a1ad10de": "Connection disabled",
+  "97884c869683f97f": "{count, plural, one {{count} needs you} other {{count} need you}}",
+  "351cabb3e0b70884": "Idle"
 }

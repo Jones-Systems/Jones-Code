@@ -584,6 +584,16 @@ const compiledDecodeUnknownSync2 = Schema.decodeUnknownSync(
   }),
 );
 
+type OrdinaryRecoveryUnproved =
+  | "generation-invalid"
+  | "readiness-unavailable"
+  | "owner-not-current"
+  | "receipt-unavailable"
+  | "proof-unreadable"
+  | "binding-mismatch"
+  | "readiness-changed"
+  | "proof-changed";
+
 const decodeIncomingRecovery4 = Schema.decodeUnknownSync(
   Schema.Struct({
     protocol: Schema.Literal(1),
@@ -977,16 +987,24 @@ export class JonesDesktopUpdateController {
     bootstrap: ActiveInstall,
     readReadiness: () => Promise<LaptopReadiness | undefined> | undefined,
   ): Promise<JonesInstallPlanLaptopEvidence> {
+    // Each refusal names its first failed check so plan status can explain withheld publication.
+    const unproved = (code: OrdinaryRecoveryUnproved): JonesInstallPlanLaptopEvidence => ({
+      ...base,
+      ordinaryRecoveryUnproved: code,
+    });
+    let step: OrdinaryRecoveryUnproved = "readiness-unavailable";
     try {
-      if (!/^[a-f0-9]{64}$/.test(bootstrap.generation)) return base;
+      if (!/^[a-f0-9]{64}$/.test(bootstrap.generation)) return unproved("generation-invalid");
       const before = await readReadiness();
       if (
         before === undefined ||
         !Number.isSafeInteger(before.backendPid) ||
         before.backendPid <= 1
       )
-        return base;
+        return unproved("readiness-unavailable");
+      step = "owner-not-current";
       before.owner.assertCurrent();
+      step = "receipt-unavailable";
       const path = NodePath.join(
         this.#options.home,
         "runtime",
@@ -994,7 +1012,8 @@ export class JonesDesktopUpdateController {
         bootstrap.generation,
         "receipt.json",
       );
-      if ((await NodeFSP.realpath(path)) !== path) return base;
+      if ((await NodeFSP.realpath(path)) !== path) return unproved("receipt-unavailable");
+      step = "proof-unreadable";
       const read = async (file: string) => {
         const input = await NodeFSP.open(
           file,
@@ -1059,14 +1078,17 @@ export class JonesDesktopUpdateController {
         owner.sourceTree !== active.sourceTree ||
         owner.version !== active.version
       )
-        return base;
+        return unproved("binding-mismatch");
+      step = "readiness-changed";
       const after = await readReadiness();
       if (
         !sameLaptopReadiness(before, after) ||
         !NodeUtil.isDeepStrictEqual(after.owner.binding, owner)
       )
-        return base;
+        return unproved("readiness-changed");
+      step = "owner-not-current";
       after.owner.assertCurrent();
+      step = "proof-changed";
       if (
         !(await read(this.manifestPath)).equals(manifestRaw) ||
         !(await read(path)).equals(receiptRaw) ||
@@ -1074,7 +1096,8 @@ export class JonesDesktopUpdateController {
         this.#busy !== null ||
         this.#activationBlocked
       )
-        return base;
+        return unproved("proof-changed");
+      step = "owner-not-current";
       after.owner.assertCurrent();
       return {
         ...base,
@@ -1086,7 +1109,7 @@ export class JonesDesktopUpdateController {
         },
       };
     } catch {
-      return base;
+      return unproved(step);
     }
   }
 

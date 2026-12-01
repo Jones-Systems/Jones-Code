@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeWorkerThreads from "node:worker_threads";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { confirmedPrivateStagePath, privateStagePath } from "./stageStorage.ts";
@@ -188,12 +189,25 @@ export class QualifiedRuntimeBlockedError extends Error {
     | "integrity-mismatch"
     | "occupied-cache"
     | "busy";
-  constructor(reason: QualifiedRuntimeBlockedError["reason"], message: string) {
+  /** Another holder owns the lock now; it can clear without intervention. */
+  readonly contended: boolean;
+  constructor(
+    reason: QualifiedRuntimeBlockedError["reason"],
+    message: string,
+    options: { readonly contended?: boolean } = {},
+  ) {
     super(message);
     this.name = "QualifiedRuntimeBlockedError";
     this.reason = reason;
+    this.contended = options.contended === true;
   }
 }
+
+const contended = (): never => {
+  throw new QualifiedRuntimeBlockedError("busy", "Another updater already owns this home.", {
+    contended: true,
+  });
+};
 
 const blocked = (reason: QualifiedRuntimeBlockedError["reason"], message: string): never => {
   throw new QualifiedRuntimeBlockedError(reason, message);
@@ -323,7 +337,7 @@ export async function acquireQualifiedRuntimeLock(
   const runtime = NodePath.join(baseDir, "runtime");
   await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
   const lockPath = NodePath.join(runtime, `${name}.sqlite`);
-  if (localLocks.has(lockPath)) return blocked("busy", "Another updater already owns this home.");
+  if (localLocks.has(lockPath)) return contended();
   localLocks.add(lockPath);
   let database: NodeSqlite.DatabaseSync | undefined;
   const release = () => {
@@ -353,7 +367,7 @@ export async function acquireQualifiedRuntimeLock(
     try {
       database.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
     } catch {
-      return blocked("busy", "Another updater already owns this home.");
+      return contended();
     }
     return release;
   } catch (cause) {
@@ -1091,13 +1105,49 @@ export async function verifyStagedQualifiedRuntime(
   return staged;
 }
 
-/** The launcher calls this after persisting acceptance and before stopping the active child. */
+/** How long promotion waits for a short-lived holder, such as a preparation sweep. */
+export const PROMOTION_LOCK_WAIT_MS = 5_000;
+const PROMOTION_LOCK_RETRY_MS = 100;
+
+async function acquireQualifiedRuntimeLockWithin(
+  baseDir: string,
+  name: string,
+  waitMs: number,
+): Promise<() => void> {
+  const deadline = NodePerfHooks.performance.now() + waitMs;
+  for (;;) {
+    try {
+      return await acquireQualifiedRuntimeLock(baseDir, name);
+    } catch (cause) {
+      // Unknown lock ownership is also "busy" but will not clear by waiting.
+      if (
+        !(cause instanceof QualifiedRuntimeBlockedError) ||
+        !cause.contended ||
+        NodePerfHooks.performance.now() + PROMOTION_LOCK_RETRY_MS > deadline
+      )
+        throw cause;
+      await NodeTimersPromises.setTimeout(PROMOTION_LOCK_RETRY_MS);
+    }
+  }
+}
+
+/**
+ * Publishes an accepted private stage before its trial starts. It waits a
+ * bounded time for a busy runtime lock, then refuses; the launcher records the
+ * cause and exits so restart recovery settles the accepted Install.
+ */
 export async function promotePrivateStagedRuntime(
   stage: StagedQualifiedRuntime,
   options: QualifiedDigestOptions,
+  lockWaitMs = PROMOTION_LOCK_WAIT_MS,
 ): Promise<void> {
   const { baseDir, activeVersion } = stage.binding;
-  await withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
+  const release = await acquireQualifiedRuntimeLockWithin(
+    baseDir,
+    "qualified-runtime-lock",
+    lockWaitMs,
+  );
+  try {
     const verified = await verifyStagedQualifiedRuntime(
       baseDir,
       activeVersion,
@@ -1136,7 +1186,9 @@ export async function promotePrivateStagedRuntime(
         await directory.close();
       }
     }
-  });
+  } finally {
+    release();
+  }
 }
 
 /** Enrolls an independently verified bootstrap payload; never replaces an occupied runtime. */

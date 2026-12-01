@@ -7,6 +7,17 @@ function receipt(report, context) {
   if (context.outcome === "success" && !report)
     throw new Error("Passing tests must produce a case report");
   const parsed = report ? JSON.parse(report) : null;
+  // A pass with no cases proves nothing. Vitest reports a file it could not
+  // collect (for example a node:test file) as a module with no cases.
+  if (context.outcome === "success") {
+    if (!(parsed?.numTotalTests > 0))
+      throw new Error("Passing tests must report at least one case");
+    const empty = (parsed.testResults ?? [])
+      .filter((module) => !module.assertionResults?.length)
+      .map((module) => module.name);
+    if (empty.length > 0)
+      throw new Error("Passing test files must report cases: " + empty.join(", "));
+  }
   return {
     schema: "jones.ci-test-receipt/v1",
     ...context,

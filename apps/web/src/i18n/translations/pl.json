@@ -7768,7 +7768,7 @@
   "77fdf9a4e5c0285d": "Odświeżaj stan zdalnych gałęzi w tle.",
   "a28418c4fb8f07c2": "sekundy",
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
-  "bae66b38e31db722": "Odświeżaj dostępność dostawców, wersje i stan uwierzytelniania. Aktualizacje katalogu modeli następują po sprawdzeniach aktualizacji dostawcy.",
+  "5d3ebd4294343103": "Refresh provider availability, versions, and auth state. Model catalogs come with the installed build.",
   "4105164e21ea3baf": "Monitor zasilania hosta",
   "c0885aae4883a1ae": "Odpytuj stan zasilania hosta, gdy klienci są aktywni.",
   "dd81334a29f184d5": "Monitor bezczynnego hosta",
@@ -10311,7 +10311,7 @@
   "9aa7262bf9fbe4ad": "Wybrane cele używają różnych trybów streamowania.",
   "6d906218686b3dd9": "Zresetuj streamowanie odpowiedzi do domyślnego",
   "e48e93f44d89ea86": "Aktualizacje",
-  "e6267e91cd042010": "Sprawdzaj, czy dla zainstalowanych CLI dostawców są nowsze wersje, i pobieraj aktualizacje katalogu modeli. Gdy wyłączone, nowe modele mogą się nie pojawiać.",
+  "cb4dfe3ab9ca0bc0": "Check installed provider CLIs for newer available versions. Model catalogs come with the installed build, so this does not download model catalog updates.",
   "2bc0086d479dff21": "Zresetuj sprawdzanie aktualizacji dostawców do domyślnego",
   "615928bec4a7836f": "Sprawdzaj wersje dostawców",
   "4cae745392800cef": "Automatycznie wznawiaj przerwane wątki po aktualizacji, awarii lub restarcie komputera na wybranych środowiskach.",
@@ -13289,5 +13289,11 @@
   "38785e57e9d383b9": "Dodaj projekt i przenieś",
   "47d674b1232b75b5": "{count, plural, =1 {Wyszukano pull requesty} other {Wyszukano pull requesty {count} razy}}",
   "bd9130b2a7ca2500": "{count, plural, =1 {Podjęto próbę wyszukania pull requestów} few {Podjęto {count} próby wyszukania pull requestów} other {Podjęto {count} prób wyszukania pull requestów}}",
-  "f0dd2a6ab5be5bf0": "{status, select, inProgress {Wyszukiwanie pull requestów} completed {Wyszukano pull requesty} failed {Nie udało się wyszukać pull requestów} declined {Odrzucono wyszukiwanie pull requestów} stopped {Przerwano wyszukiwanie pull requestów} other {Wyszukiwanie pull requestów}}"
+  "f0dd2a6ab5be5bf0": "{status, select, inProgress {Wyszukiwanie pull requestów} completed {Wyszukano pull requesty} failed {Nie udało się wyszukać pull requestów} declined {Odrzucono wyszukiwanie pull requestów} stopped {Przerwano wyszukiwanie pull requestów} other {Wyszukiwanie pull requestów}}",
+  "6b2c1ffa65525987": "{count, plural, one {{count} agent running} other {{count} agents running}}",
+  "f53db3280ae98550": "Running agents unavailable: no machine is connected",
+  "f4fa1f3a18fa9b8e": "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
+  "ad6e0199a1ad10de": "Connection disabled",
+  "97884c869683f97f": "{count, plural, one {{count} needs you} other {{count} need you}}",
+  "351cabb3e0b70884": "Idle"
 }

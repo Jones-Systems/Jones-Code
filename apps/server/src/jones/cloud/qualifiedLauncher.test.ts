@@ -24,6 +24,8 @@ import {
 } from "./qualifiedStartup.ts";
 import {
   archiveUpdateOperation,
+  assertNoUnreconciledUpdateOperations,
+  FailedOperationUnsettledError,
   operationBinding,
   publishUpdateOperationSettlement,
   readOperationReservation,
@@ -1260,6 +1262,188 @@ it("promotes a private stage only for an accepted Install, then commits the qual
   );
 });
 
+it("settles a busy private-stage promotion on restart and admits a fresh Install", async () => {
+  let lock: NodeSqlite.DatabaseSync | undefined;
+  try {
+    await runScenario(
+      "commit",
+      async (base, failure) => {
+        assert.match(String(failure), /Another updater already owns this home/);
+        const statePath = NodePath.join(base, "runtime", "service-state.json");
+        const accepted = await readServiceState(statePath);
+        assert.equal(accepted.update?.status, "pending");
+        assert.equal(accepted.activeVersion, baseline);
+        const failedId = accepted.update!.id;
+        assert.equal((await readUpdateOperationCause(base, failedId))?.step, "reverify");
+        // The fenced old server does not outlive the refused promotion.
+        const observed = JSON.parse(
+          await NodeFSP.readFile(
+            NodePath.join(base, "runtime", "observed-active-launcher.json"),
+            "utf8",
+          ),
+        );
+        NodeAssert.throws(() => process.kill(observed.childPid, 0), { code: "ESRCH" });
+        await NodeAssert.rejects(
+          NodeFSP.lstat(NodePath.join(base, "runtime", "versions", target)),
+          {
+            code: "ENOENT",
+          },
+        );
+
+        lock?.close();
+        lock = undefined;
+        await NodeAssert.rejects(
+          new Launcher(base, accepted, { startupGateProtocol: 1 }).run(),
+          /Active child exited unexpectedly/,
+        );
+        const failed = await readServiceState(statePath);
+        assert.equal(failed.update?.status, "failed");
+        assert.equal(
+          failed.update?.status === "pending" ? undefined : failed.update?.reason,
+          "launcher-restarted",
+        );
+        assert.equal(failed.activeVersion, baseline);
+        assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
+        assert.equal(
+          (await readUpdateOperationSettlement(base, failedId))?.basis,
+          "launcher-recorded",
+        );
+        const restarted = JSON.parse(
+          await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
+        );
+        assert.equal(restarted.childVersion, baseline);
+
+        await NodeFSP.writeFile(NodePath.join(base, "runtime", "retry-settled"), "");
+        await NodeAssert.rejects(
+          new Launcher(base, failed, { startupGateProtocol: 1 }).run(),
+          /Active child exited unexpectedly/,
+        );
+        const final = await readServiceState(statePath);
+        const rejectionPath = NodePath.join(base, "runtime", "settlement-rejection-2.json");
+        assert.equal(
+          final.update?.status,
+          "committed",
+          NodeFS.existsSync(rejectionPath)
+            ? await NodeFSP.readFile(rejectionPath, "utf8")
+            : "Fresh Install must commit",
+        );
+        assert.equal(final.update?.id, "32345678-1234-4234-8234-123456789abc");
+        assert.equal(final.activeVersion, target);
+        await NodeFSP.access(
+          NodePath.join(base, "runtime", "versions", target, ".install-complete"),
+        );
+      },
+      undefined,
+      {
+        privateStage: true,
+        settlementRetry: true,
+        afterOperationReserve: () => undefined,
+        beforeLaunch: async (base) => {
+          // Another process, such as the preparation sweep, holds the runtime lock throughout.
+          lock = new NodeSqlite.DatabaseSync(
+            NodePath.join(base, "runtime", "qualified-runtime-lock.sqlite"),
+          );
+          lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+        },
+      },
+    );
+  } finally {
+    lock?.close();
+  }
+});
+
+it("waits for a briefly held runtime lock before promoting an accepted private stage", async () => {
+  let lock: NodeSqlite.DatabaseSync | undefined;
+  let releaser: NodeJS.Timeout | undefined;
+  try {
+    await runScenario(
+      "commit",
+      async (base, failure) => {
+        const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+        assert.equal(
+          state.update?.status,
+          "committed",
+          `Launcher failure: ${String(failure)}; state: ${JSON.stringify(state)}`,
+        );
+        assert.isUndefined(lock, "The lock must be released while promotion waits");
+        assert.equal(state.activeVersion, target);
+      },
+      undefined,
+      {
+        privateStage: true,
+        beforeLaunch: async (base) => {
+          lock = new NodeSqlite.DatabaseSync(
+            NodePath.join(base, "runtime", "qualified-runtime-lock.sqlite"),
+          );
+          lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
+          const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
+          // Release one second after the 2-second handoff starts promotion.
+          // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+          releaser = setInterval(() => {
+            if (!NodeFS.existsSync(receipt)) return;
+            clearInterval(releaser);
+            // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+            releaser = setTimeout(() => {
+              lock?.close();
+              lock = undefined;
+            }, 3_000);
+          }, 10);
+        },
+      },
+    );
+  } finally {
+    if (releaser !== undefined) clearTimeout(releaser);
+    lock?.close();
+  }
+});
+
+it("promotes a private stage when the active child exits during the handoff delay", async () => {
+  let killer: NodeJS.Timeout | undefined;
+  try {
+    await runScenario(
+      "commit",
+      async (base, failure) => {
+        const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+        assert.equal(
+          state.update?.status,
+          "committed",
+          `Launcher failure: ${String(failure)}; state: ${JSON.stringify(state)}`,
+        );
+        assert.equal(state.activeVersion, target);
+        await NodeFSP.access(
+          NodePath.join(base, "runtime", "versions", target, ".install-complete"),
+        );
+        await NodeAssert.rejects(
+          NodeFSP.lstat(privateStagePath(base, state.update!.qualified!.stagedHandle)),
+          { code: "ENOENT" },
+        );
+      },
+      undefined,
+      {
+        privateStage: true,
+        beforeLaunch: async (base) => {
+          const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
+          // The active child records acceptance; kill it well inside the 2-second delay.
+          // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
+          killer = setInterval(() => {
+            let pid: number;
+            try {
+              pid = JSON.parse(NodeFS.readFileSync(receipt, "utf8")).childPid;
+            } catch {
+              return;
+            }
+            clearInterval(killer);
+            killer = undefined;
+            process.kill(pid, "SIGKILL");
+          }, 10);
+        },
+      },
+    );
+  } finally {
+    if (killer !== undefined) clearInterval(killer);
+  }
+});
+
 it("leaves a rejected private candidate out of the public cache and keeps the active runtime", async () => {
   await runScenario(
     "blocked-candidate",
@@ -1988,6 +2172,7 @@ async function seedSettlementFixture(
   base: string,
   qualified: StagedQualifiedRuntime,
   pending = false,
+  reason = "launcher-restarted",
 ) {
   await reserveUpdateOperation(base, previousId, operationBinding(qualified));
   const update = {
@@ -1997,7 +2182,7 @@ async function seedSettlementFixture(
     qualified,
     ...(pending
       ? { status: "pending" as const, phase: "accepted" as const, dbPath: qualified.binding.dbPath }
-      : { status: "failed" as const, reason: "launcher-restarted" }),
+      : { status: "failed" as const, reason }),
   };
   const state: ServiceState = { protocol: 4, activeVersion: baseline, update };
   const backup = NodePath.join(base, "runtime", "db-backup", previousId);
@@ -2286,6 +2471,40 @@ it("serializes legacy reconciliation and returns the original reply for a repeat
         first,
         reconciliationRequest("32345678-1234-4234-8234-123456789abc"),
       ],
+    },
+  );
+});
+
+it("reconciles an earlier launcher's stage-promotion failure so a fresh Install is admitted", async () => {
+  await runScenario(
+    "commit",
+    async (base, failure) => {
+      assert.match(String(failure), /Active child exited unexpectedly/);
+      const { replies } = await readSettlementReplies(base);
+      assert.deepEqual(
+        replies.map((reply: { result: string }) => reply.result),
+        ["settled"],
+      );
+      const settled = await readUpdateOperationSettlement(base, previousId);
+      assert.equal(settled?.basis, "legacy-reconciled");
+      assert.equal(settled?.settlement, "no-effect");
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.activeVersion, baseline);
+      // The gate a fresh Install passes before acceptance.
+      await assertNoUnreconciledUpdateOperations(base, state.update);
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
+    },
+    undefined,
+    {
+      privateStage: true,
+      beforeLaunch: async (base, qualified) => {
+        const state = await seedSettlementFixture(base, qualified, false, "stage-promotion-failed");
+        await NodeAssert.rejects(
+          assertNoUnreconciledUpdateOperations(base, state.update),
+          FailedOperationUnsettledError,
+        );
+      },
+      settlementRequests: [reconciliationRequest()],
     },
   );
 });

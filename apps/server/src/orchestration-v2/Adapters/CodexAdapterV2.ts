@@ -251,6 +251,7 @@ import {
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import { isExpectedCodexBackgroundTermination } from "../../jones/provider/codex/CodexBackgroundCompletion.ts";
+import { codexUndecodableLifecycleOptions } from "../../jones/provider/codex/CodexUndecodableLifecycle.ts";
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -2350,6 +2351,7 @@ export const layerAppServerClientFactory: Layer.Layer<
         });
         const context = yield* Layer.build(
           CodexClient.layerChildProcess(handle, {
+            ...codexUndecodableLifecycleOptions,
             ...codexStartReplyObservationOptions(input.observeDecodedReply, protocolLogger),
             ...(input.onTermination === undefined ? {} : { onTermination: input.onTermination }),
           }),

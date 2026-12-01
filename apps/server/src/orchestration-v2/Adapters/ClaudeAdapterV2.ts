@@ -20,6 +20,10 @@ import {
   type ProviderControlTerminalDrain,
 } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import {
+  CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
+  CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+} from "@t3tools/provider-core/server/jones/startRefusal";
+import {
   makeClaudeQueryRetirement,
   type ClaudeQueryRetirement,
 } from "../../jones/provider/claudeRetirement/retirement.ts";
@@ -298,9 +302,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
-/** The query exited before the turn attached, so the prompt was never offered. */
-export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =
-  "Claude provider query ended before the turn could start.";
+export { CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL };
 const isNativeSessionIdentityRejected = Schema.is(NativeSessionIdentityRejected);
 const CLAUDE_AGENT_SDK_QUERY_PROTOCOL = "claude-agent-sdk.query" as const;
 
@@ -5407,6 +5409,23 @@ function isClaudeProviderContinuationTurn(
   return input.message.createdBy === "agent" && input.message.creationSource === "provider";
 }
 
+// Evidence that the CLI is working on the prompt, beyond the lifecycle `started` and `requesting`
+// frames that arm the watch: older CLIs send assistant output without either, and an API retry or
+// status change means a request already went out. Hook and queue frames are not evidence.
+function isClaudePromptStartEvidence(message: SDKMessage): boolean {
+  switch (message.type) {
+    case "assistant":
+    case "stream_event":
+    case "user":
+    case "result":
+      return true;
+    case "system":
+      return message.subtype === "status" || message.subtype === "api_retry";
+    default:
+      return false;
+  }
+}
+
 function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   switch (message.type) {
     case "assistant":
@@ -5805,10 +5824,13 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 interface ActiveClaudeTurnContext {
   readonly nativeSessionProof: ClaudeNativeSessionProof | undefined;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
-  // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
+  // Set when the prompt is offered or starts, or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
   // Interrupted once the silence clears, so the session scope stops holding this context.
   unansweredRequestWatch?: Fiber.Fiber<unknown> | undefined;
+  // True from the prompt's offer until the turn shows it started; routine frames in between
+  // (queued, init, hook progress) restart the silence budget instead of clearing it.
+  awaitingPromptStart?: boolean | undefined;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly autoCompactWindow: string;
@@ -6742,6 +6764,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           providerSessionId: input.providerSessionId,
         });
         const activeTurn = yield* Ref.make<ActiveClaudeTurnContext | null>(null);
+        // Jones: start inputs whose turn attached; a start that fails before attaching offered no prompt.
+        const attachedStartInputs = new WeakSet<ProviderAdapter.ProviderAdapterV2TurnInput>();
         const taskOutputTails = new Map<
           string,
           { readonly fiber: Fiber.Fiber<void>; readonly stop: Deferred.Deferred<void> }
@@ -7652,6 +7676,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context.unansweredRequestWatch = undefined;
           return watch === undefined ? Effect.void : Fiber.interrupt(watch);
         };
+
+        // Starts (or restarts) the silence budget; the turn's next root frame clears it.
+        const armUnansweredRequestWatch = Effect.fn("ClaudeAdapterV2.armUnansweredRequestWatch")(
+          function* (context: ActiveClaudeTurnContext) {
+            const since = yield* DateTime.now;
+            context.unansweredRequestSince = since;
+            const previousWatch = context.unansweredRequestWatch;
+            // Only the wait is interruptible: a fired failure runs on its own fiber.
+            context.unansweredRequestWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
+              Effect.andThen(
+                failUnansweredRequest(context, since).pipe(Effect.forkIn(sessionScope)),
+              ),
+              Effect.forkIn(sessionScope),
+            );
+            if (previousWatch !== undefined) yield* Fiber.interrupt(previousWatch);
+            // A turn that settled meanwhile already cleared its watch, so drop the new one too.
+            if ((yield* Ref.get(activeTurn)) !== context) {
+              yield* clearUnansweredRequestWatch(context);
+            }
+          },
+        );
 
         const failStalledTurn = Effect.fn("ClaudeAdapterV2.failStalledTurn")(function* (
           context: ActiveClaudeTurnContext,
@@ -12332,21 +12377,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 requestedQueries.add(input.query);
                 yield* reportStartupPhase("connecting");
               }
-              const since = yield* DateTime.now;
-              context.unansweredRequestSince = since;
-              const previousWatch = context.unansweredRequestWatch;
-              // Only the wait is interruptible: a fired failure runs on its own fiber.
-              context.unansweredRequestWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
-                Effect.andThen(
-                  failUnansweredRequest(context, since).pipe(Effect.forkIn(sessionScope)),
-                ),
-                Effect.forkIn(sessionScope),
-              );
-              if (previousWatch !== undefined) yield* Fiber.interrupt(previousWatch);
-              // A turn that settled meanwhile already cleared its watch, so drop the new one too.
-              if ((yield* Ref.get(activeTurn)) !== context) {
-                yield* clearUnansweredRequestWatch(context);
-              }
+              context.awaitingPromptStart = false;
+              yield* armUnansweredRequestWatch(context);
             } else if (
               // Background tasks from earlier turns keep streaming while the root request hangs.
               // Only the root starts depth-1 tasks, so such a start (a forked skill) is this turn's.
@@ -12357,9 +12389,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 !(message.subtype === "task_started" && (message.spawn_depth ?? 1) <= 1)
               )
             ) {
-              context.unansweredRequestSince = undefined;
-              yield* clearUnansweredRequestWatch(context);
-              if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
+              if (context.awaitingPromptStart === true && !isClaudePromptStartEvidence(message)) {
+                // A CLI that is still working through hooks or MCP setup stays within budget.
+                yield* armUnansweredRequestWatch(context);
+              } else {
+                context.awaitingPromptStart = false;
+                context.unansweredRequestSince = undefined;
+                yield* clearUnansweredRequestWatch(context);
+                if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
+              }
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
@@ -14803,8 +14841,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (queryBindingUnknown)
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver: CLAUDE_PROVIDER,
-              detail:
-                "The previous query binding or retirement is unconfirmed; it must not be replayed.",
+              detail: CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
               ...(queryControlUnknown === undefined ? {} : { cause: queryControlUnknown }),
             });
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
@@ -15679,6 +15716,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+            attachedStartInputs.delete(turnInput);
             if (turnInput.nativeCreationGuard !== undefined) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver: CLAUDE_PROVIDER,
@@ -15943,6 +15981,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   .pipe(Effect.onError((cause) => rejectNativeSessionQuery(querySession, cause)));
               }
               // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
+              attachedStartInputs.add(turnInput);
               yield* Ref.set(activeTurn, context);
               const attached = yield* Ref.modify(queryContext, (current) => {
                 if (current?.query !== querySession.query || querySession.stopping) {
@@ -15952,6 +15991,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return [true, current];
               });
               if (!attached) {
+                attachedStartInputs.delete(turnInput);
                 yield* Ref.update(activeTurn, (current) => (current === context ? null : current));
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,
@@ -16039,6 +16079,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),
                       ),
+                    ),
+                    // The silence budget starts at the offer; until the turn shows it started, each
+                    // routine root frame restarts it, so a hung hook or MCP reconnect is failed
+                    // after a whole silent budget. A resume probe's empty prompt may draw no frame.
+                    Effect.andThen(
+                      turnInput.resume
+                        ? Effect.void
+                        : Effect.suspend(() => {
+                            context.awaitingPromptStart = true;
+                            return armUnansweredRequestWatch(context);
+                          }),
                     ),
                   );
             if (userMessage !== null && !turnInput.resume) {
@@ -16224,6 +16275,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     providerThreadId: turnInput.providerThread.id,
                     runId: turnInput.runId,
                     cause,
+                    ...(attachedStartInputs.has(turnInput) ? {} : { refusedBeforePrompt: true }),
                   }),
               ),
             ),

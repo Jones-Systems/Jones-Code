@@ -213,6 +213,33 @@ A stop request can remain pending. Use a new lowercase UUIDv4 as the stop ID
 and reuse it if the reply is lost. Re-read the receipt to see whether the
 worker has stopped.
 
+Inspection can prove cleanup for a hold left by the same Jones Code build
+that is running, or by some earlier builds. An older build can report
+`unproved` for a hold it created, and that hold also blocks the download
+that would fix it.
+
+In that case, use a newer build's maintenance command without installing it.
+On a Mac, download the newer qualified desktop disk image yourself and check
+its signature. Copy `Jones Code.app` out of the image into a private folder.
+Then run the copied app as the account that owns the held state. Write the
+recovery request as a mode `0600` JSON file owned by that account. It names
+the home, job, worker and retained mount, plus the expected hash of each file.
+If the command cannot prove the request, it reports `held` and leaves the
+hold in place.
+
+```sh
+app="/private/path/Jones Code.app"
+exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __jones-reconcile-preparation inspect --request "$request"
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __jones-reconcile-preparation apply --request "$request" --expect-proof "$proof_sha256"
+```
+
+Apply only the `proofSha256` that `inspect` reported as `eligible`. Then
+retry the download from the running server. The copied app releases only the
+preparation hold. It does not install or activate the newer build.
+
 To end the rollout from the Laptop, use the plan ID, Laptop environment ID and
 revision from plan status. The desktop applies the same checks as **Stop
 scheduling this plan** and keeps unresolved attempts in history.
@@ -452,7 +479,7 @@ use a separate home directory when a separate server is intended.
 
 ## Update providers
 
-Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
+Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
 
 ## Mobile updates
 
@@ -473,9 +500,8 @@ advertised update capabilities, and permission to operate it. They do not instal
 a phone binary.
 Provider update checks and restart continuation preferences are in
 **Settings → Maintenance**. If provider update checks are disabled, enable them
-there before refreshing to find newer versions. The same setting controls whether
-T3 Code downloads model catalog updates, so with it off new models may not appear
-until you enable it and refresh provider status.
+there before refreshing to find newer versions. In Jones Code this setting does
+not download model catalog updates; the catalog comes with the installed build.
 
 Phone binaries remain managed by the App Store or Google Play. The mobile app
 can also download updates in the background and apply them when you next leave the app.

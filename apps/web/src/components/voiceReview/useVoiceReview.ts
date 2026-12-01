@@ -12,6 +12,7 @@ import {
   fetchThreadRegistryWorkstreams,
   fetchVoiceReviewDiagnostics,
   correctThreadRegistryAssociation,
+  VoiceReviewNotDispatchedError,
 } from "@t3tools/client-runtime/voice-review";
 import type {
   EnvironmentId,
@@ -31,7 +32,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 const requestContext = Effect.gen(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-  if (Option.isNone(prepared)) return yield* Effect.fail({ _tag: "VoiceReviewUnavailableError" });
+  if (Option.isNone(prepared)) return yield* new VoiceReviewNotDispatchedError({});
   const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelay.ManagedRelayDpopSigner);
   return { prepared: prepared.value, signer };
 });

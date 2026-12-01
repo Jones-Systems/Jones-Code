@@ -1,13 +1,20 @@
 import type { VoiceReviewDiagnostics } from "@t3tools/contracts";
+import { T, Var } from "gt-react";
 import { useEffect, useState } from "react";
 import { Button } from "../ui/button";
 
-/** Read-only routing diagnostics for one draft, loaded when its disclosure opens. */
+/**
+ * Read-only routing diagnostics for one draft, loaded when its disclosure opens. A reading
+ * taken at an earlier prompt revision stays on screen, marked as older than the prompt.
+ */
 export function RoutingDiagnostics({
   draftId,
+  currentRevision,
   fetchDiagnostics,
 }: {
   draftId: string;
+  /** The prompt revision the caller currently shows, when known. */
+  currentRevision?: number | undefined;
   fetchDiagnostics: (id: string) => Promise<VoiceReviewDiagnostics>;
 }) {
   const [data, setData] = useState<VoiceReviewDiagnostics | null>(null);
@@ -46,6 +53,9 @@ export function RoutingDiagnostics({
       active = false;
     };
   }, [request]);
+  // The newest known revision: the server's, or the caller's after a later edit. Only a newer
+  // prompt makes the reading stale; an older caller view does not.
+  const newerRevision = Math.max(data?.current_draft_revision ?? 0, currentRevision ?? 0);
   return (
     <section className="flex min-w-0 flex-col gap-2" aria-label="Routing diagnostics">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -68,6 +78,14 @@ export function RoutingDiagnostics({
           <p>
             Routing: {data.routing_state} · prompt revision {data.draft_revision}
           </p>
+          {newerRevision > data.draft_revision ? (
+            <p role="status">
+              <T>
+                Read at revision <Var>{data.draft_revision}</Var>; the prompt is now at revision{" "}
+                <Var>{newerRevision}</Var>. Refresh diagnostics.
+              </T>
+            </p>
+          ) : null}
           {data.unavailable.length > 0 ? <p>Unavailable: {data.unavailable.join(", ")}</p> : null}
           {data.jobs.length === 0 ? <p>No routing jobs observed.</p> : null}
           {data.jobs.map((job) => (

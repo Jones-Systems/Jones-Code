@@ -291,7 +291,13 @@ export default defineConfig({
         test: {
           name: "unit",
           include: [...defaultInclude, "../../native/kde-snap-shot/src/*.test.ts"],
-          exclude: ["**/node_modules/**", ...domTests],
+          exclude: [
+            "**/node_modules/**",
+            ...domTests,
+            // node:test files with their own runners; Vitest would count them as empty passes.
+            "scripts/ui-evidence/**/*.test.mjs",
+            "scripts/jones-thread-monitor-mac-smoke.test.mjs",
+          ],
           setupFiles: [
             "../../packages/shared/src/testing/longTempDir.ts",
             "../../packages/shared/src/testing/providerEnv.ts",

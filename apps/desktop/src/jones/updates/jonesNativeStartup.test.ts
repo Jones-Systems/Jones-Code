@@ -136,6 +136,11 @@ it("admits secondary forwarding before claiming the established primary owner", 
       "const cp = await import('node:child_process');",
       "m.holdJonesDesktopNativeWriterFence(" + JSON.stringify(input) + ");",
       "const owner = m.currentJonesDesktopOwner()(); owner.assertCurrent();",
+      // Packaged boot.cjs and main.cjs bundle separate copies; main must read boot's owner.
+      "const main = await import(" + JSON.stringify(moduleUrl + "?bundle=main") + ");",
+      "const mainOwner = main.currentJonesDesktopOwner();",
+      "if (main === m || mainOwner !== m.currentJonesDesktopOwner() || mainOwner() !== owner)",
+      "  throw new Error('Main bundle copy lost the desktop owner');",
       "const secondary = cp.spawnSync(process.execPath, ['--input-type=module', '-e', " +
         JSON.stringify(secondary) +
         "], { encoding: 'utf8', timeout: 10000 });",

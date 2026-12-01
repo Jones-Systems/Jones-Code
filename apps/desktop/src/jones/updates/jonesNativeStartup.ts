@@ -15,11 +15,16 @@ import { holdJonesColdStartup } from "./jonesColdBackendCustody.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
 
-let resolveDesktopOwner: (() => JonesNativeWriterAdmission) | undefined;
+// Packaged boot.cjs and main.cjs each bundle a copy of this module. Boot admits the owner and
+// main reads it, so the resolver lives in one process-global slot, like the fence's leases.
+const desktopOwnerSlot = Symbol.for("jones.desktop-owner-resolver.v1");
+const desktopOwnerRegistry = globalThis as unknown as {
+  [key: symbol]: (() => JonesNativeWriterAdmission) | undefined;
+};
 
 /** Called only by primary backend configuration, after Clerk forwards secondary launches. */
 export function currentJonesDesktopOwner(): (() => JonesNativeWriterAdmission) | undefined {
-  return resolveDesktopOwner;
+  return desktopOwnerRegistry[desktopOwnerSlot];
 }
 
 type StartupCommand = (
@@ -204,7 +209,7 @@ export function holdJonesDesktopNativeWriterFence(input: {
   readonly version: string;
   readonly metadata: unknown;
 }): void {
-  resolveDesktopOwner = undefined;
+  desktopOwnerRegistry[desktopOwnerSlot] = undefined;
   holdJonesColdStartup(input.env);
   if (input.platform !== "darwin" || isCompanionPackage(input.metadata)) return;
   const explicitHome = input.env.T3CODE_HOME?.trim();
@@ -234,7 +239,7 @@ export function holdJonesDesktopNativeWriterFence(input: {
   );
   if (admission === undefined && writerInput.descriptorPath === undefined) return;
   let owner: JonesNativeWriterAdmission | undefined;
-  resolveDesktopOwner = () => {
+  desktopOwnerRegistry[desktopOwnerSlot] = () => {
     if (owner === undefined) {
       const ordinary = holdJonesNativeWriterFence({ ...writerInput, descriptorPath: undefined });
       if (ordinary === undefined)

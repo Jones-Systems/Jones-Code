@@ -628,6 +628,14 @@
       "scope": "Client guidance for unequal Jones preview sources includes an explicit download and confirmed install toward the full source baked into the running client. Exact-source capability and endpoint preserve legacy offered-build fallback only for a matching source. Stale, disconnected, unprivileged and mismatched staged states refuse actions. Existing source-scoped dismissal remains. Synthetic production-controller fixtures and browser interactions cover download, confirmation, refusal and lost-response reconciliation; no mobile comparison or native host installation is claimed."
     },
     {
+      "id": "running-agents",
+      "tests": [
+        "apps/web/src/jones/runningAgents/model.test.ts",
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+      ],
+      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine marks the total with a question mark. Hover and keyboard focus show a per-machine breakdown. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill. The only shared edit is one pill render and import in SidebarChrome."
+    },
+    {
       "id": "thread-status-filter",
       "tests": [
         "apps/web/src/components/Sidebar.statusFilter.test.tsx",
@@ -724,8 +732,14 @@
         "apps/web/src/components/voiceReview/voiceReviewActions.test.ts",
         "apps/server/src/voiceReview/composition.test.ts",
         "apps/server/src/voiceReview/native.test.ts",
-        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx"
+        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx",
+        "packages/contracts/src/jones/tolerantDecode.test.ts",
+        "packages/contracts/src/jones/voiceReviewCompatibility.test.ts"
       ]
+    },
+    {
+      "id": "voice-review-fixture",
+      "tests": ["apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"]
     },
     {
       "id": "work-queue-preview",
@@ -935,6 +949,7 @@
         "apps/web/src/jones/workQueue/promptItems.test.ts",
         "apps/web/src/jones/workQueue/promptOrganize.test.ts",
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
+        "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts"
@@ -1870,7 +1885,7 @@
         "apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts",
         "apps/server/src/jones/requestEconomy/foregroundReads.test.ts",
         "apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts",
-        "packages/shared/src/httpObservability.test.ts",
+        "packages/shared/src/observability.test.ts",
         "apps/server/src/jones/platformCompatibility/rpcInitialItems.memory.test.ts",
         "apps/server/src/checkpointing/CheckpointDiffQuery.test.ts",
         "apps/web/src/components/GitActionsControl.composition.browser.test.tsx"
@@ -3211,6 +3226,7 @@
         "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
+        "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts"
@@ -3325,7 +3341,8 @@
         "packages/effect-codex-app-server/src/protocol.test.ts",
         "packages/client-runtime/src/jones/planCreationOperation.test.ts",
         "apps/web/src/jones/pendingSends/planCreation.test.ts",
-        "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts"
+        "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts",
+        "apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts"
       ],
       "scope": "Command-bound optional dispatch and compound launch evidence preserve accepted creation separately from initial-message delivery. Frozen prepared request serialization supports restart retries without recapturing provider selection, IDs or capabilities. Existing prepare/dispatch behavior and performance checks remain part of the maintained integration recipe. Catalog updates retain exact live-source authority through metadata mutation and cache rename, publish current aggregate state, and respect complete OpenCode empty option metadata. MCP automatic delivery uses the locked shared capability policy; accepted replay reconstructs immutable creation and task bindings before mutable validation; keyed and unkeyed fresh launches independently resolve omitted model and runtime defaults. Mobile persists possibly-issued prepared requests before RPC, replays immutable payloads before fresh validation, preserves legacy unknown outcomes, and restores rejected first messages into the proven created thread without erasing newer editor or explicit selection intent. Web and desktop renderer recover exact rejected sends, preserve uncertain frozen retries and accepted launch targets, retain explicit equal picker intent until matching acknowledgement, show unavailable saved providers, and capture plan/standalone selection before asynchronous work. Exact durable dispatch/launch receipts supply failure evidence at the V2 boundary; the public-intake lifecycle spine covers launch, subsequent sends, explicit switch, lost-response replay and idempotent Stop with real execution services. OpenCode loader completion provenance distinguishes settled empty options from partial/error/timeout progress; direct producer tests and producer-to-registry integration retain known variants until authoritative removal. Legacy existing-thread outbox rows reconcile only exact live accepted content; uncertain edits preserve durable retry ownership across editor and storage races. The mobile projection fixture import is a test-only integration exception reusing the existing canonical V2 projection; no runtime package export is added. Upstream edit/pencil hooks stay in their existing revision, draft, and UI owners. Audit 4.3 adds instance-owned bounded protocol freshness for new OpenCode session/text-generation admission, local executable identity and source-epoch fencing, while existing session handles remain unchanged. Driver/versionProbe test additions are shared harness integration exceptions; pure age/concurrency tests remain Jones-owned. Audit 5.2 separates bounded in-memory diagnostic admission from per-file drain and retention I/O, preserving FIFO, charged in-flight capacity, close and redaction. The held-file regression exercises another logger and real synthetic Codex protocol transport below the global buffer cap; EventNdjsonLogger test edits remain a shared harness exception. C2-OBS-01 persists frozen two-stage plan launch identities before transport and retains accepted target linkage for explicit recovery."
     },
@@ -3692,7 +3709,7 @@
         "apps/server/src/jones/storageCleanup/RetirementReport.test.ts",
         "apps/server/src/jones/mcp/storageCleanup/handlers.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
-        "apps/web/src/jones/storageCleanupResults/runStatus.test.ts",
+        "apps/web/src/jones/storageCleanupResults/runStatus.node-test.mjs",
         "packages/contracts/src/jones/storageCleanupReportStatus.test.ts"
       ],
       "scope": "Storage cleanup results initially render five rows total across selected environments, expand by ten, and preserve retirement guards. A read-only MCP adapter pages the same session report with exact filters, snapshot consistency, explicit omissions and a serialized response budget; it cannot evaluate or execute cleanup. The Last run header preserves per-machine completion times, distinguishes proposal and cleanup reports, and separates active or unconfirmed requests from completed results. Optional operation metadata preserves legacy report decoding; report retention remains server-session-only. An owner retire is folded into the retained manual proposal report by one small storageCleanup.ts hook, keeping every other reviewed entry, reporting measured bytes only as freed when the entry was removed, and naming stale-binding refusals as held entries. Accepted shared edits keep the cleanup timestamp in the folded header without duplicating the fold, and use an erased type import in the existing timestamp formatter so native focused checks need no runtime contracts package."
@@ -3797,6 +3814,72 @@
         "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
       ],
       "scope": "The app shell dispatches matching history shortcuts before the composer can consume Command-arrow. Keybinding conditions, shortcut recording and active IME composition retain priority. The shared shell owns dispatch and the existing composer integration harness checks consecutive commands and caret movement."
+    },
+    {
+      "id": "history-navigation-focus",
+      "tests": [
+        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
+        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
+      ],
+      "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
+    },
+    {
+      "id": "usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
+      ],
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
+    },
+    {
+      "id": "codex-undecodable-lifecycle",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
+        "packages/effect-codex-app-server/src/client.test.ts"
+      ],
+      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+    },
+    {
+      "id": "claude-start-refusal",
+      "tests": [
+        "packages/provider-core/src/server/jones/startRefusal.test.ts",
+        "apps/server/src/jones/provider/prePromptStartRetry.test.ts",
+        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "scope": "A Claude turn start that the adapter proves offered no prompt (the failure came before the turn attached) and whose cause clears within seconds, such as a continued session still busy with a background task, a query that ended before the turn, or a rejected live model, settings or permission-mode change, is started once more in the same attempt after a 2 s delay, with no new dispatch or command. A guarded task continuation never retries a refusal that would need a new Claude process. A stop request, a stopped attempt or a failed admission check during the delay prevents the retry. For a session busy with background work the main improvement is the truthful message; the single retry only helps when that work finishes within the delay. Named start refusals, and a Claude session that cannot start a new process until the previous one is confirmed stopped, show truthful messages instead of the generic retry text."
+    },
+    {
+      "id": "desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in a Jones module; the upstream manager applies its decisions, the recovery window keeps the latest report, and the pool comment is corrected."
+    },
+    {
+      "id": "desktop-local-session",
+      "tests": [
+        "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
+        "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
+      ],
+      "scope": "The desktop keeps one bearer session for its local backend. Install and quit preparation for the primary backend reuse it instead of minting a desktop-bootstrap session, which the server would let revoke the renderer's. When the server reports the cached session unauthenticated (revoked from another device or expired), the desktop exchanges once more; the renderer asks again for each connection attempt so it picks up the replacement. Intended consequence: revoking the desktop session from another device no longer locks out the local desktop, which mints a new session on its next connection attempt, as a relaunch already did. Quit preparation uses the cached token without the check to stay within its 3 s budget."
+    },
+    {
+      "id": "project-root-recovery",
+      "tests": [
+        "apps/server/src/jones/projectRootRecovery/Checkout.test.ts",
+        "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.test.ts",
+        "apps/server/src/jones/workspaceRetirement/ProjectRootRefusal.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+      ],
+      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
     }
   ]
 }

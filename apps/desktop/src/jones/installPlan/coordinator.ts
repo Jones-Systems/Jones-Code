@@ -119,6 +119,8 @@ const LEASE_MS = 120_000;
 const PAUSED_GATE_MESSAGE =
   "Laptop verification is temporarily unavailable. Check the Laptop before continuing.";
 const DEVICE_RECOVERY_HOLD = "An earlier plan still needs recovery on this device.";
+const PUBLICATION_WITHHELD_MESSAGE =
+  "Follower publication requires an unmanaged, natively verified active build.";
 
 const verificationBlocked = (evidence: JonesInstallPlanLaptopEvidence) =>
   evidence.activationBlocked || evidence.reopenToCheckInstall === true;
@@ -1483,6 +1485,10 @@ export function createInstallPlanCoordinator(options: {
                     (running.ordinaryRecovery !== undefined && req.acceptOrdinaryRecovery !== 1)
                   ? "unproved"
                   : undefined;
+          const unprovedReason =
+            code === "unproved" && evidence.ordinaryRecoveryUnproved !== undefined
+              ? ` Ordinary recovery proof: ${evidence.ordinaryRecoveryUnproved}.`
+              : "";
           extras = {
             publication:
               code === undefined
@@ -1499,8 +1505,7 @@ export function createInstallPlanCoordinator(options: {
                 : {
                     kind: "withheld",
                     code,
-                    message:
-                      "Follower publication requires an unmanaged, natively verified active build.",
+                    message: `${PUBLICATION_WITHHELD_MESSAGE}${unprovedReason}`,
                     ...holds,
                   },
           };

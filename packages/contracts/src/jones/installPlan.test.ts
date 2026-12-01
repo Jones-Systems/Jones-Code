@@ -514,6 +514,15 @@ describe("install-plan persisted and native output contracts", () => {
     };
     const observed = { ...state, laptop: { ...state.laptop, ordinaryRecovery } };
     expect(decodeIncomingRecovery2(observed)).toEqual(observed);
+    const unproved = {
+      ...state,
+      laptop: { ...state.laptop, ordinaryRecoveryUnproved: "readiness-unavailable" },
+    };
+    expect(decodeIncomingRecovery2(unproved)).toEqual(unproved);
+    for (const ordinaryRecoveryUnproved of ["", "Readiness", "x".repeat(65), "bad code"])
+      expect(compiledIs1({ ...state, laptop: { ...state.laptop, ordinaryRecoveryUnproved } })).toBe(
+        false,
+      );
     expect(
       compiledIs1({
         ...observed,

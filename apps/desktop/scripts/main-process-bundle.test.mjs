@@ -217,6 +217,7 @@ module.exports = { app: {
       NodePath.join(directory, "src/main.ts"),
       `
 import { resolveJonesColdBackendPermit, startJonesColdBackend } from "./jones/updates/jonesColdBackendCustody.ts";
+export { currentJonesDesktopOwner } from "./jones/updates/jonesNativeStartup.ts";
 export const resolvePermit = resolveJonesColdBackendPermit;
 export const startBackend = startJonesColdBackend;
 `,
@@ -313,7 +314,13 @@ export const startBackend = startJonesColdBackend;
       /\brequire\s*\(\s*["']electron["']\s*\)/,
       "boot.cjs must retain Electron as a runtime dependency",
     );
-    const runBoot = (override, metadata = { name: "t3code" }, admissionFailure, coldEnv = {}) => {
+    const runBoot = (
+      override,
+      metadata = { name: "t3code" },
+      admissionFailure,
+      coldEnv = {},
+      globals = {},
+    ) => {
       const operations = [];
       const env = {
         T3CODE_DESKTOP_USER_DATA_DIR: override,
@@ -330,6 +337,7 @@ export const startBackend = startJonesColdBackend;
         assert.ok(source, `Missing packaged bootstrap dependency: ${name}`);
         loadedDigests.push([name, NodeCrypto.createHash("sha256").update(source).digest("hex")]);
         NodeVM.runInNewContext(source, {
+          ...globals,
           module,
           exports: module.exports,
           process: { env, platform: admissionFailure ? "darwin" : "linux" },
@@ -430,6 +438,21 @@ export const startBackend = startJonesColdBackend;
       [["jones-cold-backend-custody.cjs", custodyDigest]],
     );
     assert.equal(defaults.main().resolvePermit(), undefined);
+    // Boot admits the desktop owner in its own bundled copy; main's copy must read the same
+    // process-global slot rather than a module-local value the bundler can fold away.
+    assert.equal(defaults.main().currentJonesDesktopOwner(), undefined);
+    const bootAdmittedOwner = () => "boot-admitted-owner";
+    const owned = runBoot(
+      undefined,
+      undefined,
+      undefined,
+      {},
+      {
+        [Symbol.for("jones.desktop-owner-resolver.v1")]: bootAdmittedOwner,
+      },
+    );
+    owned.load();
+    assert.equal(owned.main().currentJonesDesktopOwner(), bootAdmittedOwner);
     assert.throws(() =>
       defaults.custody().holdJonesColdStartup({ T3CODE_JONES_COLD_CHANNEL_FD: "8" }),
     );
