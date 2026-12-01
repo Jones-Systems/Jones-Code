@@ -1,0 +1,34 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Check the server composition without starting a runtime.
+import * as NodeFS from "node:fs";
+import { assert, describe, it } from "@effect/vitest";
+
+// Each Jones service has its own lifecycle tests, and none of them can notice a sync that drops
+// its registration from the upstream composition file. These anchors pin the three server.ts
+// hooks; they catch a dropped hook, not a mis-wired one.
+const source = NodeFS.readFileSync(new URL("../../server.ts", import.meta.url), "utf8");
+
+describe("server composition retains its Jones hooks", () => {
+  it.each([
+    {
+      name: "the held-queue expiry worker",
+      anchor: "  HeldQueueExpiry.layer.pipe(Layer.provide(Scheduler.layer)),\n",
+    },
+    {
+      name: "workstream auto-routing for queue-dispatched threads",
+      anchor: "        Layer.provide(WorkstreamAutoRoute.layer),\n",
+    },
+  ])("registers $name", ({ anchor }) => {
+    assert.equal(source.split(anchor).length - 1, 1);
+  });
+
+  it("asserts server process placement before layerMakeServer reads any configuration", () => {
+    const start = source.indexOf("const layerMakeServer = Layer.unwrap(");
+    assert.isAbove(start, -1);
+    const body = source.slice(start);
+    const placement = body.indexOf("yield* Effect.sync(() => assertServerProcessPlacement());");
+    const firstConfigRead = body.indexOf("yield* ServerConfig.ServerConfig");
+    assert.isAbove(placement, -1);
+    assert.isAbove(firstConfigRead, -1);
+    assert.isBelow(placement, firstConfigRead);
+  });
+});
