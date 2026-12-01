@@ -110,6 +110,40 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
       NodeAssert.equal(unavailable.status, "unavailable");
       NodeAssert.equal(unavailable.paths.length, 0);
     },
+  "Darwin service coverage confirms vanished labels against a fresh listing": async () => {
+    const listing = (labels: readonly string[]) =>
+      `domain = {\n\tservices = {${labels.map((label) => `\n\t\t0 0 ${label}`).join("")}\n\t}\n}\n`;
+    for (const [refreshed, code, expectedStatus, expectedReads] of [
+      [["fixture.consumer"], 113, "complete", 2],
+      [["fixture.consumer", "fixture.transient"], 113, "partial", 2],
+      [["fixture.consumer", "fixture.new"], 113, "partial", 2],
+      [["fixture.consumer"], 1, "partial", 1],
+    ] as const) {
+      let domainReads = 0;
+      const result = await nativeServices("/fixture/checkout", "darwin", {
+        uid: () => 501,
+        command: async (_file, args) => {
+          switch (args[1]) {
+            case "user/501":
+              return listing(
+                domainReads++ === 0 ? ["fixture.consumer", "fixture.transient"] : refreshed,
+              );
+            case "gui/501":
+              return listing([]);
+            case "user/501/fixture.consumer":
+              return "consumer = {\n working directory = /fixture/checkout\n}\n";
+            case "user/501/fixture.transient":
+              throw Object.assign(new Error("controlled launchd lookup failure"), { code });
+            default:
+              throw new Error("unexpected launchd target");
+          }
+        },
+      });
+      NodeAssert.equal(result.status, expectedStatus, JSON.stringify(result.limits));
+      NodeAssert.equal(domainReads, expectedReads);
+      NodeAssert.deepEqual(result.paths, ["/fixture/checkout"]);
+    }
+  },
   "Git subprocess boundary accepts fractional budgets and rejects expired budgets": async () =>
     fixture(async ({ base }) => {
       NodeAssert.match(

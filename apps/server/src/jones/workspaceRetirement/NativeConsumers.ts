@@ -12,6 +12,7 @@ export interface ServiceIO {
   uid: () => number | undefined;
   command: (file: string, args: string[], remainingMs: number) => Promise<string>;
 }
+const LAUNCHD_SERVICE_NOT_FOUND = 113;
 const nativeIO: ServiceIO = {
   // Native service domains belong to the real server UID, never an injected client platform.
   uid: () => process.getuid?.(),
@@ -25,8 +26,24 @@ const nativeIO: ServiceIO = {
           maxBuffer: 2 * 1024 * 1024,
           encoding: "utf8",
         },
-        (error, out) =>
-          error ? reject(new Error("native_service_manager_readback_unavailable")) : resolve(out),
+        (error, out) => {
+          if (!error) {
+            resolve(out);
+            return;
+          }
+          let reason = "native_service_manager_readback_unavailable";
+          if (file === "/bin/launchctl") {
+            if (error.killed || error.signal) reason = "launchd_readback_terminated";
+            else if (typeof error.code === "number") reason = `launchd_readback_exit_${error.code}`;
+          }
+          reject(
+            Object.assign(new Error(reason), {
+              code: error.code,
+              killed: error.killed,
+              signal: error.signal,
+            }),
+          );
+        },
       ),
     ),
 };
@@ -153,14 +170,31 @@ async function captureServices(
       const uid = io.uid();
       if (uid === undefined) throw new Error("native_service_uid_unavailable");
       for (const domain of [`user/${uid}`, `gui/${uid}`]) {
-        const labels = launchdServices(await run("/bin/launchctl", ["print", domain]));
+        const readLabels = async () =>
+          launchdServices(await run("/bin/launchctl", ["print", domain]));
+        const labels = await readLabels();
         if (count + labels.length > 2000) throw new Error("native_service_unit_bound_exceeded");
+        const inspected = new Set<string>();
+        let missing = false;
         for (const label of labels) {
-          projections.push(
-            launchdPaths(await run("/bin/launchctl", ["print", `${domain}/${label}`])),
-          );
+          let output: string;
+          try {
+            output = await run("/bin/launchctl", ["print", `${domain}/${label}`]);
+          } catch (cause) {
+            const error = cause as NodeChildProcess.ExecFileException | undefined;
+            if (error?.code !== LAUNCHD_SERVICE_NOT_FOUND || error.killed || error.signal)
+              throw cause;
+            missing = true;
+            continue;
+          }
+          projections.push(launchdPaths(output));
+          inspected.add(label);
           count++;
         }
+        // A service can disappear between the domain listing and its detail read.
+        // Confirm that every service in the refreshed listing was inspected.
+        if (missing && (await readLabels()).some((label) => !inspected.has(label)))
+          throw new Error("launchd_service_inventory_changed");
       }
     } else throw new Error("native_service_manager_unsupported");
     return { ok: true, observedAt, projections };
