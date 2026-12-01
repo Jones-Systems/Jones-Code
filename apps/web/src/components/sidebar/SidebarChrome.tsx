@@ -19,6 +19,7 @@ import { cn } from "../../lib/utils";
 import { ThreadStatusFilterPill } from "../../jones/threadStatusFilter/ThreadStatusFilterPill";
 import type { ThreadStatusCounts, ThreadStatusFilter } from "../../jones/threadStatusFilter/model";
 import { SidebarWorkModePill } from "../../jones/workMode/SidebarWorkModePill";
+import { SidebarRunningAgentsPill } from "../../jones/runningAgents/RunningAgentsPill";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -95,6 +96,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             onHideWorking={onHideWorkingThreads}
           />
         ) : null}
+        <SidebarRunningAgentsPill />
         <SidebarWorkModePill />
         {pillLabel ? (
           <div className="flex h-7 shrink-0 items-center">

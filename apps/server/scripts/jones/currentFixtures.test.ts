@@ -272,6 +272,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 172, name: "DelegatedLaunchFences" },
           { id: 173, name: "TaskOwnedStops" },
           { id: 174, name: "TaskStopAttempts" },
+          { id: 175, name: "ProjectRootRecovery" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

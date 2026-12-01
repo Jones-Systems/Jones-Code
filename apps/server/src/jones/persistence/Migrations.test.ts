@@ -507,6 +507,7 @@ it.effect(
           [172, "DelegatedLaunchFences"],
           [173, "TaskOwnedStops"],
           [174, "TaskStopAttempts"],
+          [175, "ProjectRootRecovery"],
         ],
       );
       assert.deepStrictEqual(
@@ -763,6 +764,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [172, "DelegatedLaunchFences"],
       [173, "TaskOwnedStops"],
       [174, "TaskStopAttempts"],
+      [175, "ProjectRootRecovery"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

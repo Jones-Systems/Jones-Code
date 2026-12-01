@@ -23,15 +23,17 @@
     "apps/server/src/provider/CodexInstallation.test.ts",
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts",
     "apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts",
-    "apps/web/src/components/ProviderUpdateLaunchNotification.tsx",
-    "apps/web/src/components/ProviderUpdatePrimaryNotification.tsx",
-    "apps/web/src/components/ProviderUpdateLaunchNotification.environments.ts",
-    "apps/web/src/components/ProviderUpdateEnvironmentRows.tsx",
     "apps/server/src/provider/providerMaintenanceRunner.ts",
     "apps/server/src/provider/providerMaintenanceRunner.test.ts",
     "apps/web/src/components/sidebar/useUpdateEverything.ts"
   ],
-  "tombstones": ["apps/web/src/components/ProviderUpdateEnvironmentRows.test.tsx"],
+  "tombstones": [
+    "apps/web/src/components/ProviderUpdateEnvironmentRows.test.tsx",
+    "apps/web/src/components/ProviderUpdateLaunchNotification.tsx",
+    "apps/web/src/components/ProviderUpdatePrimaryNotification.tsx",
+    "apps/web/src/components/ProviderUpdateLaunchNotification.environments.ts",
+    "apps/web/src/components/ProviderUpdateEnvironmentRows.tsx"
+  ],
   "allowedImports": [
     {
       "from": "apps/server/src/provider/Drivers/ClaudeMaintenance.ts",
