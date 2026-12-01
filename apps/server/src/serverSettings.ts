@@ -19,6 +19,7 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type ServerConfigIssue,
   type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
@@ -60,6 +61,7 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { makeSettingsFileHealth } from "./jones/settingsHealth/SettingsFileHealth.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -345,6 +347,9 @@ export class ServerSettingsService extends Context.Service<
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+
+    /** Problems with the settings file as of the last load, for clients' config issues. */
+    readonly issues?: Effect.Effect<ReadonlyArray<ServerConfigIssue>>;
   }
 >()("t3/serverSettings/ServerSettingsService") {
   static readonly layerTest = (
@@ -815,6 +820,7 @@ const make = Effect.gen(function* () {
 
   const emitChange = (settings: ServerSettings) =>
     PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
+  const settingsHealth = makeSettingsFileHealth(settingsPath);
 
   const readConfigExists = fs.exists(settingsPath).pipe(
     Effect.mapError(
@@ -924,8 +930,11 @@ const make = Effect.gen(function* () {
   );
 
   const loadSettingsFromDisk = Effect.gen(function* () {
-    const raw = (yield* readConfigExists) ? yield* readRawConfig : undefined;
+    const raw = yield* Effect.flatMap(readConfigExists, (exists) =>
+      exists ? readRawConfig : Effect.undefined,
+    ).pipe(Effect.tapError((error) => settingsHealth.recordReadFailure(error.cause)));
     const decoded = decodeSettingsFile(raw, managed);
+    yield* settingsHealth.recordRead(raw, decoded.cause);
     const legacyProviders = decoded.legacy.providers;
     const legacySourceControl = decoded.legacy;
     const settingsFileTrusted = decoded.settingsFileTrusted;
@@ -1353,6 +1362,7 @@ const make = Effect.gen(function* () {
           return yield* new ServerSettingsError({
             settingsPath,
             operation: "read-file",
+            settingsFileProblem: settingsHealth.malformedReason,
             cause: parseFailure.value,
           });
         }
@@ -1441,7 +1451,14 @@ const make = Effect.gen(function* () {
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
-      const { settings } = yield* reloadSettings;
+      // A file that became unreadable re-sends the last snapshot so clients pick up its issue.
+      const { settings } = yield* reloadSettings.pipe(
+        Effect.tapError(() =>
+          settingsHealth.unreadable && materialized !== null
+            ? emitChange(materialized.value)
+            : Effect.void,
+        ),
+      );
       const value = yield* getMaterializedSettings.pipe(
         Effect.catch((error) =>
           Effect.logWarning("failed to materialize settings secrets", {
@@ -1628,6 +1645,7 @@ const make = Effect.gen(function* () {
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
+    issues: settingsHealth.issues,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

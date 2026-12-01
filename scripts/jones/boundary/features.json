@@ -3845,6 +3845,15 @@
         "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
       ],
       "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
+    },
+    {
+      "id": "settings-file-health",
+      "tests": [
+        "apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts",
+        "packages/contracts/src/jones/settingsHealth.test.ts",
+        "packages/client-runtime/src/jones/settingsFileIssues.test.ts"
+      ],
+      "scope": "A settings.json the server cannot use is reported instead of silently replaced by safe defaults. A file that does not parse, or that the settings schema rejects, adds a settings.malformed config issue naming the path and failure class (never the contents); a file that exists but cannot be read (EACCES, EISDIR) adds settings.unreadable with its errno code. Issues ride the config snapshot and an optional settingsIssues field on settingsUpdated, and the existing file watcher clears them once the file is fixed. A save refused over a malformed file now says it is not valid JSON or does not match the settings format, and still leaves the file untouched. The untrusted-defaults fallback and the fail-and-retry read of an unreadable file are unchanged. Clients do not render the issue yet."
     }
   ]
 }

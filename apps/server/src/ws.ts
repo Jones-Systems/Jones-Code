@@ -116,6 +116,7 @@ import {
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
   type ServerConfig as ClientServerConfig,
+  type ServerConfigIssue,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
@@ -2018,6 +2019,10 @@ export const layerWsRpc = (
           ),
         );
 
+      // Jones: settings.json problems join the keybindings issues clients already receive.
+      const settingsFileIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
+        serverSettings.issues ?? Effect.succeed([]);
+
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2066,7 +2071,7 @@ export const layerWsRpc = (
           hostname: yield* HostProcess.Hostname,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
-          issues: keybindingsConfig.issues,
+          issues: [...keybindingsConfig.issues, ...(yield* settingsFileIssues)],
           providers,
           ...discovery,
           observability: {
@@ -4018,11 +4023,15 @@ export const layerWsRpc = (
                 Stream.map((settings) =>
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
                 ),
-                Stream.map((settings) => ({
-                  version: 1 as const,
-                  type: "settingsUpdated" as const,
-                  payload: { settings },
-                })),
+                Stream.mapEffect((settings) =>
+                  settingsFileIssues.pipe(
+                    Effect.map((settingsIssues) => ({
+                      version: 1 as const,
+                      type: "settingsUpdated" as const,
+                      payload: { settings, settingsIssues },
+                    })),
+                  ),
+                ),
               );
 
               const liveUpdates = Stream.merge(
