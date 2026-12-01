@@ -55,6 +55,11 @@ vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
+// Settlement notifications persist across browser fixtures on this origin.
+vi.mock(import("../settlementNotifications/SettlementNotificationCoordinator"), () => ({
+  SettlementNotificationCoordinator: () => [],
+}));
+
 vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
@@ -605,9 +610,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await expect.element(retry).toBeVisible();
   expect(delivery.requests).toHaveLength(1);
 
-  // The restored timeline has already positioned the recovery row. Keep the
-  // browser click in place so Playwright does not scroll the restored viewport.
-  await retry.click({ scroll: "none" });
+  await retry.click();
   await vi.waitFor(() => expect(delivery.requests).toHaveLength(2));
   const retried = delivery.requests[1]!;
   expect(retried.method).toBe(first.method);
