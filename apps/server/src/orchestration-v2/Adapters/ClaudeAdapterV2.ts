@@ -20,6 +20,10 @@ import {
   type ProviderControlTerminalDrain,
 } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import {
+  CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
+  CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+} from "@t3tools/provider-core/server/jones/startRefusal";
+import {
   makeClaudeQueryRetirement,
   type ClaudeQueryRetirement,
 } from "../../jones/provider/claudeRetirement/retirement.ts";
@@ -298,9 +302,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 
 export const CLAUDE_PROVIDER = ProviderDriverKind.make("claudeAgent");
-/** The query exited before the turn attached, so the prompt was never offered. */
-export const CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL =
-  "Claude provider query ended before the turn could start.";
+export { CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL };
 const isNativeSessionIdentityRejected = Schema.is(NativeSessionIdentityRejected);
 const CLAUDE_AGENT_SDK_QUERY_PROTOCOL = "claude-agent-sdk.query" as const;
 
@@ -6762,6 +6764,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           providerSessionId: input.providerSessionId,
         });
         const activeTurn = yield* Ref.make<ActiveClaudeTurnContext | null>(null);
+        // Jones: start inputs whose turn attached; a start that fails before attaching offered no prompt.
+        const attachedStartInputs = new WeakSet<ProviderAdapter.ProviderAdapterV2TurnInput>();
         const taskOutputTails = new Map<
           string,
           { readonly fiber: Fiber.Fiber<void>; readonly stop: Deferred.Deferred<void> }
@@ -14837,8 +14841,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (queryBindingUnknown)
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
               driver: CLAUDE_PROVIDER,
-              detail:
-                "The previous query binding or retirement is unconfirmed; it must not be replayed.",
+              detail: CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
               ...(queryControlUnknown === undefined ? {} : { cause: queryControlUnknown }),
             });
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
@@ -15713,6 +15716,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const startTurn = Effect.fn("ClaudeAdapterV2.startTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) {
+            attachedStartInputs.delete(turnInput);
             if (turnInput.nativeCreationGuard !== undefined) {
               return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                 driver: CLAUDE_PROVIDER,
@@ -15977,6 +15981,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   .pipe(Effect.onError((cause) => rejectNativeSessionQuery(querySession, cause)));
               }
               // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
+              attachedStartInputs.add(turnInput);
               yield* Ref.set(activeTurn, context);
               const attached = yield* Ref.modify(queryContext, (current) => {
                 if (current?.query !== querySession.query || querySession.stopping) {
@@ -15986,6 +15991,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return [true, current];
               });
               if (!attached) {
+                attachedStartInputs.delete(turnInput);
                 yield* Ref.update(activeTurn, (current) => (current === context ? null : current));
                 return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                   driver: CLAUDE_PROVIDER,
@@ -16269,6 +16275,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     providerThreadId: turnInput.providerThread.id,
                     runId: turnInput.runId,
                     cause,
+                    ...(attachedStartInputs.has(turnInput) ? {} : { refusedBeforePrompt: true }),
                   }),
               ),
             ),
