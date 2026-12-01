@@ -190,7 +190,7 @@ describe("Prompts item model", () => {
     expect(result.queued.map((item) => item.key)).toEqual(["voice:released-1"]);
   });
 
-  it("reports text states without substituting content", () => {
+  it("deleted and expired entries are not placed in Queued", () => {
     const deleted = voiceReviewRecentFixture.entries[2]!;
     const result = buildPromptItems({
       drafts: [],
@@ -201,14 +201,88 @@ describe("Prompts item model", () => {
           draft: { ...deleted.draft, id: "e", state: "released", command_id: "c2" },
           text_state: "expired",
         },
+        {
+          ...deleted,
+          draft: { ...deleted.draft, id: "x", state: "expired", command_id: "c3" },
+          text_state: "available",
+          text: "Expired draft",
+        },
+        {
+          ...deleted,
+          draft: { ...deleted.draft, id: "u", state: "released", command_id: "c4" },
+          text_state: "unavailable",
+          text: null,
+        },
       ],
       snapshot: null,
       nativeEnvironmentId: null,
     });
-    expect(result.queued.map((item) => item.text)).toEqual([
-      { kind: "deleted" },
-      { kind: "expired" },
+    expect(result.queued.map((item) => [item.key, item.text])).toEqual([
+      ["voice:u", { kind: "unavailable" }],
     ]);
+  });
+
+  it("a prompt past text retention is counted once across Queued and Sent", () => {
+    const sample = snapshot([queueItem({ native_handoff: proof })]);
+    const total = (result: ReturnType<typeof buildPromptItems>) =>
+      result.queued.length + result.sent.length;
+    const before = buildPromptItems({
+      drafts: [],
+      recent: [voice([delivery("delivery", "request")])],
+      snapshot: sample,
+      nativeEnvironmentId: "native-env",
+    });
+    expect(before.sent.map((item) => item.key)).toEqual(["voice:released-1"]);
+    expect(total(before)).toBe(1);
+    // At text expiry the voice source stops serving the queue links.
+    const after = buildPromptItems({
+      drafts: [],
+      recent: [voice([], { text: null, text_state: "expired", queue_delivery_links: null })],
+      snapshot: sample,
+      nativeEnvironmentId: "native-env",
+    });
+    expect(after.queued).toEqual([]);
+    expect(after.sent.map((item) => item.key)).toEqual([queueItemKey("request")]);
+    expect(total(after)).toBe(1);
+  });
+
+  it("an older-broker fully confirmed prompt has no Queued twin", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [
+        voice([delivery("delivery", "request")], {
+          queue_delivery_links: {
+            status: "ready",
+            reason: null,
+            deliveries: [delivery("delivery", "request")],
+          },
+        }),
+      ],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.queued).toEqual([]);
+    expect(result.sent).toHaveLength(1);
+    expect(result.sent[0]).toMatchObject({ key: "voice:released-1", unlinkedDeliveries: null });
+  });
+
+  it("keeps an older-broker prompt in Queued while one of its deliveries is unproved", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [
+        voice([], {
+          queue_delivery_links: {
+            status: "ready",
+            reason: null,
+            deliveries: [delivery("delivery", "request"), delivery("other", "other-request")],
+          },
+        }),
+      ],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.sent.map((item) => item.key)).toEqual(["voice:released-1"]);
+    expect(result.queued.map((item) => item.key)).toEqual(["voice:released-1"]);
   });
 
   it("keeps unlinked delivery counts only when the voice source reports them", () => {

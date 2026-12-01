@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { T } from "gt-react";
 import { useBlocker } from "@tanstack/react-router";
 import { ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
 import {
@@ -65,7 +66,14 @@ import {
   type SentReceiptSource,
 } from "./sentWorkstreams";
 import { useWorkQueueMetadata } from "./useWorkQueueMetadata";
-import { buildPromptItems, type PromptDestination, type PromptItem } from "./promptItems";
+import {
+  buildPromptItems,
+  findPromptItem,
+  type PromptDestination,
+  type PromptItem,
+  type PromptStage,
+} from "./promptItems";
+import { emptyPromptStageMemory, rememberPromptStages } from "./promptStageMemory";
 import { promptAttention } from "./promptAttention";
 import { combinePromptCounts, type PromptCount } from "./promptOrganize";
 import {
@@ -170,6 +178,17 @@ export function UnifiedQueuePage({
   const linkSelection = (environmentId: EnvironmentId, key: string) => {
     if (requestedId !== localScope) setLocalScope(requestedId);
     navigation?.replace({ source: environmentId, stage: pane, prompt: key });
+  };
+  const openInStage = (environmentId: EnvironmentId, stage: PromptQueueView, key: string) => {
+    if (requestedId !== localScope) setLocalScope(requestedId);
+    setLocalPane(stage);
+    navigation?.replace({
+      source: environmentId,
+      stage,
+      prompt: key,
+      filter: undefined,
+      group: undefined,
+    });
   };
   const tabs = useRef<Array<HTMLButtonElement | null>>([]);
   const [dirtyEnvironments, setDirtyEnvironments] = useState<ReadonlySet<EnvironmentId>>(
@@ -496,6 +515,7 @@ export function UnifiedQueuePage({
                       : undefined
                   }
                   onLinkSelection={navigation ? linkSelection : undefined}
+                  onOpenInStage={navigation ? openInStage : undefined}
                 />
               ))
             )}
@@ -523,6 +543,7 @@ function EnvironmentPrompts({
   listView,
   linkedKey,
   onLinkSelection,
+  onOpenInStage,
 }: {
   environment: EnvironmentPresentation;
   pane: PromptQueueView;
@@ -534,6 +555,9 @@ function EnvironmentPrompts({
   listView: PromptListView;
   linkedKey?: string | undefined;
   onLinkSelection?: ((environmentId: EnvironmentId, key: string) => void) | undefined;
+  onOpenInStage?:
+    | ((environmentId: EnvironmentId, stage: PromptQueueView, key: string) => void)
+    | undefined;
 }) {
   const { environmentId } = environment;
   const [metadata, setMetadata] = useState<WorkQueueMetadataResult | null>(null);
@@ -555,12 +579,40 @@ function EnvironmentPrompts({
   const [correctionSession] = useState(() => new VoiceWorkstreamCorrectionSession(voice.review));
   const nativeEnvironmentId =
     environment.serverConfig?.environment.environmentId === environmentId ? environmentId : null;
-  const built = buildPromptItems({
+  // Session-only pairing memory, re-derived once per recent or queue sample. See promptStageMemory.
+  const [stageMemory, setStageMemory] = useState({
+    memory: emptyPromptStageMemory,
+    recent: null as VoiceReviewMetadata["recent"],
+    snapshot: null as typeof snapshot,
+    nativeEnvironmentId: null as string | null,
+  });
+  const itemsInput = {
     drafts: [],
     recent: voice.recent?.entries ?? [],
     snapshot,
     nativeEnvironmentId,
+    memory: stageMemory.memory,
+  };
+  const built = buildPromptItems(itemsInput);
+  if (
+    stageMemory.recent !== voice.recent ||
+    stageMemory.snapshot !== snapshot ||
+    stageMemory.nativeEnvironmentId !== nativeEnvironmentId
+  ) {
+    setStageMemory({
+      memory: rememberPromptStages(stageMemory.memory, itemsInput, built),
+      recent: voice.recent,
+      snapshot,
+      nativeEnvironmentId,
+    });
+  }
+  const linkedItem = linkedKey ? findPromptItem(built, linkedKey) : null;
+  const refreshRecent = useStableCallback(() => {
+    if (voiceConfigured) void voice.refresh().catch(() => undefined);
   });
+  const recentDraftIds = voice.recent
+    ? new Set(voice.recent.entries.map((entry) => entry.draft.id))
+    : null;
   const reportDirty = useStableCallback((dirty: boolean) => onDirtyChange(environmentId, dirty));
   const unavailable = !environment.entry.enabled || environment.connection.phase !== "connected";
   const queueConfigured = !unavailable && sources.queue === "configured";
@@ -636,6 +688,16 @@ function EnvironmentPrompts({
       listView={listView}
       linkedKey={linkedKey}
       onLinkSelection={onLinkSelection ? onSelect : undefined}
+      movedTo={
+        linkedKey && linkedItem && linkedItem.stage !== kind && linkedItem.stage !== "pending"
+          ? linkedItem.stage
+          : null
+      }
+      onOpenInStage={
+        onOpenInStage && linkedKey
+          ? (target) => onOpenInStage(environmentId, target, linkedKey)
+          : undefined
+      }
       partial={
         kind === "queued"
           ? queuedQualifier !== ""
@@ -672,6 +734,8 @@ function EnvironmentPrompts({
           listView={pane === "pending" ? listView : undefined}
           linkedKey={pane === "pending" ? linkedKey : undefined}
           onLinkSelection={onLinkSelection ? onSelect : undefined}
+          onReleased={refreshRecent}
+          recentDraftIds={voiceConfigured ? recentDraftIds : undefined}
         />
       ) : pane === "pending" ? (
         <p className="text-sm text-muted-foreground">
@@ -714,7 +778,12 @@ function EnvironmentPrompts({
               : "The queue could not be checked on this source. Retry sources."}
           </p>
         ) : null}
-        {queueConfigured ? (
+        {!queueConfigured && pane === "queued" ? stage("queued") : null}
+      </div>
+      {queueConfigured ? (
+        // Mounted on every pane so the sample keeps its cadence; its status line and Refresh
+        // queue control show on Queued and Sent, where its evidence is presented.
+        <div hidden={pane === "pending"} className="min-w-0">
           <EnvironmentWorkQueue
             environmentId={environmentId}
             onResult={setMetadata}
@@ -722,10 +791,8 @@ function EnvironmentPrompts({
           >
             {pane === "queued" ? stage("queued") : null}
           </EnvironmentWorkQueue>
-        ) : pane === "queued" ? (
-          stage("queued")
-        ) : null}
-      </div>
+        </div>
+      ) : null}
       {pane === "sent" ? (
         <>
           {snapshot && !built.sourceBound ? (
@@ -799,6 +866,8 @@ function PromptStageList({
   listView,
   linkedKey,
   onLinkSelection,
+  movedTo,
+  onOpenInStage,
   partial,
 }: {
   environmentId: EnvironmentId;
@@ -815,6 +884,9 @@ function PromptStageList({
   listView: PromptListView;
   linkedKey?: string | undefined;
   onLinkSelection?: ((key: string) => void) | undefined;
+  /** The stage a deep-linked prompt is now in, when it left this one. */
+  movedTo: Exclude<PromptStage, "pending"> | null;
+  onOpenInStage?: ((stage: PromptQueueView) => void) | undefined;
   partial: boolean;
 }) {
   const localNames = useSyncExternalStore(
@@ -1050,13 +1122,26 @@ function PromptStageList({
             />
           ) : (
             <section className="rounded-md border p-4 text-sm text-muted-foreground">
-              {selected === null
-                ? "Select a prompt to see where it is and what was observed."
-                : linkedKey
-                  ? "This prompt is not in the current sample."
-                  : stage === "queued"
-                    ? "This prompt left Queued. It may now be under Sent."
-                    : "This prompt is no longer in this sample."}
+              {selected === null ? (
+                "Select a prompt to see where it is and what was observed."
+              ) : linkedKey && movedTo ? (
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>
+                    {movedTo === "sent" ? <T>Now under Sent.</T> : <T>Now under Queued.</T>}
+                  </span>
+                  {onOpenInStage ? (
+                    <Button size="xs" variant="outline" onClick={() => onOpenInStage(movedTo)}>
+                      {movedTo === "sent" ? <T>Open in Sent</T> : <T>Open in Queued</T>}
+                    </Button>
+                  ) : null}
+                </span>
+              ) : linkedKey ? (
+                "This prompt is not in the current sample."
+              ) : stage === "queued" ? (
+                "This prompt left Queued. It may now be under Sent."
+              ) : (
+                "This prompt is no longer in this sample."
+              )}
             </section>
           )
         }
@@ -1212,7 +1297,11 @@ function PromptItemDetail({
             {routing.detail ? <p>{routing.detail}</p> : null}
             <p>Routing is decided by the voice source. It cannot be changed here.</p>
             {routingOpen && voice ? (
-              <RoutingDiagnostics draftId={draft.id} fetchDiagnostics={voice.review.diagnostics} />
+              <RoutingDiagnostics
+                draftId={draft.id}
+                currentRevision={draft.revision}
+                fetchDiagnostics={voice.review.diagnostics}
+              />
             ) : null}
           </PromptDisclosure>
         ) : null
