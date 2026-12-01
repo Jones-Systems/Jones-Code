@@ -148,7 +148,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Create one new top-level thread, bound to its workspace before the agent starts. Use only when the user requests a standalone top-level thread; use delegate_task for delegated work in a separate session. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After an error or lost reply, retry with the same `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "Create one new top-level thread, bound to its workspace before the agent starts. Use only when the user requests a standalone top-level thread; use delegate_task for delegated work in a separate session. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After an error or lost reply, retry with the same `clientRequestId` and request; it returns the same thread, even after a restart. In a linked environment a retry may be refused with `request_conflict`: the outcome then arrives here as a notice, so do not relaunch. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -230,7 +230,7 @@ const ThreadLaunchLookupTool = Tool.make("t3_thread_launch_lookup", {
   parameters: ClientLaunchKey,
   success: ClientLaunchLookup,
   description:
-    "Look up a keyed launch in this caller's namespace. Absent is not proof of no effect; unknown_effect preparation must not be automatically retried.",
+    "Look up a keyed launch; keys last for the thread's life. Absent is not proof of no effect; unknown_effect preparation must not be automatically retried.",
   dependencies: launchStateDependencies,
 })
   .annotate(Tool.Readonly, true)
@@ -240,7 +240,7 @@ const ThreadLaunchFenceTool = Tool.make("t3_thread_launch_fence", {
   parameters: ClientLaunchKey,
   success: ClientLaunchFence,
   description:
-    "Explicitly fence a keyed launch after a lost response. Returns launched if it won, otherwise authoritative no_effect. A fenced key cannot launch later.",
+    "Explicitly fence a keyed launch after a lost response. Returns launched if it won, otherwise authoritative no_effect. A fenced key cannot launch later. Keys launched before thread-lifetime keys may read no_effect.",
   dependencies: launchStateDependencies,
 }).annotate(Tool.Destructive, true);
 

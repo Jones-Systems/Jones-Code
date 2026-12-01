@@ -98,7 +98,8 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     if (intent.status === "denied")
       return yield* new OrchestratorMcpFailure({
         code: "parent_not_active",
-        message: "The original remote delegation reservation was refused.",
+        message:
+          "The original remote delegation reservation was refused. Use a new clientRequestId for new work.",
       });
     const dispatched = yield* threads.dispatch(intent.envelope.request).pipe(Effect.result);
     if (dispatched._tag === "Failure") {
@@ -114,7 +115,8 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         yield* store.finish(intent.commandId, "denied");
         return yield* new OrchestratorMcpFailure({
           code: "parent_not_active",
-          message: "The original remote delegation reservation was refused.",
+          message:
+            "The original remote delegation reservation was refused. Use a new clientRequestId for new work.",
         });
       }
       return yield* unavailable();
@@ -502,9 +504,10 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     request: unknown,
     envelope: IntentStore.IntentEnvelope,
   ) {
+    // The thread's key can resolve to an intent saved under an earlier credential's id.
     const intent = yield* store.prepare(commandId, request, envelope);
-    const reserved = yield* locked(commandId, reserve(intent));
-    yield* activate(commandId, true);
+    const reserved = yield* locked(intent.commandId, reserve(intent));
+    yield* activate(intent.commandId, true);
     return { taskId: reserved.taskId! };
   });
   const replay = Effect.fn("RemoteDelegationLifecycle.replay")(function* (
@@ -545,6 +548,7 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
   });
   return {
     byTask: store.byTask,
+    byCallerKey: store.findByCallerKey,
     submit,
     replay,
     cancelPending,

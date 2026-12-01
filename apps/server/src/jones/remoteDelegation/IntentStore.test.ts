@@ -354,3 +354,103 @@ it.effect(
       );
     }).pipe(Effect.provide(layer)),
 );
+
+// The same parent thread and key after its credential was re-issued: a new command id and namespace.
+const reissuedId = CommandId.make("remote:intent:reissued");
+const reissued = (
+  id: CommandId = reissuedId,
+  parentThreadId = envelope.request.parentThreadId,
+): Store.IntentEnvelope => ({
+  ...envelope,
+  scope: {
+    ...envelope.scope,
+    requestNamespace: "provider:source:session-2",
+    thread: { ...envelope.scope.thread, threadId: parentThreadId, providerSessionId: "session-2" },
+  },
+  launch: { ...envelope.launch, clientRequestId: `delegate:${parentThreadId}:exact-key` },
+  request: { ...envelope.request, commandId: id, parentThreadId },
+});
+const delegateRequest = { task: "Inspect fixture", clientRequestId: "exact-key" };
+
+it.effect("finds an intent by caller thread and delegate key across request namespaces", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    const found = yield* store.findByCallerKey(
+      envelope.request.parentThreadId,
+      envelope.launch.clientRequestId!,
+      delegateRequest,
+    );
+    assert.equal(found?.commandId, commandId);
+    assert.equal(found?.envelope.scope.requestNamespace, envelope.scope.requestNamespace);
+    assert.isUndefined(
+      yield* store.findByCallerKey(
+        envelope.request.parentThreadId,
+        "delegate:parent:other-key",
+        delegateRequest,
+      ),
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "prepare returns the existing intent when the same thread and key arrive under a new command id",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* Store.make;
+      const original = yield* store.prepare(commandId, delegateRequest, envelope);
+      const replayed = yield* store.prepare(reissuedId, delegateRequest, reissued());
+      assert.equal(replayed.commandId, commandId);
+      assert.equal(replayed.createdAt, original.createdAt);
+      assert.deepEqual(replayed.envelope, envelope);
+      assert.isUndefined(yield* store.get(reissuedId));
+      assert.equal((yield* store.pending).length, 1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("ignores follow-up rows and other threads' keys", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    const followUps = yield* Store.makeFollowUps;
+    const followUpId = CommandId.make("remote:followup:same-key");
+    const followUp = followUpEnvelope(followUpId);
+    // A follow-up row carrying the same wire key is not a launch intent.
+    yield* followUps.prepare(followUpId, delegateRequest, {
+      ...followUp,
+      send: {
+        ...followUp.send,
+        arguments: { ...followUp.send.arguments, clientRequestId: envelope.launch.clientRequestId },
+      },
+    });
+    assert.isUndefined(
+      yield* store.findByCallerKey(
+        envelope.request.parentThreadId,
+        envelope.launch.clientRequestId!,
+        delegateRequest,
+      ),
+    );
+    const other = ThreadId.make("other-parent");
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    assert.isUndefined(
+      yield* store.findByCallerKey(other, `delegate:${other}:exact-key`, delegateRequest),
+    );
+    const separate = yield* store.prepare(reissuedId, delegateRequest, reissued(reissuedId, other));
+    assert.equal(separate.commandId, reissuedId);
+    assert.equal((yield* store.pending).length, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("refuses the same key with a different request across namespaces", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    const changed = { ...delegateRequest, task: "Delete fixture" };
+    const found = yield* store
+      .findByCallerKey(envelope.request.parentThreadId, envelope.launch.clientRequestId!, changed)
+      .pipe(Effect.flip);
+    assert.equal(found.code, "invalid_request");
+    const prepared = yield* store.prepare(reissuedId, changed, reissued()).pipe(Effect.flip);
+    assert.equal(prepared.code, "invalid_request");
+    assert.isUndefined(yield* store.get(reissuedId));
+  }).pipe(Effect.provide(layer)),
+);

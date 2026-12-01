@@ -9,6 +9,7 @@ import {
 } from "./jones/threadActivitySettings.ts";
 import { AgentDecisionSnapshotAccessEnabled } from "./jones/decisionSnapshotAccess.ts";
 import { WorkModeEnabled } from "./jones/workMode.ts";
+import { SettingsFileProblem, settingsFileProblemMessage } from "./jones/settingsHealth.ts";
 import {
   WorkstreamAutoRouteEnabled,
   WorkstreamAutoRouteExcludedIds,
@@ -1925,10 +1926,17 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
     managedBy: Schema.optional(Schema.String),
     /** For `use-disallowed-provider`: the provider's name as users know it. */
     providerLabel: Schema.optional(Schema.String),
+    /** For a `read-file` refusal: why settings.json cannot be used. Older clients ignore it. */
+    settingsFileProblem: Schema.optional(SettingsFileProblem),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    const fileProblem =
+      this.operation === "read-file" || this.operation === "check-exists"
+        ? settingsFileProblemMessage(this.settingsFileProblem, this.settingsPath)
+        : undefined;
+    if (fileProblem !== undefined) return fileProblem;
     if (this.operation === "write-managed-setting") {
       return `${this.managedSetting ?? "This setting"} is managed by ${this.managedBy ?? "your organization"} and cannot be changed.`;
     }

@@ -485,14 +485,32 @@ checks disk space before fetching an archive. A replacement keeps the ready
 build available while it verifies the incoming build. Cleanup releases a slot
 after the worker and its native effects have stopped, the exact allocation is
 unreferenced, and its removal is durable. Pending installs or unresolved
-cleanup can pause new downloads. A published candidate whose trial fails
-continues to count against the limit until the host can confirm it committed.
+cleanup can pause new downloads; installing the ready build frees a slot.
+A published candidate whose trial fails keeps counting against the limit while
+its selection still names it, and while its version is active or the rollback
+target. Otherwise its slot is released once the trial ends. Releasing that slot
+frees only the accounting: the failed build stays in the shared version cache.
+Only the current version's selection can hold a slot; a selection left by an
+earlier version is retired when its stage is removed. A replacement still in
+progress holds both of its builds.
 
 Install publishes the selected private payload into the shared version cache
-after the launcher durably accepts the exact handle. An older launcher uses the
-shared cache and limits new staging allocations until it can account for earlier
-ones. Shared versions remain available to other installers, launchers, and
-rollback. The staging cleanup only removes private update allocations.
+after the launcher durably accepts the exact handle and stops the old server.
+An older launcher uses the shared cache and limits new staging allocations
+until it can account for earlier ones. Shared versions remain available to
+other installers, launchers, and rollback. The staging cleanup only removes
+private update allocations.
+
+Publication waits up to 5 seconds for another updater's runtime lock. If it
+still cannot publish, the launcher records the cause and exits. The service
+manager restarts it, and restart recovery records the Install as failed with no
+effect and starts the previous server, so Install can be retried. The server is
+down for that wait plus the restart delay: 5 seconds under systemd or launchd,
+and up to 1 minute on Windows. An earlier launcher instead left the old server
+running but unable to start work, with the failure recorded as
+`stage-promotion-failed`. Once that host's launcher is refreshed to a version
+with this recovery, Reconcile settles the record as a failure with no effect,
+and Install can proceed. A server update alone does not refresh the launcher.
 
 Install still validates the exact staged source, candidate startup gate, database
 migration compatibility and snapshot capacity before accepting or stopping the

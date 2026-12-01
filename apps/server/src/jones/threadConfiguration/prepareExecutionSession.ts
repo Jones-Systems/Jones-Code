@@ -102,7 +102,6 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
     const generation = writer.runtimeIdentity?.runtimeGeneration;
     const expected = generation === undefined ? undefined : runtimeBinding(writer, generation);
     if (
-      expected === undefined ||
       writer.nativeThreadRef?.driver !== writer.driver ||
       sessions.captureThreadRetirement === undefined
     )
@@ -110,8 +109,41 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
         runId,
         cause: "The original writer has no exact captured retirement binding.",
       });
-    const proof = yield* sessions.captureThreadRetirement(expected);
-    if (proof === null || !Schema.toEquivalence(ProviderRuntimeBinding)(proof.binding, expected))
+    const proof = expected === undefined ? null : yield* sessions.captureThreadRetirement(expected);
+    if (proof === null) {
+      // A writer whose runtime already ended retained no receipt: its session was released, or an
+      // earlier server process bound it. Only the manager's proof that this process holds no
+      // such writer admits the replacement; an unknown writer stays refused.
+      const absent =
+        writer.appThreadId !== null &&
+        writer.providerSessionId !== null &&
+        (yield* (
+          sessions.proveThreadWriterAbsent?.({
+            threadId: writer.appThreadId,
+            providerSessionId: writer.providerSessionId,
+            runtimeGeneration: generation,
+          }) ?? Effect.succeed(false)
+        ));
+      if (!absent)
+        return yield* new ExecutionSessionRevalidationError({
+          runId,
+          cause:
+            expected === undefined
+              ? "The original writer has no exact captured retirement binding."
+              : "Detachment did not retain the original writer retirement.",
+        });
+      yield* Effect.logInfo("jones.prepareExecutionSession.original-writer-absent", {
+        runId,
+        providerThreadId: writer.id,
+        providerSessionId: writer.providerSessionId,
+        recordedGeneration: generation !== undefined,
+      });
+      return;
+    }
+    if (
+      expected === undefined ||
+      !Schema.toEquivalence(ProviderRuntimeBinding)(proof.binding, expected)
+    )
       return yield* new ExecutionSessionRevalidationError({
         runId,
         cause: "Detachment did not retain the original writer retirement.",

@@ -25,6 +25,7 @@ import {
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
+import { SettingsMalformedIssue, SettingsUnreadableIssue } from "./jones/settingsHealth.ts";
 import { ModelCapabilities, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
@@ -47,6 +48,8 @@ const KeybindingsInvalidEntryIssue = Schema.Struct({
 export const ServerConfigIssue = Schema.Union([
   KeybindingsMalformedConfigIssue,
   KeybindingsInvalidEntryIssue,
+  SettingsMalformedIssue,
+  SettingsUnreadableIssue,
 ]);
 export type ServerConfigIssue = typeof ServerConfigIssue.Type;
 
@@ -884,6 +887,8 @@ export type ServerConfigProviderStatusDeltasPayload =
 
 export const ServerConfigSettingsUpdatedPayload = Schema.Struct({
   settings: ServerSettings,
+  /** The settings file's current issues, replacing earlier `settings.*` issues. Older servers omit it. */
+  settingsIssues: Schema.optionalKey(ServerConfigIssues),
 });
 export type ServerConfigSettingsUpdatedPayload = typeof ServerConfigSettingsUpdatedPayload.Type;
 

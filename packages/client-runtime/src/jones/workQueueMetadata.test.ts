@@ -50,22 +50,32 @@ it.effect("binds each metadata query to the selected environment and its credent
     ]);
   }),
 );
-it.effect("retains cookie authentication and rejects private or malformed response fields", () =>
-  Effect.gen(function* () {
-    const layer = layerRemoteHttpClient(async (_url, init) => {
-      expect(init?.credentials).toBe("include");
-      return Response.json({
-        status: "unavailable",
-        reason: "source_unavailable",
-        path: "/private",
+it.effect(
+  "retains cookie authentication and reports private or malformed results as invalid_artifact",
+  () =>
+    Effect.gen(function* () {
+      const credentials: Array<RequestCredentials | undefined> = [];
+      const bodies: unknown[] = [
+        // A private extra key: the closed result rejects it, so its value never reaches the caller.
+        { status: "unavailable", reason: "source_unavailable", path: "/private" },
+        // A malformed result, such as a reason or version this client does not know.
+        { status: "unavailable", reason: "later_reason" },
+        { status: "ready", snapshot: { schema: "codex.t3-work-queue-metadata/v5" } },
+      ];
+      const layer = layerRemoteHttpClient(async (_url, init) => {
+        credentials.push(init?.credentials);
+        return Response.json(bodies[credentials.length - 1]);
       });
-    });
-    const error = yield* fetchWorkQueueMetadata({
-      prepared: connection("local", true),
-      signer,
-    }).pipe(Effect.flip, Effect.provide(layer));
-    expect(error._tag).toBe("RemoteEnvironmentAuthInvalidJsonError");
-  }),
+      for (const _body of bodies) {
+        const result = yield* fetchWorkQueueMetadata({
+          prepared: connection("local", true),
+          signer,
+        }).pipe(Effect.provide(layer));
+        expect(result).toEqual({ status: "unavailable", reason: "invalid_artifact" });
+        expect(JSON.stringify(result)).not.toContain("private");
+      }
+      expect(credentials).toEqual(["include", "include", "include"]);
+    }),
 );
 it.effect("keeps old or unreachable servers unavailable without returning mock or empty rows", () =>
   Effect.gen(function* () {

@@ -125,6 +125,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   /** Bearer HTTP list/assign for personal Workstreams; a later version stays decodable. */
   workstreamsPersonalHttp: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
+  /**
+   * The voice prompt review routes exist on this server. The descriptor is unauthenticated, so this
+   * says only that; whether review is configured or this caller may use it is learned from the
+   * routes. Absent means unknown: older servers serve the routes without it.
+   */
+  voiceReview: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
   queuedSteerBatch: Schema.optionalKey(QueuedSteerBatchCapability),
   workQueueMetadata: Schema.optionalKey(Schema.Boolean),
   settlementOrigins: Schema.optionalKey(SettlementOriginsCapability),

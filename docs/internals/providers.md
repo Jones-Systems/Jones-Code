@@ -39,9 +39,9 @@ See the [adapter](../../packages/provider-pi/src/server/adapter.ts).
 Antigravity separates account profiles per instance while sharing installed executables across the
 environment. It forces file-based credential storage because the native macOS keychain entry would
 otherwise be shared across instances. The launch environment removes ambient Google credentials,
-so an instance cannot silently use another account or billing project. The agent also resolves
-its user-global skill directories under that profile, so the profile links those two directories
-back to the user's real `~/.gemini`; MCP servers, hooks, and rules there stay out of the profile.
+so an instance cannot silently use another account or billing project. The profile shares
+user-global skills and rules from the server user's real `~/.gemini`. MCP server configuration,
+hooks, and credentials stay private to each profile.
 See [profile isolation](../../apps/server/src/provider/antigravityAuthSupport.ts).
 
 The [Antigravity installer](../../apps/server/src/provider/AntigravityInstallation.ts) outlives
@@ -216,6 +216,12 @@ A cancelled linked launch reconciles its original receiver evidence. An
 accepted initial run binds to the task with Stop still owed. A closed launch
 key fences both the first run and late admission registration, so it cannot
 surface as a new approval request.
+
+A turn-start error does not by itself show whether the agent saw the turn: a Claude session
+identity rejection or ended query can also end a turn already under way. Only the adapter's
+`refusedBeforePrompt` mark proves nothing was offered. Staged context is restored on that mark, and
+a refusal that clears within seconds gets [one start retry](../../apps/server/src/jones/provider/prePromptStartRetry.ts)
+in the same attempt. Never set the mark once a prompt offer may have begun.
 
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the

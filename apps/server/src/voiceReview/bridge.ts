@@ -1,7 +1,7 @@
 import {
   VoiceReviewRecentList,
+  VoiceReviewRecentEntry,
   VoiceReviewQueueDeliveryLinks,
-  type VoiceReviewRecentEntry,
   VoiceReviewDiagnostics,
   ThreadRegistrySnapshot,
   ThreadRegistryComposedSnapshot,
@@ -38,11 +38,13 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
+import * as Option from "effect/Option";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect FileSystem OpenFlag cannot express numeric O_NOFOLLOW | O_NONBLOCK credential guards.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - native descriptors preserve guarded open, fstat, bounded read, and finally close on the same credential file.
 import * as NodeFSP from "node:fs/promises";
 import {
+  ignoredLegacyVoiceReviewVariables,
   voiceReviewConfigFromEnv,
   voiceReviewNativeBindingFromEnv,
   type VoiceReviewConfig,
@@ -55,7 +57,12 @@ import {
 
 export const VOICE_REVIEW_MAX_REQUEST_BYTES = 610_000;
 const MAX_RESPONSE_BYTES = 24_000_000;
+const MAX_DIAGNOSTICS_RESPONSE_BYTES = 2_000_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+// Receipt lookups get their own budget after the recent read, and the whole read stays under 13 s.
+const RECEIPT_LOOKUP_BUDGET_MS = 4_000;
+const RECENT_READ_TOTAL_MS = 13_000;
+const MAX_RECEIPT_LOOKUPS = 50;
 const missingSendOptionsRoute = Symbol("missingSendOptionsRoute");
 const Token = Schema.String.check(
   Schema.isMinLength(1),
@@ -65,7 +72,14 @@ const Token = Schema.String.check(
 
 const decodeToken = Schema.decodeUnknownSync(Token);
 const decodeVoiceReviewDraft = Schema.decodeUnknownSync(VoiceReviewDraft);
-const decodeVoiceReviewDraftList = Schema.decodeUnknownSync(VoiceReviewDraftList);
+const decodeVoiceReviewDraftOption = Schema.decodeUnknownOption(VoiceReviewDraft);
+// Lists decode their items one at a time, so one unreadable item cannot fail the whole read.
+const decodeBrokerDraftList = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...VoiceReviewDraftList.fields,
+    drafts: Schema.Array(Schema.Unknown).check(Schema.isMaxLength(200)),
+  }),
+);
 const decodeVoiceReviewMutationResult = Schema.decodeUnknownSync(VoiceReviewMutationResult);
 const decodeVoiceReviewEditSavePayload = Schema.decodeUnknownSync(VoiceReviewEditSavePayload);
 const decodeVoiceReviewEditCancelPayload = Schema.decodeUnknownSync(VoiceReviewEditCancelPayload);
@@ -100,6 +114,123 @@ const decodeCommand = Schema.decodeUnknownSync(
     deliveries: Schema.Array(CommandDelivery).check(Schema.isMaxLength(200)),
   }),
 );
+
+/** The broker no longer keeps this subject's text. A recent entry also reports its text state. */
+const isPastTextRetention = (
+  subject: {
+    readonly draft: Pick<VoiceReviewDraft, "state" | "expires_at">;
+    readonly text_state?: VoiceReviewRecentEntry["text_state"];
+  },
+  brokerNow: number,
+): boolean =>
+  subject.draft.state === "deleted" ||
+  subject.draft.state === "expired" ||
+  brokerNow >= Date.parse(subject.draft.expires_at) ||
+  (subject.text_state !== undefined && subject.text_state !== "available");
+
+/**
+ * Whether queue delivery links are withheld once text retention ends. This is the policy the link
+ * sites use; it follows the fact today. Diagnostics use the fact directly, so changing this policy
+ * never releases manifest text.
+ */
+const withholdsLinksAfterRetention = (
+  entry: Pick<VoiceReviewRecentEntry, "draft" | "text_state">,
+  brokerNow: number,
+): boolean => isPastTextRetention(entry, brokerNow);
+
+const DiagnosticsBrokerBody = Schema.Struct({
+  ...VoiceReviewDiagnostics.fields,
+  jobs: Schema.Array(Schema.Unknown),
+});
+const decodeDiagnosticsBrokerBody = Schema.decodeUnknownSync(DiagnosticsBrokerBody);
+const decodeDiagnosticsJobOption = Schema.decodeUnknownOption(
+  VoiceReviewDiagnostics.fields.jobs.value,
+);
+type DiagnosticsJob = VoiceReviewDiagnostics["jobs"][number];
+const MAX_DIAGNOSTICS_JOBS = 50;
+const MAX_PROJECTED_KEYS = 32;
+const MAX_MANIFEST_STRING_LENGTH = 256;
+const PROJECTED_KEY = /^[A-Za-z0-9_.:-]{1,64}$/;
+/**
+ * Manifest keys whose string values are routing metadata, not prompt text. Every other string is
+ * withheld. An excerpt would need its own entry here, gated by `isPastTextRetention`.
+ */
+const MANIFEST_STRING_KEYS: ReadonlySet<string> = new Set([
+  "schema",
+  "version",
+  "kind",
+  "provider",
+  "model",
+  "effort",
+  "route",
+  "language",
+]);
+const projectRecord = (
+  record: Readonly<Record<string, unknown>>,
+  keep: (key: string, value: unknown) => boolean,
+): { readonly value: Record<string, unknown>; readonly dropped: boolean } => {
+  const value: Record<string, unknown> = {};
+  let kept = 0;
+  let dropped = false;
+  for (const [key, item] of Object.entries(record)) {
+    if (kept >= MAX_PROJECTED_KEYS || !PROJECTED_KEY.test(key) || !keep(key, item)) {
+      dropped = true;
+      continue;
+    }
+    value[key] = item;
+    kept++;
+  }
+  return { value, dropped };
+};
+const keepManifestValue = (key: string, value: unknown) =>
+  value === null ||
+  typeof value === "boolean" ||
+  (typeof value === "number" && Number.isFinite(value)) ||
+  (typeof value === "string" &&
+    MANIFEST_STRING_KEYS.has(key) &&
+    value.length <= MAX_MANIFEST_STRING_LENGTH);
+const keepUsageValue = (_key: string, value: unknown) =>
+  typeof value === "number" && Number.isFinite(value);
+
+/**
+ * Diagnostics carry scalar manifest fields and numeric usage only. Past text retention the manifest
+ * and input digest are withheld entirely. Each withholding is reported in `unavailable`.
+ */
+const projectDiagnosticsJobs = (
+  rawJobs: readonly unknown[],
+  pastRetention: boolean,
+): { readonly jobs: DiagnosticsJob[]; readonly unavailable: ReadonlySet<string> } => {
+  const unavailable = new Set<string>();
+  if (rawJobs.length > MAX_DIAGNOSTICS_JOBS) unavailable.add("jobs");
+  const jobs: DiagnosticsJob[] = [];
+  for (const raw of rawJobs.slice(0, MAX_DIAGNOSTICS_JOBS)) {
+    const decoded = decodeDiagnosticsJobOption(raw);
+    if (Option.isNone(decoded)) {
+      unavailable.add("jobs");
+      continue;
+    }
+    const job = decoded.value;
+    let manifest: Record<string, unknown> = {};
+    if (pastRetention) {
+      if (Object.keys(job.manifest).length > 0 || job.input_digest !== "")
+        unavailable.add("manifest");
+    } else {
+      const projected = projectRecord(job.manifest, keepManifestValue);
+      if (projected.dropped) unavailable.add("manifest_detail");
+      manifest = projected.value;
+    }
+    const usage = projectRecord(job.usage, keepUsageValue);
+    if (usage.dropped) unavailable.add("usage_detail");
+    jobs.push({
+      ...job,
+      input_digest: pastRetention ? "" : job.input_digest,
+      manifest,
+      usage: usage.value,
+    });
+  }
+  return { jobs, unavailable };
+};
+
 const unavailableLinks = (
   reason: Exclude<VoiceReviewQueueDeliveryLinks["reason"], null>,
 ): VoiceReviewQueueDeliveryLinks => ({ status: "unavailable", reason, deliveries: [] });
@@ -185,7 +316,18 @@ export interface VoiceReviewNativeReadPort {
   ) => Promise<readonly VoiceReviewPersonalMembership[]>;
 }
 const decodeThreadRegistryMutationReceipt = Schema.decodeUnknownSync(ThreadRegistryMutationReceipt);
-const decodeVoiceReviewRecentList = Schema.decodeUnknownSync(VoiceReviewRecentList);
+const decodeBrokerRecentList = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...VoiceReviewRecentList.fields,
+    entries: Schema.Array(Schema.Unknown).check(Schema.isMaxLength(200)),
+  }),
+);
+// The omission is this server's own annotation, so a broker-sent value is never decoded or kept.
+const { queue_delivery_omission: _brokerOmission, ...brokerRecentEntryFields } =
+  VoiceReviewRecentEntry.fields;
+const decodeVoiceReviewRecentEntryOption = Schema.decodeUnknownOption(
+  Schema.Struct(brokerRecentEntryFields),
+);
 const decodeThreadRegistrySnapshot = Schema.decodeUnknownSync(ThreadRegistrySnapshot);
 const decodeThreadRegistryComposedSnapshot = Schema.decodeSync(ThreadRegistryComposedSnapshot);
 const decodeThreadRegistryWorkstreams = Schema.decodeUnknownSync(ThreadRegistryWorkstreams);
@@ -213,7 +355,11 @@ export const makeVoiceReviewBridge = (
     trusted: VoiceReviewConfig,
     path: string,
     payload?: unknown,
-    options?: { readonly receiptSignal?: AbortSignal; readonly allowMissingRoute?: boolean },
+    options?: {
+      readonly receiptSignal?: AbortSignal;
+      readonly allowMissingRoute?: boolean;
+      readonly maxResponseBytes?: number;
+    },
   ) => {
     const receiptSignal = options?.receiptSignal;
     const controller = new AbortController();
@@ -252,11 +398,14 @@ export const makeVoiceReviewBridge = (
         if (response.status === 404) throw new VoiceReviewNotFoundError({});
         if (response.status === 409 || response.status === 422 || response.status === 400) {
           if (options?.allowMissingRoute) throw new VoiceReviewUnavailableError({});
+          // A read sends no revision, so a rejected read is not a draft conflict.
+          if (body === undefined && response.status !== 409)
+            throw new VoiceReviewUnavailableError({});
           throw new VoiceReviewConflictError({});
         }
         throw new VoiceReviewUnavailableError({});
       }
-      return await boundedJson(response);
+      return await boundedJson(response, options?.maxResponseBytes);
     } catch (error) {
       if (
         isVoiceReviewNotFoundError(error) ||
@@ -273,8 +422,10 @@ export const makeVoiceReviewBridge = (
   const enrichRecent = async (
     trusted: VoiceReviewConfig,
     entries: readonly VoiceReviewRecentEntry[],
+    brokerNow: number,
     deadline: number,
   ): Promise<readonly VoiceReviewRecentEntry[]> => {
+    // The omission annotates each existing branch; the retention conditions themselves are unchanged.
     // A broker result governs its own entry and prevents a legacy read for the same command.
     const advertisedCommands = new Set<string>();
     for (const entry of entries) {
@@ -284,17 +435,33 @@ export const makeVoiceReviewBridge = (
     }
     const projected = entries.map((entry) => {
       const { command_id: id, queue_delivery_links: embedded, draft } = entry;
+      const annotated = { ...entry, queue_delivery_omission: "none" as const };
       if (embedded !== undefined) {
-        if (embedded?.status !== "ready") return entry;
-        if (entry.text_state !== "available") return { ...entry, queue_delivery_links: null };
+        if (embedded?.status !== "ready") return annotated;
+        if (withholdsLinksAfterRetention(entry, brokerNow))
+          return {
+            ...entry,
+            queue_delivery_links: null,
+            queue_delivery_omission: "text_retention" as const,
+          };
         if (draft.state !== "released" || id === null || id !== draft.command_id || id !== draft.id)
-          return { ...entry, queue_delivery_links: unavailableLinks("invalid_receipt") };
-        return entry;
+          return { ...annotated, queue_delivery_links: unavailableLinks("invalid_receipt") };
+        return annotated;
       }
-      if (id === null) return { ...entry, queue_delivery_links: null };
-      if (entry.text_state !== "available" || advertisedCommands.has(id))
-        return { ...entry, queue_delivery_links: unavailableLinks("source_unavailable") };
-      return entry;
+      if (id === null)
+        return {
+          ...entry,
+          queue_delivery_links: null,
+          queue_delivery_omission: "no_command" as const,
+        };
+      const withheld = withholdsLinksAfterRetention(entry, brokerNow);
+      if (withheld || advertisedCommands.has(id))
+        return {
+          ...entry,
+          queue_delivery_links: unavailableLinks("source_unavailable"),
+          queue_delivery_omission: withheld ? ("text_retention" as const) : ("none" as const),
+        };
+      return annotated;
     });
 
     const links = new Map<string, VoiceReviewQueueDeliveryLinks>();
@@ -307,8 +474,11 @@ export const makeVoiceReviewBridge = (
         ),
       ),
     );
-    for (const id of commands) links.set(id, unavailableLinks("limit"));
-    const selected = commands.slice(0, 50);
+    // Only commands beyond the lookup cap are "limit"; a selected lookup that never answers is
+    // "source_unavailable", and a result that arrives is kept.
+    const selected = commands.slice(0, MAX_RECEIPT_LOOKUPS);
+    for (const id of commands.slice(MAX_RECEIPT_LOOKUPS)) links.set(id, unavailableLinks("limit"));
+    for (const id of selected) links.set(id, unavailableLinks("source_unavailable"));
     const remaining = Math.max(0, deadline - now());
     if (selected.length > 0 && remaining > 0) {
       const controller = new AbortController();
@@ -350,7 +520,6 @@ export const makeVoiceReviewBridge = (
             }
             continue;
           }
-          if (controller.signal.aborted || now() >= deadline) continue;
           try {
             if (
               raw !== null &&
@@ -452,14 +621,32 @@ export const makeVoiceReviewBridge = (
   return {
     recent: async (principal: EnvironmentSessionPrincipalShape, limit = 50) => {
       const trusted = authorize(principal, false);
-      const deadline = now() + REQUEST_TIMEOUT_MS;
-      const result = decodeVoiceReviewRecentList(
+      const startedAt = now();
+      const brokerList = decodeBrokerRecentList(
         await request(
           trusted,
           `/v1/prompt-review/recent?source_id=${encodeURIComponent(trusted.source_id)}&limit=${checkedLimit(limit)}`,
         ),
       );
+      const readable = brokerList.entries.flatMap((raw) => {
+        const entry = decodeVoiceReviewRecentEntryOption(raw);
+        return Option.isSome(entry) ? [entry.value] : [];
+      });
+      const result =
+        readable.length === brokerList.entries.length
+          ? { ...brokerList, entries: readable }
+          : {
+              ...brokerList,
+              entries: readable,
+              partial: true,
+              unavailable: brokerList.unavailable.includes("entries")
+                ? brokerList.unavailable
+                : [...brokerList.unavailable, "entries"],
+            };
       const brokerTime = Date.parse(result.server_now);
+      const elapsed = now() - startedAt;
+      const deadline =
+        now() + Math.max(0, Math.min(RECEIPT_LOOKUP_BUDGET_MS, RECENT_READ_TOTAL_MS - elapsed));
       return {
         ...result,
         entries: await enrichRecent(
@@ -490,6 +677,7 @@ export const makeVoiceReviewBridge = (
                 draft: { ...entry.draft, text: null },
               };
             }),
+          brokerTime,
           deadline,
         ),
       };
@@ -589,13 +777,34 @@ export const makeVoiceReviewBridge = (
       metadataMutation(principal, "/v1/registry/labels", decodeThreadRegistryLabelPayload(payload)),
     diagnostics: async (principal: EnvironmentSessionPrincipalShape, id: string) => {
       const trusted = authorize(principal, false);
-      await get(principal, id);
-      const result = decodeVoiceReviewDiagnostics(
-        await request(trusted, `/v1/prompt-review/drafts/${encodeURIComponent(id)}/diagnostics`),
-      );
+      const draft = await get(principal, id);
+      let raw: unknown;
+      try {
+        raw = await request(trusted, `${draftPath(id)}/diagnostics`, undefined, {
+          maxResponseBytes: MAX_DIAGNOSTICS_RESPONSE_BYTES,
+        });
+      } catch (error) {
+        // The draft was just read, so a 404 here means a broker without the diagnostics route.
+        if (isVoiceReviewNotFoundError(error)) throw new VoiceReviewUnavailableError({});
+        throw error;
+      }
+      const result = decodeDiagnosticsBrokerBody(raw);
       if (result.draft_id !== id || result.source_id !== trusted.source_id)
         throw new VoiceReviewNotFoundError({});
-      return result;
+      // The retention fact, not the link policy: manifest text stays withheld under either answer.
+      const projected = projectDiagnosticsJobs(
+        result.jobs,
+        isPastTextRetention({ draft }, Date.parse(draft.server_now)),
+      );
+      const unavailable = [...result.unavailable];
+      for (const token of projected.unavailable)
+        if (!unavailable.includes(token)) unavailable.push(token);
+      return decodeVoiceReviewDiagnostics({
+        ...result,
+        jobs: projected.jobs,
+        unavailable,
+        current_draft_revision: draft.revision,
+      });
     },
     list: async (
       principal: EnvironmentSessionPrincipalShape,
@@ -603,15 +812,20 @@ export const makeVoiceReviewBridge = (
       limit: number,
     ) => {
       const trusted = authorize(principal, false);
-      const list = decodeVoiceReviewDraftList(
+      const list = decodeBrokerDraftList(
         await request(
           trusted,
           `/v1/prompt-review/drafts?scope=${scope}&limit=${checkedLimit(limit)}&source_id=${encodeURIComponent(trusted.source_id)}`,
         ),
       );
+      const drafts = list.drafts.flatMap((raw) => {
+        const draft = decodeVoiceReviewDraftOption(raw);
+        return Option.isSome(draft) ? [draft.value] : [];
+      });
       return {
-        ...list,
-        drafts: list.drafts.filter((draft) => draft.source_id === trusted.source_id),
+        server_now: list.server_now,
+        drafts: drafts.filter((draft) => draft.source_id === trusted.source_id),
+        omitted_draft_count: list.drafts.length - drafts.length,
       };
     },
     get,
@@ -819,6 +1033,9 @@ export const dependenciesLayer = Layer.sync(VoiceReviewDependencies, () => ({
 export const dependenciesLayerLive = Layer.effect(
   VoiceReviewDependencies,
   Effect.gen(function* () {
+    const ignored = ignoredLegacyVoiceReviewVariables(process.env);
+    if (ignored.length > 0)
+      yield* Effect.logWarning("Ignoring retired voice review variables.", { names: ignored });
     const compositionFactory = yield* makeVoiceReviewCompositionFactory();
     return {
       config: voiceReviewConfigFromEnv(process.env),

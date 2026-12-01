@@ -1161,50 +1161,59 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-content-refresh-" });
         yield* writeTextFile(cwd, "src/notes.ts", "const needle = 1;\n");
-        let scansOutlastWait = false;
         const waiting = Promise.withResolvers<void>();
         const finishWait = Promise.withResolvers<void>();
         let finders = 0;
-        let rescans = 0;
+        let residentSearches = 0;
+        let passiveScans = 0;
+        const replacementGrep = vi.fn<FileFinder["grepAsync"]>(async () => {
+          throw new Error("the replacement is still scanning");
+        });
+        const replacement = {
+          destroy: vi.fn(),
+          grepAsync: replacementGrep,
+          waitForIndexReady: async () => {
+            waiting.resolve();
+            await finishWait.promise;
+            return { ok: true, value: false };
+          },
+          getScanProgressAsync: async () => ({
+            ok: true,
+            value: {
+              isScanning: true,
+              scannedFilesCount: 0,
+              isWatcherReady: false,
+              isWarmupComplete: false,
+            },
+          }),
+        } satisfies Pick<
+          FileFinder,
+          "destroy" | "grepAsync" | "waitForIndexReady" | "getScanProgressAsync"
+        >;
         const createFinder = FileFinder.create.bind(FileFinder);
         vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+          if (++finders > 1) return { ok: true, value: replacement as unknown as FileFinder };
           const created = createFinder(options);
-          if (created.ok) {
-            const finder = created.value;
-            finders += 1;
-            // The synchronous rescan and grep wait on fff's picker lock on the event loop.
-            finder.scanFiles = () => {
-              throw new Error("refresh must not rescan on the JS thread");
-            };
-            finder.grep = () => {
-              throw new Error("search must not grep on the JS thread");
-            };
-            const reindexAsync = finder.reindexAsync.bind(finder);
-            finder.reindexAsync = (root) => {
-              rescans += 1;
-              return reindexAsync(root);
-            };
-            const waitForIndexReady = finder.waitForIndexReady.bind(finder);
-            finder.waitForIndexReady = async (timeoutMs) => {
-              if (!scansOutlastWait) return waitForIndexReady(timeoutMs);
-              waiting.resolve();
-              await finishWait.promise;
-              return { ok: true, value: false };
-            };
-            const getScanProgressAsync = finder.getScanProgressAsync.bind(finder);
-            finder.getScanProgressAsync = () =>
-              scansOutlastWait
-                ? Promise.resolve({
-                    ok: true,
-                    value: {
-                      isScanning: true,
-                      scannedFilesCount: 0,
-                      isWatcherReady: false,
-                      isWarmupComplete: false,
-                    },
-                  })
-                : getScanProgressAsync();
-          }
+          if (!created.ok) return created;
+          const finder = created.value;
+          finder.scanFiles = () => {
+            throw new Error("refresh must not rescan on the JS thread");
+          };
+          finder.grep = () => {
+            throw new Error("search must not grep on the JS thread");
+          };
+          finder.reindexAsync = async () => {
+            throw new Error("refresh must not restart the resident finder");
+          };
+          finder.scanFilesAsync = async () => {
+            passiveScans += 1;
+            return { ok: true, value: undefined };
+          };
+          const grep = finder.grepAsync.bind(finder);
+          finder.grepAsync = (...args) => {
+            residentSearches += 1;
+            return grep(...args);
+          };
           return created;
         });
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -1216,22 +1225,34 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           wholeWord: false,
           useRegex: false,
         });
-        yield* searchNeedle;
 
-        scansOutlastWait = true;
+        const primed = yield* searchNeedle;
+        expect(primed.matches.map((match) => match.path)).toEqual(["src/notes.ts"]);
+        expect(residentSearches).toBeGreaterThan(0);
+        expect(finders).toBe(1);
+
         const refresh = yield* workspaceEntries.refresh(cwd).pipe(Effect.forkChild);
-        yield* Effect.promise(() => waiting.promise);
-        yield* workspaceEntries.refresh(cwd, "passive");
-        finishWait.resolve();
+        yield* Effect.gen(function* () {
+          yield* Effect.raceFirst(
+            Effect.promise(() => waiting.promise),
+            Fiber.join(refresh).pipe(
+              Effect.andThen(
+                Effect.die(new Error("Refresh finished without waiting for its replacement")),
+              ),
+            ),
+          );
+          yield* workspaceEntries.refresh(cwd, "passive");
+        }).pipe(Effect.ensuring(Effect.sync(() => finishWait.resolve())));
         yield* Fiber.join(refresh);
         yield* TestClock.adjust("2 minutes");
         yield* workspaceEntries.refresh(cwd, "passive");
-        scansOutlastWait = false;
+        const searchesBefore = residentSearches;
         const result = yield* searchNeedle;
 
         expect(result.matches.map((match) => match.path)).toEqual(["src/notes.ts"]);
-        // The second search ran on the rescanned live finder, not a rebuild.
-        expect({ finders, rescans }).toEqual({ finders: 1, rescans: 1 });
+        expect(residentSearches).toBeGreaterThan(searchesBefore);
+        expect(replacementGrep).not.toHaveBeenCalled();
+        expect({ finders, passiveScans }).toEqual({ finders: 2, passiveScans: 0 });
       }).pipe(Effect.provide(TestClock.layer())),
     );
 

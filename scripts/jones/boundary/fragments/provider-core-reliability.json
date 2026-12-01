@@ -21,6 +21,7 @@
     "apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts",
     "apps/mobile/src/jones/threadConfiguration/outboxDrainReplay.test.ts",
     "apps/mobile/src/jones/threadConfiguration/outboxRecovery.test.ts",
+    "apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts",
     "apps/web/src/jones/threadConfiguration/providerAvailability.browser.test.tsx",
     "apps/web/src/jones/threadConfiguration/sendPaths.browser.test.tsx",
     "apps/mobile/src/jones/threadConfiguration/outboxDeliveryContract.ts",

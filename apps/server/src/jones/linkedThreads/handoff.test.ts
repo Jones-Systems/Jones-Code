@@ -54,6 +54,7 @@ import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "./LinkedThreads.ts";
 import * as Launch from "./launchTransport.ts";
 import * as Handoff from "./handoff.ts";
+import { linkedLaunchIntentRecorded } from "../peerTransport/Forwarding.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
@@ -679,4 +680,33 @@ it("bounds prefixed keys without losing deterministic retries", () => {
   expect(handoffRequestKey(key, true)).toBe(handoffRequestKey(key, true));
   expect(handoffRequestKey(key, true)).not.toBe(handoffRequestKey(key + "y", true));
   expect(handoffRequestKey("key", true)).toBe("handoff:key:message");
+});
+
+it.effect("does not advise a retry when the linked launch already has durable intent", () => {
+  const away = EnvironmentId.make("away");
+  const forwarded: string[] = [];
+  const f = fixture(undefined, {
+    forwarding: (_scope, tool) => {
+      forwarded.push(tool.name);
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "request_conflict",
+          message: linkedLaunchIntentRecorded,
+        }),
+      ) as never;
+    },
+  });
+  return Effect.gen(function* () {
+    const handoffs = yield* Handoff.ThreadHandoff;
+    const result = yield* handoffs.execute(
+      { ...input, to: { type: "new", environmentId: away, title: "Continue" } },
+      gate,
+    );
+    expect(forwarded).toEqual(["t3_thread_launch"]);
+    expect(result.destination).toBeNull();
+    expect(result.detail).not.toMatch(/retry only/i);
+    expect(result.detail).toMatch(/was not sent again/);
+    expect(result.detail).toMatch(/linked launch result notice/);
+    expect(f.launchKeys).toEqual([]);
+  }).pipe(Effect.provide(f.layer));
 });

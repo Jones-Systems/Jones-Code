@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import {
+  cachedTestEnv,
   cachedTestReportPath,
   cachedTestTaskName,
   cachedTestTasks,
@@ -36,6 +37,22 @@ describe("cachedTestTasks", () => {
     );
     const key = Object.keys(first).find((key) => key !== "test-cache")!;
     expect(second[key]).toEqual(first[key]);
+  });
+
+  it("passes the checkout scratch to cached tasks and keys their results on it", () => {
+    // Cached tasks run in a clean environment; an undeclared variable never reaches Vitest.
+    expect(cachedTestEnv).toContain("JONES_CHECKOUT_TEST_SCRATCH");
+    const tasks = cachedTestTasks(
+      JSON.stringify({
+        run: "r",
+        files: ["src/a.test.ts", "src/fresh.test.ts"],
+        groupSize: 1,
+        uncached: ["src/fresh.test.ts"],
+      }),
+    );
+    const cached = tasks[cachedTestTaskName(["src/a.test.ts"])]!.cache;
+    expect(cached === false ? [] : cached.env).toContain("JONES_CHECKOUT_TEST_SCRATCH");
+    expect(tasks[cachedTestTaskName(["src/fresh.test.ts"])]!.cache).toBe(false);
   });
 
   it("keeps shell metacharacters in filenames out of the command", () => {

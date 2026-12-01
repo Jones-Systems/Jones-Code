@@ -1,5 +1,6 @@
 import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
 import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
+import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
@@ -20,6 +21,7 @@ import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
 import * as PreSessionFailure from "../jones/workspaceRecreation/PreSessionFailure.ts";
 import * as CheckoutRecreation from "../jones/workspaceRecreation/Runtime.ts";
 import * as CheckoutRecovery from "../jones/workspaceRecreation/Recovery.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
@@ -1812,6 +1814,46 @@ export const layer: Layer.Layer<
         offer.applied.branch === savedBranch;
       let recoverySourcePath = appliedRecovery ? offer.worktreePath : undefined;
       let recreatedWorkspace = appliedRecovery;
+      // Jones: a missing registered project root is recreated before any session uses it.
+      const rootProject =
+        input.nativeCreationGuard === undefined
+          ? yield* beforeSession(
+              "preflight",
+              projects.getById(projection.thread.projectId).pipe(Effect.map(Option.getOrUndefined)),
+            )
+          : undefined;
+      const rootNotice =
+        rootProject === undefined
+          ? null
+          : yield* ProjectRootRecovery.beforeTurn({
+              projectId: rootProject.id,
+              runId,
+              workspaceRoot: rootProject.workspaceRoot,
+              repositoryRemoteUrl: rootProject.repositoryIdentity?.locator.remoteUrl ?? null,
+            });
+      if (rootNotice !== null) {
+        const event = ProjectRootRecovery.noticeEvent({
+          run,
+          itemId: idAllocator.derive.runSignalTurnItem({ runId, signal: rootNotice.signal }),
+          nodeId: rootNode.id,
+          providerThreadId: providerThread.id,
+          turnItems: projection.turnItems,
+          now: yield* DateTime.now,
+          notice: rootNotice,
+        });
+        const id = yield* idAllocator.allocate.event({ threadId: input.threadId });
+        yield* eventSink.writeIfRunCurrent({
+          threadId: input.threadId,
+          runId,
+          activeAttemptId: attempt.id,
+          expectedStatus: "starting",
+          events: [{ id, ...event }],
+        });
+        projection = yield* beforeSession(
+          "preflight",
+          projectionStore.getTurnStartContext(input.threadId, runId),
+        );
+      }
       if (worktreePath !== null && !preparedCheckoutRequired) {
         if (input.nativeCreationGuard !== undefined && !(yield* fileSystem.exists(worktreePath)))
           return yield* new ProviderTurnStartError({
@@ -4371,8 +4413,34 @@ export const layer: Layer.Layer<
               yield* revalidateDispatch;
             }
             // The adapter confirms the captured continuation session at its native boundary.
+            const nativeStart = compact
+              ? session.compactThread!(dispatchInput)
+              : session.startTurn(dispatchInput);
             yield* withNativeStartContext(
-              compact ? session.compactThread!(dispatchInput) : session.startTurn(dispatchInput),
+              retryPrePromptStartRefusalOnce(nativeStart, {
+                guarded: requiredNativeSession !== undefined,
+                // Stop can leave the run running while it interrupts background work, so read
+                // the run's stop request too. A failed check still refuses before the prompt.
+                stillCurrent: Effect.gen(function* () {
+                  if (!(yield* isCurrentAttemptInStatus("running"))) return false;
+                  if (yield* projectionStore.hasRunInterruptRequest(projection.thread.id, run.id))
+                    return false;
+                  yield* dispatchInput.revalidateStartAdmission ?? revalidateDispatch;
+                  return true;
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterTurnStartError({
+                        driver: session.driver,
+                        threadId: projection.thread.id,
+                        providerThreadId: runningProviderThread.id,
+                        runId: run.id,
+                        cause,
+                        refusedBeforePrompt: true,
+                      }),
+                  ),
+                ),
+              }),
             );
             return true;
           }),

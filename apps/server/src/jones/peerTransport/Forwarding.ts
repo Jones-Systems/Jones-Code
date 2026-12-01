@@ -41,6 +41,11 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type { ObservationRow } from "../remoteAdmissionOrigin/OriginStore.ts";
+import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
+
+/** A linked launch retried under a key that already has durable origin intent. */
+export const linkedLaunchIntentRecorded =
+  "This launch key already has durable intent here and was not sent again. Its outcome arrives in this thread as a linked launch result notice; do not launch a replacement.";
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
@@ -146,6 +151,7 @@ export const make = Effect.gen(function* () {
       });
     }
     const hasStableClientRequestId = typeof args.clientRequestId === "string";
+    const callerKey = hasStableClientRequestId ? String(args.clientRequestId) : undefined;
     if (typeof args.clientRequestId === "string") {
       args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
     }
@@ -162,6 +168,10 @@ export const make = Effect.gen(function* () {
       caller.caller !== undefined &&
       args.delegatedFrom === undefined
     ) {
+      // The agent's own key outlives its credential, so a retry after a re-issue reaches the
+      // same origin intent and the same receiver key. Persisted scopes keep the rewrite above.
+      if (callerKey !== undefined)
+        args.clientRequestId = yield* scopedRequestId(callerKeyNamespace(scope), callerKey);
       if (typeof args.clientRequestId !== "string")
         args.clientRequestId = yield* scopedRequestId(
           scope.requestNamespace,
@@ -210,8 +220,7 @@ export const make = Effect.gen(function* () {
         if (!prepared.transmit)
           return yield* new OrchestratorMcpFailure({
             code: "request_conflict",
-            message:
-              "This launch key already has durable intent. Its outcome must be observed; it was not transmitted again.",
+            message: linkedLaunchIntentRecorded,
           });
         launchObservation = prepared;
       }
@@ -385,6 +394,8 @@ export const make = Effect.gen(function* () {
       toolName === "t3_thread_launch" ||
       toolName === "t3_thread_import" ||
       toolName === "t3_thread_link" ||
+      // The receiver authorizes a linked caller's link reads against its bound origin thread.
+      toolName === "t3_thread_links" ||
       toolName === "t3_thread_request_observe" ||
       (toolName === "t3_thread_wait" && args.remoteTaskSend !== undefined) ||
       toolName === "t3_delegated_launch_cancel" ||

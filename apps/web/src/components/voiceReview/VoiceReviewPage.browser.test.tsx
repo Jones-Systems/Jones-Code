@@ -4,7 +4,12 @@ import type { PersonalEnvironmentState } from "@t3tools/client-runtime/jones/wor
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
-import { EnvironmentVoiceReview } from "./VoiceReviewPage";
+import {
+  EnvironmentVoiceReview,
+  RELEASED_WAIT_MS,
+  RELEASED_WAITING_LABEL,
+} from "./VoiceReviewPage";
+import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import type { VoiceReviewTransport } from "./voiceReviewActions";
 
 const voice = vi.hoisted(() => ({
@@ -378,6 +383,8 @@ describe("Pending inline composition", () => {
     const capped = Array.from({ length: 49 }, (_, i) => ({ ...second, id: `capped-${i}` }));
     voice.list.mockResolvedValue({ drafts: [second, ...capped] });
     await act(() => vi.advanceTimersByTimeAsync(3_000));
+    // Leaving the list runs the one automatic recheck; the same revision keeps it unconfirmed.
+    expect(voice.get).toHaveBeenCalledTimes(2);
     await screen.rerender(pending(second.id));
     await screen.rerender(pending());
     expect((textarea.element() as HTMLTextAreaElement).value).toBe("Local follow-up");
@@ -394,7 +401,7 @@ describe("Pending inline composition", () => {
     });
     const check = screen.getByRole("button", { name: "Check current state" });
     await act(() => (check.element() as HTMLButtonElement).click());
-    expect(voice.get.mock.calls).toEqual([[draft.id], [draft.id]]);
+    expect(voice.get.mock.calls).toEqual([[draft.id], [draft.id], [draft.id]]);
     expect(voice.sendReviewed).toHaveBeenCalledTimes(1);
     expect(voice.mutate).toHaveBeenCalledTimes(1);
     expect(screen.container.textContent).toContain("This prompt has ended");
@@ -458,5 +465,456 @@ describe("Pending inline composition", () => {
     );
     expect(screen.container.textContent).not.toContain("The result is uncertain");
     expect(screen.container.textContent).toContain("Review fixture");
+  });
+
+  it("shows the newest revision of the list and controller drafts", async () => {
+    using _fixture = setupVoiceFixture();
+    const paused = { ...draft, revision: draft.revision + 1, state: "paused" } as const;
+    voice.mutate.mockResolvedValueOnce({ draft: paused, edit_handle: null });
+    using _timers = fakeTimers();
+    await using screen = await render(pending(), { router: false });
+    const group = (label: string) =>
+      screen.container.querySelector(`ul[aria-label="Pending prompts: ${label}"]`)?.textContent ??
+      "";
+    // This list read started before the pause, so it still reports the older revision.
+    let resolveList!: (value: { drafts: VoiceReviewDraft[] }) => void;
+    voice.list.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveList = resolve;
+      }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    const pause = screen.getByRole("button", { name: "Pause prompt to Review fixture" });
+    await act(() => (pause.element() as HTMLButtonElement).click());
+    await act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(group("Paused")).toContain("Review fixture");
+    await act(() => resolveList({ drafts: [draft, second] }));
+    expect(group("Paused")).toContain("Review fixture");
+    expect(group("Releasing")).not.toContain("Review fixture");
+    // A newer list sample wins over the controller's older observation.
+    voice.list.mockResolvedValue({
+      drafts: [{ ...draft, revision: draft.revision + 2, state: "held" }, second],
+    });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(group("Releasing")).toContain("Review fixture");
+    expect(group("Paused")).not.toContain("Review fixture");
+  });
+
+  it("a sent prompt leaves the Pending count but stays visible until Queued shows it", async () => {
+    using _fixture = setupVoiceFixture();
+    const released = {
+      ...draft,
+      revision: draft.revision + 1,
+      state: "released",
+      command_id: "fixture-command",
+    } as const;
+    voice.mutate.mockResolvedValueOnce({ draft: released, edit_handle: null });
+    const counts = vi.fn();
+    const onReleased = vi.fn();
+    using _timers = fakeTimers();
+    const view = (recentDraftIds: ReadonlySet<string>) => (
+      <EnvironmentVoiceReview
+        environmentId={environmentId}
+        linkedKey={`voice:${draft.id}`}
+        onPendingCountChange={counts}
+        onReleased={onReleased}
+        recentDraftIds={recentDraftIds}
+      />
+    );
+    await using screen = await render(view(new Set()), { router: false });
+    expect(counts).toHaveBeenLastCalledWith({ count: 2, qualifier: "" });
+    const row = () =>
+      [...screen.container.querySelectorAll('ul[aria-label^="Pending prompts:"] li')].find((item) =>
+        item.textContent?.includes("Review fixture"),
+      );
+    await act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Send now to Review fixture"]')!
+        .click(),
+    );
+    expect(voice.mutate).toHaveBeenCalledExactlyOnceWith(draft.id, "send-now", {
+      expected_revision: draft.revision,
+    });
+    expect(onReleased).toHaveBeenCalledOnce();
+    expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    expect(screen.container.textContent).toContain(
+      "Released to the queue. Waiting for the next Queued read.",
+    );
+    expect(screen.container.querySelector('button[aria-label^="Send now"]')).toBeNull();
+    // An older list read and then one without the prompt keep it visible and uncounted.
+    voice.list.mockResolvedValueOnce({ drafts: [draft, second] });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
+    voice.list.mockResolvedValue({ drafts: [second] });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
+    expect(onReleased).toHaveBeenCalledOnce();
+    // The recent read now lists it, so it is under Queued and leaves Pending. Focus in the
+    // list pins departing rows, so release it first.
+    await act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await act(() => screen.rerender(view(new Set([draft.id]))));
+    expect(row()).toBeUndefined();
+    expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
+    // Leaving the recent read later does not bring it back.
+    await act(() => screen.rerender(view(new Set())));
+    expect(row()).toBeUndefined();
+  });
+
+  it("marks routing diagnostics stale after the draft revision advances", async () => {
+    const diagnostics = vi.fn(async (id: string) => ({
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: id,
+      source_id: draft.source_id,
+      draft_revision: 2,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: [],
+    }));
+    const view = (revision: number) => (
+      <RoutingDiagnostics
+        draftId={draft.id}
+        currentRevision={revision}
+        fetchDiagnostics={diagnostics}
+      />
+    );
+    await using screen = await render(view(2), { router: false });
+    await expect.element(screen.getByText("Routing: proposed · prompt revision 2")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Read at revision");
+    await act(() => screen.rerender(view(3)));
+    expect(screen.container.textContent).toContain(
+      "Read at revision 2; the prompt is now at revision 3. Refresh diagnostics.",
+    );
+    // An older caller view is not newer than the reading.
+    await act(() => screen.rerender(view(1)));
+    expect(screen.container.textContent).not.toContain("Read at revision");
+    expect(diagnostics).toHaveBeenCalledOnce();
+  });
+
+  it("prefers the revision the server read alongside the diagnostics", async () => {
+    const diagnostics = vi.fn(async (id: string) => ({
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: id,
+      source_id: draft.source_id,
+      draft_revision: 2,
+      current_draft_revision: 4,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: [],
+    }));
+    await using screen = await render(
+      <RoutingDiagnostics draftId={draft.id} currentRevision={2} fetchDiagnostics={diagnostics} />,
+      { router: false },
+    );
+    await expect
+      .element(
+        screen.getByText(
+          "Read at revision 2; the prompt is now at revision 4. Refresh diagnostics.",
+        ),
+      )
+      .toBeVisible();
+  });
+
+  it("marks a server-current reading stale after the caller's prompt advances", async () => {
+    const diagnostics = vi.fn(async (id: string) => ({
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: id,
+      source_id: draft.source_id,
+      draft_revision: 3,
+      current_draft_revision: 3,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: [],
+    }));
+    const view = (revision: number) => (
+      <RoutingDiagnostics
+        draftId={draft.id}
+        currentRevision={revision}
+        fetchDiagnostics={diagnostics}
+      />
+    );
+    await using screen = await render(view(3), { router: false });
+    await expect.element(screen.getByText("Routing: proposed · prompt revision 3")).toBeVisible();
+    expect(screen.container.textContent).not.toContain("Read at revision");
+    await act(() => screen.rerender(view(4)));
+    expect(screen.container.textContent).toContain(
+      "Read at revision 3; the prompt is now at revision 4. Refresh diagnostics.",
+    );
+    expect(diagnostics).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the previous diagnostics reading during a refresh and labels withheld fields", async () => {
+    const reading = {
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: draft.id,
+      source_id: draft.source_id,
+      draft_revision: 2,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: ["manifest", "usage_detail", "jobs", "manifest_detail", "future_token"],
+    };
+    let failNext!: (cause: unknown) => void;
+    const diagnostics = vi
+      .fn()
+      .mockResolvedValueOnce(reading)
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failNext = reject;
+        }),
+      );
+    await using screen = await render(
+      <RoutingDiagnostics draftId={draft.id} currentRevision={2} fetchDiagnostics={diagnostics} />,
+      { router: false },
+    );
+    await expect.element(screen.getByText("Routing: proposed · prompt revision 2")).toBeVisible();
+    const text = () => screen.container.textContent ?? "";
+    expect(text()).toContain("Context coverage is not shown for this prompt.");
+    expect(text()).toContain("Some context coverage details are not shown.");
+    expect(text()).toContain("Some usage details are not shown.");
+    expect(text()).toContain("Only the most recent routing jobs are shown.");
+    expect(text()).toContain("future_token");
+    await screen.getByRole("button", { name: "Refresh diagnostics" }).click();
+    expect(text()).toContain("Loading routing diagnostics…");
+    expect(text()).toContain("Routing: proposed · prompt revision 2");
+    await act(() => failNext(new Error("diagnostics read failed")));
+    expect(text()).toContain(
+      "Routing diagnostics could not be refreshed. Showing the previous reading.",
+    );
+    expect(text()).toContain("Routing: proposed · prompt revision 2");
+  });
+
+  it("drops the previous diagnostics reading when the server refuses a refresh", async () => {
+    const reading = {
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: draft.id,
+      source_id: draft.source_id,
+      draft_revision: 2,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: ["future_token", "future_token"],
+    };
+    const diagnostics = vi
+      .fn()
+      .mockResolvedValueOnce(reading)
+      .mockRejectedValueOnce({ _tag: "VoiceReviewNotFoundError" });
+    await using screen = await render(
+      <RoutingDiagnostics draftId={draft.id} currentRevision={2} fetchDiagnostics={diagnostics} />,
+      { router: false },
+    );
+    await expect.element(screen.getByText("Routing: proposed · prompt revision 2")).toBeVisible();
+    // A repeated token shows once, so its list key stays unique.
+    expect(screen.container.querySelectorAll('ul[aria-label="Not shown"] li')).toHaveLength(1);
+    await screen.getByRole("button", { name: "Refresh diagnostics" }).click();
+    await expect
+      .element(screen.getByText("Routing diagnostics are not available for this prompt."))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Routing: proposed");
+    expect(screen.container.textContent).not.toContain("future_token");
+  });
+
+  it("says pending prompts could not be read when no read has succeeded", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockRejectedValue(new Error("Pending read failed"));
+    await using screen = await render(pending(), { router: false });
+    await expect
+      .element(screen.getByText("Pending prompts could not be read. Check again shortly."))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Showing the last read");
+  });
+
+  it("keeps the editor usable when one pending read fails", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    await using screen = await render(pending(), { router: false });
+    const textarea = () =>
+      screen
+        .getByRole("textbox", { name: "Prompt text to Review fixture" })
+        .element() as HTMLTextAreaElement;
+    expect(textarea().readOnly).toBe(false);
+    expect(voice.sendOptions).toHaveBeenCalledOnce();
+    voice.list.mockRejectedValue({ _tag: "VoiceReviewUnavailableError" });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(screen.container.textContent).toContain(
+      "Pending prompts could not be refreshed. Showing the last read.",
+    );
+    expect(textarea().readOnly).toBe(false);
+    expect(voice.sendOptions).toHaveBeenCalledOnce();
+    expect(screen.container.textContent).not.toContain("Last known");
+    expect(screen.container.textContent).not.toContain("Actions are unavailable");
+    await act(() => input(textarea(), "Still typing"));
+    expect(voice.mutate).toHaveBeenCalledWith(draft.id, "edit-begin", {
+      expected_revision: draft.revision,
+    });
+  });
+
+  it("blocks actions when the pending read is forbidden or not configured", async () => {
+    for (const _tag of ["VoiceReviewForbiddenError", "VoiceReviewNotConfiguredError"]) {
+      using _fixture = setupVoiceFixture();
+      using _timers = fakeTimers();
+      await using screen = await render(pending(), { router: false });
+      voice.list.mockRejectedValue({ _tag });
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
+      expect((textarea.element() as HTMLTextAreaElement).readOnly).toBe(true);
+      expect(screen.container.textContent).toContain("Actions are unavailable");
+    }
+  });
+
+  it("shows a released row without prompt text and drops it after the wait", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    const secret = "Released prompt words that must not stay on screen";
+    voice.list.mockResolvedValue({
+      drafts: [
+        { ...draft, state: "released", text: secret, command_id: "fixture-command" },
+        second,
+      ],
+    });
+    const counts = vi.fn();
+    await using screen = await render(
+      <EnvironmentVoiceReview
+        environmentId={environmentId}
+        linkedKey={`voice:${draft.id}`}
+        onPendingCountChange={counts}
+        recentDraftIds={new Set()}
+      />,
+      { router: false },
+    );
+    const row = () =>
+      [...screen.container.querySelectorAll('ul[aria-label^="Pending prompts:"] li')].find((item) =>
+        item.textContent?.includes("Review fixture"),
+      );
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    expect(screen.container.textContent).not.toContain(secret);
+    expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
+    await act(() => vi.advanceTimersByTimeAsync(RELEASED_WAIT_MS - 3_000));
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    await act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(row()).toBeUndefined();
+    expect(screen.container.textContent).not.toContain(secret);
+  });
+
+  it("hides a sent prompt's text while later pending reads fail", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    const secret = "Sent prompt words that must leave the screen";
+    const held = { ...draft, text: secret };
+    voice.list.mockResolvedValue({ drafts: [held, second] });
+    voice.mutate.mockResolvedValueOnce({
+      draft: {
+        ...held,
+        revision: held.revision + 1,
+        state: "released",
+        command_id: "fixture-command",
+      },
+      edit_handle: null,
+    });
+    await using screen = await render(
+      <EnvironmentVoiceReview
+        environmentId={environmentId}
+        linkedKey={`voice:${draft.id}`}
+        recentDraftIds={new Set()}
+      />,
+      { router: false },
+    );
+    const row = () =>
+      [...screen.container.querySelectorAll('ul[aria-label^="Pending prompts:"] li')].find((item) =>
+        item.textContent?.includes("Review fixture"),
+      );
+    voice.list.mockRejectedValue({ _tag: "VoiceReviewUnavailableError" });
+    await act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Send now to Review fixture"]')!
+        .click(),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    expect(row()?.textContent).not.toContain(secret);
+    const names = [...row()!.querySelectorAll("[aria-label]")].map((element) =>
+      element.getAttribute("aria-label"),
+    );
+    expect(names.join("\n")).not.toContain(secret);
+    for (const field of screen.container.querySelectorAll("textarea")) {
+      expect(field.value).not.toContain(secret);
+    }
+    expect(screen.container.textContent).not.toContain(secret);
+  });
+
+  it("shows visible loading text during the first pending read", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockReturnValue(new Promise(() => undefined));
+    const counts = vi.fn();
+    await using screen = await render(
+      <EnvironmentVoiceReview environmentId={environmentId} onPendingCountChange={counts} />,
+      { router: false },
+    );
+    await expect.element(screen.getByText("Loading voice prompts…")).toBeVisible();
+    expect(counts).not.toHaveBeenCalledWith(expect.objectContaining({ count: 0 }));
+  });
+
+  it("publishes no count when the first pending read fails", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockRejectedValue(new Error("Pending read failed"));
+    const counts = vi.fn();
+    await using screen = await render(
+      <EnvironmentVoiceReview environmentId={environmentId} onPendingCountChange={counts} />,
+      { router: false },
+    );
+    await expect
+      .element(screen.getByText("Pending prompts could not be read. Check again shortly."))
+      .toBeVisible();
+    expect(counts.mock.calls.every(([count]) => count === null)).toBe(true);
+  });
+
+  it("confirms a delete in the detail pane and moves focus there", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.mutate.mockResolvedValueOnce({
+      draft: { ...draft, revision: draft.revision + 1, state: "deleted" },
+      edit_handle: null,
+    });
+    await using screen = await render(pending(), { router: false });
+    const remove = screen.getByRole("button", {
+      name: "Delete prompt to Review fixture before send",
+    });
+    await act(() => (remove.element() as HTMLButtonElement).click());
+    expect(voice.mutate).toHaveBeenCalledExactlyOnceWith(draft.id, "delete", {
+      expected_revision: draft.revision,
+    });
+    const notice = screen.getByRole("region", { name: "Deleted before send" });
+    await expect.element(notice).toBeVisible();
+    expect(document.activeElement).toBe(notice.element());
+    expect(screen.container.textContent).toContain("This prompt will not be delivered.");
+    expect(screen.container.textContent).not.toContain("It may now be under Queued");
+  });
+
+  it("rechecks an uncertain prompt once after it leaves the pending list", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    voice.mutate.mockRejectedValueOnce(new Error("Lost pause acknowledgement"));
+    voice.get.mockResolvedValue(draft);
+    await using screen = await render(pending(), { router: false });
+    const pause = screen.getByRole("button", { name: "Pause prompt to Review fixture" });
+    await act(() => (pause.element() as HTMLButtonElement).click());
+    expect(voice.get).toHaveBeenCalledOnce();
+    expect(screen.container.textContent).toContain("Outcome unknown");
+
+    voice.list.mockResolvedValue({ drafts: [second] });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(voice.get).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(9_000));
+    expect(voice.get).toHaveBeenCalledTimes(2);
+    expect(voice.mutate).toHaveBeenCalledOnce();
+  });
+
+  it("notes pending prompts the server could not read", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.list.mockResolvedValue({ drafts: [draft, second], omitted_draft_count: 2 });
+    await using screen = await render(pending(), { router: false });
+    await expect
+      .element(screen.getByText("2 prompts could not be read and are not shown."))
+      .toBeVisible();
   });
 });

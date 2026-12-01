@@ -500,17 +500,34 @@ export const layer = Layer.effect(
       let state = blocked("Waiting for the desktop host's Jones updater.");
       let revision = 0;
       const tokens = new Map<string, string>();
+      // The Install latch is held for the call. After the commit it lasts until the desktop reports
+      // that request failed or a phase other than "installing"; its first "preparing" report does.
+      // A successful install stops this backend, so only a refusal needs to release it.
       let installPending = false;
+      let committedRequestId: string | undefined;
+      const releaseInstall = () => {
+        installPending = false;
+        committedRequestId = undefined;
+      };
       const { latest, changes } = yield* receiver.desktopUpdates;
-      const apply = (next: JonesUpdateState | undefined) => {
+      const apply = (
+        next: JonesUpdateState | undefined,
+        report?: { readonly requestId?: string; readonly outcome?: string },
+      ) => {
         if (next !== undefined) {
           state = { ...next };
           revision += 1;
         }
+        if (
+          committedRequestId !== undefined &&
+          ((report?.requestId === committedRequestId && report.outcome === "failed") ||
+            (next !== undefined && next.phase !== "installing"))
+        )
+          releaseInstall();
       };
       if (Option.isSome(latest)) apply(latest.value.state.jones);
       yield* changes.pipe(
-        Stream.runForEach((report) => Effect.sync(() => apply(report.state.jones))),
+        Stream.runForEach((report) => Effect.sync(() => apply(report.state.jones, report))),
         Effect.forkScoped,
       );
       const snapshot = () => ({ ...state, revision });
@@ -535,8 +552,10 @@ export const layer = Layer.effect(
               return blocked("The desktop updater did not complete this request.");
             const result = report.value.value;
             apply(result.state.jones);
+            // A retry that matches a preparation the desktop still holds is answered with that
+            // preparation's ID, and only that ID can be committed.
             if (result.outcome === "ready-to-install" && state.stagedHandle !== undefined)
-              tokens.set(state.stagedHandle, requestId);
+              tokens.set(state.stagedHandle, result.preparedRequestId ?? requestId);
             return snapshot();
           }),
         ).pipe(
@@ -664,15 +683,31 @@ export const layer = Layer.effect(
                 return blocked("The fixed desktop stage could not be prepared for installation.");
               // The desktop controller claims this selection before asking the prepare endpoint
               // to mark continuations. Committing here only hands it the selected request token.
-              state = { ...state, phase: "installing" };
+              const before = state;
+              const installing = { ...state, phase: "installing" as const };
+              state = installing;
               revision += 1;
-              yield* receiver.commitDesktopUpdate(token).pipe(Effect.orDie);
+              committedRequestId = token;
+              const sent = yield* receiver.commitDesktopUpdate(token).pipe(Effect.result);
               tokens.delete(input.stagedHandle);
+              if (sent._tag === "Failure") {
+                // Nothing reached the desktop, so nothing can report for this request.
+                committedRequestId = undefined;
+                // A desktop report that arrived during the send is newer than this state.
+                if (state === installing) {
+                  state = before;
+                  revision += 1;
+                }
+                return blocked(
+                  "The desktop host did not accept the installation. Try Install again.",
+                );
+              }
               return snapshot();
             }).pipe(
+              // A committed request keeps the latch until the desktop reports on it.
               Effect.ensuring(
                 Effect.sync(() => {
-                  if (state.phase !== "installing") installPending = false;
+                  if (committedRequestId === undefined) releaseInstall();
                 }),
               ),
             );
@@ -1003,6 +1038,14 @@ export const layer = Layer.effect(
       });
     // Best effort: the progress record never fails or delays an update.
     const progressRecorder = createProgressRecorder(config.baseDir);
+    let recordingState = true;
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(async () => {
+        // An interrupted updater check may still resolve after its scoped fiber stops.
+        recordingState = false;
+        await Promise.all([capabilityWrites.catch(() => {}), progressRecorder.flushed()]);
+      }),
+    );
     const startupProgress = reconcileProgressAtStartup(
       yield* Effect.promise(() => readJonesUpdateProgress(config.baseDir)),
       terminal,
@@ -1013,6 +1056,7 @@ export const layer = Layer.effect(
         ? { newInstallOperationId: () => NodeCrypto.randomUUID() }
         : {}),
       stateChanged: (state) => {
+        if (!recordingState) return;
         publishCapability(state);
         progressRecorder.persist(state);
       },

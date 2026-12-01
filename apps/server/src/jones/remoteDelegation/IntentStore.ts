@@ -129,6 +129,10 @@ const decode = (row: Row): Intent => ({
   status: row.status,
 });
 
+/** The wire key a parent thread's delegate key launches under; stable across its credentials. */
+export const delegateLaunchKey = (parentThreadId: ThreadId, key: string) =>
+  `delegate:${parentThreadId}:${key}`;
+
 /** The intent commits before any remote mutation. Replays retain the original scope and payload. */
 const compiledIs1 = Schema.is(OrchestratorMcpFailure);
 
@@ -153,11 +157,38 @@ export const make = Effect.gen(function* () {
       });
     return yield* Effect.try({ try: () => decode(row), catch: storageFailure });
   });
+  /**
+   * The command id embeds the credential that first used a key, so a retry
+   * after a credential re-issue misses `find`. The launch key belongs to the
+   * parent thread instead; it finds that intent under its original id.
+   */
+  const findByCallerKey = Effect.fn("RemoteDelegationIntentStore.findByCallerKey")(function* (
+    parentThreadId: ThreadId,
+    launchKey: string,
+    request: unknown,
+  ) {
+    const row = (yield* sql<Row>`SELECT * FROM jones_remote_delegation_intents
+      WHERE json_extract(envelope_json, '$.kind') IS NULL
+        AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+        AND json_extract(envelope_json, '$.launch.clientRequestId') = ${launchKey}
+      ORDER BY created_at, command_id LIMIT 1`.pipe(Effect.mapError(storageFailure)))[0];
+    if (row === undefined) return undefined;
+    return yield* find(row.command_id, request);
+  });
   const prepare = (commandId: CommandId, request: unknown, envelope: IntentEnvelope) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
-          const previous = yield* find(commandId, request);
+          const previous =
+            (yield* find(commandId, request)) ??
+            // Inside the transaction, so two credentials racing on one key resolve to one row.
+            (envelope.launch.clientRequestId === undefined
+              ? undefined
+              : yield* findByCallerKey(
+                  envelope.request.parentThreadId,
+                  envelope.launch.clientRequestId,
+                  request,
+                ));
           if (previous !== undefined) return previous;
           const now = DateTime.formatIso(yield* DateTime.now);
           yield* sql`INSERT INTO jones_remote_delegation_intents
@@ -178,6 +209,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError((error) => (compiledIs1(error) ? error : storageFailure())));
   return {
     find,
+    findByCallerKey,
     get: (commandId: CommandId) =>
       read(commandId).pipe(
         Effect.flatMap((rows) =>

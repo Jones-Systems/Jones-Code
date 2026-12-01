@@ -124,7 +124,7 @@ export function draftStatus(draft: VoiceReviewDraft, local: DraftLocalState): Pr
       return {
         label: "Released",
         tone: "neutral",
-        explanation: "Released to the queue. It moves to Queued on the next read.",
+        explanation: "Released to the queue. Waiting for the next Queued read.",
       };
     case "deleted":
       return { label: "Deleted", tone: "neutral", explanation: null };
