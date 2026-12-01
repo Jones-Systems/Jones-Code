@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -278,5 +279,228 @@ it.effect.each([
     ),
     Effect.scoped,
     Effect.provide(NodeServices.layer),
+  ),
+);
+
+/** A desktop-hosted backend with a controllable report stream and commit channel. */
+const withDesktopInstall = <A, E>(
+  options: { readonly failCommits?: number },
+  body: (fixture: {
+    readonly updates: JonesUpdates.JonesUpdates["Service"];
+    readonly input: {
+      readonly environmentId: EnvironmentId;
+      readonly currentVersion: string;
+      readonly stagedHandle: string;
+      readonly continueRunningThreads: boolean;
+    };
+    readonly committed: string[];
+    readonly commitAttempts: () => number;
+    /** Publishes the desktop's report for a request, as its remote update controller does. */
+    readonly report: (
+      requestId: string | undefined,
+      phase: JonesUpdateState["phase"],
+      outcome?: "failed",
+    ) => Effect.Effect<void>;
+    readonly settle: Effect.Effect<void>;
+  }) => Effect.Effect<A, E, never>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-desktop-latch-" });
+    const config = yield* ServerConfig.ServerConfig.pipe(
+      Effect.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+    );
+    const state: JonesUpdateState = {
+      source: "jones-actions",
+      channel: "jones-main",
+      phase: "staged",
+      environmentId: EnvironmentId.make("synthetic-environment"),
+      currentVersion: "0.0.0-preview.20261010.1.1",
+      stagedHandle: "a".repeat(64),
+      capability: { check: true, download: true, install: true },
+      provenance: {
+        repository: "Jones-Systems/Jones-Code",
+        sourceSha: "b".repeat(40),
+        sourceTree: "c".repeat(40),
+        workflow: ".github/workflows/artifact-desktop-mac.yml",
+        runId: 1,
+        runAttempt: 1,
+        artifactId: 3,
+        platform: "darwin",
+        architecture: "arm64",
+        artifactDigest: `sha256:${"d".repeat(64)}`,
+      },
+    };
+    const reportOf = (
+      jones: JonesUpdateState,
+      extra: { readonly requestId?: string; readonly outcome?: "failed" | "ready-to-install" },
+    ): DesktopUpdateStatusReport => ({
+      version: 1,
+      type: "desktopUpdateStatus",
+      ...extra,
+      state: {
+        enabled: true,
+        status: "downloaded",
+        channel: "latest",
+        currentVersion: state.currentVersion!,
+        hostArch: "arm64",
+        appArch: "arm64",
+        runningUnderArm64Translation: false,
+        availableVersion: null,
+        downloadedVersion: null,
+        releaseNotes: [],
+        omittedReleaseCount: 0,
+        downloadPercent: null,
+        checkedAt: null,
+        message: null,
+        errorContext: null,
+        canRetry: false,
+        jones,
+      },
+    });
+    const pushed = yield* PubSub.unbounded<DesktopUpdateStatusReport>();
+    let requestId = "";
+    let remainingFailures = options.failCommits ?? 0;
+    let attempts = 0;
+    const committed: string[] = [];
+    const dependencies = Layer.mergeAll(
+      ServerConfig.layer({ ...config, mode: "desktop" }),
+      UpdateAdmissionFence.layer,
+      Layer.succeed(HostProcess.Platform, "darwin"),
+      Layer.succeed(HostProcess.Architecture, "arm64"),
+      Layer.mock(SelfUpdate.ServerSelfUpdate)({
+        update: () => Effect.die("Unexpected server update"),
+        commitDesktopUpdate: () => Effect.die("Unexpected legacy desktop update"),
+      }),
+      Layer.mock(Launcher.ServiceLauncherClient)({
+        managed: false,
+        protocol: undefined,
+        requiresQualifiedTrialGate: false,
+      }),
+      Layer.mock(Startup.ServerRuntimeStartup)({
+        awaitCommandReady: Effect.void,
+        enqueueCommand: (effect) => effect,
+        markRunningProviderSessionsForContinuation: Effect.die("Unexpected server preparation"),
+        markOptedInProviderSessionsForContinuation: Effect.succeed([]),
+        clearProviderSessionContinuationMarkers: () => Effect.void,
+      }),
+      Layer.mock(DesktopReceiver.DesktopTelemetryReceiver)({
+        desktopUpdates: Effect.sync(() => ({
+          latest: Option.some(reportOf(state, {})),
+          changes: Stream.merge(
+            Stream.suspend(() =>
+              requestId === ""
+                ? Stream.empty
+                : Stream.make(reportOf(state, { requestId, outcome: "ready-to-install" })),
+            ),
+            Stream.fromPubSub(pushed),
+          ),
+        })),
+        requestDesktopUpdate: (id) =>
+          Effect.sync(() => {
+            requestId = id;
+          }),
+        commitDesktopUpdate: (id) =>
+          Effect.suspend(() => {
+            attempts += 1;
+            if (remainingFailures > 0) {
+              remainingFailures -= 1;
+              return Effect.fail(
+                new DesktopReceiver.DesktopTelemetryControlFailed({
+                  fd: 3,
+                  operation: "commitDesktopUpdate",
+                  cause: "synthetic send failure",
+                }),
+              );
+            }
+            committed.push(id);
+            return Effect.void;
+          }),
+        cancelDesktopUpdate: () => Effect.void,
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const updates = yield* JonesUpdates.JonesUpdates;
+      // Let the backend's report follower subscribe before any report is published.
+      const settle = Effect.forEach([1, 2, 3, 4, 5], () => Effect.yieldNow, { discard: true });
+      yield* settle;
+      return yield* body({
+        updates,
+        input: {
+          environmentId: state.environmentId!,
+          currentVersion: state.currentVersion!,
+          stagedHandle: state.stagedHandle!,
+          continueRunningThreads: true,
+        },
+        committed,
+        commitAttempts: () => attempts,
+        report: (id, phase, outcome) =>
+          PubSub.publish(
+            pushed,
+            reportOf(
+              { ...state, phase },
+              { ...(id === undefined ? {} : { requestId: id }), ...(outcome ? { outcome } : {}) },
+            ),
+          ).pipe(Effect.andThen(settle)),
+        settle,
+      });
+    }).pipe(Effect.provide(JonesUpdates.layer.pipe(Layer.provide(dependencies))));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+it.effect("releases the install reservation when the desktop refuses a committed request", () =>
+  withDesktopInstall({}, ({ updates, input, committed, report }) =>
+    Effect.gen(function* () {
+      expect((yield* updates.install(input)).phase).toBe("installing");
+      expect(committed).toHaveLength(1);
+      // While the commit is outstanding a second Install stays refused.
+      const reserved = yield* updates.install(input);
+      expect(reserved.message).toBe("A native installation is already reserved.");
+      expect(committed).toHaveLength(1);
+
+      // The desktop refuses after commit (for example its updater was busy) and stays running.
+      yield* report(committed[0], "staged", "failed");
+      expect((yield* updates.state(-1))?.phase).toBe("staged");
+
+      const retried = yield* updates.install(input);
+      expect(retried.phase).toBe("installing");
+      expect(committed).toHaveLength(2);
+      expect(committed[1]).not.toBe(committed[0]);
+    }),
+  ),
+);
+
+it.effect(
+  "keeps the reservation for an unrelated failure and releases it when the phase leaves installing",
+  () =>
+    withDesktopInstall({}, ({ updates, input, committed, report }) =>
+      Effect.gen(function* () {
+        yield* updates.install(input);
+        yield* report("another-request", "installing", "failed");
+        expect((yield* updates.install(input)).message).toBe(
+          "A native installation is already reserved.",
+        );
+        expect(committed).toHaveLength(1);
+        // A desktop report without an outcome that shows it is no longer installing also releases.
+        yield* report(undefined, "staged");
+        expect((yield* updates.install(input)).phase).toBe("installing");
+        expect(committed).toHaveLength(2);
+      }),
+    ),
+);
+
+it.effect("resets the reservation and phase when the commit cannot be sent", () =>
+  withDesktopInstall({ failCommits: 1 }, ({ updates, input, committed, commitAttempts }) =>
+    Effect.gen(function* () {
+      const failed = yield* updates.install(input);
+      expect(failed.phase).toBe("blocked");
+      expect(failed.message).toContain("did not accept the installation");
+      expect(commitAttempts()).toBe(1);
+      expect((yield* updates.state(-1))?.phase).toBe("staged");
+
+      const retried = yield* updates.install(input);
+      expect(retried.phase).toBe("installing");
+      expect(commitAttempts()).toBe(2);
+      expect(committed).toHaveLength(1);
+    }),
   ),
 );

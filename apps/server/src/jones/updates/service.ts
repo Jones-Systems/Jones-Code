@@ -500,17 +500,34 @@ export const layer = Layer.effect(
       let state = blocked("Waiting for the desktop host's Jones updater.");
       let revision = 0;
       const tokens = new Map<string, string>();
+      // One Install at a time. The latch is held while a call runs and, once the commit is sent,
+      // until the desktop reports that request failed or the phase left "installing". A successful
+      // install stops this backend, so only a refusal can ever release it here.
       let installPending = false;
+      let committedRequestId: string | undefined;
+      const releaseInstall = () => {
+        installPending = false;
+        committedRequestId = undefined;
+      };
       const { latest, changes } = yield* receiver.desktopUpdates;
-      const apply = (next: JonesUpdateState | undefined) => {
+      const apply = (
+        next: JonesUpdateState | undefined,
+        report?: { readonly requestId?: string; readonly outcome?: string },
+      ) => {
         if (next !== undefined) {
           state = { ...next };
           revision += 1;
         }
+        if (
+          committedRequestId !== undefined &&
+          ((report?.requestId === committedRequestId && report.outcome === "failed") ||
+            (next !== undefined && next.phase !== "installing"))
+        )
+          releaseInstall();
       };
       if (Option.isSome(latest)) apply(latest.value.state.jones);
       yield* changes.pipe(
-        Stream.runForEach((report) => Effect.sync(() => apply(report.state.jones))),
+        Stream.runForEach((report) => Effect.sync(() => apply(report.state.jones, report))),
         Effect.forkScoped,
       );
       const snapshot = () => ({ ...state, revision });
@@ -664,15 +681,27 @@ export const layer = Layer.effect(
                 return blocked("The fixed desktop stage could not be prepared for installation.");
               // The desktop controller claims this selection before asking the prepare endpoint
               // to mark continuations. Committing here only hands it the selected request token.
+              const before = state;
               state = { ...state, phase: "installing" };
               revision += 1;
-              yield* receiver.commitDesktopUpdate(token).pipe(Effect.orDie);
+              committedRequestId = token;
+              const sent = yield* receiver.commitDesktopUpdate(token).pipe(Effect.result);
               tokens.delete(input.stagedHandle);
+              if (sent._tag === "Failure") {
+                // Nothing reached the desktop, so nothing can report for this request.
+                committedRequestId = undefined;
+                state = before;
+                revision += 1;
+                return blocked(
+                  "The desktop host did not accept the installation. Try Install again.",
+                );
+              }
               return snapshot();
             }).pipe(
+              // A committed request keeps the latch until the desktop reports on it.
               Effect.ensuring(
                 Effect.sync(() => {
-                  if (state.phase !== "installing") installPending = false;
+                  if (committedRequestId === undefined) releaseInstall();
                 }),
               ),
             );

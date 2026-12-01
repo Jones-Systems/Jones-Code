@@ -1675,6 +1675,58 @@ it("blocks new work while an earlier job's exit is unproved and releases only th
   expect((await f.updater.check()).phase).toBe("available");
 });
 
+it("names the admission hold when Check, Download or Install is refused", async () => {
+  const published = vi.fn();
+  const f = fixture({ stateChanged: published });
+  await f.updater.check();
+  const staged = await f.updater.download({
+    artifactId: candidate.artifactId,
+    sourceSha: candidate.source,
+  });
+  const installInput = {
+    environmentId: EnvironmentId.make("fixture"),
+    currentVersion: "0.0.0-preview.20261002.1",
+    stagedHandle: staged.stagedHandle!,
+  };
+  const before = f.updater.snapshot();
+  published.mockClear();
+
+  // Holds set at startup or by reconciliation publish nothing, so the response must carry the reason.
+  f.updater.setHeldJobs(["ledger-unreadable"]);
+  const refusals = [
+    await f.updater.check(),
+    await f.updater.download({ artifactId: candidate.artifactId, sourceSha: candidate.source }),
+    await f.updater.install(installInput),
+  ];
+  for (const refusal of refusals) {
+    expect(refusal.phase).toBe("blocked");
+    expect(refusal.message).toContain("update ledger could not be read");
+    expect(refusal.revision).toBe(before.revision);
+  }
+  expect(f.updater.snapshot()).toEqual(before);
+  expect(published).not.toHaveBeenCalled();
+  expect(f.effects).toEqual(["stage"]);
+
+  f.updater.releaseHeldJob("ledger-unreadable");
+  f.updater.setHeldJobs(["earlier-job"]);
+  expect((await f.updater.install(installInput)).message).toContain("not been reconciled");
+  f.updater.releaseHeldJob("earlier-job");
+
+  // A reserved check admission is transient and named as such, without touching the state.
+  const reservation = f.updater.reserveCheckAdmission();
+  const reserved = await f.updater.install(installInput);
+  expect(reserved.phase).toBe("blocked");
+  expect(reserved.message).toBe("Another update operation is starting. Try again in a moment.");
+  expect(f.updater.snapshot()).toEqual(before);
+  expect(published).not.toHaveBeenCalled();
+  reservation.release();
+  expect(f.effects).toEqual(["stage"]);
+
+  // With every hold gone the same request installs.
+  expect((await f.updater.install(installInput)).phase).toBe("installing");
+  expect(f.effects).toEqual(["stage", "install"]);
+});
+
 it("reports a typed exact refusal only before invoking the install adapter", async () => {
   const native = vi.fn(async () => {
     throw new Error("Synthetic lost native reply after possible dispatch.");
