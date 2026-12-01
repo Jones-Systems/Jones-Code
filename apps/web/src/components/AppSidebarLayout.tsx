@@ -171,9 +171,15 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
       context: () => ({
         ...readRoutePanelsOpen(router),
         usagePageOpen: readUsagePageOpen(router),
+        // Dispatch runs before the composer's own scope, so `composerFocus` conditions need it here.
+        composerFocus: isComposerEditorFocused(),
       }),
     },
   );
+}
+
+function isComposerEditorFocused() {
+  return document.activeElement?.closest('[data-testid="composer-editor"]') != null;
 }
 
 // Capture phase, so F6 also leaves widgets that swallow keys, such as the terminal.
