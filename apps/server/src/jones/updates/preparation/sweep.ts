@@ -15,7 +15,7 @@ import {
   releaseStageStorage,
   stageOwnerLock,
 } from "../../cloud/stageStorage.ts";
-import { referencedStageHandles } from "../stagedSelection.ts";
+import { retireStaleStagedSelections, stageSelectionReferences } from "../stagedSelection.ts";
 import { ownedScratchRemover } from "../../cloud/ownedScratch.ts";
 import {
   preparationLifecycle,
@@ -163,6 +163,9 @@ async function sweepStageStorage(baseDir: string, keepJob: string) {
               update.targetVersion === reservation.version &&
               state.activeVersion === reservation.version;
             const published = NodePath.join(baseDir, "runtime", "versions", reservation.version);
+            // Never release the running version or a commit's rollback target.
+            const runnable = new Set([state.activeVersion]);
+            if (update?.status === "committed") runnable.add(update.fromVersion);
             if (reservation.mode === "legacy") {
               // Older launchers still install from the shared cache. Keep abandoned
               // publications charged without claiming ownership of their bytes.
@@ -171,7 +174,13 @@ async function sweepStageStorage(baseDir: string, keepJob: string) {
               const privateAbsent = await absent(privateStagePath(baseDir, reservation.handle));
               const acceptedCommit =
                 committed && update?.qualified?.stagedHandle === reservation.handle;
-              const referenced = (await referencedStageHandles(baseDir)).has(reservation.handle);
+              // Only the current binding's pointer can select a stage. Pointers for an earlier
+              // active version are never removed by an install, so they must not hold storage.
+              const references = await stageSelectionReferences(
+                baseDir,
+                (binding) => binding.activeVersion === state.activeVersion,
+              );
+              const referenced = references.referenced.has(reservation.handle);
               if (referenced && !(acceptedCommit && privateAbsent)) return false;
               if (privateAbsent && !acceptedCommit && !(await absent(published))) {
                 const stage = await readStagedQualifiedReceipt(baseDir, reservation.handle).catch(
@@ -180,9 +189,21 @@ async function sweepStageStorage(baseDir: string, keepJob: string) {
                     throw cause;
                   },
                 );
-                // The launcher can move a private stage to the shared cache before a trial
-                // fails. Keep that allocation charged until a commit is proved.
-                if (stage?.privateStage === true) return false;
+                // The launcher promotes a private stage into the shared cache only after it
+                // durably records that handle's pending update, so a terminal update for another
+                // handle proves this trial ended. Keep it charged until then, and whenever its
+                // version could still run. Release only the accounting: the shared copy stays.
+                const superseded =
+                  update !== undefined &&
+                  update.qualified?.stagedHandle !== reservation.handle &&
+                  !runnable.has(reservation.version);
+                if (stage?.privateStage === true && !superseded) return false;
+              } else if (!privateAbsent) {
+                // Removing the private payload must not leave a pointer that could select it.
+                await retireStaleStagedSelections(
+                  reservation.handle,
+                  references.stale.get(reservation.handle) ?? [],
+                );
               }
             }
             await releaseStageStorage(baseDir, reservation);
