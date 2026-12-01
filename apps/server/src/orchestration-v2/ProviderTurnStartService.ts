@@ -1,5 +1,6 @@
 import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
 import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
+import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
@@ -4412,8 +4413,34 @@ export const layer: Layer.Layer<
               yield* revalidateDispatch;
             }
             // The adapter confirms the captured continuation session at its native boundary.
+            const nativeStart = compact
+              ? session.compactThread!(dispatchInput)
+              : session.startTurn(dispatchInput);
             yield* withNativeStartContext(
-              compact ? session.compactThread!(dispatchInput) : session.startTurn(dispatchInput),
+              retryPrePromptStartRefusalOnce(nativeStart, {
+                guarded: requiredNativeSession !== undefined,
+                // Stop can leave the run running while it interrupts background work, so read
+                // the run's stop request too. A failed check still refuses before the prompt.
+                stillCurrent: Effect.gen(function* () {
+                  if (!(yield* isCurrentAttemptInStatus("running"))) return false;
+                  if (yield* projectionStore.hasRunInterruptRequest(projection.thread.id, run.id))
+                    return false;
+                  yield* dispatchInput.revalidateStartAdmission ?? revalidateDispatch;
+                  return true;
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProviderAdapter.ProviderAdapterTurnStartError({
+                        driver: session.driver,
+                        threadId: projection.thread.id,
+                        providerThreadId: runningProviderThread.id,
+                        runId: run.id,
+                        cause,
+                        refusedBeforePrompt: true,
+                      }),
+                  ),
+                ),
+              }),
             );
             return true;
           }),
