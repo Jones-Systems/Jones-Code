@@ -218,52 +218,74 @@ NodeTest.test(
   { timeout: 20000 },
   async (t) => {
     const { installed } = await patchedFixture(t);
-    const marker = NodePath.join(installed.root, "ready");
+    const ready = NodePath.join(installed.root, "ready");
+    const termReceived = NodePath.join(installed.root, "term-received");
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, stopping.signal]);
+    const realDelay = NodeTimersPromises.setTimeout;
+    const waitForMarker = async (marker) => {
+      for (let attempt = 0; attempt < 200; attempt++) {
+        try {
+          await NodeFSP.stat(marker);
+          return;
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+        await realDelay(10, undefined, { signal: stopping.signal });
+      }
+      throw new Error(`Owned child did not write ${NodePath.basename(marker)}.`);
+    };
     let pid;
-    const job = launchVerified(
-      installed,
-      AbortSignal.any([controller.signal, stopping.signal]),
-      (_compiler, spawned) =>
-        runChild({
-          executable: process.execPath,
-          args: [
-            "-e",
-            `process.on('SIGTERM',()=>{}); require('node:fs').writeFileSync(${JSON.stringify(marker)},'ready'); setInterval(()=>{},1000)`,
-          ],
-          cwd: repository,
-          signal: AbortSignal.any([controller.signal, stopping.signal]),
-          spawned: async (value) => {
-            await spawned();
-            pid = value;
-            for (let attempt = 0; attempt < 200; attempt++) {
-              if (
-                await NodeFSP.stat(marker).then(
-                  () => true,
-                  (error) => {
-                    if (error.code === "ENOENT") return false;
-                    throw error;
-                  },
-                )
-              ) {
-                controller.abort("SIGTERM");
-                return;
-              }
-              await NodeTimersPromises.setTimeout(10, undefined, { signal: stopping.signal });
-            }
-            throw new Error("Owned child never became ready.");
-          },
-        }),
+    const job = launchVerified(installed, signal, (_compiler, spawned) =>
+      runChild({
+        executable: process.execPath,
+        args: [
+          "-e",
+          // The child owns a real watchdog in case an assertion prevents escalation.
+          `const fs = require('node:fs');
+          process.on('SIGTERM', () => fs.writeFileSync(${JSON.stringify(termReceived)}, 'received'));
+          setInterval(() => {}, 1000);
+          setTimeout(() => process.exit(99), 5000).unref();
+          fs.writeFileSync(${JSON.stringify(ready)}, 'ready');`,
+        ],
+        cwd: repository,
+        signal,
+        spawned: async (value) => {
+          await spawned();
+          pid = value;
+          await waitForMarker(ready);
+          signal.throwIfAborted();
+
+          t.mock.timers.enable({ apis: ["setTimeout"] });
+          const schedule = t.mock.method(globalThis, "setTimeout");
+          const kill = t.mock.method(process, "kill");
+          const killCalls = () => kill.mock.calls.map((call) => call.arguments);
+          controller.abort("SIGTERM");
+          // runFork installs Effect's sleep during abort dispatch, before either tick.
+          NodeAssert.deepEqual(schedule.mock.calls.map((call) => call.arguments[1]), [10_000]);
+
+          await waitForMarker(termReceived);
+          t.mock.timers.tick(9_999);
+          NodeAssert.deepEqual(killCalls(), [[pid, "SIGTERM"]]);
+          NodeAssert.equal(process.kill(pid, 0), true);
+
+          t.mock.timers.tick(1);
+          NodeAssert.deepEqual(killCalls(), [[pid, "SIGTERM"], [pid, 0], [pid, "SIGKILL"]]);
+          NodeAssert.equal(kill.mock.calls.at(-1).result, true);
+        },
+      }),
     );
     jobs.add(job);
     try {
       NodeAssert.equal(await job, 143);
-      NodeAssert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-      const mutation = await acquireLock(installed);
-      await mutation.release();
     } finally {
+      t.mock.restoreAll();
+      t.mock.timers.reset();
       jobs.delete(job);
     }
+    NodeAssert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    const mutation = await acquireLock(installed);
+    await mutation.release();
   },
 );
 
