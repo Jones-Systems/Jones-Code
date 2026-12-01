@@ -1,3 +1,12 @@
+import { NativeHome } from "../../workstreams/native/mode/authorityMode.ts";
+import { WorkstreamsNativeHomeRead } from "@t3tools/contracts/jones/workstreamsNativeRead";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import * as NativeContracts from "@t3tools/contracts/jones/workstreamsNative";
+import * as NativeHomeTools from "../../workstreams/native/forwarding/homeTools.ts";
+import * as NativeSourceTools from "../../workstreams/native/forwarding/sourceTools.ts";
+import type * as NativeSession from "../../workstreams/native/registry/session.ts";
+import { NativeHomeToolkit, NativeSourceToolkit } from "./tools.ts";
 import * as Layer from "effect/Layer";
 import * as WorkstreamOperations from "../../workstreams/operations/service.ts";
 import * as WorkstreamGateway from "../../../workstreams/WorkstreamGateway.ts";
@@ -86,3 +95,83 @@ export const backendLayer = Layer.effect(
     });
   }),
 );
+
+const nativeFailure = (cause: unknown) =>
+  new OrchestratorMcpFailure({
+    code:
+      typeof cause === "object" &&
+      cause !== null &&
+      "code" in cause &&
+      ["not_granted", "forbidden", "fenced"].includes(String(cause.code))
+        ? "capability_denied"
+        : "orchestration_error",
+    message: `Native Workstreams peer request refused${typeof cause === "object" && cause !== null && "code" in cause ? ` (${String(cause.code)})` : ""}.`,
+  });
+/** The domain guard checks the authenticated session binding on every call, including reads. */
+export const nativeHomeHandlers = McpToolAccess.toLayer(
+  NativeHomeToolkit,
+  Effect.gen(function* () {
+    const service = yield* NativeHomeTools.HomeTools;
+    const home = yield* NativeHome;
+    const map = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.mapError(nativeFailure));
+    const refusal = <A>(effect: Effect.Effect<A, NativeSession.RegistryError>) =>
+      effect.pipe(
+        Effect.catch((error) => {
+          const decoded = decodeOptionWorkstreamsNativeRefusal(
+            error.code === "home_route_required"
+              ? { code: error.code, home_environment_id: home.home_environment_id }
+              : { code: error.code },
+          );
+          return Option.isSome(decoded)
+            ? Effect.succeed(decoded.value)
+            : Effect.fail(nativeFailure(error));
+        }),
+      );
+    return {
+      jones_workstreams_home_context: McpToolAccess.reads(() => map(service.context())),
+      jones_workstreams_home_bind: McpToolAccess.writes((input) => map(service.bind(input)), {
+        linkedCallers: "allowed",
+      }),
+      jones_workstreams_home_command: McpToolAccess.writes(
+        (input) => refusal(service.command(input)),
+        { linkedCallers: "allowed" },
+      ),
+      jones_workstreams_home_operation: McpToolAccess.writes(
+        (input) => refusal(service.operation(input)),
+        { linkedCallers: "allowed" },
+      ),
+      jones_workstreams_home_receipts: McpToolAccess.reads((input) => map(service.receipts(input))),
+      jones_workstreams_home_read: McpToolAccess.reads((input) =>
+        decodeWorkstreamsNativeHomeRead(input).pipe(
+          Effect.flatMap((valid) => service.read(valid)),
+          Effect.flatMap(Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Unknown))),
+          Effect.mapError(nativeFailure),
+        ),
+      ),
+    };
+  }),
+);
+export const nativeSourceHandlers = McpToolAccess.toLayer(
+  NativeSourceToolkit,
+  Effect.gen(function* () {
+    const service = yield* NativeSourceTools.SourceTools;
+    const map = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.mapError(nativeFailure));
+    return {
+      jones_workstreams_source_context: McpToolAccess.reads(() => map(service.context())),
+      jones_workstreams_source_attest: McpToolAccess.reads((input) => map(service.attest(input))),
+      jones_workstreams_source_settle: McpToolAccess.writes((input) => map(service.settle(input)), {
+        linkedCallers: "allowed",
+      }),
+      jones_workstreams_source_settle_lookup: McpToolAccess.reads((input) =>
+        map(service.lookup(input)),
+      ),
+    };
+  }),
+);
+
+const decodeOptionWorkstreamsNativeRefusal = Schema.decodeUnknownOption(
+  NativeContracts.WorkstreamsNativeRefusal,
+);
+const decodeWorkstreamsNativeHomeRead = Schema.decodeUnknownEffect(WorkstreamsNativeHomeRead);

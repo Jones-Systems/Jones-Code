@@ -1,3 +1,5 @@
+import { OrchestratorMcpEnvironmentTarget } from "@t3tools/contracts";
+import * as WorkstreamTools from "./tools.ts";
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { EnvironmentId } from "@t3tools/contracts";
@@ -161,3 +163,11 @@ it.effect(
     );
   },
 );
+
+it("all six public Workstream tools retain the exact guarded environment-target marker", () => {
+  for (const tool of Object.values(WorkstreamTools.WorkstreamToolkit.tools)) {
+    expect(Reflect.get(tool.parametersSchema, "fields")?.environmentId).toBe(
+      OrchestratorMcpEnvironmentTarget,
+    );
+  }
+});
