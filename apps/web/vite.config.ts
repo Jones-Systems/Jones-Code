@@ -159,6 +159,52 @@ const browserTestProject = {
         resetPointer: async ({ page }) => {
           await page.mouse.move(-1, -1);
         },
+        // Scratch diagnostic only: native enqueue plus a clock bridge, without profiling.
+        rendererBoundedProbe: async ({ page }, action: "clock" | "key" | "drag", value?: string) => {
+          if (action === "key") {
+            if (!value || !/^[xyz]$/.test(value)) throw new Error("Expected one frozen diagnostic key");
+            const enqueued = performance.now();
+            await page.keyboard.type(value);
+            return { kind: "key", enqueued, nodeOrigin: performance.timeOrigin };
+          }
+          // Vitest may host the test in an iframe. Bind public DOM and clock reads to AppRoot's frame.
+          const rendererFrames = [];
+          for (const frame of page.frames()) {
+            if (await frame.locator('[data-testid="composer-editor"]').count()) rendererFrames.push(frame);
+          }
+          if (rendererFrames.length !== 1) throw new Error("AppRoot renderer frame is unavailable/ambiguous");
+          const renderer = rendererFrames[0]!;
+          if (action === "clock") {
+            const nodeBefore = performance.now();
+            const browser = await renderer.evaluate(() => ({ now: performance.now(), origin: performance.timeOrigin }));
+            return { kind: "clock", nodeBefore, nodeAfter: performance.now(), browserNow: browser.now,
+              browserOrigin: browser.origin, nodeOrigin: performance.timeOrigin };
+          }
+          if (action !== "drag" || !value) throw new Error("Unknown bounded renderer operation");
+          const row = renderer.locator(`[data-thread-item=${JSON.stringify(value)}]`);
+          await row.scrollIntoViewIfNeeded();
+          const box = await row.boundingBox();
+          if (!box) throw new Error("Real row has no native pointer target");
+          const x = box.x + Math.min(28, box.width / 3);
+          const y = box.y + box.height / 2;
+          let dragging = false;
+          let cancelled = false;
+          try {
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + 22, y + 10, { steps: 3 });
+            await renderer.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+            // Observable sortable-row style, never a React/private-hook counter.
+            dragging = await row.evaluate((element) => element.classList.contains("z-20"));
+          } finally {
+            try { await page.keyboard.press("Escape"); }
+            finally { await page.mouse.up(); }
+            await page.mouse.move(-1, -1);
+            await renderer.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+            cancelled = await row.evaluate((element) => !element.classList.contains("z-20"));
+          }
+          return { kind: "drag", dragging, cancelled };
+        },
       },
     },
   },
