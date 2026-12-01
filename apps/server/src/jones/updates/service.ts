@@ -1038,6 +1038,14 @@ export const layer = Layer.effect(
       });
     // Best effort: the progress record never fails or delays an update.
     const progressRecorder = createProgressRecorder(config.baseDir);
+    let recordingState = true;
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(async () => {
+        // An interrupted updater check may still resolve after its scoped fiber stops.
+        recordingState = false;
+        await Promise.all([capabilityWrites.catch(() => {}), progressRecorder.flushed()]);
+      }),
+    );
     const startupProgress = reconcileProgressAtStartup(
       yield* Effect.promise(() => readJonesUpdateProgress(config.baseDir)),
       terminal,
@@ -1048,6 +1056,7 @@ export const layer = Layer.effect(
         ? { newInstallOperationId: () => NodeCrypto.randomUUID() }
         : {}),
       stateChanged: (state) => {
+        if (!recordingState) return;
         publishCapability(state);
         progressRecorder.persist(state);
       },
