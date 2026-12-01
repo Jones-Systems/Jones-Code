@@ -23,16 +23,15 @@ export class WeightedWebShardSequencer extends BaseSequencer {
       return {
         spec,
         key,
-        project,
+        projectLoads: loads[project],
         seconds: recordedSeconds[key] ?? shardWeights.medianSeconds[project],
       };
     });
     weighted.sort((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
     const picked: TestSpecification[] = [];
-    for (const { spec, project, seconds } of weighted) {
+    for (const { spec, projectLoads, seconds } of weighted) {
       // Each project keeps its own load. Equal loads go to the lowest shard number.
-      const projectLoads = loads[project];
       const least = Math.min(...projectLoads);
       const lightest = projectLoads.indexOf(least);
       projectLoads[lightest] = least + seconds;
