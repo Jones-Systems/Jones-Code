@@ -1,0 +1,69 @@
+# Voice review fixture
+
+Load this reference to capture Prompts, Queued or Sent evidence without the live voice broker or live work-queue artifact. The fixture is a loopback broker with four fixed synthetic prompts and a matching queue artifact. It lives in `apps/server/scripts/jones/voiceReviewFixture/`.
+
+Never point a dev server at the live broker, the live reviewer token or `~/.t3`. A shell on this host may inherit live `T3CODE_VOICE_REVIEW_*`, `T3CODE_WORK_QUEUE_METADATA_*` and `T3CODE_HOME` values, and `vp run dev` passes them through. `export` and `unset` do not carry over between separate agent tool calls, so run each phase below as **one** command.
+
+The fixture refuses an unset home, `~/.t3` itself, and `~/.t3/userdata` or anything inside it, comparing by file identity for both `$HOME` and the account's home directory. Use a new empty task-owned directory outside `~/.t3`, written below as `<home>`.
+
+## Start in two phases
+
+The queue artifact must name the dev server's environment ID, which exists only after the server has started once. The server reads its configuration at startup, so it starts twice. Pass `--home-dir` both times: inside a linked worktree the dev runner otherwise prefers `<worktree>/.t3` over `T3CODE_HOME`.
+
+1. Phase 1, with every known variable removed. `env -u` works the same in bash and zsh:
+
+   ```bash
+   env -u T3CODE_VOICE_REVIEW_BROKER_URL -u T3CODE_VOICE_REVIEW_REVIEWER_TOKEN_FILE \
+     -u T3CODE_VOICE_REVIEW_SOURCE_ID -u T3CODE_VOICE_REVIEW_NATIVE_BINDING \
+     -u T3CODE_VOICE_REVIEW_ALLOWED_SESSION_IDS -u T3CODE_VOICE_REVIEW_ALLOWED_DPOP_IDENTITIES \
+     -u T3CODE_WORK_QUEUE_METADATA_PATH -u T3CODE_WORK_QUEUE_METADATA_QUEUE_ID \
+     -u T3CODE_WORK_QUEUE_METADATA_HOST_ID -u T3CODE_WORK_QUEUE_METADATA_ENVIRONMENT_REF \
+     -u T3CODE_WORK_QUEUE_METADATA_EXPORTER_INSTANCE_ID -u T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS \
+     T3CODE_HOME="<home>" vp run dev --no-seed --home-dir "<home>"
+   ```
+
+   Keep its PID. `--no-seed` overrides an inherited `T3CODE_DEV_SEED=1`, so nothing is copied from live state. When `<home>/userdata/environment-id` exists, stop that dev server by its PID.
+
+2. Start the fixture and keep its PID:
+
+   ```bash
+   node apps/server/scripts/jones/voiceReviewFixture/cli.ts \
+     --home "<home>" --environment-ref "$(cat "<home>/userdata/environment-id")"
+   ```
+
+   It writes `<home>/fixture/fixture.env` (mode 0600) and prints the same text. The file first unsets all twelve known voice and queue names, including `T3CODE_VOICE_REVIEW_NATIVE_BINDING`, then exports the nine fixture values and `T3CODE_HOME`. It never contains the token. Add `--realtime` only if broker time should also follow the wall clock; see below.
+
+3. Phase 2, as one command:
+
+   ```bash
+   source "<home>/fixture/fixture.env" && vp run dev --no-seed --home-dir "$T3CODE_HOME"
+   ```
+
+   Confirm `environment-id` is unchanged.
+
+4. Preflight in the Browser panel before any capture: every visible prompt text starts with `FIXTURE · ` and its source is `fixture-voice`. Stop if anything else appears.
+
+## Drive the scenarios
+
+`POST $T3CODE_VOICE_REVIEW_BROKER_URL/__fixture/control` accepts one JSON object with any of these keys. It needs `authorization: Bearer <contents of <home>/fixture/reviewer-token>` like every other route.
+
+| Key          | Effect                                                                                                                                                  |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reset`      | `true` restores startup: the seed, the clock (re-anchored to now), `current`, no delay and a `fresh` queue. Other keys in the same body apply after it. |
+| `advance_ms` | Moves the broker's clock: the held prompt auto-releases at 150 s and reads Sent 30 s later; text expires after 24 h.                                    |
+| `profile`    | `current`; `legacy` (no inline links, send-options 404); `future` (an unknown literal, an extra links key, a bad entry).                                |
+| `delay_ms`   | Delays every broker response. The server aborts at 10 s, so use about 9500 for a slow read and 11000 for a failed one.                                  |
+| `queue`      | `fresh`, `stale` (needs `T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS` under an hour; the fixture exports 15000) or `corrupt`.                                 |
+
+Broker time is frozen at fixture start and moves only with `advance_ms`, so Held and Paused evidence stays put while the dev server boots. With `--realtime` it also follows the wall clock. The queue sample's own timestamp always uses the wall clock, as the reader requires.
+
+The seed is a held prompt, a blocked prompt (`route_required`), a released prompt with two deliveries of which one has no queue link, and a sent prompt. Every action changes fixture state only:
+
+- Pause, play and delete behave as expected. Send now works from held or paused; from blocked it returns 409.
+- The blocked prompt's send-options report `can_send_without_workstream: false`, and a reviewed send releases it only with a listed workstream. A reviewed send naming an unlisted workstream returns 422.
+- Edit works from held, paused or blocked, as the client starts one when you type or pick a workstream. Begin stops the timer and returns an edit handle; save and cancel need that handle. Save leaves the prompt paused; cancel leaves it paused, or blocked if it was blocked. A reviewed send while editing needs the same handle. Pause on a prompt being edited releases the lease and leaves it paused, so a reload mid-edit cannot strand it. The seed has no prompt being edited elsewhere.
+- The blocked prompt stays route-required through edit, save and cancel: play, send now and a reviewed send without a listed workstream return 409 until a reviewed send names one.
+
+## Stop and clean up
+
+Send SIGINT, SIGTERM or SIGHUP to the fixture PID. It also removes `<home>/fixture` on a normal exit or an uncaught exception. Only SIGKILL leaves `<home>/fixture` behind, and the next start then refuses until it is removed. Stop the dev server by its PID, then remove the home you created.
