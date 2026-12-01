@@ -129,7 +129,8 @@ export function voiceReviewReadError(
 /**
  * How long an unknown outcome stays unconfirmed while readback shows the same revision. It
  * outlasts the client's 25 s mutation timeout and the server bridge's 10 s pre-read plus 10 s
- * broker POST, so an unchanged revision after it means the attempt did not apply.
+ * broker POST, so after it every request deadline has passed. An unchanged revision then means
+ * no change was observed, not proof that the attempt never ran.
  */
 export const UNCONFIRMED_SETTLE_MS = 30_000;
 
@@ -607,7 +608,7 @@ export class VoiceReviewActions {
         this.reviewRequired = false;
         this.error = m(
           msg(
-            "The last action did not take effect. Your text is preserved; review the prompt and try again.",
+            "No change was observed after every deadline. Your text is preserved; review the prompt and try again.",
           ),
         );
         return;

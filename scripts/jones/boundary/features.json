@@ -943,6 +943,7 @@
         "apps/web/src/jones/workQueue/promptItems.test.ts",
         "apps/web/src/jones/workQueue/promptOrganize.test.ts",
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
+        "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts"
