@@ -1153,9 +1153,13 @@ jobs:
                 (steps.result_restore.outputs.cache-matched-key != '' ||
                  steps.result_budget.outputs.allow_save == 'true') }}
           JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
+          # Private parent for the checkout-ownership SQLite and filesystem cases,
+          # which skip without it. Those cases reject scratch under /tmp.
+          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
           # The runner's trace writer can crash on surrogate pairs in test output
           # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
           # report and the timings files are written directly by the test run.
@@ -1297,8 +1301,12 @@ jobs:
 
       - name: Run server test tasks serially
         timeout-minutes: 20
+        env:
+          # Same private parent as the fresh shard, so every case can be compared.
+          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
         run: |
           set -o pipefail
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
           node scripts/jones/ci/server-result-cache.mjs "$JONES_RESULT_CACHE_PHASE" 2>&1 | python3 -u -c '
           import sys
           sys.stdin.reconfigure(errors="backslashreplace")
