@@ -31,9 +31,14 @@ async function withLogFixture(
   }
 }
 
-async function startLauncher(root: string, unit: string, fd: number) {
+async function startLauncher(
+  root: string,
+  unit: string | undefined,
+  fd: number,
+  args: ReadonlyArray<string> = [launcherEntry, "__service-launcher"],
+) {
   return new Promise<number | null>((resolve, reject) => {
-    const child = NodeChildProcess.spawn(process.execPath, [launcherEntry, "__service-launcher"], {
+    const child = NodeChildProcess.spawn(process.execPath, args, {
       cwd: root,
       // An empty fixture PATH prevents lookups against the host's live systemd manager.
       env: { HOME: root, PATH: root, T3CODE_HOME: root, T3_BOOT_SERVICE_UNIT: unit },
@@ -175,6 +180,41 @@ describe.skipIf(NodeOS.platform() === "win32")("boot service output", () => {
       });
     },
   );
+
+  it("validates the runtime before a Windows console close can write its stop marker", async () => {
+    await withLogFixture(async (root, logPath, manager) => {
+      const runtime = NodePath.join(root, "runtime");
+      const target = NodePath.join(root, "outside-runtime");
+      await NodeFSP.mkdir(target, { mode: 0o700 });
+      await NodeFSP.symlink(target, runtime);
+      const cli = new URL("../../cli/serviceLauncher.ts", import.meta.url).href;
+      // Simulate the Windows console close at the first runtime-directory check.
+      const script = `
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+const { runServiceLauncherCli } = await import(${JSON.stringify(cli)});
+const stdin = new PassThrough();
+Object.defineProperty(stdin, "isTTY", { value: true });
+Object.defineProperty(process, "stdin", { value: stdin });
+Object.defineProperty(process, "platform", { value: "win32" });
+const lstat = fs.lstat;
+fs.lstat = (file, ...args) => {
+  if (file === ${JSON.stringify(runtime)}) stdin.emit("close");
+  return lstat(file, ...args);
+};
+syncBuiltinESMExports();
+await runServiceLauncherCli();
+`;
+      expect(
+        await startLauncher(root, undefined, manager.fd, ["--input-type=module", "-e", script]),
+      ).toBe(1);
+      expect(await NodeFSP.readFile(logPath, "utf8")).toContain(
+        "Service state is missing and retained runtime or recovery evidence requires reconciliation.",
+      );
+      expect(await NodeFSP.readdir(target)).toEqual([]);
+    });
+  });
 
   it.each(["systemd", "launchd"])("caps a legacy %s log even on a failed boot", async (system) => {
     await withLogFixture(async (root, logPath, manager) => {

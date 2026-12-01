@@ -3469,6 +3469,8 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       ...(output === undefined ? {} : { output }),
       ...(windows ? { lockPath: serviceLauncherLockPath(baseDir) } : {}),
     });
+    // Validate before a launcher lease or Windows console-close handler can write to the runtime.
+    await requireRecoveryRuntimeDirectory(baseDir, statePath);
     // Ending a scheduled task kills its console host without a signal; the console read fails instead.
     const watchConsole = windows && process.stdin.isTTY === true;
     const onConsoleLost = () => void launcher.stop("SIGTERM");
@@ -3478,8 +3480,6 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       process.stdin.resume();
     }
     try {
-      // Lease acquisition can create the runtime directory or follow a directory symlink.
-      await requireRecoveryRuntimeDirectory(baseDir, statePath);
       await launcher.run({
         loadEnvironment: () => readServiceEnvironment(baseDir, managerEnvironment),
         ...(output === undefined && (platform === "linux" || platform === "darwin")
