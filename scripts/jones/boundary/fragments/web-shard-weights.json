@@ -1,0 +1,19 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "web-shard-weights",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/testShards/weightedWebShardSequencer.test.ts",
+    "apps/web/test/jones/regenerateWebShardWeights.py",
+    "apps/web/test/jones/webShardPlugin.ts",
+    "apps/web/test/jones/webShardWeights.json",
+    "apps/web/test/jones/weightedWebShardSequencer.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/vite.config.ts",
+      "to": "apps/web/test/jones/webShardPlugin.ts"
+    }
+  ]
+}
