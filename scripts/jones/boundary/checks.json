@@ -3007,12 +3007,12 @@
         "apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts",
         "apps/server/src/jones/requestEconomy/foregroundReads.test.ts",
         "apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts",
-        "packages/shared/src/httpObservability.test.ts",
+        "packages/shared/src/observability.test.ts",
         "apps/server/src/checkpointing/CheckpointDiffQuery.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/vcs/VcsProcess.test.ts apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts packages/client-runtime/src/state/threadCommands.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/jones/requestEconomy/foregroundReads.test.ts apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts packages/shared/src/httpObservability.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/requestEconomy/foregroundReads.test.ts apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts packages/shared/src/observability.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/jones/requestEconomy/GitActionsControl.browser.test.tsx --maxWorkers=1",
         "vp run --filter @t3tools/mobile test src/state/use-selected-thread-git-state.test.tsx --maxWorkers=1",
         "vp run test:perf:v2-wire",

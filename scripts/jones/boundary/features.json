@@ -1870,7 +1870,7 @@
         "apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts",
         "apps/server/src/jones/requestEconomy/foregroundReads.test.ts",
         "apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts",
-        "packages/shared/src/httpObservability.test.ts",
+        "packages/shared/src/observability.test.ts",
         "apps/server/src/jones/platformCompatibility/rpcInitialItems.memory.test.ts",
         "apps/server/src/checkpointing/CheckpointDiffQuery.test.ts",
         "apps/web/src/components/GitActionsControl.composition.browser.test.tsx"
