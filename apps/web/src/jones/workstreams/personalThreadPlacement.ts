@@ -34,6 +34,11 @@ export interface PersonalThreadPlacementInput {
   readonly canOperate: (threads: readonly EnvironmentThreadShell[]) => boolean;
   readonly unpin?: (() => Promise<boolean>) | undefined;
   readonly reorder: (thread: EnvironmentThreadShell, orderKey: string) => Promise<boolean>;
+  /** Current state, read again before each write so a lane changed elsewhere aborts the rest. */
+  readonly live: {
+    readonly thread: (row: EnvironmentThreadShell) => EnvironmentThreadShell | null;
+    readonly state: () => PersonalWorkstreamsState;
+  };
   readonly onAssignmentFailure: (failure: PersonalWorkstreamsFailure) => void;
   readonly onPositionRejected: () => void;
   readonly onPositionFailure: (assignmentSaved: boolean, cause: unknown) => void;
@@ -44,51 +49,110 @@ const shellKey = (thread: EnvironmentThreadShell): string =>
 
 type OrderWrites = NonNullable<ReturnType<typeof planWorkstreamThreadReorder>>;
 
-function preservesSavedWorkstreamOrder(
-  source: PersonalThreadPlacementInput["savedOrder"],
-  membersByKey: ReadonlyMap<string, EnvironmentThreadShell>,
-  movedId: string,
-  plan: OrderWrites,
-): boolean {
-  const writesByWorkstream = new Map<string, OrderWrites[number][]>();
-  for (const write of plan) {
-    if (write.id === movedId) continue;
-    const member = membersByKey.get(write.id);
-    if (!member) return false;
-    const workstreamId = visiblePersonalWorkstreamId(source.state, member);
-    if (workstreamId === null) continue;
-    const writes = writesByWorkstream.get(workstreamId);
-    if (writes) writes.push(write);
-    else writesByWorkstream.set(workstreamId, [write]);
-  }
-  if (writesByWorkstream.size === 0) return true;
+const SAFE_WRITE_ORDER_STATE_CAP = 2_048;
 
-  const stationary = source
-    .readRoster()
-    .filter((member) => member.pinnedAt == null && shellKey(member) !== movedId);
-  const { groups } = groupPersonalThreads(source.state, stationary);
-  for (const { workstream, threads } of groups) {
-    const writes = writesByWorkstream.get(workstream.id);
-    if (!writes) continue;
-    const order = sortActiveThreadsByOrderKey(threads);
-    const indexByKey = new Map(order.map((member, index) => [shellKey(member), index]));
-    for (const { id, orderKey } of writes) {
-      const index = indexByKey.get(id);
-      if (index === undefined) return false;
-      const updated = { ...order[index]!, activeOrderKey: orderKey };
-      const previous = order[index - 1];
-      const next = order[index + 1];
-      // In each prefix only this row changes, so the saved order still holds if it fits its neighbors.
-      if (
-        (previous && sortActiveThreadsByOrderKey([previous, updated])[0] !== previous) ||
-        (next && sortActiveThreadsByOrderKey([updated, next])[0] !== updated)
-      )
-        return false;
-      order[index] = updated;
+/**
+ * Replays a plan over every lane it can disturb, hidden rows included, and returns the writes in
+ * an order whose every prefix leaves each lane in its starting or its final order. Null when the
+ * final order moves a stationary row, misses the requested slot, or no such write order exists.
+ */
+export function orderSafeWrites(input: {
+  /** Every unsettled row, pinned and snoozed included; the moved row as it sorts once unpinned. */
+  readonly roster: readonly EnvironmentThreadShell[];
+  /** Lane ids a row belongs to, one per grouping (visible and saved). */
+  readonly lanesOf: (row: EnvironmentThreadShell) => readonly string[];
+  readonly movedId: string;
+  readonly slot: {
+    readonly lane: string;
+    readonly visible: ReadonlySet<string>;
+    readonly neighborId: string;
+    readonly after: boolean;
+  };
+  readonly plan: OrderWrites;
+}): OrderWrites | null {
+  const { plan, movedId } = input;
+  const written = new Map(plan.map((write, index) => [write.id, index]));
+  const rosterIds = new Set(input.roster.map(shellKey));
+  if (plan.some((write) => !rosterIds.has(write.id))) return null;
+  const lanes = new Map<string, EnvironmentThreadShell[]>();
+  for (const row of input.roster) {
+    for (const lane of new Set(input.lanesOf(row))) {
+      const rows = lanes.get(lane);
+      if (rows) rows.push(row);
+      else lanes.set(lane, [row]);
     }
   }
-  return true;
+  const orderAt = (rows: readonly EnvironmentThreadShell[], applied: ReadonlySet<number>) =>
+    sortActiveThreadsByOrderKey(
+      rows.map((row) => {
+        const index = written.get(shellKey(row));
+        return index !== undefined && applied.has(index)
+          ? { ...row, activeOrderKey: plan[index]!.orderKey }
+          : row;
+      }),
+    ).map(shellKey);
+  const all = new Set(plan.keys());
+  // Only lanes holding a written row can change.
+  const bounds = [...lanes]
+    .filter(([, rows]) => rows.some((row) => written.has(shellKey(row))))
+    .map(([lane, rows]) => ({
+      lane,
+      rows,
+      start: orderAt(rows, new Set()),
+      final: orderAt(rows, all),
+    }));
+  const stationary = (ids: readonly string[]) => ids.filter((id) => id !== movedId).join("\n");
+  for (const { lane, start, final } of bounds) {
+    if (stationary(start) !== stationary(final)) return null;
+    if (lane !== input.slot.lane) continue;
+    const shown = final.filter((id) => id === movedId || input.slot.visible.has(id));
+    const at = shown.indexOf(movedId);
+    if (at === -1 || shown[at + (input.slot.after ? -1 : 1)] !== input.slot.neighborId) return null;
+  }
+  if (plan.length < 2) return plan;
+
+  const edges = bounds.map(({ rows, start, final }) => ({
+    rows,
+    start: start.join("\n"),
+    final: final.join("\n"),
+  }));
+  const valid = (applied: ReadonlySet<number>) =>
+    edges.every(({ rows, start, final }) => {
+      const order = orderAt(rows, applied).join("\n");
+      return order === start || order === final;
+    });
+  // Validity depends on which writes landed, not their order: search subsets depth first,
+  // trying the planner's own order first so a safe plan keeps it.
+  const seen = new Set<string>();
+  let capped = false;
+  const applied = new Set<number>();
+  const path: number[] = [];
+  const search = (): boolean => {
+    if (path.length === plan.length) return true;
+    for (let index = 0; index < plan.length; index += 1) {
+      if (applied.has(index)) continue;
+      applied.add(index);
+      const key = [...applied].sort((a, b) => a - b).join(",");
+      if (!seen.has(key)) {
+        seen.add(key);
+        if (seen.size > SAFE_WRITE_ORDER_STATE_CAP) capped = true;
+        else if (applied.size === plan.length || valid(applied)) {
+          path.push(index);
+          if (search()) return true;
+          path.pop();
+        }
+      }
+      applied.delete(index);
+      if (capped) return false;
+    }
+    return false;
+  };
+  return search() ? path.map((index) => plan[index]!) : null;
 }
+
+// Placements in one environment share its lanes; overlapping plans would read each other's
+// partial writes. Acquired synchronously before the first await, released when the sequence ends.
+const placingEnvironments = new Set<string>();
 
 // Assignment exceptions propagate to the caller: their membership outcome is unknown.
 // Order failures report only membership confirmed by a successful assignment response.
@@ -100,6 +164,8 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
     !openPersonalWorkstreams(input.state).some((workstream) => workstream.id === destinationId)
   )
     return false;
+  // A placement in flight would make this plan read its partial writes: refuse without a notice.
+  if (placingEnvironments.has(thread.environmentId)) return false;
 
   const movedId = shellKey(thread);
   const isVisible = (id: string) => input.activeThreads.some((member) => shellKey(member) === id);
@@ -162,40 +228,103 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
       groupIdByKey,
       destinationGroupId: destinationId,
     });
-    // Unassigned can borrow woken members of a snoozed Workstream. Check their saved lane too.
-    if (
-      plan === null ||
-      (destinationId === null &&
-        !preservesSavedWorkstreamOrder(input.savedOrder, membersByKey, movedId, plan))
-    ) {
+    // Replay the plan over every lane it can disturb: snoozed, pinned and filtered members of the
+    // visible and the saved grouping, so neither the final order nor any partial save moves them.
+    const laneOf = (state: PersonalWorkstreamsState, row: EnvironmentThreadShell) =>
+      changesGroup && shellKey(row) === movedId
+        ? destinationId
+        : visiblePersonalWorkstreamId(state, row);
+    const safe =
+      plan === null
+        ? null
+        : orderSafeWrites({
+            roster: [
+              ...input.savedOrder.readRoster().filter((row) => shellKey(row) !== movedId),
+              thread,
+            ],
+            lanesOf: (row) => [
+              `visible:${laneOf(input.state, row) ?? ""}`,
+              `saved:${laneOf(input.savedOrder.state, row) ?? ""}`,
+            ],
+            movedId,
+            slot: {
+              lane: `visible:${destinationId ?? ""}`,
+              visible: new Set(input.activeThreads.map(shellKey)),
+              neighborId,
+              after: input.after,
+            },
+            plan,
+          });
+    if (safe === null) {
       input.onPositionRejected();
       return false;
     }
-    assignments = plan;
+    assignments = safe;
   }
 
-  let assignmentSaved = false;
-  if (changesGroup) {
-    const result = await controller.assign(thread, destinationId);
-    if (!result.ok) {
-      input.onAssignmentFailure(result.failure);
-      return false;
-    }
-    assignmentSaved = true;
+  const snapshots = new Map<string, EnvironmentThreadShell>([[movedId, thread]]);
+  for (const { id } of assignments) {
+    const member = membersByKey?.get(id);
+    if (member && id !== movedId) snapshots.set(id, member);
   }
-  // Active reorder rejects a pinned arrival. Wait for the unpin receipt before touching any keys.
-  if (confirmUnpin && !(await confirmUnpin())) return false;
-  for (const assignment of assignments) {
-    try {
-      const target = assignment.id === movedId ? thread : membersByKey?.get(assignment.id);
-      if (!target || !input.canOperate([target]))
-        throw new Error("The drop position is no longer writable. Refresh before retrying.");
-      if (!(await input.reorder(target, assignment.orderKey)))
-        throw new Error("The drop position could not be saved. Refresh before retrying.");
-    } catch (cause) {
-      input.onPositionFailure(assignmentSaved, cause);
-      return false;
+  if (neighbor !== null) snapshots.set(shellKey(neighbor), neighbor);
+  const environments = new Set([...snapshots.values()].map((row) => row.environmentId));
+  for (const environmentId of environments)
+    if (placingEnvironments.has(environmentId)) return false;
+  // Nothing above awaits, so acquiring here is atomic with the checks.
+  for (const environmentId of environments) placingEnvironments.add(environmentId);
+  try {
+    // Captured before any await: the live state may change in place while writes are in flight.
+    const plannedLane = new Map(
+      [...snapshots].map(
+        ([id, row]) => [id, visiblePersonalWorkstreamId(input.savedOrder.state, row)] as const,
+      ),
+    );
+    const pending = new Set(snapshots.keys());
+    const assertLaneUnchanged = () => {
+      const liveState = input.live.state();
+      for (const id of pending) {
+        const planned = snapshots.get(id)!;
+        const current = input.live.thread(planned);
+        // The moved row's own assignment and unpin may still be propagating; check its key only.
+        if (
+          current === null ||
+          activeThreadSortKey(current) !== activeThreadSortKey(planned) ||
+          (id !== movedId &&
+            (current.pinnedAt != null ||
+              visiblePersonalWorkstreamId(liveState, current) !== plannedLane.get(id)))
+        )
+          throw new Error("The lane changed elsewhere. Refresh before retrying.");
+      }
+    };
+
+    let assignmentSaved = false;
+    if (changesGroup) {
+      const result = await controller.assign(thread, destinationId);
+      if (!result.ok) {
+        input.onAssignmentFailure(result.failure);
+        return false;
+      }
+      assignmentSaved = true;
     }
+    // Active reorder rejects a pinned arrival. Wait for the unpin receipt before touching any keys.
+    if (confirmUnpin && !(await confirmUnpin())) return false;
+    for (const assignment of assignments) {
+      try {
+        const target = assignment.id === movedId ? thread : membersByKey?.get(assignment.id);
+        if (!target || !input.canOperate([target]))
+          throw new Error("The drop position is no longer writable. Refresh before retrying.");
+        assertLaneUnchanged();
+        if (!(await input.reorder(target, assignment.orderKey)))
+          throw new Error("The drop position may not have been saved. Refresh before retrying.");
+        pending.delete(assignment.id);
+      } catch (cause) {
+        input.onPositionFailure(assignmentSaved, cause);
+        return false;
+      }
+    }
+    return true;
+  } finally {
+    for (const environmentId of environments) placingEnvironments.delete(environmentId);
   }
-  return true;
 }
