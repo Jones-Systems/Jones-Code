@@ -204,7 +204,7 @@ export const listen: Effect.Effect<
   );
 
   const windowRef = yield* Ref.make(Option.none<Electron.BrowserWindow>());
-  // The failure that opened the window; later restarts do not reload its details.
+  // The latest failure; a later report refreshes an open window with the current reason.
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
   const renderedHtmlRef = yield* Ref.make("");
   const checkedRef = yield* Ref.make(false);
@@ -380,9 +380,11 @@ export const listen: Effect.Effect<
           return;
         }
         if (startup._tag !== "Failing") return;
-        if (Option.isSome(yield* Ref.get(failureRef))) return;
         const { _tag, ...failure } = startup;
-        yield* Ref.set(failureRef, Option.some(failure));
+        if (Option.isSome(yield* Ref.getAndSet(failureRef, Option.some(failure)))) {
+          yield* render;
+          return;
+        }
         // The backend manager already logs each failure's reason.
         yield* logWarning("primary backend failing to start");
         yield* show();

@@ -2,6 +2,7 @@ import * as NodeSink from "@effect/platform-node/NodeSink";
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import * as Brand from "effect/Brand";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -42,6 +43,7 @@ import {
   type JonesColdBackendOwner,
   type JonesColdBackendResult,
 } from "../jones/updates/jonesColdBackendCustody.ts";
+import * as BackendSupervision from "../jones/backendSupervision/backendSupervision.ts";
 
 import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
 
@@ -238,7 +240,10 @@ interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly onStarted?: (pid: number) => Effect.Effect<void>;
   readonly onExitObserved?: () => Effect.Effect<void>;
   readonly onReady?: (pid: number) => Effect.Effect<void>;
-  readonly onReadinessFailure?: (error: BackendReadinessTimeoutError) => Effect.Effect<void>;
+  /** "restart" stops this run's own child so the manager can replace it. */
+  readonly onReadinessFailure?: (
+    error: BackendReadinessTimeoutError,
+  ) => Effect.Effect<BackendSupervision.ReadinessFailureAction | void>;
   readonly onOutput?: (
     streamName: BackendProcessOutputStream,
     chunk: Uint8Array,
@@ -350,7 +355,7 @@ export interface BackendInstanceSpec {
   readonly onShutdown?: () => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
   readonly onStateDirOwned?: () => Effect.Effect<void>;
-  /** Fires on each repeated crash or readiness timeout until the backend becomes ready. */
+  /** Fires on repeated crashes, readiness timeouts and stalled migrations until a run stays ready. */
   readonly onStartupFailure?: (failure: BackendStartupFailure) => Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: DatabaseMigrationProgress | null,
@@ -828,6 +833,24 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
               ),
           }),
         );
+  // Set once supervision stops this run for never becoming ready; the exit then reports that.
+  let readinessRestartRequested = false;
+  // Only the child this run spawned is signalled, through its own handle.
+  const stopForReadinessRestart =
+    coldOwner === undefined && "kill" in handle
+      ? Effect.sync(() => {
+          readinessRestartRequested = true;
+        }).pipe(
+          Effect.andThen(
+            handle.kill({ killSignal: "SIGTERM", forceKillAfter: DEFAULT_BACKEND_TERMINATE_GRACE }),
+          ),
+          Effect.catchCause((cause) =>
+            logBackendProcessWarning("could not stop a backend that never became ready", {
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        )
+      : undefined;
   // Cold WSL boots across /mnt/c can exceed one probe budget; retry while the backend is alive.
   const probeReadiness = Effect.fn("desktop.backendProcess.probeReadiness")(() =>
     awaitReady.pipe(
@@ -835,7 +858,16 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       Effect.as(true),
       Effect.catchTags({
         BackendReadinessTimeoutError: (error) =>
-          (options.onReadinessFailure?.(error) ?? Effect.void).pipe(Effect.as(false)),
+          (
+            options.onReadinessFailure?.(error) ??
+            Effect.succeed<BackendSupervision.ReadinessFailureAction>("wait")
+          ).pipe(
+            Effect.flatMap((action) =>
+              action === "restart" && stopForReadinessRestart !== undefined
+                ? stopForReadinessRestart.pipe(Effect.as(true))
+                : Effect.succeed(false),
+            ),
+          ),
       }),
     ),
   );
@@ -846,7 +878,9 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
     Effect.withSpan("desktop.backendProcess.awaitExit"),
     Effect.map((exitCode) => ({
       code: Option.some(exitCode),
-      reason: `code=${exitCode}`,
+      reason: readinessRestartRequested
+        ? BackendSupervision.READINESS_TIMEOUT_EXIT_REASON
+        : `code=${exitCode}`,
     })),
     Effect.catch((cause) => {
       // Effect's Node spawner exposes signal exits only through this cause message.
@@ -857,7 +891,12 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
             )?.[1]
           : undefined;
       if (signal !== undefined) {
-        return Effect.succeed({ code: Option.none(), reason: `killed by ${signal}` });
+        return Effect.succeed({
+          code: Option.none(),
+          reason: readinessRestartRequested
+            ? BackendSupervision.READINESS_TIMEOUT_EXIT_REASON
+            : `killed by ${signal}`,
+        });
       }
       return Effect.fail(
         new BackendProcessExitStatusError({
@@ -931,6 +970,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const mutex = yield* Semaphore.make(1);
   const outputTail = yield* Ref.make("");
   const migrationProgress = yield* Ref.make<DatabaseMigrationProgress | null>(null);
+  // Supervision clocks for the current run: its last migration progress and when it became ready.
+  const migrationActivityAt = yield* Ref.make(0);
+  const readySince = yield* Ref.make<{ readonly runId: number; readonly atMs: number } | null>(
+    null,
+  );
   // One streaming decoder per stream keeps UTF-8 characters split across chunks intact.
   const makeOutputDecoders = () => ({ stdout: new TextDecoder(), stderr: new TextDecoder() });
   let outputDecoders = makeOutputDecoders();
@@ -1153,6 +1197,9 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
             yield* mutex.withPermits(1)(
               Effect.gen(function* () {
+                const nowMs = yield* Clock.currentTimeMillis;
+                const readyAt = yield* Ref.get(readySince);
+                const readySinceMs = readyAt?.runId === runId ? readyAt.atMs : undefined;
                 const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
                   yield* SubscriptionRef.modify(
                     state,
@@ -1190,6 +1237,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                           ? latest.active
                           : Option.none<ActiveBackendRun>(),
                         ready: false,
+                        restartAttempt: BackendSupervision.restartAttemptAfterRunEnd({
+                          restartAttempt: latest.restartAttempt,
+                          readySinceMs,
+                          nowMs,
+                        }),
                         // Consuming cold runs are terminal, including refusal and failed closure.
                         desiredRunning:
                           config.value.jonesColdBackendPermit === undefined &&
@@ -1258,6 +1310,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 }));
                 yield* Ref.set(outputTail, "");
                 yield* Ref.set(migrationProgress, null);
+                yield* Ref.set(migrationActivityAt, yield* Clock.currentTimeMillis);
                 yield* spec.onMigrationProgress?.(null) ?? Effect.void;
                 outputDecoders = makeOutputDecoders();
                 yield* backendOutputLog.beginSession({
@@ -1276,18 +1329,13 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     return [false, latest] as const;
                   }
 
-                  return [
-                    true,
-                    {
-                      ...latest,
-                      restartAttempt: 0,
-                      ready: true,
-                    },
-                  ] as const;
+                  // The restart count resets only after the run stays ready; see finalizeRun.
+                  return [true, { ...latest, ready: true }] as const;
                 });
                 if (!isCurrentRun) {
                   return;
                 }
+                yield* Ref.set(readySince, { runId, atMs: yield* Clock.currentTimeMillis });
 
                 yield* Ref.set(migrationProgress, null);
                 yield* spec.onMigrationProgress?.(null) ?? Effect.void;
@@ -1305,24 +1353,31 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               }),
               onReadinessFailure: Effect.fn("desktop.backendInstance.onReadinessFailure")(
                 function* (error) {
-                  if (
-                    (yield* Ref.get(migrationProgress)) !== null ||
-                    isRunningDatabaseMigrations(yield* Ref.get(outputTail))
-                  ) {
+                  const decision = BackendSupervision.decideReadinessFailure({
+                    migrating:
+                      (yield* Ref.get(migrationProgress)) !== null ||
+                      isRunningDatabaseMigrations(yield* Ref.get(outputTail)),
+                    nowMs: yield* Clock.currentTimeMillis,
+                    lastMigrationActivityMs: yield* Ref.get(migrationActivityAt),
+                    restartAttempt: (yield* SubscriptionRef.get(state)).restartAttempt,
+                    restartLimit: STARTUP_FAILURE_RESTART_ATTEMPTS,
+                    restartable: config.value.jonesColdBackendPermit === undefined,
+                  });
+                  if (decision._tag === "AwaitMigration") {
                     yield* logInstanceWarning("backend is still migrating its database; waiting", {
                       error: error.message,
                     });
-                    return;
+                    return "wait";
                   }
                   yield* logInstanceWarning("backend readiness check failed during bootstrap", {
                     error: error.message,
+                    decision: decision._tag,
                   });
                   yield* backendOutputLog.persistFailureSnapshot({
                     details: error.message,
                   });
-                  yield* reportStartupFailure(
-                    "The server started but did not become ready in time.",
-                  );
+                  yield* reportStartupFailure(decision.report);
+                  return BackendSupervision.readinessFailureAction(decision);
                 },
               ),
               onOutput: (streamName, chunk) =>
@@ -1338,9 +1393,16 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                         Option.isSome(latest.active) &&
                         latest.active.value.id === runId
                       ) {
-                        const progress = yield* Ref.updateAndGet(migrationProgress, (previous) =>
-                          databaseMigrationProgress(output, previous),
+                        const [previous, progress] = yield* Ref.modify(
+                          migrationProgress,
+                          (previous) => {
+                            const next = databaseMigrationProgress(output, previous);
+                            return [[previous, next] as const, next];
+                          },
                         );
+                        if (BackendSupervision.migrationProgressAdvanced(previous, progress)) {
+                          yield* Ref.set(migrationActivityAt, yield* Clock.currentTimeMillis);
+                        }
                         yield* spec.onMigrationProgress?.(progress) ?? Effect.void;
                       }
                     }),

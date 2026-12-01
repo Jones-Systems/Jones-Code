@@ -6013,6 +6013,20 @@
       ]
     },
     {
+      "id": "jones-desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts apps/desktop/src/backend/DesktopBackendManager.test.ts apps/desktop/src/app/DesktopStartupRecovery.test.ts",
+        "vp lint apps/desktop/src/jones/backendSupervision apps/desktop/src/backend/DesktopBackendManager.ts apps/desktop/src/app/DesktopStartupRecovery.ts",
+        "vp run --filter @t3tools/desktop typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-desktop-local-session",
       "tests": [
         "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",

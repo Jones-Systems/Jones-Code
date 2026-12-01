@@ -3826,6 +3826,15 @@
       "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
     },
     {
+      "id": "desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A backend that never becomes ready is reported and its own child is stopped and restarted through the existing backoff; once the restart count reaches the existing three-attempt threshold, it is reported again and kept running so a late readiness still recovers. A migration with no new progress for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure reason. The policy lives in a Jones module; the upstream manager applies its decisions and the recovery window keeps the latest report."
+    },
+    {
       "id": "desktop-local-session",
       "tests": [
         "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
