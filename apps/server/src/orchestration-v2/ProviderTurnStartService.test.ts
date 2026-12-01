@@ -4,6 +4,10 @@ import { RuntimeUseError } from "../jones/cleanup/RuntimeUseProtocol.ts";
 import * as StartRefusals from "../jones/startRefusal/Store.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import * as StartAdmission from "../jones/provider/StartAdmission.ts";
+import {
+  CodexPendingStartStop,
+  CodexQueuedStartStop,
+} from "../jones/provider/codex/CodexLateStartRecovery.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -52,7 +56,9 @@ import {
   ThreadId,
   TurnItemId,
   ProjectId,
+  type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
   OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -446,6 +452,7 @@ function startWithMissingWorktree(
             projectionReadCount += 1;
             return Effect.succeed(projection);
           },
+          getTurnItem: () => Effect.succeed(null),
           getTurnStartContext: () => {
             projectionReadCount += 1;
             return Effect.succeed({
@@ -473,7 +480,10 @@ function startWithMissingWorktree(
         Layer.mock(ProviderAuthService.ProviderAuthService)({
           tryHandlePromptCommand: () => Effect.succeed(false),
         }),
-        Layer.mock(RunExecutionService.RunExecutionServiceV2)({ startRootRun }),
+        Layer.mock(RunExecutionService.RunExecutionServiceV2)({
+          startRootRun,
+          forkBaseline: () => Effect.succeed(Effect.void),
+        }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
       ),
     ),
@@ -2042,6 +2052,7 @@ function makeLocalCommandHarness(
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getThreadRecords,
           getTurnStartContext,
+          getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
           getRun,
           getTurnStartHistory: () =>
@@ -2119,7 +2130,7 @@ function makeLocalCommandHarness(
         workerPersistence === undefined
           ? Effect.die("Worker persistence must be bound before accepting its command.")
           : workerPersistence.commitEffect(effect),
-      ),
+      ).pipe(Effect.provide(NodeCrypto.layer)),
     writeWorkerEvents: (write: Parameters<EventSink.EventSinkV2["Service"]["write"]>[0]) =>
       Effect.suspend(() =>
         workerPersistence === undefined
@@ -2588,7 +2599,7 @@ function layerStartEffectWorker(
         return Context.merge(stores, worker);
       }).pipe(Effect.provide(stores));
     }),
-  );
+  ).pipe(Layer.provide(NodeCrypto.layer));
 }
 
 const enqueueStart = (
@@ -3609,6 +3620,94 @@ it("finds abandoned turns in a long history reading each record a bounded number
   const records = runs.length + attempts.length + providerTurns.length;
   expect(reads).toBeLessThanOrEqual(4 * records);
 });
+
+const ran = { status: "completed", checkpoint: "ready" };
+const removed = { status: "cancelled", checkpoint: null };
+// A queued message whose prompt now belongs to the run at `ordinal`.
+const steeredInto = (ordinal: number) => ({ ...removed, steeredInto: `run-${ordinal}` });
+effectIt.effect.each([
+  { label: "a queued message steered into it", runs: [ran, steeredInto(1)], source: 1 },
+  { label: "several steered into it", runs: [ran, steeredInto(1), steeredInto(1)], source: 1 },
+  { label: "a removed queued message", runs: [ran, removed], source: undefined },
+  { label: "a queued message that ran", runs: [ran, ran], source: undefined },
+  {
+    label: "a message steered into the starting run",
+    runs: [ran, steeredInto(3)],
+    source: undefined,
+  },
+  {
+    label: "a turn whose checkpoint was not captured",
+    runs: [{ ...ran, checkpoint: "error" }, steeredInto(1)],
+    source: undefined,
+  },
+  {
+    label: "a failed run",
+    runs: [{ ...ran, status: "failed" }, steeredInto(1)],
+    source: undefined,
+  },
+  { label: "a missing row", runs: [ran, null, steeredInto(1)], source: undefined },
+])("starts a turn from the last turn's checkpoint after $label", (input) =>
+  Effect.gen(function* () {
+    const ordinal = input.runs.length + 1;
+    const runs = [
+      ...input.runs.flatMap((run, index) =>
+        run === null
+          ? []
+          : [
+              {
+                ...run,
+                id: `run-${index + 1}`,
+                userMessageId: `message-${index + 1}`,
+                ordinal: index + 1,
+                checkpointId: run.checkpoint === null ? null : `checkpoint-${index + 1}`,
+              },
+            ],
+      ),
+      {
+        id: `run-${ordinal}`,
+        userMessageId: "message-starting",
+        ordinal,
+        status: "starting",
+        checkpoint: null,
+        checkpointId: null,
+      },
+    ];
+
+    const source = yield* ProviderTurnStart.findBaselineSourceOrdinal(
+      runs as unknown as Parameters<typeof ProviderTurnStart.findBaselineSourceOrdinal>[0],
+      { ordinal },
+      (messageId) => {
+        const queued = runs.find((run) => run.userMessageId === messageId);
+        return Effect.succeed(
+          queued !== undefined && "steeredInto" in queued
+            ? ({
+                type: "user_message",
+                inputIntent: "promoted_queued_to_steer",
+                runId: queued.steeredInto,
+              } as OrchestrationV2TurnItem)
+            : null,
+        );
+      },
+      (checkpointId) => {
+        const owner = runs.find((run) => run.checkpointId === checkpointId);
+        return Effect.succeed({
+          checkpoints:
+            owner === undefined
+              ? []
+              : [
+                  {
+                    id: checkpointId,
+                    runId: owner.id,
+                    appRunOrdinal: owner.ordinal,
+                    status: owner.checkpoint,
+                  } as OrchestrationV2Checkpoint,
+                ],
+        });
+      },
+    );
+    expect(source).toBe(input.source);
+  }),
+);
 
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
   Effect.gen(function* () {
@@ -4982,6 +5081,83 @@ effectIt.effect.each([true, false])(
       expect(harness.open).not.toHaveBeenCalled();
       expect(harness.startTurn).not.toHaveBeenCalled();
       expect(harness.startRootRun).not.toHaveBeenCalled();
+    }),
+);
+
+effectIt.effect.each([false, true])(
+  "makes late Codex Resume observe exact Stop (queued: %s)",
+  (queued) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        sideChat: { contextRun: "delivered", acceptedResume: true },
+        resumeDisposition: "native_resume",
+      });
+      const observations: boolean[] = [];
+      harness.resumeTurn.mockImplementation(() =>
+        Effect.gen(function* () {
+          const providerTurnId = ProviderTurnId.make("queued-resume-turn");
+          const pendingStop = yield* CodexPendingStartStop;
+          const queuedStop = (yield* CodexQueuedStartStop)?.(providerTurnId);
+          const stopped = queued ? queuedStop!.wasStopped : pendingStop;
+          observations.push(yield* stopped);
+
+          const projection = harness.projection();
+          const run = projection.runs.at(-1)!;
+          const now = yield* DateTime.now;
+          const stopping = queued
+            ? { ...run, status: "running" as const }
+            : { ...run, status: "interrupted" as const, completedAt: now };
+          const stoppedProjection = {
+            ...projection,
+            runs: [...projection.runs.slice(0, -1), stopping],
+            turnItems: [
+              ...projection.turnItems,
+              {
+                id: TurnItemId.make("resume-stop-request"),
+                type: "run_interrupt_request" as const,
+                threadId: run.threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: queued ? providerTurnId : null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: projection.turnItems.length + 1,
+                status: "completed" as const,
+                title: "Interrupt requested",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                message: "Stopped by user",
+              },
+            ],
+          };
+          harness.setProjection(stoppedProjection);
+          observations.push(yield* stopped);
+          if (queued) {
+            const otherQueuedStop = (yield* CodexQueuedStartStop)?.(
+              ProviderTurnId.make("different-resume-turn"),
+            );
+            expect(yield* otherQueuedStop!.wasStopped).toBe(false);
+            expect(yield* pendingStop).toBe(false);
+          }
+
+          harness.setProjection({
+            ...stoppedProjection,
+            runs: [
+              ...projection.runs.slice(0, -1),
+              { ...stopping, activeAttemptId: RunAttemptId.make("replacement-resume-attempt") },
+            ],
+          });
+          observations.push(yield* stopped);
+        }),
+      );
+      yield* harness.start;
+      expect(observations).toEqual([false, true, false]);
+      expect(harness.resumeTurn).toHaveBeenCalledTimes(1);
+      expect(harness.startTurn).not.toHaveBeenCalled();
     }),
 );
 

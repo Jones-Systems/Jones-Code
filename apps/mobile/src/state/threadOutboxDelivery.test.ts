@@ -39,6 +39,9 @@ const harness = vi.hoisted(() => ({
       setDocument(value: unknown) {
         document = JSON.stringify(value);
       },
+      getDocument(): unknown {
+        return JSON.parse(document);
+      },
       setWriteError(error: Error | null) {
         writeError = error;
       },
@@ -160,6 +163,8 @@ vi.mock("./thread-outbox", async () => {
 });
 
 import * as Option from "effect/Option";
+import { orchestratorDraftKey, orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
@@ -1107,6 +1112,95 @@ describe("thread outbox recovery rollback", () => {
         ],
       ).toEqual({ kind: "failed", message, reason: "rejected by server" });
     }),
+  );
+
+  it.effect("returns a rejected Orchestrator request to its own draft without changing Chats", () =>
+    Effect.gen(function* () {
+      const prompt = "Please follow up on the VPS task.";
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: "mobile-router-failed",
+          text: orchestratorRequest(prompt, "route-1"),
+        }),
+        fromOrchestrator: true,
+        runtimeMode: "full-access",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
+        modelSelectionExplicit: true,
+      };
+      const threadKey = scopedThreadKey(message.environmentId, message.threadId);
+      const draftKey = orchestratorDraftKey(message);
+      const otherDraftKey = orchestratorDraftKey({
+        ...message,
+        environmentId: EnvironmentId.make("other-dispatcher"),
+      });
+      appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+        [threadKey]: { text: "My Chats draft", attachments: [], runtimeMode: "approval-required" },
+        [otherDraftKey]: { text: "Draft for a different environment", attachments: [] },
+      });
+      const chatDraft = composerDrafts.getComposerDraftSnapshot(threadKey);
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+
+      harness.removeOutboxMessage.mockRejectedValueOnce(new Error("Failed before queue removal"));
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("retry");
+
+      // Replaying after a restart must not prepend the same request again.
+      appAtomRegistry.set(
+        composerDrafts.composerDraftsAtom,
+        composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument()).drafts,
+      );
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      expect(composerDrafts.getComposerDraftSnapshot(threadKey)).toEqual(chatDraft);
+      expect(composerDrafts.getComposerDraftSnapshot(otherDraftKey).text).toBe(
+        "Draft for a different environment",
+      );
+      const recovered = composerDrafts.getComposerDraftSnapshot(draftKey);
+      expect(recovered.text).toBe(prompt);
+      expect(recovered.runtimeMode).toBeUndefined();
+      expect(recovered.modelSelection).toBeUndefined();
+      expect(remainingMessages()).toEqual([]);
+      expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.messageId).toBe(
+        message.messageId,
+      );
+      expect(appAtomRegistry.get(threadComposerErrorsAtom)[threadKey]).toBeUndefined();
+    }),
+  );
+
+  it.each([false, true])(
+    "reconciles a saved draft handoff after restart (queued: %s)",
+    async (queued) => {
+      const text = "Send this prompt just once";
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: `orchestrator-handoff-${queued}`,
+          text: orchestratorRequest(text, "route-handoff"),
+        }),
+        fromOrchestrator: true,
+      };
+      const key = orchestratorDraftKey(message);
+      await composerDrafts.waitForComposerDraftsLoaded();
+      composerDrafts.setComposerDraftText(key, text);
+      expect(composerDrafts.stageOrchestratorSubmission(key, message.messageId, text)).toBe(true);
+      composerDrafts.setComposerDraftText(key, "Subsequent edit");
+      await composerDrafts.flushComposerDrafts();
+      if (queued) await harness.manager.enqueue(message);
+
+      appAtomRegistry.set(
+        composerDrafts.composerDraftsAtom,
+        composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument()).drafts,
+      );
+      await reconcileOrchestratorDraftSubmissions(false);
+      if (!queued) {
+        expect(composerDrafts.getComposerDraftSnapshot(key).orchestratorSubmission?.messageId).toBe(
+          message.messageId,
+        );
+      }
+      await reconcileOrchestratorDraftSubmissions(true);
+      const saved = composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument())
+        .drafts[key];
+      expect(saved?.orchestratorSubmission).toBeUndefined();
+      expect(saved?.text).toBe(queued ? "Subsequent edit" : `${text}\n\nSubsequent edit`);
+      expect(remainingMessages()).toEqual(queued ? [message] : []);
+    },
   );
 
   it.effect("keeps the draft unchanged when a standalone goal command is rejected", () =>

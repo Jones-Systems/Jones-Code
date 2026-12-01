@@ -142,6 +142,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     driver: ProviderDriverKind,
     runtimeEvidence: Schema.optional(ProviderRuntimeEvidenceCapture),
     providerThread: OrchestrationV2ProviderThread,
+    /** Shell admission is closed for this attempt and its admitted shells are in this snapshot. */
+    backgroundShellRosterClosedFor: Schema.optional(RunAttemptId),
     /** Work remaining at this point in the event stream, including native continuations. */
     pendingBackgroundWork: Schema.optional(Schema.Boolean),
     /** Persist idle background snapshots before a run subscriber exists. */
@@ -166,6 +168,11 @@ export const ProviderAdapterV2Event = Schema.Union([
     runtimeEvidence: Schema.optional(ProviderRuntimeEvidenceCapture),
     threadId: Schema.optional(ThreadId),
     providerTurn: OrchestrationV2ProviderTurn,
+    evidenceKind: Schema.optional(
+      Schema.Literals(["provider_result", "attributed_abort", "local_failure"]),
+    ),
+    /** True only when shell admission has closed and every shell for this attempt has exited. */
+    backgroundShellRosterQuiescent: Schema.optional(Schema.Literal(true)),
     /** Questions the adapter keeps open after this turn ends; the rest of the turn's are dismissed. */
     retainedRuntimeRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   }),
@@ -204,6 +211,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     runId: RunId,
     messageId: MessageId,
     status: Schema.Literals(["pending", "completed", "cancelled"]),
+    /** Acceptance arrived before the provider emitted the reply to the steer. */
+    atPromptStart: Schema.optional(Schema.Literal(true)),
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -851,6 +860,15 @@ export function resumeTurnInput(
   };
 }
 
+export type ProviderAdapterV2SteerResult =
+  | "awaiting_native_delivery"
+  | "provider_accepted"
+  | "obsolete";
+export type ProviderAdapterV2SteerOutcomeCallback = (
+  outcome: "accepted" | "refused",
+  nativeOfferId: string,
+) => Effect.Effect<void>;
+
 export interface ProviderAdapterV2SteerInput {
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -861,6 +879,10 @@ export interface ProviderAdapterV2SteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterV2TurnInput["appContext"];
+  /** Records authoritative refusal of the one native offer carrying a queued batch. */
+  readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+  /** Reports native evidence for this exact offer, including after the caller returns. */
+  readonly onNativeSteerOutcome?: ProviderAdapterV2SteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
   readonly revalidateSteerAdmission?: Effect.Effect<void, ProviderAdapterV2Error>;
 }
@@ -869,6 +891,12 @@ export interface ProviderAdapterV2InterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  /** Task-owned Stop must not retire another turn's pending native send. */
+  readonly requireExactActiveTurn?: true;
+  /** A late-registered turn still needs its original Stop if the caller times out before enqueue. */
+  readonly retainStopAfterCallerTimeout?: boolean;
+  /** A committed Stop may retain the exact queued root for this attempt before native start. */
+  readonly committedQueuedStopAttemptId?: RunAttemptId;
   /** Internal recovery preserves the native goal; user Stop pauses it before interruption. */
   readonly preserveGoal?: boolean;
 }
@@ -1132,7 +1160,7 @@ export interface ProviderAdapterV2SessionRuntime {
   ) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly steerTurn: (
     input: ProviderAdapterV2SteerInput,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void | ProviderAdapterV2SteerResult, ProviderAdapterV2Error>;
   /** Applies a thread's new selection to its running process where the provider can; otherwise it waits for the next turn. */
   readonly applyModelSelection?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
@@ -1145,6 +1173,13 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly stopTask?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    readonly taskId: string;
+  }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /** Resolves only on terminal evidence for this exact background task. */
+  readonly stopTaskAndConfirm?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
     readonly taskId: string;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
   /**
@@ -1172,6 +1207,8 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<void | ProviderAdapterV2SubagentOutcome, ProviderAdapterV2Error>;
   readonly unloadThread?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
+    /** Wait for native unload before another runtime takes over this thread. */
+    readonly awaitClosed?: boolean;
     /** Also hide it from the provider's own clients where it can; resuming it must restore it. */
     readonly archive?: boolean;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;

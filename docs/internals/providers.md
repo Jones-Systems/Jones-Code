@@ -39,9 +39,9 @@ See the [adapter](../../packages/provider-pi/src/server/adapter.ts).
 Antigravity separates account profiles per instance while sharing installed executables across the
 environment. It forces file-based credential storage because the native macOS keychain entry would
 otherwise be shared across instances. The launch environment removes ambient Google credentials,
-so an instance cannot silently use another account or billing project. The agent also resolves
-its user-global skill directories under that profile, so the profile links those two directories
-back to the user's real `~/.gemini`; MCP servers, hooks, and rules there stay out of the profile.
+so an instance cannot silently use another account or billing project. The profile shares
+user-global skills and rules from the server user's real `~/.gemini`. MCP server configuration,
+hooks, and credentials stay private to each profile.
 See [profile isolation](../../apps/server/src/provider/antigravityAuthSupport.ts).
 
 The [Antigravity installer](../../apps/server/src/provider/AntigravityInstallation.ts) outlives
@@ -73,14 +73,17 @@ decisions after native runtime recovery and before delegated-result recovery and
 evidence older than 24 hours cannot start an automatic continuation. Rejected command receipts
 are terminal and never become retry permission.
 
-Loaded Codex account transfers must retain the previous writer until its exact producer exits
+Loaded Codex account transfers retain the previous writer until its exact producer exits
 or its thread closes; an unsubscribe acknowledgement alone does not prove release. The detach
 outbox effect finishes after capturing that obligation, so unrelated destinations can proceed;
 normal preparation and manager admission still fence destinations sharing the native history
 (and unknown destinations). A retired runtime remains unusable for that thread even after
 cancellation, so returning to that account requires a fresh logical session behind the same
-proof barrier. Sources already idle-unloaded keep the existing ordinary rejoin behavior; this
-mechanism neither identifies nor clears a foreign writer.
+proof barrier. If idle unload clears the manager's load slot first, transfer checks each captured
+writer against the attached Codex producer, including earlier conversations in the same pool.
+It can join the exact idle retirement or retire a writer still attached after a rejected unload.
+The destination still waits for exact retirement proof. Foreign writers remain subject to native
+writer exclusion.
 
 Codex control and startup uncertainty belongs to the affected conversation.
 Known native conversations remain fenced across account and runtime changes;
@@ -191,6 +194,34 @@ command returns its receipt without posting the answer twice. The normal message
 resumes a run, queues behind active work, or steers when the adapter supports it. Blocking questions
 retain the provider's live response path. Do not infer that a request has disappeared merely because
 it is outside the recent history window.
+
+When restart retires a live response effect, the answer stays resolved. The
+timeline distinguishes callbacks that were never claimed from callbacks whose
+delivery remains unconfirmed. Startup does not replay a callback owned by a
+lost provider session.
+
+A delegated completion wake carries a reference to a saved task result. For
+providers with deferred Steer delivery, the wake stays claimed until the exact
+offer is acknowledged. Recovery can send a replacement after an explicit
+refusal or a proved unclaimed effect. When delivery is uncertain, the result
+remains available through `task_status` and the timeline records the uncertainty.
+
+A linked task Stop follows the original run and its attributable automatic
+successors. The receiver records the scoped acceptance before dispatching
+provider interrupts and stopping owned descendants. Manual restarts, newer
+task births, and unrelated queued work retain their own admission. A peer
+without scoped Stop support leaves the request owed.
+
+A cancelled linked launch reconciles its original receiver evidence. An
+accepted initial run binds to the task with Stop still owed. A closed launch
+key fences both the first run and late admission registration, so it cannot
+surface as a new approval request.
+
+A turn-start error does not by itself show whether the agent saw the turn: a Claude session
+identity rejection or ended query can also end a turn already under way. Only the adapter's
+`refusedBeforePrompt` mark proves nothing was offered. Staged context is restored on that mark, and
+a refusal that clears within seconds gets [one start retry](../../apps/server/src/jones/provider/prePromptStartRetry.ts)
+in the same attempt. Never set the mark once a prompt offer may have begun.
 
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the

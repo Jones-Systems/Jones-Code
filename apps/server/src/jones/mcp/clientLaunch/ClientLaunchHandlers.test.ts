@@ -40,7 +40,7 @@ import { liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
 import * as Handlers from "../../../mcp/toolkits/project/handlers.ts";
 import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
 import migration from "../../persistence/Migrations/112_JonesClientLaunchRequests.ts";
-import autoAccountMigration from "../../persistence/Migrations/169_JonesAutoAccountBindings.ts";
+import autoAccountMigration from "../../persistence/Migrations/176_JonesAutoAccountBindings.ts";
 import { clientLaunchDigest, clientLaunchIds } from "./ClientLaunchIdentity.ts";
 
 const projectId = ProjectId.make("synthetic-project");

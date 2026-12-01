@@ -8,6 +8,11 @@ import * as NodeTest from "node:test";
 import * as NodeURL from "node:url";
 import * as NodeVM from "node:vm";
 import * as NodeZlib from "node:zlib";
+import {
+  nightlyDecision,
+  scheduledPickerDecision,
+  verifyScheduledSelection,
+} from "./nightly-mac-artifact.mjs";
 
 const workflow = await NodeFSP.readFile(
   new URL("../../../.github/workflows/artifact-desktop-mac.yml", import.meta.url),
@@ -22,7 +27,8 @@ const workflowPath = ".github/workflows/artifact-desktop-mac.yml";
 const version = "0.1.2-preview.20261002.101.2";
 const payloadName = `T3-Code-${version}-arm64.dmg`;
 const hash = (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
-const expression = (text, github) => NodeVM.runInNewContext(text, { github }, { timeout: 1000 });
+const expression = (text, github, bindings) =>
+  NodeVM.runInNewContext(text, { github, ...bindings }, { timeout: 1000 });
 const context = (event_name, ref = "refs/heads/main", pr) => ({
   repository,
   event_name,
@@ -43,12 +49,23 @@ NodeTest.test("every canonical main push publishes a genuine compatibility artif
   for (const route of ["schedule", "workflow_dispatch", "pull_request"])
     NodeAssert.match(triggers, new RegExp(`\\n  ${route}:`));
   const condition = workflow.match(/\n    if: >-\n([\s\S]*?)\n    runs-on:/)[1].trim();
-  NodeAssert.equal(expression(condition, context("push")), true);
-  NodeAssert.equal(expression(condition, context("push", "refs/heads/other")), false);
-  for (const event of ["schedule", "workflow_dispatch"])
-    NodeAssert.equal(expression(condition, context(event)), true);
+  const evaluate = (condition, github, result = "skipped", duplicate = "", cancelled = false) =>
+    expression(condition, github, {
+      cancelled: () => cancelled,
+      needs: { nightly_preflight: { result, outputs: { duplicate } } },
+    });
+  for (const event of ["push", "workflow_dispatch"]) {
+    NodeAssert.equal(evaluate(condition, context(event)), true);
+    NodeAssert.equal(evaluate(condition, context(event), "success", "true"), true);
+  }
+  NodeAssert.equal(evaluate(condition, context("push", "refs/heads/other")), false);
+  NodeAssert.equal(evaluate(condition, context("schedule"), "success", "true"), false);
+  NodeAssert.equal(evaluate(condition, context("schedule"), "success"), true);
+  NodeAssert.equal(evaluate(condition, context("schedule"), "failure", "true"), true);
+  NodeAssert.equal(evaluate(condition, context("schedule"), "cancelled"), true);
+  NodeAssert.equal(evaluate(condition, context("schedule"), "success", "", true), false);
   NodeAssert.equal(
-    expression(
+    evaluate(
       condition,
       context("pull_request", "refs/pull/12/merge", {
         number: 12,
@@ -58,7 +75,7 @@ NodeTest.test("every canonical main push publishes a genuine compatibility artif
     true,
   );
   NodeAssert.equal(
-    expression(
+    evaluate(
       condition,
       context("pull_request", "refs/pull/12/merge", {
         number: 12,
@@ -67,7 +84,7 @@ NodeTest.test("every canonical main push publishes a genuine compatibility artif
     ),
     false,
   );
-  NodeAssert.equal(expression(condition, { ...context("push"), repository: "other/fork" }), false);
+  NodeAssert.equal(evaluate(condition, { ...context("push"), repository: "other/fork" }), false);
   NodeAssert.match(workflow, /SOURCE_COMMIT: \$\{\{ github.sha \}\}/);
   NodeAssert.match(workflow, /event: process.env.GITHUB_EVENT_NAME, ref: process.env.GITHUB_REF/);
   NodeAssert.match(
@@ -347,5 +364,266 @@ NodeTest.test(
         });
       });
     }
+  },
+);
+
+const identity = { id: 1394424242, full_name: repository };
+const now = Date.parse("2026-11-28T17:48:35Z");
+const anchor = "2026-11-28T17:48:33Z";
+const pickerPath = ".github/workflows/jones-packaged-picker.yml";
+const pushId = 46171687590;
+const nightlyId = 46172446676;
+const pickerId = 46172398688;
+const nightlyInput = {
+  event: "schedule",
+  ref: "refs/heads/main",
+  repo: repository,
+  sha: source,
+  id: nightlyId,
+  run_attempt: 1,
+};
+
+function apiFixture() {
+  const run = {
+    id: pushId,
+    run_attempt: 1,
+    workflow_id: 369852145,
+    path: workflowPath,
+    event: "push",
+    display_title: "Main source",
+    repository: identity,
+    head_repository: identity,
+    head_sha: source,
+    head_branch: "main",
+    status: "completed",
+    conclusion: "success",
+    run_started_at: "2026-11-28T17:30:00Z",
+    updated_at: "2026-11-28T17:37:59Z",
+  };
+  const nightly = {
+    ...run,
+    id: nightlyId,
+    event: "schedule",
+    run_started_at: anchor,
+  };
+  const picker = {
+    ...run,
+    id: pickerId,
+    workflow_id: 420551288,
+    path: pickerPath,
+    event: "workflow_run",
+    display_title: `Jones packaged picker · push ${pushId}/1`,
+    run_started_at: "2026-11-28T17:38:01Z",
+    updated_at: "2026-11-28T17:42:33Z",
+  };
+  const artifact = {
+    id: 15273927553,
+    name: `desktop-mac-arm64-${pushId}-1--0.1.12-preview.20261128.${pushId}.1`,
+    size_in_bytes: 243109575,
+    digest: `sha256:${"c".repeat(64)}`,
+    expired: false,
+    created_at: "2026-11-28T17:37:55Z",
+    expires_at: "2026-12-05T17:37:51Z",
+    workflow_run: {
+      id: pushId,
+      head_sha: source,
+      head_branch: "main",
+      repository_id: identity.id,
+      head_repository_id: identity.id,
+    },
+  };
+  const nativeJob = {
+    run_id: pickerId,
+    run_attempt: 1,
+    head_sha: source,
+    name: "Native packaged picker (diagnostic)",
+    status: "completed",
+    conclusion: "success",
+    started_at: "2026-11-28T17:39:31Z",
+    completed_at: "2026-11-28T17:42:33Z",
+  };
+  const replies = {
+    [`actions/runs/${nightlyId}/attempts/1`]: nightly,
+    [`actions/workflows/artifact-desktop-mac.yml/runs?branch=main&event=push&head_sha=${source}&per_page=100`]:
+      { total_count: 1, workflow_runs: [run] },
+    [`actions/runs/${pushId}/artifacts?per_page=100`]: {
+      total_count: 1,
+      artifacts: [artifact],
+    },
+    [`actions/workflows/jones-packaged-picker.yml/runs?branch=main&event=workflow_run&head_sha=${source}&per_page=100`]:
+      { total_count: 1, workflow_runs: [picker] },
+    [`actions/runs/${pickerId}/attempts/1/jobs?per_page=100`]: {
+      total_count: 1,
+      jobs: [nativeJob],
+    },
+    [`actions/runs/${pickerId}/attempts/1`]: { ...picker },
+    [`actions/runs/${pickerId}`]: { ...picker },
+    [`actions/runs/${pushId}/attempts/1`]: { ...run },
+    [`actions/runs/${pushId}`]: { ...run },
+  };
+  return {
+    run,
+    nightly,
+    artifact,
+    picker,
+    nativeJob,
+    replies,
+    api: async (path) => {
+      NodeAssert.ok(Object.hasOwn(replies, path), path);
+      return replies[path];
+    },
+  };
+}
+
+NodeTest.test(
+  "nightly skips only with the exact push attempt, DMG and completed native picker",
+  async () => {
+    const { api } = apiFixture();
+    NodeAssert.deepEqual(await nightlyDecision(nightlyInput, api, now), {
+      skip: true,
+      reason: `Push ${pushId}/1, DMG 15273927553, picker ${pickerId}/1`,
+    });
+    for (const event of ["push", "pull_request", "workflow_dispatch"]) {
+      let lookup = false;
+      const result = await nightlyDecision(
+        { ...nightlyInput, event },
+        async () => {
+          lookup = true;
+        },
+        now,
+      );
+      NodeAssert.equal(result.skip, false, event);
+      NodeAssert.equal(lookup, false, event);
+    }
+  },
+);
+
+NodeTest.test(
+  "nightly falls back for absent, ambiguous, stale, mismatched or failed proof",
+  async () => {
+    const pushList = `actions/workflows/artifact-desktop-mac.yml/runs?branch=main&event=push&head_sha=${source}&per_page=100`;
+    const dmgList = `actions/runs/${pushId}/artifacts?per_page=100`;
+    const cases = {
+      "absent push": ({ replies }) => (replies[pushList] = { total_count: 0, workflow_runs: [] }),
+      "ambiguous pushes": ({ replies, run }) =>
+        (replies[pushList] = {
+          total_count: 2,
+          workflow_runs: [run, { ...run, id: pushId + 1 }],
+        }),
+      "incomplete list": ({ replies }) => (replies[pushList].total_count = 2),
+      "stale push": ({ run }) => (run.run_started_at = "2026-11-27T17:48:34Z"),
+      "different SHA": ({ run }) => (run.head_sha = "d".repeat(40)),
+      "different workflow": ({ run }) => (run.workflow_id += 1),
+      "different event": ({ run }) => (run.event = "schedule"),
+      "different head repository": ({ run }) => (run.head_repository = { ...identity, id: 1 }),
+      "failed producer": ({ run }) => (run.conclusion = "failure"),
+      "producer rerun": ({ replies }) => (replies[`actions/runs/${pushId}`].run_attempt = 2),
+      "attempt mismatch": ({ replies }) => (replies[`actions/runs/${pushId}/attempts/1`].id += 1),
+      "no DMG": ({ replies }) => (replies[dmgList] = { total_count: 0, artifacts: [] }),
+      "ambiguous DMG": ({ replies, artifact }) =>
+        (replies[dmgList] = {
+          total_count: 2,
+          artifacts: [artifact, { ...artifact, id: artifact.id + 1 }],
+        }),
+      "expired DMG": ({ artifact }) => (artifact.expired = true),
+      "short retention": ({ artifact }) => (artifact.expires_at = "2026-11-29T18:48:35Z"),
+      "malformed expiry": ({ artifact }) => (artifact.expires_at = "2026-11-31T18:48:35Z"),
+      "wrong version attempt": ({ artifact }) =>
+        (artifact.name = artifact.name.replace(/\.1$/, ".2")),
+      "wrong DMG SHA": ({ artifact }) => (artifact.workflow_run.head_sha = "d".repeat(40)),
+      "wrong DMG run": ({ artifact }) => (artifact.workflow_run.id += 1),
+      "wrong digest": ({ artifact }) => (artifact.digest = "unavailable"),
+      "picker lacks trigger binding": ({ picker }) =>
+        (picker.display_title = "Jones packaged picker"),
+      "picker still running at cutoff": ({ picker }) =>
+        (picker.updated_at = "2026-11-28T17:49:30Z"),
+      "picker native skipped": ({ nativeJob }) => (nativeJob.conclusion = "skipped"),
+      "picker rerun": ({ replies }) => (replies[`actions/runs/${pickerId}`].run_attempt = 2),
+    };
+    for (const [label, corrupt] of Object.entries(cases)) {
+      const fixture = apiFixture();
+      corrupt(fixture);
+      NodeAssert.equal((await nightlyDecision(nightlyInput, fixture.api, now)).skip, false, label);
+    }
+    const fixture = apiFixture();
+    for (const failingPath of Object.keys(fixture.replies)) {
+      const result = await nightlyDecision(
+        nightlyInput,
+        async (path) => {
+          if (path === failingPath) throw new Error("API unavailable");
+          return fixture.api(path);
+        },
+        now,
+      );
+      NodeAssert.equal(result.skip, false, failingPath);
+    }
+  },
+);
+
+NodeTest.test(
+  "scheduled picker recognizes only an explicit skip for the triggering attempt",
+  async () => {
+    const { nightly } = apiFixture();
+    const job = {
+      run_id: nightlyId,
+      run_attempt: 1,
+      head_sha: source,
+      status: "completed",
+      conclusion: "success",
+    };
+    const build = { ...job, name: "Unsigned Apple Silicon DMG" };
+    const marker = { name: "Record duplicate nightly", status: "completed", conclusion: "success" };
+    const preflight = { ...job, name: "Check for a qualified push DMG", steps: [marker] };
+    const api = async (path) => {
+      NodeAssert.equal(path, `actions/runs/${nightlyId}/attempts/1/jobs?per_page=100`);
+      return { total_count: 2, jobs: [build, preflight] };
+    };
+    NodeAssert.equal(await scheduledPickerDecision(nightly, api), "locate");
+    build.conclusion = "skipped";
+    NodeAssert.equal(await scheduledPickerDecision(nightly, api), "skip");
+    marker.conclusion = "skipped";
+    await NodeAssert.rejects(scheduledPickerDecision(nightly, api), /skip is unproved/);
+    verifyScheduledSelection(nightly, { run: nightly });
+    NodeAssert.throws(
+      () => verifyScheduledSelection(nightly, { run: { ...nightly, run_attempt: 2 } }),
+      /triggering scheduled attempt/,
+    );
+  },
+);
+
+NodeTest.test(
+  "deduped nightly picker cannot enter the push concurrency group or native path",
+  async () => {
+    const yaml = await NodeFSP.readFile(new URL(`../../../${pickerPath}`, import.meta.url), "utf8");
+    const group = yaml.match(/\n  group: (.*)\n/)[1];
+    const evaluate = (event) =>
+      group.replace(/\$\{\{(.*?)\}\}/g, (_, text) =>
+        expression(text, {
+          event_name: "workflow_run",
+          event: { pull_request: {}, workflow_run: { event, head_sha: source } },
+        }),
+      );
+    NodeAssert.equal(evaluate("push"), `jones-packaged-picker-workflow_run-${source}`);
+    NodeAssert.notEqual(evaluate("push"), evaluate("schedule"));
+    NodeAssert.match(
+      yaml,
+      /format\('Jones packaged picker · push \{0\}\/\{1\}', github\.event\.workflow_run\.id, github\.event\.workflow_run\.run_attempt\)/,
+    );
+    const locate = yaml.split("  locate:\n")[1].split("\n  picker:\n")[0];
+    const steps = locate.split("      - name: ");
+    for (const name of [
+      "Setup Vite+",
+      "Locate producer within a finite budget",
+      "Preserve producer selection",
+    ]) {
+      const step = steps.find((part) => part.startsWith(name));
+      const condition = step.match(/\n        if: (.*)\n/)[1];
+      const canRun = (duplicate) =>
+        expression(condition, {}, { steps: { nightly: { outputs: { duplicate } } } });
+      NodeAssert.equal(canRun("true"), false, name);
+      NodeAssert.equal(canRun(""), true, name);
+    }
+    NodeAssert.match(locate, /applicable: \$\{\{ steps\.producer\.outputs\.applicable \}\}/);
+    NodeAssert.match(yaml, /if: needs\.locate\.outputs\.applicable == 'true'/);
   },
 );

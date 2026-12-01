@@ -38,7 +38,10 @@ const layerProbePlatform = Layer.mergeAll(
   }),
 );
 
-function makeFakeCodexAppServers(responses: Readonly<Record<string, unknown>> = {}) {
+function makeFakeCodexAppServers(
+  responses: Readonly<Record<string, unknown>> = {},
+  version = "0.0.0",
+) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly args: ReadonlyArray<string>;
@@ -91,7 +94,7 @@ function makeFakeCodexAppServers(responses: Readonly<Record<string, unknown>> = 
                   codexHome: "/codex-home",
                   platformFamily: "unix",
                   platformOs: "linux",
-                  userAgent: "codex/0.0.0",
+                  userAgent: `codex/${version}`,
                 });
               }
               helper.requests.push(frame.params);
@@ -156,19 +159,22 @@ it("allows route-preserving Codex launch flags and rejects flags that can activa
 
 it.live("waits for a new Codex catalog and performs only contextual reads", () =>
   Effect.gen(function* () {
-    const { helpers, spawner } = makeFakeCodexAppServers({
-      "account/read": {
-        account: { type: "chatgpt", email: "example@example.invalid", planType: "pro" },
-        requiresOpenaiAuth: true,
+    const { helpers, spawner } = makeFakeCodexAppServers(
+      {
+        "account/read": {
+          account: { type: "chatgpt", email: "example@example.invalid", planType: "pro" },
+          requiresOpenaiAuth: true,
+        },
+        "config/read": { config: { model_provider: "openai" }, origins: {} },
+        "account/rateLimits/read": {
+          accountId: " synthetic-codex ",
+          ordinaryUsageAllowed: true,
+          rateLimits: { limitId: "codex" },
+        },
+        "model/list": { data: [] },
       },
-      "config/read": { config: { model_provider: "openai" }, origins: {} },
-      "account/rateLimits/read": {
-        accountId: " synthetic-codex ",
-        ordinaryUsageAllowed: true,
-        rateLimits: { limitId: "codex" },
-      },
-      "model/list": { data: [] },
-    });
+      "0.172.0",
+    );
     const settings = yield* compiledDecodeEffect1({
       binaryPath: "codex",
       homePath: "/synthetic/shadow home",
@@ -186,27 +192,36 @@ it.live("waits for a new Codex catalog and performs only contextual reads", () =
       environment: {},
       cwd: "/project",
     };
-    const catalogWith = (fresh: boolean) =>
+    const catalogWith = (freshFile: string) =>
       FileSystem.layerNoop({
-        readFileString: () =>
+        readFileString: (file) =>
           DateTime.now.pipe(
             Effect.map((now) =>
               JSON.stringify({
-                fetched_at: fresh ? DateTime.formatIso(now) : "1969-12-31T23:59:59.000Z",
+                fetched_at:
+                  file === `/codex-home/${freshFile}`
+                    ? DateTime.formatIso(now)
+                    : "1969-12-31T23:59:59.000Z",
               }),
             ),
           ),
       });
-    const observe = (fresh: boolean) =>
-      probeCodexAutoRouting(input).pipe(
+    const observe = (freshFile: string, originator?: string) =>
+      probeCodexAutoRouting({
+        ...input,
+        ...(originator === undefined
+          ? {}
+          : { environment: { CODEX_INTERNAL_ORIGINATOR_OVERRIDE: originator } }),
+      }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provide(Layer.mergeAll(catalogWith(fresh), Path.layer)),
+        Effect.provide(Layer.mergeAll(catalogWith(freshFile), Path.layer)),
       );
-    assert.strictEqual(yield* observe(false), undefined);
+    assert.strictEqual(yield* observe("models_cache.json", "codex_work_cca"), undefined);
     assert.strictEqual(helpers[0]!.methods.includes("model/list"), false);
     assert.strictEqual(helpers[0]!.closed, true);
 
-    const current = yield* observe(true);
+    const current = yield* observe("models_cache.codex_work_cca.json", "codex_work_cca");
+    assert.strictEqual((yield* observe("models_cache.json"))?.accountIdentity, "synthetic-codex");
     assert.strictEqual(current?.accountIdentity, "synthetic-codex");
     assert.strictEqual(helpers[1]!.codexHome, "/synthetic/shadow home");
     assert.deepStrictEqual(helpers[1]!.methods, [

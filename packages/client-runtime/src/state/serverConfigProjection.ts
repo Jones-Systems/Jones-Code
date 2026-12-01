@@ -1,10 +1,12 @@
 import {
+  worstHostPressureLevel,
   applyServerProviderDeltas,
   type ServerConfig,
   type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import { replaceIssues } from "../jones/settingsFileIssues.ts";
 
 export interface ServerConfigProjection {
   readonly config: ServerConfig;
@@ -13,14 +15,23 @@ export interface ServerConfigProjection {
 }
 
 /**
- * Published themes and usage-limit sources are current machine state, so a
- * cache could restore a set the machine no longer reports.
+ * Published themes, usage-limit sources and host pressure are current machine
+ * state, so a cache could restore a set the machine no longer reports.
  */
 export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
-  if (config.environmentThemes === undefined && config.usageLimitSources === undefined) {
+  if (
+    config.environmentThemes === undefined &&
+    config.usageLimitSources === undefined &&
+    config.hostPressure === undefined
+  ) {
     return config;
   }
-  const { environmentThemes: _themes, usageLimitSources: _sources, ...rest } = config;
+  const {
+    environmentThemes: _themes,
+    usageLimitSources: _sources,
+    hostPressure: _pressure,
+    ...rest
+  } = config;
   return rest;
 }
 
@@ -110,6 +121,12 @@ export function applyServerConfigProjection(
       const carriedSources = Option.isSome(current)
         ? current.value.config.usageLimitSources
         : undefined;
+      // A server without the event would never clear carried pressure.
+      const heldPressure = Option.isSome(current) ? current.value.config.hostPressure : undefined;
+      const carriedPressure =
+        heldPressure !== undefined && event.config.environment.capabilities.hostPressure === true
+          ? heldPressure
+          : undefined;
       const config: ServerConfig = {
         ...event.config,
         providers: withHeldProviderCatalogs(
@@ -118,6 +135,7 @@ export function applyServerConfigProjection(
         ),
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
+        ...(carriedPressure === undefined ? {} : { hostPressure: carriedPressure }),
       };
       return Option.some({
         // Every reconnect re-sends the whole config, usually unchanged apart from timestamps.
@@ -131,7 +149,7 @@ export function applyServerConfigProjection(
         config: {
           ...projection.config,
           keybindings: event.payload.keybindings,
-          issues: event.payload.issues,
+          issues: replaceIssues(projection.config.issues, event.payload.issues, "keybindings"),
         },
         latestEvent: event,
         source: "live",
@@ -156,11 +174,15 @@ export function applyServerConfigProjection(
     case "settingsUpdated":
       return Option.map(current, (projection) => {
         const settings = reuseUnchanged(projection.config.settings, event.payload.settings);
+        const issues =
+          event.payload.settingsIssues === undefined
+            ? projection.config.issues
+            : replaceIssues(projection.config.issues, event.payload.settingsIssues, "settings");
         return {
           config:
-            settings === projection.config.settings
+            settings === projection.config.settings && issues === projection.config.issues
               ? projection.config
-              : { ...projection.config, settings },
+              : { ...projection.config, settings, issues },
           latestEvent: event,
           source: "live",
         };
@@ -175,6 +197,24 @@ export function applyServerConfigProjection(
         latestEvent: event,
         source: "live",
       }));
+    case "hostPressureUpdated":
+      return Option.flatMap(current, (projection) => {
+        // The same projection, so screens do not re-render, but still Some so the
+        // session records this `none` and replays it to subscribers holding a warning.
+        const calm = worstHostPressureLevel(event.payload) === "none";
+        if (calm && projection.config.hostPressure === undefined) return current;
+        const { hostPressure: _previous, ...config } = projection.config;
+        return Option.some({
+          config: calm
+            ? config
+            : {
+                ...config,
+                hostPressure: reuseUnchanged(projection.config.hostPressure, event.payload),
+              },
+          latestEvent: event,
+          source: "live",
+        });
+      });
     case "usageLimitSourcesUpdated":
       return Option.map(current, (projection) => ({
         config: {

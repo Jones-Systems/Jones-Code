@@ -2488,16 +2488,7 @@ it.live.each(["restart", "next_turn", "handoff", "reject"] as const)(
           );
           const barrier =
             transition === "reject"
-              ? yield* sink.stream({ threadId }).pipe(
-                  Stream.filter(
-                    (stored) =>
-                      stored.commandId === "command:restart-continuation:" + sourceId &&
-                      stored.event.type === "thread.metadata-updated",
-                  ),
-                  Stream.take(1),
-                  Stream.runDrain,
-                  Effect.forkScoped,
-                )
+              ? undefined
               : yield* observeRun(threadId, 2, transition === "restart" ? "failed" : "completed");
           yield* worker.drain();
           yield* outbox.awaitSettled(scheduled[0]!.id);
@@ -2514,7 +2505,7 @@ it.live.each(["restart", "next_turn", "handoff", "reject"] as const)(
               "Recovery must reach the provider without a pre-admission failure",
             );
           }
-          yield* Fiber.join(barrier);
+          if (barrier !== undefined) yield* Fiber.join(barrier);
           yield* worker.drain();
           const after = yield* orchestrator.getThreadProjection(threadId);
           const invoked = yield* Ref.get(state);
@@ -2525,12 +2516,13 @@ it.live.each(["restart", "next_turn", "handoff", "reject"] as const)(
             assert.lengthOf(after.runs, 1);
             assert.lengthOf(invoked.started, 1);
             assert.lengthOf(invoked.resumed ?? [], 0);
-            const declined = yield* sink
-              .readByCommandId({
-                commandId: CommandId.make("command:restart-continuation:" + after.runs[0]!.id),
-              })
-              .pipe(Stream.runCollect);
-            assert.isTrue(declined.some(({ event }) => event.type === "thread.metadata-updated"));
+            const commandId = CommandId.make("command:restart-continuation:" + sourceId);
+            const declined = yield* sink.readByCommandId({ commandId }).pipe(Stream.runCollect);
+            assert.isEmpty(declined);
+            const [receipt] = yield* sql<{
+              readonly status: string;
+            }>`SELECT status FROM orchestration_command_receipts WHERE command_id = ${commandId} AND aggregate_id = ${threadId}`;
+            assert.equal(receipt?.status, "accepted");
             yield* outbox.awaitSettled(scheduled[0]!.id);
             const sequence = yield* sink.latestSequence({ threadId });
             yield* continueRestartedRun({ threadId, sourceRunId: sourceId });

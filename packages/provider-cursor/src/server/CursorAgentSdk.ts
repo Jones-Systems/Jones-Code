@@ -67,6 +67,28 @@ export function isCursorUsageLimitError(cause: unknown): boolean {
   );
 }
 
+/**
+ * Names of the inline MCP servers a Cursor team policy rejected. The SDK refuses the whole run
+ * with an InlineMcpServersBlockedError, which it wraps in an UnknownAgentError.
+ */
+export function blockedInlineMcpServers(cause: unknown): ReadonlyArray<string> {
+  const seen = new Set<unknown>();
+  let current = isCursorAgentSdkRunnerError(cause) ? cause.cause : cause;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    const servers = Reflect.get(current, "servers");
+    if (Reflect.get(current, "name") === "InlineMcpServersBlockedError" && Array.isArray(servers)) {
+      return servers.flatMap((server: unknown) => {
+        const name =
+          typeof server === "object" && server !== null ? Reflect.get(server, "name") : undefined;
+        return typeof name === "string" ? [name] : [];
+      });
+    }
+    current = Reflect.get(current, "cause");
+  }
+  return [];
+}
+
 const GENERIC_SDK_ERROR_CODES = new Set(["", "error", "unknown"]);
 
 function sdkErrorReason(cause: unknown): string | undefined {
@@ -123,6 +145,8 @@ export type CursorBackgroundShellEvent =
   | (CursorBackgroundShellRef & { readonly type: "started"; readonly stop: () => void })
   | (CursorBackgroundShellRef & {
       readonly type: "ended";
+      /** Iterator or worker loss can retire the roster without observing a shell exit. */
+      readonly completionUnconfirmed?: true;
       /** Killed by the agent or by `stop`, rather than exiting by itself. */
       readonly stopped: boolean;
       readonly exitCode: number | undefined;
@@ -136,6 +160,8 @@ export interface CursorAgentSdkRun {
   readonly wait: Effect.Effect<RunResult, CursorAgentSdkRunnerError>;
   /** Native completion without the callback and diagnostic drain that `wait` adds. */
   readonly nativeWait: Effect.Effect<RunResult, CursorAgentSdkRunnerError>;
+  /** True only after this send can admit no new shells and its start callbacks drained. */
+  readonly backgroundShellRosterClosed?: Effect.Effect<boolean>;
   readonly cancel: Effect.Effect<void, CursorAgentSdkRunnerError>;
   /** Absent on test doubles that never steer. The live runner always sets it. */
   readonly steer?: (text: string) => Effect.Effect<SteerAckOutcome, CursorAgentSdkRunnerError>;
@@ -175,6 +201,8 @@ export interface CursorAgentSdkSession {
   readonly rewindAfterRun?: (runId: string) => Effect.Effect<void, CursorAgentSdkRunnerError>;
   /** False once an out-of-process worker has terminated or started closing; absent on in-process sessions. */
   readonly isAlive?: () => boolean;
+  /** Completes once `isAlive` turns false; absent on in-process sessions. */
+  readonly ended?: Effect.Effect<void>;
   readonly close: Effect.Effect<void, CursorAgentSdkRunnerError>;
 }
 
@@ -489,6 +517,7 @@ interface CursorBackgroundShell {
     readonly onComplete: (
       listener: (completion: {
         readonly code?: unknown;
+        readonly exitObserved?: unknown;
         readonly aborted?: unknown;
         readonly outputPath?: unknown;
       }) => void,
@@ -512,7 +541,30 @@ function listeningForStartupPhases<A>(listener: (phase: string) => void, start: 
 // The SDK kills an agent's background shells when its run ends and reports their exit to no one.
 // The @cursor/sdk patch offers each new one to this hook; true keeps it past the run.
 const BACKGROUND_SHELL_HOOK = Symbol.for("@cursor/sdk.backgroundShell");
+const BACKGROUND_SHELL_ADMISSION_HOOK = Symbol.for("@cursor/sdk.backgroundShellAdmission");
 const backgroundShellListeners = new Map<string, (event: CursorBackgroundShellEvent) => void>();
+interface BackgroundShellAdmission {
+  readonly pending: Set<Promise<void>>;
+  readonly listener: ((event: CursorBackgroundShellEvent) => void) | undefined;
+  closed: boolean;
+  unobservedStart: boolean;
+}
+const shellAdmission = new NodeAsyncHooks.AsyncLocalStorage<BackgroundShellAdmission>();
+
+function installBackgroundShellAdmission() {
+  const hooks = globalThis as Record<symbol, unknown>;
+  hooks[BACKGROUND_SHELL_ADMISSION_HOOK] ??= () => {
+    const send = shellAdmission.getStore();
+    if (send === undefined || send.closed) return false;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    send.pending.add(promise);
+    return (observed: boolean) => {
+      if (!observed) send.unobservedStart = true;
+      send.pending.delete(promise);
+      resolve();
+    };
+  };
+}
 
 function listenForBackgroundShells(
   agentId: string,
@@ -520,8 +572,13 @@ function listenForBackgroundShells(
 ) {
   const hooks = globalThis as Record<symbol, unknown>;
   hooks[BACKGROUND_SHELL_HOOK] ??= ({ conversationId, command, shell }: CursorBackgroundShell) => {
+    const admission = shellAdmission.getStore();
     const notify =
-      typeof conversationId === "string" ? backgroundShellListeners.get(conversationId) : undefined;
+      admission === undefined
+        ? typeof conversationId === "string"
+          ? backgroundShellListeners.get(conversationId)
+          : undefined
+        : admission.listener;
     if (notify === undefined) return false;
     const ref = {
       id: String(shell.id),
@@ -533,6 +590,7 @@ function listenForBackgroundShells(
       notify({
         ...ref,
         type: "ended",
+        ...(completion.exitObserved === true ? {} : { completionUnconfirmed: true }),
         stopped: completion.aborted === true,
         exitCode: typeof completion.code === "number" ? completion.code : undefined,
         outputPath: typeof completion.outputPath === "string" ? completion.outputPath : undefined,
@@ -547,6 +605,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
   protocolLoggerFor: (input: CursorAgentSdkOpenInput) => CursorAgentSdkProtocolLogger | undefined,
 ) {
   const sdk = yield* CursorSdk.CursorSdk;
+  installBackgroundShellAdmission();
 
   // Prime with cursorsandbox before any Full access run; the SDK caches sandbox support per process.
   const sandboxSupportPrimeStarted = yield* Ref.make(false);
@@ -752,15 +811,25 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
               });
 
           const onBackgroundShell = sendInput.onBackgroundShell;
+          let deliveredShells = Promise.resolve();
+          let shellDeliveryFailed = false;
+          let backgroundShellRosterClosed = false;
           if (onBackgroundShell !== undefined) {
-            let delivered = Promise.resolve();
             shellListener = (event) => {
-              delivered = delivered
+              deliveredShells = deliveredShells
                 .then(() => Effect.runPromiseWith(context)(onBackgroundShell(event)))
-                .catch(() => undefined);
+                .catch(() => {
+                  shellDeliveryFailed = true;
+                });
             };
             listenForBackgroundShells(agent.agentId, shellListener);
           }
+          const sendShells: BackgroundShellAdmission = {
+            pending: new Set(),
+            listener: onBackgroundShell === undefined ? undefined : shellListener,
+            closed: false,
+            unobservedStart: false,
+          };
 
           let callbacksReady = false;
           const pendingUpdates: Array<InteractionUpdate> = [];
@@ -813,11 +882,13 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           const startRun = () =>
             Effect.tryPromise({
               try: () =>
-                onStartupPhase === undefined
-                  ? startSdkRun()
-                  : listeningForStartupPhases((phase) => {
-                      void Effect.runPromiseWith(context)(onStartupPhase(phase));
-                    }, startSdkRun),
+                shellAdmission.run(sendShells, () =>
+                  onStartupPhase === undefined
+                    ? startSdkRun()
+                    : listeningForStartupPhases((phase) => {
+                        void Effect.runPromiseWith(context)(onStartupPhase(phase));
+                      }, startSdkRun),
+                ),
               catch: (cause) =>
                 runnerError(cause, sendInput.resume === true ? "run.resume" : "run.start"),
             });
@@ -900,6 +971,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             runId: run.id,
             agentId: run.agentId,
             nativeWait,
+            backgroundShellRosterClosed: Effect.sync(() => backgroundShellRosterClosed),
             wait: Effect.gen(function* () {
               const nativeExit = yield* Effect.exit(nativeWait);
               const callbackExit = yield* Effect.tryPromise({
@@ -909,6 +981,13 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
                     draining = callbackChain;
                     await draining;
                   } while (draining !== callbackChain);
+                  sendShells.closed = true;
+                  await Promise.all(sendShells.pending);
+                  await deliveredShells;
+                  backgroundShellRosterClosed =
+                    !sendShells.unobservedStart &&
+                    !shellDeliveryFailed &&
+                    onBackgroundShell !== undefined;
                   if (callbackFailure !== undefined) throw callbackFailure.cause;
                 },
                 catch: (cause) => runnerError(cause, "run.wait"),

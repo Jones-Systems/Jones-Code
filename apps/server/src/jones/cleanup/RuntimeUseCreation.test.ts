@@ -348,6 +348,7 @@ const physicalFixture = <A, E>(
           Effect.provideService(AgentScope, {
             wrap: ({ command, args }) => Effect.succeed({ command, args }),
             oomKilled: () => Effect.succeed(false),
+            controlGroups: Effect.undefined,
             stop: () => Effect.void,
             kill: () => Effect.succeed(false),
             clear: () => Effect.void,

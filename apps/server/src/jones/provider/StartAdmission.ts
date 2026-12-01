@@ -17,6 +17,16 @@ import type { NativeProviderExecutionGuard } from "@t3tools/provider-core/server
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
+// Codex emits this locally when admission fails before thread/start enqueue.
+export class UnappliedEnsureThread extends Error {
+  readonly threadId: ThreadId;
+
+  constructor(threadId: ThreadId, cause: ProviderAdapterV2Error) {
+    super(cause.message, { cause });
+    this.threadId = threadId;
+  }
+}
+
 export const CurrentRevalidation = Context.Reference<
   Effect.Effect<void, ProviderAdapterV2Error> | undefined
 >("jones/provider/CurrentStartRevalidation", { defaultValue: () => undefined });
@@ -38,6 +48,7 @@ export const CurrentHandoffReplacement = Context.Reference<
       readonly attemptId: RunAttemptId;
       readonly providerThreadId: ProviderRuntimeBinding["providerThreadId"];
       readonly previousNativeId: string;
+      readonly expectedStatus: "starting" | "running";
     }
   | undefined
 >("jones/provider/CurrentHandoffReplacement", { defaultValue: () => undefined });
@@ -54,6 +65,9 @@ export const CurrentStartedTurnContinuation = Context.Reference<
 
 export interface CapturedStartAdmission {
   readonly revalidate: Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly revalidateCheckout?: (
+    cwd: string | null | undefined,
+  ) => Effect.Effect<void, ProviderAdapterV2Error>;
   readonly nativeCreationGuard?: NativeProviderExecutionGuard;
   // Only durable original-prefix/no-effect evidence may authorize resending input.
   readonly classifyResume: Effect.Effect<

@@ -2,12 +2,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as ByteSize from "effect/ByteSize";
+import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -19,10 +21,12 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
+import { vi } from "vite-plus/test";
 
 import {
   checkPortAvailabilityOnHosts,
   createDevRunnerEnv,
+  DEFAULT_T3_HOME,
   devRunnerCli,
   findFirstAvailableOffset,
   resolveModePortOffsets,
@@ -32,6 +36,7 @@ import {
 const emptyConfigLayer = ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }));
 const netServiceLayer = Layer.succeed(NetService.NetService, {
   canListenOnHost: () => Effect.succeed(true),
+  probeListenOnHost: () => Effect.succeed(true),
   isPortAvailableOnLoopback: () => Effect.succeed(true),
   hasListenerOnHost: () => Effect.succeed(false),
   reserveLoopbackPort: () => Effect.succeed(49_152),
@@ -57,9 +62,13 @@ function mockProcess(exit: number | PlatformError.PlatformError) {
   });
 }
 
+// The runner locks its home on disk, so tests never point it at a shared path.
+const devServerHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-dev-runner-"));
+afterAll(() => NodeFS.rmSync(devServerHome, { recursive: true, force: true }));
+
 const devServerInput = {
   mode: "dev:server",
-  t3Home: "/tmp/t3code-dev-runner",
+  t3Home: devServerHome,
   browser: undefined,
   autoBootstrapProjectFromCwd: undefined,
   logWebSocketEvents: undefined,
@@ -71,6 +80,54 @@ const devServerInput = {
   built: false,
   runArgs: ["--inspect", "secret-token-value"],
 } as const;
+
+// The voice and queue names a fixture sets, and the identity bindings the policy always removes.
+const VOICE_QUEUE_FIXTURE_NAMES = [
+  "T3CODE_VOICE_REVIEW_BROKER_URL",
+  "T3CODE_VOICE_REVIEW_REVIEWER_TOKEN_FILE",
+  "T3CODE_VOICE_REVIEW_SOURCE_ID",
+  "T3CODE_WORK_QUEUE_METADATA_PATH",
+  "T3CODE_WORK_QUEUE_METADATA_QUEUE_ID",
+  "T3CODE_WORK_QUEUE_METADATA_HOST_ID",
+  "T3CODE_WORK_QUEUE_METADATA_ENVIRONMENT_REF",
+  "T3CODE_WORK_QUEUE_METADATA_EXPORTER_INSTANCE_ID",
+  "T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS",
+] as const;
+const VOICE_IDENTITY_BINDING_NAMES = [
+  "T3CODE_VOICE_REVIEW_NATIVE_BINDING",
+  "T3CODE_VOICE_REVIEW_ALLOWED_SESSION_IDS",
+  "T3CODE_VOICE_REVIEW_ALLOWED_DPOP_IDENTITIES",
+] as const;
+
+/** Synthetic fixture values under `<home>/fixture/`, plus the three identity bindings. */
+function voiceQueueFixtureEnv(home: string): Record<string, string> {
+  const dir = NodePath.join(home, "fixture");
+  const env: Record<string, string> = {
+    T3CODE_VOICE_REVIEW_BROKER_URL: "http://127.0.0.1:43111",
+    T3CODE_VOICE_REVIEW_REVIEWER_TOKEN_FILE: NodePath.join(dir, "reviewer-token"),
+    T3CODE_VOICE_REVIEW_SOURCE_ID: "fixture-voice",
+    T3CODE_WORK_QUEUE_METADATA_PATH: NodePath.join(dir, "queue-metadata.json"),
+    T3CODE_WORK_QUEUE_METADATA_QUEUE_ID: "fixture-queue",
+    T3CODE_WORK_QUEUE_METADATA_HOST_ID: "fixture-host",
+    T3CODE_WORK_QUEUE_METADATA_ENVIRONMENT_REF: "fixture-environment",
+    T3CODE_WORK_QUEUE_METADATA_EXPORTER_INSTANCE_ID: "fixture-exporter",
+    T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS: "15000",
+  };
+  for (const name of VOICE_IDENTITY_BINDING_NAMES) env[name] = "synthetic-identity-binding";
+  return env;
+}
+
+/** Writes the fixture files `voiceQueueFixtureEnv` names, inside a temporary home only. */
+function writeVoiceQueueFixture(home: string): void {
+  NodeFS.mkdirSync(NodePath.join(home, "fixture"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(home, "fixture", "reviewer-token"), "synthetic\n");
+  NodeFS.writeFileSync(NodePath.join(home, "fixture", "queue-metadata.json"), "{}");
+}
+
+const voiceQueueSurvivors = (env: Record<string, string | undefined>) =>
+  [...VOICE_QUEUE_FIXTURE_NAMES, ...VOICE_IDENTITY_BINDING_NAMES].filter(
+    (name) => env[name] !== undefined,
+  );
 
 it.layer(NodeServices.layer)("dev-runner", (it) => {
   describe("createDevRunnerEnv", () => {
@@ -144,6 +201,163 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(env.T3_BOOT_SERVICE_UNIT, undefined);
       }),
     );
+
+    it.effect("strips inherited live voice and queue variables and logs names only", () =>
+      Effect.gen(function* () {
+        const names = [
+          "T3CODE_VOICE_REVIEW_BROKER_URL",
+          "T3CODE_VOICE_REVIEW_REVIEWER_TOKEN_FILE",
+          "T3CODE_VOICE_REVIEW_SOURCE_ID",
+          "T3CODE_VOICE_REVIEW_NATIVE_BINDING",
+          "T3CODE_VOICE_REVIEW_ALLOWED_SESSION_IDS",
+          "T3CODE_VOICE_REVIEW_ALLOWED_DPOP_IDENTITIES",
+          "T3CODE_WORK_QUEUE_METADATA_PATH",
+          "T3CODE_WORK_QUEUE_METADATA_QUEUE_ID",
+          "T3CODE_WORK_QUEUE_METADATA_HOST_ID",
+          "T3CODE_WORK_QUEUE_METADATA_ENVIRONMENT_REF",
+          "T3CODE_WORK_QUEUE_METADATA_EXPORTER_INSTANCE_ID",
+          "T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS",
+        ] as const;
+        // Synthetic stand-ins for live values, including a loopback URL and a path that the
+        // fixture rule would accept if the home allowed it.
+        const baseEnv: Record<string, string> = { UNRELATED_SETTING: "kept" };
+        for (const name of names) baseEnv[name] = `synthetic-sentinel-${name}`;
+        baseEnv.T3CODE_VOICE_REVIEW_BROKER_URL = "http://127.0.0.1:1";
+        const lines: string[] = [];
+
+        const env = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv,
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(
+          Effect.provide(
+            Logger.layer([Logger.make((options) => void lines.push(String(options.message)))]),
+          ),
+        );
+
+        for (const name of names) assert.equal(env[name], undefined, name);
+        assert.equal(env.UNRELATED_SETTING, "kept");
+        const logged = lines.join("\n");
+        for (const name of names) assert.include(logged, name);
+        assert.notInclude(logged, "synthetic-sentinel");
+        assert.notInclude(logged, "127.0.0.1");
+      }),
+    );
+
+    describe("voice and queue fixture home", () => {
+      const makeAccountHome = Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-voice-")),
+        ),
+        (home) => Effect.sync(() => NodeFS.rmSync(home, { recursive: true, force: true })),
+      );
+
+      const envFor = (input: {
+        readonly accountHome: string;
+        readonly valuesHome: string;
+        readonly t3Home: string | undefined;
+        readonly t3HomeFromFlag: boolean | undefined;
+      }) =>
+        createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: voiceQueueFixtureEnv(input.valuesHome),
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: input.t3Home,
+          t3HomeFromFlag: input.t3HomeFromFlag,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, input.accountHome));
+
+      it.effect("removes them when --home-dir names the live ~/.t3", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          const liveHome = NodePath.join(accountHome, ".t3");
+          writeVoiceQueueFixture(liveHome);
+
+          const env = yield* envFor({
+            accountHome,
+            valuesHome: liveHome,
+            t3Home: liveHome,
+            t3HomeFromFlag: true,
+          });
+
+          assert.equal(env.T3CODE_HOME, undefined);
+          assert.deepEqual(voiceQueueSurvivors(env), []);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("keeps a fixture under a non-live --home-dir, without the identity bindings", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          const explicitHome = NodePath.join(accountHome, "explicit-home");
+          writeVoiceQueueFixture(explicitHome);
+
+          const env = yield* envFor({
+            accountHome,
+            valuesHome: explicitHome,
+            t3Home: explicitHome,
+            t3HomeFromFlag: true,
+          });
+
+          assert.equal(env.T3CODE_HOME, explicitHome);
+          assert.deepEqual(voiceQueueSurvivors(env), [...VOICE_QUEUE_FIXTURE_NAMES]);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("removes them for a home that did not come from --home-dir", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          // A worktree default or an ambient T3CODE_HOME reaches createDevRunnerEnv as t3Home.
+          const selectedHome = NodePath.join(accountHome, "worktree", ".t3");
+          writeVoiceQueueFixture(selectedHome);
+
+          for (const t3HomeFromFlag of [undefined, false]) {
+            const env = yield* envFor({
+              accountHome,
+              valuesHome: selectedHome,
+              t3Home: selectedHome,
+              t3HomeFromFlag,
+            });
+
+            assert.equal(env.T3CODE_HOME, selectedHome);
+            assert.deepEqual(voiceQueueSurvivors(env), [], String(t3HomeFromFlag));
+          }
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("removes them for the implicit default home", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          // Paths only: nothing is written to, or read from, the default home.
+          const defaultHome = yield* DEFAULT_T3_HOME;
+
+          for (const t3HomeFromFlag of [undefined, true]) {
+            const env = yield* envFor({
+              accountHome,
+              valuesHome: defaultHome,
+              t3Home: undefined,
+              t3HomeFromFlag,
+            });
+
+            assert.equal(env.T3CODE_HOME, undefined);
+            assert.deepEqual(voiceQueueSurvivors(env), [], String(t3HomeFromFlag));
+          }
+        }).pipe(Effect.scoped),
+      );
+    });
 
     it.effect.each(["dev", "dev:web"] as const)(
       "leaves the client backend URLs unset in %s mode",
@@ -287,6 +501,66 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
 
         assert.equal(offset, 833);
       }),
+    );
+
+    it.effect.each(["EPERM", "EACCES"])(
+      "stops at the first port when binding is denied with %s",
+      (code) =>
+        Effect.gen(function* () {
+          let listenCalls = 0;
+          const spy = vi.spyOn(NodeNet.Server.prototype, "listen").mockImplementation(function (
+            this: NodeNet.Server,
+          ) {
+            listenCalls += 1;
+            process.nextTick(() => this.emit("error", Object.assign(new Error(code), { code })));
+            return this;
+          });
+          const exit = yield* findFirstAvailableOffset({
+            startOffset: 0,
+            requireServerPort: true,
+            requireWebPort: true,
+          }).pipe(Effect.provide(NetService.layer), Effect.exit);
+          spy.mockRestore();
+
+          assert.isTrue(exit._tag === "Failure");
+          const cause = exit._tag === "Failure" ? Cause.pretty(exit.cause) : "";
+          assert.notInclude(cause, "DevRunnerPortExhaustedError");
+          assert.include(cause, code);
+          assert.include(cause, "13773");
+          assert.isBelow(listenCalls, 10);
+        }),
+    );
+
+    it.effect.each(["EPERM", "EACCES"])(
+      "skips a port the OS reserves with %s while other ports still bind",
+      (code) =>
+        Effect.gen(function* () {
+          const reservedPort = 13_773;
+          const spy = vi.spyOn(NodeNet.Server.prototype, "listen").mockImplementation(function (
+            this: NodeNet.Server,
+            ...args
+          ) {
+            const [options] = args;
+            const port = typeof options === "object" ? options?.port : undefined;
+            process.nextTick(() =>
+              port === reservedPort
+                ? this.emit("error", Object.assign(new Error(code), { code }))
+                : this.emit("listening"),
+            );
+            return this;
+          });
+          try {
+            const offset = yield* findFirstAvailableOffset({
+              startOffset: 0,
+              requireServerPort: true,
+              requireWebPort: true,
+            }).pipe(Effect.provide(NetService.layer));
+
+            assert.equal(offset, 1);
+          } finally {
+            spy.mockRestore();
+          }
+        }),
     );
   });
 
@@ -776,10 +1050,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         (root) => Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
       );
 
-      const spawnedHome = (input: {
+      const spawnedEnv = (input: {
         readonly t3Home: string | undefined;
         readonly cwd: string;
         readonly ambientHome: string | undefined;
+        readonly inheritedEnv?: Record<string, string>;
       }) =>
         Effect.gen(function* () {
           let captured: Record<string, string | undefined> | undefined;
@@ -801,25 +1076,81 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             Effect.provideService(HostProcess.WorkingDirectory, input.cwd),
             // No ~/.t3 here, so these runs never seed from this machine's install.
             Effect.provideService(HostProcess.HomeDirectory, NodePath.join(input.cwd, "home")),
-            Effect.provideService(
-              HostProcess.Environment,
-              input.ambientHome === undefined ? {} : { T3CODE_HOME: input.ambientHome },
-            ),
+            Effect.provideService(HostProcess.Environment, {
+              ...input.inheritedEnv,
+              ...(input.ambientHome === undefined ? {} : { T3CODE_HOME: input.ambientHome }),
+            }),
           );
 
-          return captured?.T3CODE_HOME;
+          return captured ?? {};
         });
+
+      const spawnedHome = (input: {
+        readonly t3Home: string | undefined;
+        readonly cwd: string;
+        readonly ambientHome: string | undefined;
+      }) => Effect.map(spawnedEnv(input), (env) => env.T3CODE_HOME);
+
+      const makeMainCheckout = Effect.acquireRelease(
+        Effect.sync(() => {
+          const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-main-"));
+          // A .git directory is a main checkout, so the worktree default does not apply.
+          NodeFS.mkdirSync(NodePath.join(root, ".git"));
+          return root;
+        }),
+        (root) => Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+      );
+
+      it.effect("passes voice and queue fixture values only for an explicit --home-dir", () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const root = yield* makeWorktree;
+          const explicitHome = path.join(path.resolve(root), "explicit-home");
+          writeVoiceQueueFixture(explicitHome);
+          const explicit = yield* spawnedEnv({
+            t3Home: explicitHome,
+            cwd: root,
+            ambientHome: undefined,
+            inheritedEnv: voiceQueueFixtureEnv(explicitHome),
+          });
+          assert.equal(explicit.T3CODE_HOME, explicitHome);
+          assert.deepEqual(voiceQueueSurvivors(explicit), [...VOICE_QUEUE_FIXTURE_NAMES]);
+
+          const worktreeHome = path.join(path.resolve(root), ".t3");
+          writeVoiceQueueFixture(worktreeHome);
+          const worktreeDefault = yield* spawnedEnv({
+            t3Home: undefined,
+            cwd: root,
+            ambientHome: undefined,
+            inheritedEnv: voiceQueueFixtureEnv(worktreeHome),
+          });
+          assert.equal(worktreeDefault.T3CODE_HOME, worktreeHome);
+          assert.deepEqual(voiceQueueSurvivors(worktreeDefault), []);
+
+          const checkout = yield* makeMainCheckout;
+          const ambientHome = path.join(path.resolve(checkout), "ambient-home");
+          writeVoiceQueueFixture(ambientHome);
+          const ambient = yield* spawnedEnv({
+            t3Home: undefined,
+            cwd: checkout,
+            ambientHome,
+            inheritedEnv: voiceQueueFixtureEnv(ambientHome),
+          });
+          assert.equal(ambient.T3CODE_HOME, ambientHome);
+          assert.deepEqual(voiceQueueSurvivors(ambient), []);
+        }).pipe(Effect.scoped),
+      );
 
       it.effect("prefers an explicit --home-dir over the worktree default", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const home = yield* spawnedHome({
-            t3Home: "/tmp/explicit-home",
+            t3Home: path.join(root, "explicit-home"),
             cwd: root,
-            ambientHome: "/home/user/.t3",
+            ambientHome: path.join(root, "ambient-home"),
           });
-          assert.equal(home, path.resolve("/tmp/explicit-home"));
+          assert.equal(home, path.join(path.resolve(root), "explicit-home"));
         }).pipe(Effect.scoped),
       );
 
@@ -830,7 +1161,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           const home = yield* spawnedHome({
             t3Home: "   ",
             cwd: root,
-            ambientHome: "/home/user/.t3",
+            ambientHome: path.join(root, "ambient-home"),
           });
           assert.equal(home, path.join(path.resolve(root), ".t3"));
         }).pipe(Effect.scoped),
@@ -843,7 +1174,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           const home = yield* spawnedHome({
             t3Home: undefined,
             cwd: root,
-            ambientHome: "/home/user/.t3",
+            ambientHome: path.join(root, "ambient-home"),
           });
           assert.equal(home, path.join(path.resolve(root), ".t3"));
         }).pipe(Effect.scoped),
@@ -875,6 +1206,8 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
                 Effect.provideService(HostProcess.WorkingDirectory, root),
                 Effect.provideService(HostProcess.HomeDirectory, home),
                 Effect.provideService(HostProcess.Environment, {}),
+                // Each run is its own runner process, which releases the state directory lock.
+                Effect.scoped,
               );
               return spawned.filter((args) =>
                 args.some((arg) => arg.endsWith("migrate-dev-db.ts")),
@@ -1105,13 +1438,15 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       it.effect("falls back to an ambient T3CODE_HOME outside a worktree", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
+          const root = yield* makeWorktree;
+          const ambientHome = path.join(root, "ambient-home");
           const home = yield* spawnedHome({
             t3Home: undefined,
             cwd: NodeOS.tmpdir(),
-            ambientHome: "/home/user/.t3",
+            ambientHome,
           });
-          assert.equal(home, path.resolve("/home/user/.t3"));
-        }),
+          assert.equal(home, path.resolve(ambientHome));
+        }).pipe(Effect.scoped),
       );
     });
   });

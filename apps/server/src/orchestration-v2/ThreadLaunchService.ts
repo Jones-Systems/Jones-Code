@@ -70,6 +70,7 @@ import {
   TaskFolderError,
   TextGenerationError,
   ThreadId,
+  type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -183,6 +184,7 @@ export interface ThreadLaunchInput {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly toolOverrides?: ThreadToolOverrides;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
@@ -399,6 +401,9 @@ export class ThreadLaunchService extends Context.Service<
     >;
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
+    readonly resolveClientWorkspaceStrategy: (
+      input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy">,
+    ) => Effect.Effect<ThreadLaunchWorkspaceStrategy>;
     readonly retryPreparation: (
       input: ThreadLaunchPreparationInput,
     ) => Effect.Effect<
@@ -787,6 +792,17 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       Effect.orElseSucceed(() => false),
     );
   });
+
+  const resolveClientWorkspaceStrategy: ThreadLaunchService["Service"]["resolveClientWorkspaceStrategy"] =
+    Effect.fn("ThreadLaunchService.resolveClientWorkspaceStrategy")(function* (input) {
+      const strategy = input.workspaceStrategy;
+      if (strategy.type !== "worktree" || (strategy.repositories ?? []).length > 0) return strategy;
+      if (!(yield* isNonGitProject(input.projectId))) return strategy;
+      const plan = yield* taskFolders
+        .plan({ projectId: input.projectId })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      return plan === null ? { type: "root" } : strategy;
+    });
 
   /**
    * A recorded worktree strategy can outlive the ref it names: tasks saved before
@@ -1375,11 +1391,16 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
       if (reused === undefined) {
+        const recordedBranch =
+          branch ??
+          (worktreePath === null
+            ? null
+            : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
         const workspaceCommand = {
           type: "thread.metadata.update" as const,
           commandId: CommandId.make(`${input.commandId}:workspace`),
           threadId,
-          branch,
+          branch: recordedBranch,
           worktreePath,
         };
         workspaceWriteIssued = true;
@@ -2576,6 +2597,9 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                   interactionMode: input.interactionMode,
                   branch: initialBranch,
                   worktreePath: initialWorktreePath,
+                  ...(input.toolOverrides === undefined
+                    ? {}
+                    : { toolOverrides: input.toolOverrides }),
                   ...(input.importedNativeThread === undefined
                     ? {}
                     : { importedNativeThread: input.importedNativeThread }),
@@ -2956,15 +2980,31 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   const retryPreparation: ThreadLaunchService["Service"]["retryPreparation"] = Effect.fn(
     "ThreadLaunchService.retryPreparation",
   )(function* (input) {
-    const dispatched = yield* threads.dispatch({
-      type: "prepared-run.retry",
-      commandId: input.commandId,
-      threadId: input.threadId,
-      runId: input.runId,
-    });
-    yield* prepareRun(input);
-    return dispatched;
-  });
+    const retry = yield* setupTracker.trackWorkspaceRetry(input.threadId);
+    const { runs } = yield* threads
+      .getThreadRecords(input.threadId, ["runs"], { runIds: [input.runId] })
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new Orchestrator.OrchestratorProjectionError({ threadId: input.threadId, cause }),
+        ),
+      );
+    if (runs[0]?.status === "interrupted") {
+      yield* Effect.raceFirst(setupTracker.awaitWorkspaceRelease(input.threadId), retry.awaitStop);
+    }
+    return yield* Effect.gen(function* () {
+      const dispatched = yield* threads
+        .dispatch({
+          type: "prepared-run.retry",
+          commandId: input.commandId,
+          threadId: input.threadId,
+          runId: input.runId,
+        })
+        .pipe(Effect.provideService(WorktreeSetupTracker.WorkspaceRetryStopped, retry.isStopped));
+      yield* prepareRun(input);
+      return dispatched;
+    }).pipe(Effect.uninterruptible);
+  }, Effect.scoped);
 
   const scheduleRunPreparation = Effect.fn("ThreadLaunchService.scheduleRunPreparation")(function* (
     input: ThreadLaunchPreparationInput,
@@ -3147,6 +3187,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     ),
     checkWorktreeBase,
     isNonGitProject,
+    resolveClientWorkspaceStrategy,
     retryPreparation,
     preparationActive: Effect.fn("ThreadLaunchService.preparationActive")((commandId) =>
       Ref.get(scheduledLaunches).pipe(Effect.map((scheduled) => scheduled.has(commandId))),

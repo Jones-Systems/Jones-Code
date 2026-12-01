@@ -176,6 +176,45 @@ const readers: ReadonlyArray<Reader> = [
       "provider/UnsentStartProof.test.ts (receipt mismatch, promotion and unavailable unreleased birth)",
   },
   {
+    file: "provider/PreparedStartBirth.ts",
+    classification: "tolerate",
+    after:
+      "A partial or pruned birth command cannot prove prepared release or establish that its specific input was accepted after a Stop.",
+    proof: "provider/UnsentStartRecovery.integration.test.ts (pruned delegated birth evidence)",
+  },
+  {
+    file: "workspaceLifecycle/PreparedStartCheckout.ts",
+    classification: "tolerate",
+    after:
+      "The checkout witness requires the retained launch and release evidence. A missing anchor leaves the recovered start ineligible.",
+    proof:
+      "provider/UnsentStartRecovery.integration.test.ts (missing release receipt, pruned delegated birth evidence and missing checkout witness)",
+  },
+  {
+    file: "provider/RecoveryStartDenial.ts",
+    classification: "tolerate",
+    after:
+      "Without the reconciliation receipt and its exact retained result event, a zero-claim refusal retires the replacement and leaves the run, attempt and root unresolved.",
+    proof:
+      "provider/RecoveryStartParentStop.integration.test.ts (missing reconciliation receipt and pruned reconciliation event)",
+  },
+  {
+    file: "provider/RecoveryStartParentStop.ts",
+    classification: "tolerate",
+    after:
+      "With a retained parent Stop effect, queued and prepared sends need retained Stop and run-birth events to prove the input was sent after Stop. Missing evidence leaves the replacement ineligible.",
+    proof:
+      "provider/RecoveryStartParentStop.integration.test.ts (queued send ordering) and provider/UnsentStartRecovery.integration.test.ts (prepared send ordering)",
+  },
+  {
+    file: "provider/codex/HistoryDeliveryOutcome.ts",
+    classification: "tolerate",
+    after:
+      "Restoring unsent inline history and reconciling late acceptance both require the exact pending event above the prune boundary. An unavailable receipt leaves the pending handoff in place.",
+    proof:
+      "provider/codex/HistoryDeliveryOutcome.test.ts (pruned marker); provider/codex/CodexInlineHandoffRejection.test.ts (late acceptance after pruning and SQLite reopen)",
+  },
+  {
     file: "nativeCreation/NativeCreationExecutionSqlite.ts",
     classification: "tolerate",
     after:
@@ -212,6 +251,21 @@ const readers: ReadonlyArray<Reader> = [
       "Reads only exact thread.created events, which the pruner keeps; validates command, stream and accepted receipt sequence. Missing or contradictory project evidence still yields unknown and never establishes access.",
     proof:
       "remoteAdmissionIntegration/receiverP1.test.ts (scratch creation project, missing/unrelated/conflicting evidence; CI qualification pending)",
+  },
+  {
+    file: "remoteDelegation/LaunchEvidence.ts",
+    classification: "tolerate",
+    after:
+      "An accepted launch with missing creation or initial-run journal evidence stays unknown. A retained shell or first-message receipt also prevents closing an apparently absent creation.",
+    proof:
+      "orchestration-v2/ThreadLaunchService.test.ts (linked launch cancellation and receipt evidence)",
+  },
+  {
+    file: "remoteDelegation/StopScope.ts",
+    classification: "tolerate",
+    after:
+      "Retained task receipts and immutable child creation preserve descendant Stop scope. Missing task birth proof leaves that Stop unresolved. Failover continuations still require their accepted birth, and later task results keep their own completion claim.",
+    proof: "orchestration-v2/ThreadStop.test.ts (scoped descendant Stop and birth cutoff)",
   },
   {
     file: "orchestration/deliveryEvidence.ts",

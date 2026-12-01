@@ -9,7 +9,14 @@ import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesInstallPlanLaptopEvidence } from "@t3tools/contracts/jones/installPlan";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { fleetPublication } from "./publicationState";
-import { fleetDesktop, fleetHost, fleetStatusError, refreshFleetDesktopState } from "./runtime";
+import {
+  fleetDesktop,
+  fleetDisablements,
+  fleetHost,
+  fleetStatusError,
+  reconcileFleetDisablement,
+  refreshFleetDesktopState,
+} from "./runtime";
 
 let refreshMountedFollower: ((enrollment: FleetEnrollment) => Promise<void>) | undefined;
 
@@ -92,13 +99,41 @@ export function FleetController() {
       }
       if (!cancelled) timer = setTimeout(() => void tick(), 60_000);
     };
+    // A slow campaign download must not delay the separately authorized shutoff.
+    let disableTimer: ReturnType<typeof setTimeout> | undefined;
+    const retryDisablements = async () => {
+      try {
+        const state = await fleetDesktop({ action: "read" }, () => cancelled);
+        if (cancelled) return;
+        const observations = appAtomRegistry.get(fleetDisablements);
+        await Promise.allSettled(
+          state.enrollments
+            .filter((entry) => {
+              if (entry.enabled) return false;
+              const observed = observations.get(entry.environmentId);
+              return (
+                observed?.enrollmentId !== entry.enrollmentId ||
+                (observed.status.enrollment?.enabled === true &&
+                  observed.status.enrollment.enrollmentId === entry.enrollmentId)
+              );
+            })
+            .map((entry) => reconcileFleetDisablement(entry, () => cancelled)),
+        );
+      } catch {
+        // The campaign pass reports failures reading the shared desktop journal.
+      }
+      if (!cancelled) disableTimer = setTimeout(() => void retryDisablements(), 60_000);
+    };
     void tick();
+    void retryDisablements();
     return () => {
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
+      if (disableTimer !== undefined) clearTimeout(disableTimer);
       if (refreshMountedFollower === refresh) {
         refreshMountedFollower = undefined;
         appAtomRegistry.set(fleetPublication, null);
+        appAtomRegistry.set(fleetDisablements, new Map());
       }
     };
   }, []);

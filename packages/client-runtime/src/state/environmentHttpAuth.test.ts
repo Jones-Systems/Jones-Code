@@ -5,12 +5,13 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   ProjectId,
   ThreadId,
+  TurnItemId,
   type AuthSessionState,
   type OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
   OrchestrationV2ThreadBoundedSnapshot,
+  OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadTranscript,
-  type OrchestrationV2ThreadHistoryPage,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -34,6 +35,7 @@ import {
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import { type RemoteEnvironmentRequestError } from "../rpc/http.ts";
 import * as RpcHttp from "../rpc/http.ts";
+import { resolveDeviceHubAccess } from "./deviceHubAccess.ts";
 import * as PullRequestDiffLoader from "./pullRequestDiffHttp.ts";
 import { fetchEnvironmentSessionState, sessionDeniesScope } from "./session.ts";
 import { fetchEnvironmentShellSnapshot } from "./shellSnapshotHttp.ts";
@@ -45,6 +47,8 @@ import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
+const encodeBoundedSnapshotEffect = Schema.encodeEffect(OrchestrationV2ThreadBoundedSnapshot);
+const encodeHistoryPage = Schema.encodeEffect(OrchestrationV2ThreadHistoryPage);
 const encodeThreadTranscript = Schema.encodeSync(OrchestrationV2ThreadTranscript);
 
 const TARGET = new RelayConnectionTarget({
@@ -321,8 +325,80 @@ describe("authenticated environment HTTP requests", () => {
       if (loader.name === "older thread history") {
         expect(url.searchParams.get("cursor")).toBe("older-page");
       }
+      expect(url.searchParams.has("threadMoveEvents")).toBe(false);
       expect(PREPARED.httpAuthorization).toMatchObject({ accessToken: "expired-token" });
     }),
+  );
+
+  it.effect.each(["handoff_request", "notification"] as const)(
+    "opts in on timeline reads and still decodes a %s from the server",
+    (type) =>
+      Effect.gen(function* () {
+        const base = {
+          id: TurnItemId.make("move-card"),
+          threadId: v2Projection.thread.id,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: null,
+          startedAt: null,
+          completedAt: v2Projection.updatedAt,
+          updatedAt: v2Projection.updatedAt,
+        };
+        const item =
+          type === "handoff_request"
+            ? { ...base, type, handoffStatus: "accepted" as const, acceptedLabel: "Destination" }
+            : {
+                ...base,
+                type,
+                source: { kind: "system" as const },
+                outcome: "updated" as const,
+                summary: "Thread move accepted · Destination",
+              };
+        const projected = {
+          item,
+          position: 0,
+          visibility: "local" as const,
+          sourceThreadId: base.threadId,
+          sourceItemId: base.id,
+        };
+        const bounded = yield* encodeBoundedSnapshotEffect({
+          ...BOUNDED_THREAD,
+          projection: { ...v2Projection, turnItems: [item], visibleTurnItems: [projected] },
+        });
+        const history = yield* encodeHistoryPage({
+          ...THREAD_HISTORY,
+          items: [projected],
+        });
+        const harness = makeHarness((number) => Response.json(number === 1 ? bounded : history));
+        const input = {
+          ...harness.input,
+          threadId: v2Projection.thread.id,
+          threadMoveEvents: true,
+        };
+        const snapshot = yield* fetchEnvironmentBoundedThreadSnapshot(input).pipe(
+          Effect.provide(harness.httpLayer),
+        );
+        const page = yield* fetchEnvironmentThreadHistoryPage({
+          ...input,
+          cursor: "older-page",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(snapshot.projection.visibleTurnItems[0]?.item).toMatchObject({
+          type,
+          id: base.id,
+          ordinal: base.ordinal,
+        });
+        expect(page.items[0]?.item).toMatchObject({ type, id: base.id, ordinal: base.ordinal });
+        expect(
+          harness.calls.map(({ url }) => new URL(url).searchParams.get("threadMoveEvents")),
+        ).toEqual(["1", "1"]);
+        expect(harness.proofs.map(({ url }) => url)).toEqual(harness.calls.map(({ url }) => url));
+      }),
   );
 
   // MCP-created thread ids contain ":", which the request path percent-encodes.
@@ -626,6 +702,60 @@ describe("authenticated environment HTTP requests", () => {
         );
         expect(harness.calls[0]!.init.credentials).toBe(
           authorization === null ? "include" : undefined,
+        );
+      }),
+  );
+
+  // Hosts from before the `/:use` ticket route answer 404 there but still issue bare tickets.
+  it.effect.each([
+    {
+      name: "bearer",
+      authorization: { _tag: "Bearer", token: "bearer-token" },
+      origin: PREPARED.httpBaseUrl,
+    },
+    {
+      name: "relay",
+      authorization: { _tag: "Dpop", accessToken: "expired-token", expiresAtEpochMs: 0 },
+      origin: CURRENT_ORIGIN,
+    },
+  ] satisfies ReadonlyArray<{
+    name: string;
+    authorization: PreparedHttpAuthorization;
+    origin: string;
+  }>)(
+    "falls back to the bare ticket path for $name media streams on a host without the audience route",
+    ({ authorization, origin }) =>
+      Effect.gen(function* () {
+        const harness = makeHarness((requestNumber) =>
+          requestNumber === 1
+            ? Response.json({ message: "Not Found" }, { status: 404 })
+            : Response.json({ ticket: "bare-ticket", expiresAt: "2026-05-01T12:05:00.000Z" }),
+        );
+        const access = yield* resolveDeviceHubAccess({
+          prepared: { ...PREPARED, httpAuthorization: authorization },
+          hubBasePath: "/api/preview-stream",
+        }).pipe(
+          Effect.provide(harness.httpLayer),
+          Effect.provideService(
+            ManagedRelay.ManagedRelayDpopSigner,
+            Option.getOrThrow(harness.input.signer),
+          ),
+          Effect.provideService(
+            RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+            harness.remoteAuthorization,
+          ),
+        );
+
+        expect(access.query).toEqual({ wsTicket: "bare-ticket" });
+        expect(harness.calls.map((call) => call.url)).toEqual([
+          `${origin}/api/auth/websocket-ticket/media`,
+          `${origin}/api/auth/websocket-ticket`,
+        ]);
+        expect(harness.calls.map((call) => new Headers(call.init.headers).get("dpop"))).toEqual(
+          authorization._tag === "Dpop" ? ["proof-1", "proof-2"] : [null, null],
+        );
+        expect(harness.proofs.map((proof) => proof.url)).toEqual(
+          authorization._tag === "Dpop" ? harness.calls.map((call) => call.url) : [],
         );
       }),
   );

@@ -4,7 +4,11 @@ import {
   ThreadResultDependency,
   ThreadResultRequest,
 } from "./jones/threadResultDependency.ts";
-import { LinkedMessagePolicy, RemoteTaskObservation } from "./jones/remoteTaskObservation.ts";
+import {
+  LinkedMessagePolicy,
+  RemoteTaskObservation,
+  RemoteTaskSendProof,
+} from "./jones/remoteTaskObservation.ts";
 import { RemoteAdmissionDigest, RemoteAdmissionStatus } from "./jones/remoteAdmission.ts";
 import { SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
 import * as Effect from "effect/Effect";
@@ -55,6 +59,7 @@ import {
   OrchestrationV2TurnItemStatus,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { DelegatedTaskWorkspaceFields } from "./jones/delegatedTaskWorkspace.ts";
 import { DelegatedTaskSupervisionFields } from "./jones/delegatedTaskSupervision.ts";
@@ -713,6 +718,7 @@ export type OrchestratorMcpThreadSendReceiptLookupResult =
   typeof OrchestratorMcpThreadSendReceiptLookupResult.Type;
 
 export const OrchestratorMcpThreadWaitInput = Schema.Struct({
+  remoteTaskSend: Schema.optionalKey(RemoteTaskSendProof),
   childProgressForRunId: Schema.optional(RunId),
   observeBlockingQuestions: Schema.optional(Schema.Boolean),
   questionResumeToken: Schema.optional(Schema.String.check(Schema.isMaxLength(16_384))),
@@ -744,7 +750,22 @@ export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   timedOut: Schema.Boolean,
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
   /** With untilDelegatedWorkSettled, once settled: the run whose reply is the thread's result. */
-  resultRun: Schema.optional(Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus })),
+  resultRun: Schema.optional(
+    Schema.Struct({
+      runId: RunId,
+      status: OrchestrationV2RunStatus,
+      /** Present when the receiver selected the result from this original run's work. */
+      originalRunId: Schema.optionalKey(RunId),
+      acceptedSend: Schema.optionalKey(
+        Schema.Struct({
+          messageId: MessageId,
+          replyItemId: Schema.NullOr(TurnItemId),
+          model: Schema.String,
+          executedModel: Schema.NullOr(Schema.String),
+        }),
+      ),
+    }),
+  ),
   /** What the run returned against the `outputSchema` it was sent with. Absent until submitted. */
   output: Schema.optional(Schema.Json),
 });
@@ -803,6 +824,8 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       /** Omitted when it only restates the id. */
       label: Schema.optional(Schema.String),
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
+      /** Set only on the user's favorite models. */
+      favorite: Schema.optional(Schema.Literal(true)),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */
@@ -813,6 +836,100 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   constraints: Schema.Array(Schema.String),
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
+
+/** One message of a conversation moved here from another environment. */
+export const OrchestratorMcpImportedMessage = Schema.Struct({
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String.check(Schema.isMaxLength(200_000)),
+  createdAt: IsoDateTime,
+});
+export type OrchestratorMcpImportedMessage = typeof OrchestratorMcpImportedMessage.Type;
+
+export const OrchestratorMcpThreadImportInput = Schema.Struct({
+  /** Where the conversation comes from; with `handoffId`, this names the import. */
+  source: Schema.Struct({
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    handoffId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  }),
+  projectId: ProjectId,
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  modelSelection: ModelSelection,
+  runtimeMode: Schema.optional(RuntimeMode),
+  interactionMode: Schema.optional(ProviderInteractionMode),
+  /** The checkout the thread works in here, already prepared. Omit for the project root. */
+  worktreePath: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(TrimmedNonEmptyString),
+  /**
+   * The thread's git work, uploaded with t3_attachment_prepare_upload: a
+   * bundle of its branch and working tree. It lands in a new worktree here,
+   * which the thread then works in; worktreePath must then be omitted.
+   */
+  bundle: Schema.optional(
+    Schema.Struct({
+      attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+      uploadToken: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+      branch: Schema.NullOr(TrimmedNonEmptyString),
+      tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+      snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+    }),
+  ),
+  messages: Schema.Array(OrchestratorMcpImportedMessage).check(Schema.isMaxLength(2_000)),
+  /** Sent as the thread's first message here, so its agent picks up where it left off. */
+  continuationPrompt: Schema.optional(OrchestratorMcpPrompt),
+});
+export type OrchestratorMcpThreadImportInput = typeof OrchestratorMcpThreadImportInput.Type;
+
+/** The message that starts a moved thread's first turn where it landed. */
+export const threadMoveMessageId = (threadId: ThreadId) => MessageId.make(`${threadId}:continue`);
+
+/**
+ * Whether a user message is the one a move started the thread with. It names the thread it
+ * came from as its sender, and clients draw it as a divider instead of a message.
+ */
+export const isThreadMoveMessage = (message: {
+  readonly id: string;
+  readonly linkedSender?: unknown;
+}): boolean =>
+  message.linkedSender !== undefined && /^thread:import:[0-9a-f]+:continue$/.test(message.id);
+
+export const OrchestratorMcpThreadImportResult = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  /** False when this import already happened; the thread is returned as it is. */
+  created: Schema.Boolean,
+  runId: Schema.NullOr(RunId),
+});
+export type OrchestratorMcpThreadImportResult = typeof OrchestratorMcpThreadImportResult.Type;
+
+export const OrchestratorMcpThreadHandoffInput = Schema.Struct({
+  environmentId: Schema.optional(
+    EnvironmentId.annotate({
+      description: "Suggested machine, linked or not. Omit to let the user pick.",
+    }),
+  ),
+  projectId: Schema.optional(
+    ProjectId.annotate({
+      description: "That environment's project; omit for the one with this thread's repository.",
+    }),
+  ),
+  continuationPrompt: Schema.optional(
+    OrchestratorMcpPrompt.annotate({
+      description: "What is left to do.",
+    }),
+  ),
+});
+export type OrchestratorMcpThreadHandoffInput = typeof OrchestratorMcpThreadHandoffInput.Type;
+
+export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
+  /** The user was asked; the thread moves only if they accept. */
+  state: Schema.Literal("proposed"),
+  /** The suggested environment, when one was named. */
+  environmentId: Schema.NullOr(EnvironmentId),
+  label: Schema.NullOr(Schema.String),
+  message: Schema.String,
+});
+export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
@@ -849,6 +966,10 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     remoteFollowUpReceiptVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
+    remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
+    remoteTaskSendSettlementVersion: Schema.optional(Schema.String),
+    delegatedTaskStopVersion: Schema.optional(Schema.String),
+    delegatedLaunchCancellationVersion: Schema.optional(Schema.String),
     remoteAdmissionObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionPeerStatusVersion: Schema.optional(Schema.String),
     remoteAdmissionRetryObservationVersion: Schema.optional(Schema.String),

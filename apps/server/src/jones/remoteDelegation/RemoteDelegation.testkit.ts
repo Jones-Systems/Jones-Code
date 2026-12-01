@@ -33,6 +33,7 @@ export const envelope: Store.IntentEnvelope = {
   },
   environmentId: EnvironmentId.make("destination"),
   linkedAt: "2026-10-21T00:00:00.000Z",
+  linkGeneration: "original-fixture-generation",
   label: "Destination",
   launch: {
     title: "Remote fixture",
@@ -56,6 +57,24 @@ export const envelope: Store.IntentEnvelope = {
 export const layer = Layer.effectDiscard(migration).pipe(
   Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
 );
+
+export const recordAcceptedAncestorStop = (sql: SqlClient.SqlClient, child: ThreadId) =>
+  Effect.gen(function* () {
+    const ancestor = ThreadId.make("parent:ancestor");
+    const stop = CommandId.make("command:ancestor-stop");
+    const at = "2026-10-21T00:00:00Z";
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      VALUES (${child}, 'project:parent', 'Local child', 'codex', 'full-access', 'default', ${at}, ${at},
+        json_object('lineage', json_object('parentThreadId', ${ancestor}, 'relationshipToParent', 'subagent')))`;
+    yield* sql`INSERT INTO orchestration_command_receipts
+      (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+      VALUES (${stop}, 'thread', ${ancestor}, 'thread.stop', ${at}, 1, 'accepted', NULL)`;
+    yield* sql`INSERT INTO orchestration_v2_effect_outbox
+      (effect_id, command_id, thread_id, effect_type, payload_json, status, available_at, created_at, updated_at)
+      VALUES (${`effect:${stop}:delegated-tasks.stop`}, ${stop}, ${ancestor},
+        'delegated-tasks.stop', '{}', 'pending', ${at}, ${at}, ${at})`;
+  });
 
 /** The delivery a receiving stand-in reports for a send it accepts. */
 export interface AcceptedSend {

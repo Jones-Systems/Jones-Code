@@ -9,7 +9,7 @@ import {
   useThreadContextDrop,
 } from "../../components/chat/threadContextDrag";
 import { COMPOSER_MENTION_DRAG_TYPE } from "../../components/chat/composerMentionDrag";
-import { readPastedComposerContext } from "../../components/composerInlineTokenPaste";
+import { readPastedComposerClipboard } from "../../components/composerInlineTokenPaste";
 import type { PendingUserInputProgress } from "./answerProgress";
 import type { PendingUserInput } from "../../session-logic";
 import {
@@ -152,15 +152,10 @@ export function QuestionAnswerFooter({
                     return;
                   }
                   if (state.literal) return;
-                  const fragment = readPastedComposerContext(event.clipboardData);
-                  if (fragment) {
+                  const { text, context } = readPastedComposerClipboard(event.clipboardData);
+                  if (context?.records.length) {
                     event.preventDefault();
-                    insert(
-                      attachments.importClipboard(
-                        event.clipboardData.getData("text/plain"),
-                        fragment,
-                      ),
-                    );
+                    insert(attachments.importClipboard(text, context));
                   }
                 }}
               />

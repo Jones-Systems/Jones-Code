@@ -383,6 +383,66 @@ it("retires an occupied old stage before driving a newer campaign, including aft
   expect(f.operation()?.input.targetSource).toBe("c".repeat(40));
 });
 
+it("holds stage retirement even after the desktop enrollment is disabled", async () => {
+  const f = fixture();
+  const state = f.state();
+  const campaign = state.campaigns[0]!;
+  f.setState({
+    ...state,
+    enrollments: [{ ...enrollment, enabled: false }],
+    campaigns: [
+      {
+        ...campaign,
+        phase: "rolled-back",
+        members: [
+          { ...campaign.members[0]!, phase: "retiring", expectedInstalledSource: installed },
+        ],
+      },
+    ],
+  });
+  f.setOperation({
+    input: {
+      operationId,
+      enrollmentId: enrollment.enrollmentId,
+      environmentId,
+      expectedInstalledSource: installed,
+      targetSource: source,
+    },
+    phase: "staged",
+    currentVersion: "old",
+    stagedHandle: "old-stage",
+    continueRunningThreads: false,
+  });
+  const original = f.driver.host.getMockImplementation()!;
+  f.driver.host.mockImplementation(async (id, request) => {
+    if (request.action === "retire") f.setOperation({ ...f.operation()!, phase: "superseded" });
+    return original(id, request);
+  });
+  let held = true;
+  const driver: FleetCampaignDriver = {
+    ...f.driver,
+    publication: async () => ({
+      kind: "withheld",
+      code: "plan-managed",
+      message: "Install recovery is pending.",
+      heldEnvironments: held ? [environmentId] : [],
+    }),
+  };
+
+  await advanceFleetCampaigns(driver);
+  expect(f.driver.host.mock.calls.map(([, request]) => request.action)).toEqual(["status"]);
+  expect(f.state().campaigns[0]?.members[0]?.phase).toBe("retiring");
+
+  held = false;
+  f.driver.host.mockClear();
+  await advanceFleetCampaigns(driver);
+  expect(f.driver.host.mock.calls.map(([, request]) => request.action)).toEqual([
+    "status",
+    "retire",
+  ]);
+  expect(f.state().campaigns[0]?.members[0]?.phase).toBe("superseded");
+});
+
 it("keeps uncertain native acceptance occupying its host while observing it", async () => {
   const f = fixture(true);
   const old = f.state().campaigns[0]!;
@@ -464,6 +524,36 @@ describe("hosts that follow the laptop themselves", () => {
     expect(f.driver.host.mock.calls.map(([, request]) => request.action)).not.toContain("activate");
     await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
     expect(leaders).toEqual([laptopSource]);
+  });
+
+  it("binds publication to the host report it read and upgrades an existing receipt", async () => {
+    const f = fixture(true);
+    const legacy = f.driver.host.getMockImplementation()!;
+    const revision = "1".repeat(64);
+    let ordered = false;
+    f.driver.host.mockImplementation(async (id, request) => {
+      if (request.action === "leader") {
+        expect(request.input.expectedLeaderRevision).toBe(revision);
+        ordered = true;
+      }
+      return {
+        ...(await legacy(id, request)),
+        follower: {
+          protocol: 1,
+          leaderSource: laptopSource,
+          leaderReport: { revision: ordered ? "2".repeat(64) : revision, ordered },
+          state: "preparing",
+        },
+      };
+    });
+    await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
+    expect(
+      f.driver.host.mock.calls.filter(([, request]) => request.action === "leader"),
+    ).toHaveLength(1);
+    await advanceFleetCampaigns({ ...f.driver, committedSource: async () => laptop });
+    expect(
+      f.driver.host.mock.calls.filter(([, request]) => request.action === "leader"),
+    ).toHaveLength(1);
   });
 
   it("keeps settling an activation the campaign already dispatched", async () => {

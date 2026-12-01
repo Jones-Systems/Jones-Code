@@ -642,6 +642,35 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       assert.equal(yield* fs.readFileString(finalPaths.entryPath), "broken\n");
     }),
   );
+
+  it.effect.each([undefined, "fixture-token"])(
+    "requires qualified Jones provenance before resolving a preview download (credential %s)",
+    (githubToken) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-preview-" });
+        const error = yield* ensurePinnedRuntimeInstalled({
+          baseDir,
+          version: "1.2.4-preview.20261112.4603",
+          fs,
+          path,
+          platform: "linux",
+          arch: "x64",
+          httpClient: HttpClient.make(() => Effect.die("Preview staging must not fetch a release")),
+          githubToken,
+          runner: extractingRunner(fs, path),
+          validate: () => Effect.void,
+        }).pipe(Effect.flip);
+
+        assert.equal(error._tag, "PinnedRuntimeInstallError");
+        assert.include(
+          error.message,
+          "requiring a qualified Jones Actions artifact for preview runtime staging",
+        );
+        assert.isFalse(isUnpublishedRelease(error));
+      }),
+  );
 });
 
 it("isVersionExecutable accepts only <version>/t3, never another drive or program", () => {

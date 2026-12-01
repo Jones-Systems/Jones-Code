@@ -1,10 +1,13 @@
 import { terminalLaunchResult } from "./recordedResult.ts";
 import { encodeJson, decodeJson } from "./json.ts";
+import { admissionRequestKey } from "./RequestKey.ts";
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Hashes and IDs bind durable receiving intents.
 import * as NodeCrypto from "node:crypto";
 import {
   OrchestratorMcpFailure,
+  CommandId,
+  ProjectId,
   RemoteAdmissionReceiverPolicy,
   publicRemoteAdmission,
   type RemoteAdmissionPublicStatus,
@@ -33,7 +36,11 @@ import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import { ownerRequestPredicate } from "../remoteAdmission/peerBookkeeping.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence } from "./RecoveryStore.ts";
 import { ReceiverClaimTracker } from "./ClaimTracker.ts";
-import { classifyLaunchEvidence } from "./LaunchRecovery.ts";
+import {
+  delegatedPeerOrigin,
+  makeDelegatedLaunchFences,
+} from "../remoteDelegation/LaunchFences.ts";
+import { classifyLaunchEvidence, recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -104,8 +111,6 @@ const interruptedFailure = () =>
       "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
   });
 const dispatchCommandId = (admissionId: string) => `admission:${admissionId}`;
-const hash = (value: unknown) =>
-  NodeCrypto.createHash("sha256").update(stable(value)).digest("hex");
 const storedScope = (invocation: Invocation) => ({
   environmentId: invocation.environmentId,
   capabilities: [...invocation.capabilities].sort(),
@@ -206,6 +211,7 @@ const make = Effect.gen(function* () {
   const serviceScope = yield* Effect.scope;
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const presence = makeJonesTablePresence(sql);
+  const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const admissions = yield* RemoteAdmission.RemoteAdmission;
   const recoveryEvidence = yield* Effect.serviceOption(ReceiverRecoveryEvidence);
@@ -613,12 +619,56 @@ const make = Effect.gen(function* () {
         const current = yield* policy();
         if (!invocation.client) return yield* handler(params, invocation);
         const keyed = typeof params.clientRequestId === "string";
-        const key = hash({
-          namespace: invocation.requestNamespace,
+        const key = admissionRequestKey(
+          invocation.requestNamespace,
           operation,
-          key: keyed ? params.clientRequestId : NodeCrypto.randomUUID(),
-        });
+          typeof params.clientRequestId === "string"
+            ? params.clientRequestId
+            : NodeCrypto.randomUUID(),
+        );
         const client = invocation.client;
+        const delegatedOrigin =
+          operation === "t3_thread_launch" ? delegatedPeerOrigin(invocation) : undefined;
+        const delegation = params.delegatedFrom;
+        const launchRegistration =
+          delegatedOrigin !== undefined &&
+          typeof params.clientRequestId === "string" &&
+          typeof params.projectId === "string" &&
+          typeof delegation === "object" &&
+          delegation !== null &&
+          "environmentId" in delegation &&
+          delegation.environmentId === delegatedOrigin.environmentId &&
+          "threadId" in delegation &&
+          delegation.threadId === delegatedOrigin.threadId
+            ? {
+                ids: Object.values(
+                  recoveryNamespaceIdentities(invocation.requestNamespace, params.clientRequestId),
+                ).map((id) => CommandId.make(id)),
+                projectId: ProjectId.make(params.projectId),
+                origin: delegatedOrigin,
+              }
+            : undefined;
+        const checkRegistration =
+          launchRegistration === undefined
+            ? undefined
+            : () =>
+                delegatedLaunchFences
+                  .blocksAdmission(
+                    launchRegistration.ids,
+                    launchRegistration.origin,
+                    launchRegistration.projectId,
+                  )
+                  .pipe(
+                    Effect.flatMap((closed) =>
+                      closed
+                        ? Effect.fail(
+                            new RemoteAdmission.RemoteAdmissionStateConflict({
+                              status: "launch-closed",
+                            }),
+                          )
+                        : Effect.void,
+                    ),
+                  );
         const selectPrevious = Effect.fn("RemoteAdmissionIntake.selectPrevious")(function* () {
           const rows = yield* sql<{
             id: string;
@@ -695,6 +745,7 @@ const make = Effect.gen(function* () {
               : undefined;
           return yield* admissions.request({
             ...(accessBinding ? { accessBinding } : {}),
+            ...(checkRegistration === undefined ? {} : { checkRegistration }),
             idempotencyKey: key,
             envelope: {
               identity: {
@@ -734,6 +785,15 @@ const make = Effect.gen(function* () {
         return yield* pending(record);
       },
       Effect.catchTags({
+        RemoteAdmissionStateConflict: (error) =>
+          error.status === "launch-closed"
+            ? Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "request_conflict",
+                  message: "The original launch has been closed.",
+                }),
+              )
+            : Effect.fail(error),
         RemoteAdmissionKeyConflict: () =>
           Effect.fail(
             new OrchestratorMcpFailure({

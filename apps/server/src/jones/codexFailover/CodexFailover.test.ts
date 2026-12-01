@@ -114,6 +114,7 @@ const registry = Registry.ProviderRegistry.of({
   refreshWorkspaceSnapshot: () => Effect.succeed(catalog),
   getProviderMaintenanceCapabilitiesForInstance: () => Effect.die("unused"),
   setProviderMaintenanceActionState: () => Effect.succeed(catalog),
+  refreshUsageLimits: () => Effect.void,
   streamChanges: Stream.empty,
 });
 const adapters = Adapters.ProviderAdapterRegistryV2.of({
@@ -858,6 +859,12 @@ it.effect(
       assert.equal((yield* ctx.store.getEvidence(providerTurnId))?.state, "deferred");
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, earlier));
       assert.isTrue(yield* ctx.service.holdsChildResult(threadId, failed));
+      assert.isFalse(
+        yield* ctx.service.holdsChildResult(threadId, earlier, undefined, new Set([earlier.id])),
+      );
+      assert.isTrue(
+        yield* ctx.service.holdsChildResult(threadId, failed, undefined, new Set([failed.id])),
+      );
       assert.isFalse(
         yield* ctx.service.holdsChildResult(threadId, earlier, earlier.delegatedTaskId),
       );

@@ -5,6 +5,8 @@ const { execFileSync } = require("node:child_process");
 const { decide, readWorkspace } = require("../../../.github/scripts/ci-changes.cjs");
 
 const SERVER_CACHE_DRIVER = "scripts/jones/ci/server-result-cache.mjs";
+const CANONICAL_REPOSITORY = "Jones-Systems/Jones-Code";
+const CANONICAL_REMOTE = "https://github.com/Jones-Systems/Jones-Code.git";
 
 const SPLIT_PACKAGES = {
   test_desktop: "@t3tools/desktop",
@@ -53,7 +55,54 @@ function select(files, packages) {
   };
 }
 
-function changedPaths(eventName, event, run) {
+function missingCommits(run, revisions) {
+  const types = run("git", ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
+    input: revisions.join("\n") + "\n",
+  })
+    .trimEnd()
+    .split("\n");
+  return revisions.filter((revision, index) => {
+    if (types[index] === `${revision} missing`) return true;
+    if (types[index] !== `${revision} commit`) throw new Error("Invalid exact PR commit");
+    return false;
+  });
+}
+
+function recoverCommits(run, revisions) {
+  // The selection checkout can contain different merge parents than the event snapshots.
+  run(
+    "git",
+    [
+      "-c",
+      "protocol.version=2",
+      "-c",
+      "credential.helper=",
+      "-c",
+      "core.askPass=/bin/false",
+      "-c",
+      "http.extraHeader=",
+      "-c",
+      "http.followRedirects=false",
+      "-c",
+      "http.lowSpeedLimit=1",
+      "-c",
+      "http.lowSpeedTime=15",
+      "fetch",
+      "--depth=1",
+      "--no-tags",
+      "--no-recurse-submodules",
+      "--no-write-fetch-head",
+      "--no-auto-maintenance",
+      CANONICAL_REMOTE,
+      ...revisions,
+    ],
+    { timeout: 30_000 },
+  );
+  if (missingCommits(run, revisions).length)
+    throw new Error("Exact PR commits unavailable after fetch");
+}
+
+function changedPaths(eventName, event, run, githubRepository, githubRunAttempt) {
   if (eventName !== "pull_request") return { files: null, reason: "Non-PR full qualification" };
   let pilotComparison;
   try {
@@ -65,26 +114,80 @@ function changedPaths(eventName, event, run) {
     const repository = event.repository?.full_name;
     if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? ""))
       throw new Error("Missing repository identity");
-    const metadata = JSON.parse(run("gh", ["api", `repos/${repository}/pulls/${pr.number}`]));
-    if (
-      metadata.head?.sha !== pr.head.sha ||
-      metadata.base?.sha !== pr.base.sha ||
-      metadata.base?.ref !== pr.base.ref ||
-      metadata.number !== pr.number
-    ) {
+    const identityMatches = (candidate) =>
+      candidate?.full_name === CANONICAL_REPOSITORY && candidate.id === event.repository.id;
+    const hasCanonicalBase = (metadata) =>
+      githubRepository === CANONICAL_REPOSITORY &&
+      repository === CANONICAL_REPOSITORY &&
+      Number.isSafeInteger(event.repository.id) &&
+      identityMatches(pr.base.repo) &&
+      identityMatches(metadata.base.repo) &&
+      metadata.base.repo.default_branch === pr.base.ref;
+
+    const readMetadata = ({ allowMovedBase = false } = {}) => {
+      const metadata = JSON.parse(run("gh", ["api", `repos/${repository}/pulls/${pr.number}`]));
+      if (
+        metadata.head?.sha !== pr.head.sha ||
+        !sha.test(metadata.base?.sha) ||
+        (!allowMovedBase && metadata.base.sha !== pr.base.sha) ||
+        metadata.base?.ref !== pr.base.ref ||
+        metadata.number !== pr.number
+      ) {
+        throw new Error("PR metadata changed or is incomplete");
+      }
+      // A native stack can have a main base on its bottom PR. Ordinary branch
+      // stacks can have no native membership. Either form gets a complete run.
+      if (
+        metadata.stack != null ||
+        !event.repository.default_branch ||
+        pr.base.ref !== event.repository.default_branch
+      ) {
+        throw new Error("Stack or non-default PR base requires full qualification");
+      }
+      return metadata;
+    };
+    let metadata = readMetadata({ allowMovedBase: true });
+    if (metadata.base.sha !== pr.base.sha) {
+      if (
+        /^[1-9][0-9]{0,3}$/.test(githubRunAttempt) &&
+        githubRunAttempt !== "1" &&
+        pr.base.ref === "main" &&
+        pr.state === "open" &&
+        metadata.state === "open" &&
+        hasCanonicalBase(metadata) &&
+        identityMatches(pr.head.repo) &&
+        identityMatches(metadata.head.repo)
+      ) {
+        // GitHub reruns the original checkout. A moved base prevents narrowing
+        // the job set, while the bound head and per-file checks allow cache use.
+        return {
+          files: null,
+          serverCacheEligible: true,
+          reason:
+            "Same-head rerun after canonical main moved; full qualification with cache eligibility",
+        };
+      }
       throw new Error("PR metadata changed or is incomplete");
-    }
-    // A native stack can have a main base on its bottom PR. Ordinary branch
-    // stacks can have no native membership. Either form gets a complete run.
-    if (
-      metadata.stack != null ||
-      !event.repository.default_branch ||
-      pr.base.ref !== event.repository.default_branch
-    ) {
-      throw new Error("Stack or non-default PR base requires full qualification");
     }
     if (pr.head.repo?.full_name === repository) {
       pilotComparison = `repos/${repository}/compare/${pr.base.sha}...${pr.head.sha}`;
+    }
+    const missing = missingCommits(run, [...new Set([pr.base.sha, pr.head.sha])]);
+    if (missing.length) {
+      const verifyRecoveryIdentity = (candidate) => {
+        if (
+          !hasCanonicalBase(candidate) ||
+          !Number.isSafeInteger(pr.head.repo?.id) ||
+          candidate.head.repo?.id !== pr.head.repo.id ||
+          candidate.head.repo?.full_name !== pr.head.repo.full_name
+        ) {
+          throw new Error("Missing canonical PR identity for exact commit recovery");
+        }
+      };
+      verifyRecoveryIdentity(metadata);
+      recoverCommits(run, missing);
+      metadata = readMetadata();
+      verifyRecoveryIdentity(metadata);
     }
     const paths = run("git", [
       "diff",
@@ -143,8 +246,32 @@ function main() {
   let change = { files: null, reason: "Missing event evidence; full qualification" };
   try {
     const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
-    change = changedPaths(process.env.GITHUB_EVENT_NAME, event, (command, args) =>
-      execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }),
+    change = changedPaths(
+      process.env.GITHUB_EVENT_NAME,
+      event,
+      (command, args, options) =>
+        execFileSync(command, args, {
+          encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
+          timeout: 15_000,
+          killSignal: "SIGKILL",
+          ...options,
+          // Git uses the fresh checkout config and public HTTPS, independent of the API token.
+          env:
+            command === "git"
+              ? {
+                  PATH: process.env.PATH,
+                  GIT_CONFIG_NOSYSTEM: "1",
+                  GIT_CONFIG_GLOBAL: "/dev/null",
+                  GIT_TERMINAL_PROMPT: "0",
+                  GIT_ASKPASS: "/bin/false",
+                  GIT_NO_REPLACE_OBJECTS: "1",
+                  GIT_ALLOW_PROTOCOL: "https",
+                }
+              : { ...process.env, GH_HOST: "github.com" },
+        }),
+      process.env.GITHUB_REPOSITORY,
+      process.env.GITHUB_RUN_ATTEMPT,
     );
   } catch (error) {
     console.error(`Could not read event: ${error.message}`);

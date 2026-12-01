@@ -5,6 +5,7 @@ import {
   AuthFilesystemReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  AuthAccessReadScope,
   AuthAccessWriteScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -146,6 +147,51 @@ it("requires operate permission for tool updates even alongside a read-only chec
   );
   expect(requiredScopeForDeviceList({ updateTool: "hub" })).toBe(AuthOrchestrationOperateScope);
 });
+
+it.effect("keeps tool listing readable and requires access authority to adopt a moved thread", () =>
+  Effect.gen(function* () {
+    const tested = [WS_METHODS.toolsList, WS_METHODS.threadHandoffAdopt] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+          !(tested as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    let adopted = 0;
+    const handlers = Layer.mergeAll(
+      group.toLayerHandler(WS_METHODS.toolsList, () =>
+        Effect.succeed({ mcpServers: [], skills: [] }),
+      ),
+      group.toLayerHandler(WS_METHODS.threadHandoffAdopt, () =>
+        Effect.sync(() => {
+          adopted++;
+          return {};
+        }),
+      ),
+    );
+    const clientWith = (scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+      );
+    const threadId = ThreadId.make("thread:import:handoff");
+    const reader = yield* clientWith([AuthOrchestrationReadScope, AuthAccessReadScope]);
+    expect(yield* reader[WS_METHODS.toolsList]({ threadId })).toEqual({
+      mcpServers: [],
+      skills: [],
+    });
+    expect(
+      yield* reader[WS_METHODS.threadHandoffAdopt]({ threadId }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+    const limited = yield* clientWith([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+    expect(
+      yield* limited[WS_METHODS.threadHandoffAdopt]({ threadId }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+    expect(adopted).toBe(0);
+    const owner = yield* clientWith([AuthOrchestrationOperateScope, AuthAccessWriteScope]);
+    yield* owner[WS_METHODS.threadHandoffAdopt]({ threadId });
+    expect(adopted).toBe(1);
+  }).pipe(Effect.scoped),
+);
 
 describe("RPC scope middleware", () => {
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;

@@ -175,6 +175,7 @@ const make = Effect.gen(function* () {
     }
     const timeout = PeerLinks.probeTimeout(resolved.url);
     const query = new URLSearchParams({ thread: input.threadId, ...params });
+    if (resolved.capabilities.threadMoveEvents === true) query.set("threadMoveEvents", "1");
     const response = yield* HttpClient.withScope(httpClient)
       .execute(
         HttpClientRequest.get(`${resolved.url}${route}?${query}`).pipe(
@@ -184,6 +185,7 @@ const make = Effect.gen(function* () {
       .pipe(
         // Bounds the headers only: an open stream stays quiet for as long as the thread does.
         Effect.timeout(timeout),
+        // Not recorded: listing checks again whether the peer answers.
         Effect.mapError((error) => unreachable(label, error)),
         Effect.tapError((error) =>
           links.recordOutcome(input.environmentId, resolved.generation, { error: error.message }),

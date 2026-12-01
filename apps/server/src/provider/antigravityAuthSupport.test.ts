@@ -52,7 +52,6 @@ describe("Antigravity process environment", () => {
     geminiHome: "/t3/userdata/providers/antigravity/profile",
     acpDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp",
     tokenPath: "/t3/userdata/providers/antigravity/profile/antigravity-acp/acp_token.json",
-    tempDirectory: "/t3/userdata/providers/antigravity/profile/antigravity-acp/tmp",
     browserCommand: "managed-browser-helper",
   };
 
@@ -60,6 +59,7 @@ describe("Antigravity process environment", () => {
     const baseEnv = {
       HOME: "/home/developer",
       PATH: "/usr/bin",
+      TMPDIR: "/var/folders/xy/T/",
       GEMINI_API_KEY: "do-not-use-api-billing",
       google_api_key: "case-insensitive-api-key",
       GOOGLE_CLOUD_PROJECT: "do-not-use-project",
@@ -98,6 +98,7 @@ describe("Antigravity process environment", () => {
       env: {
         HOME: "/home/developer",
         PATH: "/usr/bin",
+        TMPDIR: "/var/folders/xy/T/",
         CUSTOM_SETTING: "keep-this",
         SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
         GEMINI_HOME: profile.geminiHome,
@@ -106,7 +107,6 @@ describe("Antigravity process environment", () => {
         BROWSER: profile.browserCommand,
         PYTHONUNBUFFERED: "1",
         ELECTRON_RUN_AS_NODE: "1",
-        TMPDIR: profile.tempDirectory,
       },
     });
   });
@@ -158,32 +158,6 @@ describe("Antigravity process environment", () => {
     ).toBe("127.0.0.1 0 127.0.0.1 0");
   });
 
-  it("isolates TEMP and TMP to the profile directory on Windows", () => {
-    const windowsProfile: AntigravityProfile = {
-      platform: "win32",
-      geminiHome: "C:\\state\\providers\\antigravity\\profile",
-      acpDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp",
-      tokenPath: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\acp_token.json",
-      tempDirectory: "C:\\state\\providers\\antigravity\\profile\\antigravity-acp\\tmp",
-      browserCommand: "managed-browser-helper",
-    };
-    const input = {
-      installation: { executablePath: "C:\\release\\agy.exe" },
-      profile: windowsProfile,
-      cwd: "C:\\project",
-      baseEnv: { PATH: "C:\\Windows\\system32", TEMP: "C:\\Users\\user\\AppData\\Local\\Temp" },
-    };
-    const shared = buildAntigravityAcpSpawnInput(input);
-    expect(shared.env?.TEMP).toBe(windowsProfile.tempDirectory);
-    expect(shared.env?.TMP).toBe(windowsProfile.tempDirectory);
-    const perRun = buildAntigravityAcpSpawnInput({
-      ...input,
-      runtimeTempDirectory: `${windowsProfile.tempDirectory}\\run-1`,
-    });
-    expect(perRun.env?.TEMP).toBe(`${windowsProfile.tempDirectory}\\run-1`);
-    expect(perRun.env?.TMP).toBe(`${windowsProfile.tempDirectory}\\run-1`);
-  });
-
   it.effect("keeps accounts separate even when instance IDs differ only by case", () =>
     Effect.gen(function* () {
       const first = yield* resolveAntigravityInstanceDirectories(
@@ -200,26 +174,6 @@ describe("Antigravity process environment", () => {
       expect(first.profile.toLowerCase()).not.toBe(second.profile.toLowerCase());
       expect(first.runtimeTemp.toLowerCase()).not.toBe(second.runtimeTemp.toLowerCase());
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix))),
-  );
-
-  it.effect("keeps the unpacked Windows runtime under MAX_PATH for long user names", () =>
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      // Deepest member of the official agy_acp_server_1.1.1 windows-x86_64 bundle.
-      const deepestMember =
-        "google3\\cloud\\developer_experience\\antigravity_extensions\\acp_server\\_private__agy_acp_server_bin.lazy_imports_info.json";
-      const directories = yield* resolveAntigravityInstanceDirectories(
-        "C:\\Users\\a-twenty-char-person\\.t3\\userdata",
-        ProviderInstanceId.make("antigravity"),
-      );
-      const extracted = (tempDirectory: string) =>
-        path.join(tempDirectory, "run-AbC123", "_MEI000012ab2", deepestMember);
-      // MAX_PATH is 260 including the terminating NUL.
-      expect(extracted(directories.runtimeTemp).length).toBeLessThan(260);
-      expect(
-        extracted(path.join(directories.profile, "antigravity-acp", "tmp")).length,
-      ).toBeGreaterThanOrEqual(260);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerWin32))),
   );
 });
 
@@ -580,6 +534,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const directory = yield* fs.makeTempDirectoryScoped();
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: path.join(directory, "profile"),
+        userHome: path.join(directory, "home"),
         baseEnv: { PATH: path.dirname(process.execPath) },
       });
       expect(profile.browserCommand).not.toContain("/packaged/t3");
@@ -619,8 +574,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: path.join(temporaryDirectory, "profile"),
+        userHome,
       });
 
       expect(profile.geminiHome).toBe(path.join(temporaryDirectory, "profile"));
@@ -632,7 +589,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }
 
       yield* fs.writeFileString(profile.tokenPath, "synthetic-token-fixture");
-      yield* prepareAntigravityProfile({ profileDirectory: profile.geminiHome });
+      yield* prepareAntigravityProfile({ profileDirectory: profile.geminiHome, userHome });
       expect(yield* fs.readFileString(profile.tokenPath)).toBe("synthetic-token-fixture");
     }),
   );
@@ -731,6 +688,62 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       }),
   );
 
+  it.effect.skipIf(!symlinksSupported || HostProcess.Platform.defaultValue() === "win32")(
+    "links global rules from config and keeps the rest of the user config private",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(temporaryDirectory, "home");
+        const userGemini = path.join(userHome, ".gemini");
+        const userConfig = path.join(userGemini, "config");
+        const profileDirectory = path.join(temporaryDirectory, "profile");
+        const profileConfig = path.join(profileDirectory, "config");
+        const prepare = prepareAntigravityProfile({ profileDirectory, userHome });
+        const userRules = path.join(userConfig, "rules");
+        const profileRules = path.join(profileConfig, "rules");
+        const userGeminiRule = path.join(userConfig, "GEMINI.md");
+        const profileGeminiRule = path.join(profileConfig, "GEMINI.md");
+        const profileAgentsRule = path.join(profileConfig, "AGENTS.md");
+
+        yield* prepare;
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileGeminiRule)))).toBe(true);
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileRules)))).toBe(true);
+
+        yield* fs.makeDirectory(userRules, { recursive: true });
+        yield* fs.writeFileString(userGeminiRule, "global GEMINI rules");
+        yield* fs.writeFileString(path.join(userConfig, "AGENTS.md"), "global AGENTS rules");
+        const rule = "---\ntrigger: always_on\n---\nUse synthetic fixtures.";
+        yield* fs.writeFileString(path.join(userRules, "fixtures.md"), rule);
+        yield* fs.writeFileString(path.join(userConfig, "hooks.json"), "{}");
+        yield* fs.writeFileString(path.join(userConfig, "mcp_config.json"), "{}");
+        yield* fs.makeDirectory(path.join(userGemini, "antigravity-acp"));
+        yield* fs.writeFileString(
+          path.join(userGemini, "antigravity-acp", "acp_token.json"),
+          "synthetic-token-fixture",
+        );
+
+        const profile = yield* prepare;
+        expect(yield* fs.readLink(profileGeminiRule)).toBe(userGeminiRule);
+        expect(yield* fs.readLink(profileAgentsRule)).toBe(path.join(userConfig, "AGENTS.md"));
+        expect(yield* fs.readLink(profileRules)).toBe(userRules);
+        expect(yield* fs.readFileString(path.join(profileRules, "fixtures.md"))).toBe(rule);
+        expect(yield* fs.exists(path.join(profileConfig, "hooks.json"))).toBe(false);
+        expect(yield* fs.exists(path.join(profileConfig, "mcp_config.json"))).toBe(false);
+        expect(yield* fs.exists(profile.tokenPath)).toBe(false);
+
+        yield* fs.remove(userGeminiRule);
+        yield* fs.remove(userRules, { recursive: true });
+        yield* fs.remove(profileAgentsRule);
+        yield* fs.writeFileString(profileAgentsRule, "profile's own AGENTS rules");
+        yield* prepare;
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileGeminiRule)))).toBe(true);
+        expect(Result.isFailure(yield* Effect.result(fs.readLink(profileRules)))).toBe(true);
+        expect(yield* fs.readFileString(profileAgentsRule)).toBe("profile's own AGENTS rules");
+      }),
+  );
+
   it.effect("copies the user's global rule files on Windows and keeps the profile's own", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -742,24 +755,38 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const prepare = prepareAntigravityProfile({ profileDirectory, userHome, platform: "win32" });
       const profileAgents = path.join(profileDirectory, "AGENTS.md");
       const profileGemini = path.join(profileDirectory, "GEMINI.md");
+      const profileConfigGemini = path.join(profileDirectory, "config", "GEMINI.md");
       const profileSkillsJson = path.join(profileDirectory, "config", "skills.json");
+      const userConfigGemini = path.join(userGemini, "config", "GEMINI.md");
+      const userRules = path.join(userGemini, "config", "rules");
       const userSkillsJson = path.join(userGemini, "config", "skills.json");
-      yield* fs.makeDirectory(path.join(userGemini, "config"), { recursive: true });
+      yield* fs.makeDirectory(userRules, { recursive: true });
       yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "global agents rule");
       yield* fs.writeFileString(path.join(userGemini, "GEMINI.md"), "global gemini rule");
+      yield* fs.writeFileString(userConfigGemini, "global config gemini rule");
+      yield* fs.writeFileString(path.join(userRules, "fixtures.md"), "a modular rule");
       yield* fs.writeFileString(userSkillsJson, '{"entries":[]}');
 
       yield* prepare;
       expect(yield* fs.readFileString(profileAgents)).toBe("global agents rule");
       expect(yield* fs.readFileString(profileGemini)).toBe("global gemini rule");
+      expect(yield* fs.readFileString(profileConfigGemini)).toBe("global config gemini rule");
+      expect(
+        yield* fs.readFileString(path.join(profileDirectory, "config", "rules", "fixtures.md")),
+      ).toBe("a modular rule");
       expect(yield* fs.readFileString(profileSkillsJson)).toBe('{"entries":[]}');
 
       yield* fs.writeFileString(path.join(userGemini, "AGENTS.md"), "edited agents rule");
       yield* fs.remove(path.join(userGemini, "GEMINI.md"));
+      yield* fs.writeFileString(profileConfigGemini, "profile's own config gemini rule");
+      yield* fs.writeFileString(userConfigGemini, "edited config gemini rule");
       yield* fs.writeFileString(userSkillsJson, '{"entries":[{"path":"/skills"}]}');
       yield* prepare;
       expect(yield* fs.readFileString(profileAgents)).toBe("edited agents rule");
       expect(yield* fs.exists(profileGemini)).toBe(false);
+      expect(yield* fs.readFileString(profileConfigGemini)).toBe(
+        "profile's own config gemini rule",
+      );
       expect(yield* fs.readFileString(profileSkillsJson)).toBe('{"entries":[{"path":"/skills"}]}');
 
       yield* fs.writeFileString(profileGemini, "profile's own rule");
@@ -776,8 +803,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const userHome = path.join(temporaryDirectory, "home");
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: temporaryDirectory,
+        userHome,
         auth: {
           authMethod: "agent-platform",
           apiKey: "vertex-secret",
@@ -793,7 +822,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
       });
       expect(first).not.toContain("vertex-secret");
 
-      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory });
+      yield* prepareAntigravityProfile({ profileDirectory: temporaryDirectory, userHome });
       expect(decodeJson(yield* fs.readFileString(settingsPath))).toEqual({
         auth: { type: "oauth-personal" },
       });

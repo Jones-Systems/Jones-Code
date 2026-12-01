@@ -56,8 +56,8 @@ if (
   if (launcher !== undefined && launcherOptions !== undefined) {
     await launcher.runServiceLauncherCli(launcherOptions);
   } else if (process.argv[2] === "__process-launcher") {
-    const { runProcessLauncher } = await import("./process/processLauncherWorker.ts");
-    runProcessLauncher();
+    const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
+    run();
   } else if (process.argv[2] === "__jones-server-compute" && NodeSea.isSea()) {
     const { runServerComputeWorkerCommand } =
       loadSeaEntry<typeof import("./jones/serverCompute/worker.ts")>("serverComputeWorker.mjs");

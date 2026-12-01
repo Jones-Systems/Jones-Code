@@ -50,7 +50,10 @@ import {
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
-import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
+import {
+  applyOrchestrationV2ProjectionEvent,
+  restoreCachedProjectionVisibility,
+} from "./orchestrationV2Projection.ts";
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
@@ -227,6 +230,7 @@ function matchesThreadSnapshot(
 function cachedThreadState(value: EnvironmentThreadState): EnvironmentThreadState {
   return {
     ...value,
+    data: Option.map(value.data, restoreCachedProjectionVisibility),
     status:
       value.status === "deleted" || (value.status === "live" && Option.isSome(value.data))
         ? value.status
@@ -296,7 +300,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     loaded,
     (snapshot) => !hasMissingPendingQuestionCard(snapshot.projection),
   );
-  const cachedThread = Option.map(cached, (snapshot) => snapshot.projection);
+  const cachedThread = Option.map(cached, (snapshot) =>
+    restoreCachedProjectionVisibility(snapshot.projection),
+  );
   // Seed the resume cursor from the cached snapshot so a warm cache can catch up
   // via `afterSequence` instead of re-downloading the full thread body.
   const initialSequence =
@@ -323,7 +329,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const canLoadHistory = Option.isSome(httpClient) && Option.isSome(historyController);
   const acceptsBoundedSocketSnapshots = yield* Ref.make(canLoadHistory);
   let lastSequence = initialSequence;
-  const forceSnapshot = yield* Ref.make(false);
+  // Subagent settlement can occur without an event a replay would carry.
+  const forceSnapshot = yield* Ref.make(
+    initialState.status === "cached" &&
+      Option.exists(initialState.data, (thread) =>
+        thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
+      ),
+  );
   const resuming = yield* Ref.make(false);
   let committed: ThreadResumeSnapshot = {
     state: initialState,
@@ -887,6 +899,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             prepared: preparedOption.value,
             threadId,
             cursor: requestCursor,
+            threadMoveEvents: true,
             throughEntryId: workAnchorId ?? throughEntryId,
             view,
             signer: dpopSigner,
@@ -1125,10 +1138,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         yield* beginCatchUp(expectsCompletionMarker);
         if (!producerGuard.isCurrent(producer)) return yield* Effect.never;
         let current = yield* SubscriptionRef.get(state);
-        // A delete event already cleared this thread. Park without opening the socket.
-        if (current.status === "deleted" && httpMisses === 0) {
-          return yield* Effect.never;
-        }
+        // Imports can restore a deleted thread under the same ID. Check once per attempt.
+        const recheckDeletion = current.status === "deleted" && httpMisses === 0;
 
         awaitingCompletion = expectsCompletionMarker;
         yield* markSynchronizing;
@@ -1137,6 +1148,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         // A server that pages snapshots sends the same bounded window over the
         // socket, so a cold open can skip the HTTP round trip.
         const socketOnly =
+          !recheckDeletion &&
           Option.isNone(current.data) &&
           canLoadHistory &&
           Option.exists(config, (value) => value.threadSnapshotPagination === true) &&
@@ -1194,6 +1206,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               break;
             }
             case "missing": {
+              if (recheckDeletion) return yield* Effect.never;
               if (current.status !== "deleted") {
                 const deleted = yield* producerGuard.commit(producer, state, deletedState);
                 if (deleted) yield* forgetDeletedThread();
@@ -1208,6 +1221,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               return yield* Effect.never;
             }
             case "unavailable": {
+              if (recheckDeletion) return yield* Effect.never;
               break;
             }
           }

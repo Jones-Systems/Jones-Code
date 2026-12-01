@@ -9,7 +9,7 @@ import {
 import * as Result from "effect/Result";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
-import { FetchHttpClient, type HttpMethod } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest, type HttpMethod } from "effect/http";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection, PreparedHttpAuthorization } from "../connection/model.ts";
@@ -166,6 +166,8 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
    * URL actually sent.
    */
   readonly url: (urls: ReturnType<typeof makeEnvironmentHttpApiUrlBuilder>[Group]) => string;
+  /** An opt-in query field newer than the request schema shipped with this client. */
+  readonly extraQueryParameter?: readonly [key: string, value: string];
   readonly timeoutMs: number;
   /** Extra fetch options, such as refusing redirects for credentialed audio uploads. */
   readonly requestInit?: RequestInit;
@@ -182,8 +184,14 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
   Effect.Services<ReturnType<typeof makeEnvironmentHttpApiGroupClient<Group>>> | R
 > {
   let httpBaseUrl = input.prepared.httpBaseUrl;
-  const requestUrlFor = (baseUrl: string) =>
-    input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);
+  const extraQueryParameter = input.extraQueryParameter;
+  const requestUrlFor = (baseUrl: string) => {
+    const requestUrl = input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);
+    if (extraQueryParameter === undefined) return requestUrl;
+    const url = new URL(requestUrl);
+    url.searchParams.set(...extraQueryParameter);
+    return url.toString();
+  };
   return yield* Effect.gen(function* () {
     let rejectedAccessToken: string | undefined;
     for (;;) {
@@ -224,7 +232,16 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
       }
 
       const requestUrl = requestUrlFor(httpBaseUrl);
-      const client = yield* makeEnvironmentHttpApiGroupClient(httpBaseUrl, input.group);
+      const makeClient = makeEnvironmentHttpApiGroupClient(httpBaseUrl, input.group);
+      // The older HTTP schema drops unknown fields. Apply the same opt-in to the wire request.
+      const client = yield* extraQueryParameter === undefined
+        ? makeClient
+        : makeClient.pipe(
+            Effect.updateService(
+              HttpClient.HttpClient,
+              HttpClient.mapRequest(HttpClientRequest.setUrlParam(...extraQueryParameter)),
+            ),
+          );
       const headers = yield* buildEnvironmentAuthHeaders(
         authorization,
         input.method,

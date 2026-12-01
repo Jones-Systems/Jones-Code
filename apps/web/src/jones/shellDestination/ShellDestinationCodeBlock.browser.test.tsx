@@ -80,7 +80,15 @@ vi.mock(import("../../state/use-atom-command"), async () => {
 });
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironment: () => ({ label: "Source computer" }) as never,
+  useEnvironment: (id) =>
+    id === null
+      ? null
+      : ({
+          label: "Source computer",
+          connection: { phase: "connected" },
+          entry: { target: { _tag: "PrimaryConnectionTarget" } },
+          serverConfig: null,
+        } as never),
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -241,7 +249,7 @@ function message(
       text={text}
       messageId={options.messageId === null ? undefined : (options.messageId ?? "message")}
       threadRef={options.backed === false ? undefined : threadRef}
-      onRunShellCommand={options.backed === false ? undefined : (options.callback ?? vi.fn())}
+      onRunShellCommand={options.callback ?? vi.fn()}
       isStreaming={options.streaming ?? false}
     />
   );
@@ -588,9 +596,11 @@ describe("destination shell Markdown UI", () => {
   ])("does not run incomplete, unsafe, or non-project blocks", async (text, options) => {
     using harness = setupFixture();
     const { render } = harness;
-    await using view = await render(message(text, options));
+    const callback = vi.fn();
+    await using view = await render(message(text, { ...options, callback }));
     const { container } = view;
     expect(play(container).disabled).toBe(true);
+    expect(callback).not.toHaveBeenCalled();
     expect(state.open).not.toHaveBeenCalled();
   });
   it("keeps legacy Run in terminal and blocks destination metadata on plain shell fences", async () => {
@@ -613,7 +623,9 @@ describe("destination shell Markdown UI", () => {
 describe("browser cross-context run coordination", () => {
   it("uses native Web Locks across browsing contexts and observes shared storage updates", async () => {
     using _harness = setupFixture();
-    await using screen = await renderScreen(<iframe />, { router: false });
+    await using screen = await renderScreen(<iframe sandbox="allow-same-origin" />, {
+      router: false,
+    });
     const frame = screen.container.querySelector("iframe")!;
     const otherWindow = frame.contentWindow!;
     const locks = otherWindow.navigator.locks;

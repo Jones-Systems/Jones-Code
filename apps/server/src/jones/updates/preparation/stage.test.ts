@@ -9,12 +9,15 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   QualifiedRuntimeBlockedError,
   verifyStagedQualifiedRuntime,
+  withQualifiedRuntimeLock,
 } from "../../cloud/qualifiedRuntime.ts";
 import {
   preparationJobsDirectory,
   type PreparationJob,
   type PreparationPhase,
 } from "./protocol.ts";
+import { privateStagePath, stageOwnerLock } from "../../cloud/stageStorage.ts";
+import { retainStagedSelection } from "../stagedSelection.ts";
 import { adoptPreparedStage, adoptVerifiedStage } from "./rebind.ts";
 import {
   makePreparationSupervisor,
@@ -134,6 +137,7 @@ it.each([false, true])(
       extractQualifiedDarwinRuntime: async (
         input: Parameters<typeof extractQualifiedDarwinRuntime>[0],
       ) => {
+        await input.beforeAttach?.();
         controller.abort(primary);
         const detached = await input.run({
           command: "/usr/bin/hdiutil",
@@ -168,7 +172,8 @@ it.each([false, true])(
           signal: cleanup.signal,
         });
         expect(pipe.inputFailed).toBe(true);
-        if (!cleanupProved) throw primary;
+        if (cleanupProved) await input.onCleanupProved?.();
+        throw primary;
       },
     }));
     try {
@@ -217,9 +222,14 @@ async function home(): Promise<PreparationHome> {
   homes.push(created);
   return created;
 }
-const stageJob = (home: PreparationHome, actions: ActionsFixture): PreparationJob => ({
+const stageJob = (
+  home: PreparationHome,
+  actions: ActionsFixture,
+  storage?: "private" | "legacy",
+): Extract<PreparationJob, { readonly kind: "stage" }> => ({
   kind: "stage",
   candidate: actions.candidate,
+  ...(storage === undefined ? {} : { storage }),
   cacheRoot: home.cacheRoot,
   dbPath: home.dbPath,
   activeVersion: BASELINE,
@@ -454,6 +464,42 @@ registerHooks({ load(url, context, nextLoad) {
         staged: outcome.staged,
       }),
     ).rejects.toSatisfy(blocked("invalid-artifact", /verified a different handle/));
+  });
+
+  it("the detached worker reserves a private slot before producing an installable handle", async () => {
+    const fixture = await home();
+    const actions = await actionsFixture(fixture);
+    const supervisor = trackSupervisor(fixture, {
+      baseDir: fixture.base,
+      cacheRoot: fixture.cacheRoot,
+      command: sourceWorkerCommand,
+      env: actions.env,
+    });
+    await NodeFSP.writeFile(
+      NodePath.join(fixture.base, "runtime", "service-state.json"),
+      JSON.stringify({ protocol: 4, activeVersion: BASELINE }),
+    );
+    const jobId = NodeCrypto.randomUUID();
+    await withQualifiedRuntimeLock(fixture.base, stageOwnerLock(jobId), async () => {
+      const job = supervisor.start(stageJob(fixture, actions, "private"), {
+        jobId,
+        signal: new AbortController().signal,
+      });
+      const result = await job.outcome;
+      await job.settled;
+      expect(result.staged).toMatchObject({ stagedHandle: jobId, privateStage: true });
+      expect(
+        await NodeFSP.readFile(NodePath.join(privateStagePath(fixture.base, jobId), "t3"), "utf8"),
+      ).toBe(candidateEntry());
+      await expect(
+        NodeFSP.access(NodePath.join(fixture.base, "runtime", "versions", VERSION)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      await retainStagedSelection(result.staged);
+    });
+    await supervisor.sweep();
+    await expect(
+      verifyStagedQualifiedRuntime(fixture.base, BASELINE, jobId, fixtureHost),
+    ).resolves.toMatchObject({ stagedHandle: jobId, privateStage: true });
   });
 
   it("round-trips historical enrollment through the worker and rebinds to the current source", async () => {

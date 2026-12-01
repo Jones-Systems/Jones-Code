@@ -587,6 +587,31 @@ describe("thread outbox", () => {
     });
   });
 
+  it("retains Orchestrator draft ownership and live dispatcher settings after reload", () => {
+    const message: QueuedThreadMessage = {
+      ...queuedMessage({ messageId: "dispatcher", createdAt: "2026-11-29T10:00:00.000Z" }),
+      fromOrchestrator: true,
+      modelSelectionExplicit: false,
+      dispatchMode: "queue",
+    };
+    const live = {
+      modelSelection: { instanceId: ProviderInstanceId.make("desktop-pick"), model: "live-model" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    } as const;
+    const reloaded = decodeQueuedThreadMessage(encodeQueuedThreadMessage(message));
+    expect(reloaded).toEqual(message);
+    expect(
+      resolveQueuedThreadSettings(reloaded, live, [
+        {
+          instanceId: live.modelSelection.instanceId,
+          showInteractionModeToggle: false,
+          models: [],
+        },
+      ]),
+    ).toEqual(live);
+  });
+
   it.each(["inherited", "explicit", "legacy"] as const)(
     "preserves %s selection intent across offline persistence and changed thread settings",
     (origin) => {

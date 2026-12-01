@@ -42,7 +42,11 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
+import { readProviderEventOrigin } from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import {
+  confirmProviderControlTerminalIngested,
+  findProviderControlOutcomeUnknown,
+} from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -404,6 +408,24 @@ describe("CursorAdapterV2", () => {
         }),
         requestRuntimeRestart: true,
       };
+      if (mode === "native handle unavailable") {
+        const pastTurn = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: CursorAgentSdk.CURSOR_PROVIDER,
+          nativeTurnId: "earlier-task",
+        });
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              runtime.interruptTurn({
+                providerThread,
+                providerTurnId: pastTurn,
+                requireExactActiveTurn: true,
+              }),
+            ),
+          ),
+        );
+        assert.equal(closes, 0);
+      }
       const stopping = yield* runtime.interruptTurn(stopInput).pipe(Effect.exit, Effect.forkChild);
       yield* TestClock.adjust("2 seconds");
       assert.equal(closes, 1);
@@ -1383,6 +1405,8 @@ describe("CursorAdapterV2", () => {
       let nextRunStatus: "finished" | "error" = "finished";
       let nextSummaryCompleted: { readonly failed?: boolean } | undefined;
       let createdAgents = 0;
+      const sentServers: Array<Record<string, unknown> | undefined> = [];
+      let teamBlocksT3 = false;
       const instanceId = ProviderInstanceId.make("cursor");
       const threadId = ThreadId.make("cursor-device-thread");
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -1425,10 +1449,28 @@ describe("CursorAdapterV2", () => {
                     )
                   : Effect.sync(() => void rewoundAfter.push(runId)),
               send: (input) =>
-                Effect.sync(() => {
+                Effect.suspend(() => {
                   sentMessages.push(
                     typeof input.message === "string" ? input.message : input.message.text,
                   );
+                  sentServers.push(input.options?.mcpServers);
+                  // Like the SDK, team policy covers the agent's own servers as well as the turn's,
+                  // and wraps its InlineMcpServersBlockedError in an UnknownAgentError.
+                  const servers = [openInput.options.mcpServers, input.options?.mcpServers];
+                  if (teamBlocksT3 && servers.some((set) => set?.["t3-code"])) {
+                    const blocked = Object.assign(new Error("Blocked by team policy"), {
+                      name: "InlineMcpServersBlockedError",
+                      servers: [{ name: "t3-code", reason: "teamPolicy" }],
+                    });
+                    return Effect.fail(
+                      new CursorAgentSdk.CursorAgentSdkRunnerError({
+                        method: "run.start",
+                        cause: Object.assign(new Error(blocked.message, { cause: blocked }), {
+                          name: "UnknownAgentError",
+                        }),
+                      }),
+                    );
+                  }
                   const runId = `native-cursor-run-${sentMessages.length}`;
                   const status = nextRunStatus;
                   const summaryCompleted = nextSummaryCompleted;
@@ -1442,7 +1484,7 @@ describe("CursorAdapterV2", () => {
                     model: { id: input.options?.model?.id ?? "composer-2.5" },
                     durationMs: 1,
                   };
-                  return {
+                  return Effect.succeed({
                     agentId,
                     runId,
                     nativeWait: Effect.succeed({
@@ -1459,7 +1501,7 @@ describe("CursorAdapterV2", () => {
                       return nativeResult;
                     }),
                     cancel: Effect.void,
-                  };
+                  });
                 }),
             });
           },
@@ -1504,6 +1546,7 @@ describe("CursorAdapterV2", () => {
       // Starts at run 5: a conversation from before device instructions existed, now resumed.
       let runOrdinal = 4;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
+      let notices = 0;
       const send = Effect.fnUntraced(function* (
         compact = false,
         nativeThreadHasTurns?: boolean,
@@ -1546,6 +1589,9 @@ describe("CursorAdapterV2", () => {
         const providerTurn = events.findLast((event) => event.type === "provider_turn.updated");
         if (providerTurn?.type === "provider_turn.updated")
           lastProviderTurn = providerTurn.providerTurn;
+        notices = events.filter(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "system_notice",
+        ).length;
         const sent = sentMessages.at(-1)!;
         const orchestration = sent.includes(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
         for (const section of T3_CODE_ORCHESTRATION_SECTIONS) {
@@ -1655,6 +1701,8 @@ describe("CursorAdapterV2", () => {
         "a failed rewind leaves the conversation, and what it was told, unchanged",
       );
       const rewound = yield* rollbackToKept;
+      // The rewind closed the SDK session, so the next send launches one.
+      assert.equal(runtime.providerSession.startupPhase, "launch");
       assert.deepEqual(rewoundAfter, [keptTurn.nativeTurnRef?.nativeId]);
       assert.deepEqual(
         rewound.providerThread.nativeThreadRef,
@@ -1688,6 +1736,20 @@ describe("CursorAdapterV2", () => {
         told(true, true, true),
         "the fresh agent after a rollback has been told nothing",
       );
+
+      // A team policy rejection before any native work permits one attempt without the server.
+      teamBlocksT3 = true;
+      assert.deepEqual(
+        yield* send(false, false),
+        told(false, false, true),
+        "a turn without T3's server leaves out its instructions",
+      );
+      assert.isUndefined(sentServers.at(-1));
+      assert.property(sentServers.at(-2), "t3-code");
+      assert.equal(notices, 1);
+      assert.deepEqual(yield* send(), told(false, false, false));
+      assert.isUndefined(sentServers.at(-1));
+      assert.equal(notices, 0, "later turns skip the blocked server without another notice");
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -2850,7 +2912,27 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
-  it.effect("keeps the last 256 KiB of streamed shell output when the result carries none", () =>
+  const asciiShellChunks = Array.from(
+    { length: 3000 },
+    (_, index) => `${index}`.padEnd(255, ".") + "\n",
+  );
+  it.effect.each([
+    {
+      name: "keeps the last 256 KiB of streamed shell output when the result carries none",
+      chunks: asciiShellChunks,
+      expected: asciiShellChunks.join("").slice(-256 * 1024),
+    },
+    {
+      name: "drops a split emoji at the start of the retained shell output",
+      chunks: ["😀" + "a".repeat(256 * 1024 - 1)],
+      expected: "a".repeat(256 * 1024 - 1),
+    },
+    {
+      name: "drops a split emoji when compacting streamed shell output",
+      chunks: ["x".repeat(256 * 1024) + "😀" + "a".repeat(256 * 1024 - 1)],
+      expected: "a".repeat(256 * 1024 - 1),
+    },
+  ])("$name", ({ chunks, expected }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-shell-" });
@@ -2862,7 +2944,6 @@ describe("CursorAdapterV2", () => {
         interactionMode: "default",
         cwd: workspace,
       });
-      const chunks = Array.from({ length: 3000 }, (_, index) => `${index}`.padEnd(255, ".") + "\n");
       const shell = {
         type: "shell" as const,
         args: { command: "yes", workingDirectory: workspace },
@@ -2993,7 +3074,7 @@ describe("CursorAdapterV2", () => {
             : [],
         )
         .at(-1);
-      assert.equal(output, chunks.join("").slice(-256 * 1024));
+      assert.equal(output, expected);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -3002,9 +3083,9 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
-  it.effect(
-    "lists background shells, holds for awaited ones, stops them on Stop or rollback and wakes when one exits",
-    () =>
+  it.effect.each(["rollback", "witnessed exit"] as const)(
+    "retains the background shell roster through %s",
+    (settlement) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const workspace = yield* fileSystem.makeTempDirectoryScoped({
@@ -3022,6 +3103,9 @@ describe("CursorAdapterV2", () => {
         const wakes: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
         const stopped: Array<string> = [];
         const retired: Array<{ agentId: string; stopped: ReadonlyArray<string> }> = [];
+        const successorResult = yield* Deferred.make<void>();
+        let successorCancels = 0;
+        let sends = 0;
         let opens = 0;
         let report: (
           event: CursorAgentSdk.CursorBackgroundShellEvent,
@@ -3041,6 +3125,28 @@ describe("CursorAdapterV2", () => {
                 close: Effect.sync(() => void retired.push({ agentId, stopped: [...stopped] })),
                 send: (input) =>
                   Effect.gen(function* () {
+                    if (++sends === 2) {
+                      const result = Deferred.await(successorResult).pipe(
+                        Effect.as({
+                          id: "native-cursor-successor",
+                          requestId: "native-successor-request",
+                          status: "cancelled" as const,
+                          durationMs: 1,
+                        }),
+                      );
+                      return {
+                        agentId,
+                        runId: "native-cursor-successor",
+                        nativeWait: result,
+                        wait: result,
+                        cancel: Effect.sync(() => {
+                          successorCancels++;
+                        }).pipe(
+                          Effect.andThen(Deferred.succeed(successorResult, undefined)),
+                          Effect.asVoid,
+                        ),
+                      };
+                    }
                     report = input.onBackgroundShell!;
                     yield* input.onStartupPhase!("plugins");
                     yield* input.onStartupPhase!("plugins");
@@ -3061,6 +3167,7 @@ describe("CursorAdapterV2", () => {
                       agentId,
                       runId: "native-cursor-run",
                       nativeWait: nativeResult,
+                      backgroundShellRosterClosed: Effect.succeed(true),
                       // Shell 6 exits after the agent's turn ended, before the run settles.
                       wait: Effect.gen(function* () {
                         yield* input.onDelta!({ type: "turn-ended" }).pipe(Effect.orDie);
@@ -3085,11 +3192,23 @@ describe("CursorAdapterV2", () => {
           }),
           Effect.provide(TestProviderHost.layer({ cwd: workspace })),
         );
+        let runtimeGeneration = 0;
         const runtime = yield* adapter.openSession({
           threadId,
           providerSessionId: ProviderSessionId.make("cursor-background-session"),
           modelSelection,
           runtimePolicy,
+          runtimeLifecycle: {
+            reserve: () => Effect.sync(() => String(++runtimeGeneration)),
+            admit: () => Effect.void,
+            bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+              Effect.succeed({
+                ...providerThread,
+                runtimeIdentity: { runtimeGeneration, requested, observed, evidenceRevision: 1 },
+              }),
+            abandon: () => Effect.void,
+            invalidate: () => Effect.void,
+          },
         });
         const providerThread = yield* runtime.ensureThread({
           threadId,
@@ -3097,7 +3216,7 @@ describe("CursorAdapterV2", () => {
           runtimePolicy,
         });
         const now = yield* DateTime.now;
-        yield* runtime.startTurn({
+        const originalInput = {
           threadId,
           providerThread,
           modelSelection,
@@ -3137,19 +3256,26 @@ describe("CursorAdapterV2", () => {
             text: "hi",
             attachments: [],
           },
-        });
-        const events = yield* runtime.events.pipe(
+        } satisfies ProviderAdapter.ProviderAdapterV2TurnInput;
+        const providerEvents = runtime.events.pipe(
+          Stream.tap((event) =>
+            Effect.sync(() => confirmProviderControlTerminalIngested(event, 1)),
+          ),
+        );
+        yield* runtime.startTurn(originalInput);
+        const events = yield* providerEvents.pipe(
           Stream.takeUntil((event) => event.type === "turn.terminal"),
           Stream.runCollect,
         );
-        // The phase the SDK reported while starting is published once and cleared when the run starts.
+        // The worker launch and the phase the SDK reported while starting are each published once,
+        // and the launch holds until the send reports or the run starts.
         assert.deepEqual(
           events.flatMap((event) =>
             event.type === "provider_session.updated"
               ? [event.providerSession.startupPhase ?? null]
               : [],
           ),
-          ["plugins", null],
+          ["launch", "plugins", null],
         );
         const listed = (
           update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>,
@@ -3166,12 +3292,37 @@ describe("CursorAdapterV2", () => {
                 ]
               : [],
           );
-        const nextUpdate = runtime.events.pipe(
-          Stream.take(1),
-          Stream.runCollect,
-          Effect.map(listed),
+        const nextProviderUpdate = runtime.events.pipe(Stream.take(1), Stream.runCollect);
+        const nextUpdate = nextProviderUpdate.pipe(Effect.map(listed));
+        assert.deepStrictEqual(listed(events).at(-2), { tasks: ["7", "8"], sessionScoped: false });
+        assert.deepStrictEqual(listed(events).at(-1), { tasks: ["7", "8"], sessionScoped: true });
+        const runId = RunId.make("cursor-background-run");
+        const attemptId = RunAttemptId.make("cursor-background-attempt");
+        const terminalSnapshot = events.findLast((event) => event.type === "provider_turn.updated");
+        assert.ok(terminalSnapshot);
+        assert.equal(terminalSnapshot.evidenceKind, "provider_result");
+        assert.isUndefined(terminalSnapshot.backgroundShellRosterQuiescent);
+        const binding = ProviderAdapter.runtimeBinding(providerThread, "1");
+        assert.ok(binding);
+        assert.deepEqual(readProviderEventOrigin(terminalSnapshot)?.turn, {
+          binding,
+          runId,
+          attemptId,
+          providerTurnId: terminalSnapshot.providerTurn.id,
+        });
+        assert.deepEqual(terminalSnapshot.runtimeEvidence, { ...binding, evidenceRevision: 1 });
+        const finalRoster = events
+          .filter((event) => event.type === "provider_thread.updated")
+          .findLast((event) => event.sessionScoped !== true);
+        assert.equal(finalRoster?.backgroundShellRosterClosedFor, attemptId);
+        assert.deepEqual(
+          finalRoster?.providerThread.pendingBackgroundTasks?.map((task) => ({
+            taskId: task.taskId,
+            runId: task.runId,
+            attemptId: task.attemptId,
+          })),
+          ["7", "8"].map((taskId) => ({ taskId, runId, attemptId })),
         );
-        assert.deepStrictEqual(listed(events).at(-1), { tasks: ["7", "8"], sessionScoped: false });
         // Idle release keeps the session while a shell runs.
         assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
 
@@ -3197,6 +3348,109 @@ describe("CursorAdapterV2", () => {
         });
         assert.deepStrictEqual(yield* nextUpdate, [{ tasks: ["7 awaited"], sessionScoped: true }]);
 
+        if (settlement === "witnessed exit") {
+          yield* report({
+            ...shell("7"),
+            type: "ended",
+            stopped: true,
+            exitCode: 0,
+            outputPath: undefined,
+          });
+          const witnessedSeal = (yield* nextProviderUpdate).find(
+            (event) => event.type === "provider_thread.updated",
+          );
+          assert.equal(witnessedSeal?.backgroundShellRosterClosedFor, attemptId);
+          assert.isTrue(witnessedSeal?.sessionScoped);
+          assert.deepEqual(witnessedSeal?.runtimeEvidence, binding);
+          assert.isEmpty(witnessedSeal?.providerThread.pendingBackgroundTasks ?? []);
+          return;
+        }
+
+        const scopedRequests: string[] = [];
+        for (const id of ["10", "11"]) {
+          yield* report({
+            ...shell(id),
+            type: "started",
+            stop: () => scopedRequests.push(id),
+          });
+          yield* nextUpdate;
+          const input = { providerThread, runId, attemptId, taskId: id };
+          const stopping = yield* runtime.stopTaskAndConfirm!(input).pipe(
+            Effect.exit,
+            Effect.forkScoped({ startImmediately: true }),
+          );
+          assert.equal(scopedRequests.at(-1), id);
+          assert.isUndefined(stopping.pollUnsafe());
+          yield* report({
+            ...shell(id),
+            type: "ended",
+            stopped: true,
+            exitCode: undefined,
+            outputPath: undefined,
+            ...(id === "11" ? { completionUnconfirmed: true } : {}),
+          });
+          const updates = yield* nextProviderUpdate;
+          const roster = updates.find((event) => event.type === "provider_thread.updated");
+          assert.deepEqual(
+            roster?.providerThread.unconfirmedBackgroundTasks ?? [],
+            id === "11" ? [{ taskId: id, runId, attemptId }] : [],
+          );
+          assert.equal(Exit.isSuccess(yield* Fiber.join(stopping)), id === "10");
+          assert.equal(
+            Exit.isSuccess(yield* Effect.exit(runtime.stopTaskAndConfirm!(input))),
+            id === "10",
+          );
+        }
+        assert.deepEqual(scopedRequests, ["10", "11"]);
+
+        // An older shell can first appear on the shared agent during a successor turn.
+        yield* runtime.startTurn({
+          ...originalInput,
+          runId: RunId.make("cursor-successor-run"),
+          attemptId: RunAttemptId.make("cursor-successor-attempt"),
+          rootNodeId: NodeId.make("cursor-successor-root"),
+          runOrdinal: 2,
+          providerTurnOrdinal: 2,
+          message: {
+            ...originalInput.message,
+            messageId: MessageId.make("cursor-successor-message"),
+            text: "successor",
+          },
+        });
+        yield* report({ ...shell("12"), type: "started", stop: () => stopped.push("12") });
+        const successorTurn = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
+          driver: CursorAgentSdk.CURSOR_PROVIDER,
+          nativeTurnId: "native-cursor-successor",
+        });
+        yield* runtime.interruptTurn({
+          providerThread,
+          providerTurnId: successorTurn,
+          requireExactActiveTurn: true,
+        });
+        const successorEvents = yield* providerEvents.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        );
+        const lateShell = successorEvents
+          .flatMap((event) =>
+            event.type === "provider_thread.updated"
+              ? (event.providerThread.pendingBackgroundTasks ?? [])
+              : [],
+          )
+          .find((task) => task.taskId === "12");
+        assert.equal(lateShell?.runId, runId);
+        assert.equal(lateShell?.attemptId, attemptId);
+        assert.equal(successorCancels, 1);
+        assert.isEmpty(retired);
+        assert.isEmpty(stopped);
+        yield* report({
+          ...shell("12"),
+          type: "ended",
+          stopped: true,
+          exitCode: 0,
+          outputPath: undefined,
+        });
+
         // Rolling back stops what the discarded runs left running, so it cannot wake the thread.
         const rollback = yield* runtime.rollbackThread({
           providerThread,
@@ -3215,6 +3469,19 @@ describe("CursorAdapterV2", () => {
           "native-cursor-background-2",
         );
         assert.deepStrictEqual(rollback.providerThread.pendingBackgroundTasks, []);
+        yield* runtime.stopTaskAndConfirm!({ providerThread, runId, attemptId, taskId: "10" });
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              runtime.stopTaskAndConfirm!({
+                providerThread,
+                runId,
+                attemptId: RunAttemptId.make("replacement-attempt"),
+                taskId: "10",
+              }),
+            ),
+          ),
+        );
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
         // A wake still queued when the rollback landed is dropped.
         assert.deepStrictEqual(
@@ -3238,9 +3505,17 @@ describe("CursorAdapterV2", () => {
         });
         assert.deepStrictEqual(stopped, ["7"]);
         assert.lengthOf(retired, 1);
-        // A shell of the stopped run that is reported late is stopped, not kept.
+        // The late shell still owes a witnessed exit after its stop is requested.
         yield* report({ ...shell("9"), type: "started", stop: () => stopped.push("9") });
         assert.deepStrictEqual(stopped, ["7", "9"]);
+        assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+        yield* report({
+          ...shell("9"),
+          type: "ended",
+          stopped: true,
+          exitCode: undefined,
+          outputPath: undefined,
+        });
         assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
 
         assert.deepStrictEqual(
@@ -3612,7 +3887,6 @@ describe("CursorAdapterV2", () => {
                 cwd: home,
               },
               threadId: ThreadId.make("cursor-attribution-thread"),
-              mcpSession: undefined,
               platform: "linux",
             }),
           ),
@@ -3655,7 +3929,6 @@ describe("CursorAdapterV2", () => {
                 cwd: home,
               },
               threadId: ThreadId.make(`cursor-new-model-${model}`),
-              mcpSession: undefined,
               platform: "linux",
             }),
             threadId: ThreadId.make(`cursor-new-model-${model}`),
@@ -3853,21 +4126,24 @@ describe("CursorAdapterV2", () => {
         cwd: "/workspace",
       },
       threadId,
-      mcpSession,
       platform: "linux",
     });
-    assert.deepEqual(options.mcpServers, cursorMcpServers(mcpSession));
-
-    const logged = JSON.stringify(CursorAgentSdk.loggedCursorAgentOptions(options));
-    assert.notInclude(logged, "secret-cursor-api-key");
-    assert.notInclude(logged, "secret-cursor-mcp-token");
+    assert.notInclude(
+      JSON.stringify(CursorAgentSdk.loggedCursorAgentOptions(options)),
+      "secret-cursor-api-key",
+    );
+    assert.notInclude(
+      JSON.stringify(
+        CursorAgentSdk.loggedCursorSendOptions({ mcpServers: cursorMcpServers(mcpSession)! }),
+      ),
+      "secret-cursor-mcp-token",
+    );
   });
 
   it("loads project settings only when runtime policy permits unrestricted execution", () => {
     const input = {
       modelSelection: { instanceId: ProviderInstanceId.make("cursor"), model: "composer-2.5" },
       threadId: ThreadId.make("cursor-project-settings"),
-      mcpSession: undefined,
       platform: "linux" as const,
     };
     const policy = { cwd: "/workspace", interactionMode: "default" as const };
@@ -4118,8 +4394,8 @@ describe("CursorAdapterV2", () => {
           },
           "cwd-only": { command: "node", args: ["server.mjs"], cwd: projectRoot },
         };
-        // The agent is created with T3's server only; the resolved servers go with each turn.
-        assert.deepEqual(openedWith?.mcpServers, t3Servers);
+        // Cursor checks an agent's own servers against team policy, so every server goes with each turn.
+        assert.isUndefined(openedWith?.mcpServers);
         yield* sendTurn(1);
         assert.deepEqual(sentWith[0], { ...expectedServers, ...t3Servers });
         // A server switched off between turns stays off on the next one.
@@ -4162,6 +4438,46 @@ describe("CursorAdapterV2", () => {
         Effect.provide(
           Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
         ),
+      ),
+  );
+
+  // Windows does not allow folder names that end in whitespace.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "loads mcp.json from a workspace whose name ends in whitespace",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const scratch = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-mcp-space-" }),
+        );
+        const writeConfig = (folder: string, script: string) =>
+          Effect.gen(function* () {
+            yield* fileSystem.makeDirectory(path.join(folder, ".cursor"), { recursive: true });
+            yield* fileSystem.writeFileString(
+              path.join(folder, ".cursor", "mcp.json"),
+              JSON.stringify({
+                mcpServers: { demo: { command: "node", args: [`\${workspaceFolder}/${script}`] } },
+              }),
+            );
+          });
+        yield* writeConfig(path.join(scratch, "workspace"), "sibling.js");
+        for (const name of ["workspace ", "workspace\n", "workspace\r"]) {
+          const workspace = path.join(scratch, name);
+          const cwd = path.join(workspace, "app");
+          yield* writeConfig(workspace, "server.js");
+          yield* fileSystem.makeDirectory(cwd);
+          yield* spawnAndCollect("git", ChildProcess.make("git", ["init", workspace]));
+          const servers = yield* cursorWorkspaceMcpServers(cwd, {}, { includeProject: true });
+          assert.deepEqual(servers, {
+            demo: { command: "node", args: [`${workspace}/server.js`], cwd: workspace },
+          });
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(HostProcess.HomeDirectory, "/nonexistent-cursor-home"),
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provide(NodeServices.layer),
       ),
   );
 
@@ -4402,6 +4718,8 @@ describe("CursorAdapterV2", () => {
       });
 
       let firstAlive = true;
+      let secondAlive = true;
+      const secondEnded = yield* Deferred.make<void>();
       let firstClosed = 0;
       const opens: Array<{ readonly operation: string; readonly agentId?: string }> = [];
       const sends: Array<number> = [];
@@ -4420,7 +4738,8 @@ describe("CursorAdapterV2", () => {
             });
             return Effect.succeed({
               agentId: "native-cursor-reopen",
-              isAlive: () => (sessionNumber === 1 ? firstAlive : true),
+              isAlive: () => (sessionNumber === 1 ? firstAlive : secondAlive),
+              ...(sessionNumber === 2 ? { ended: Deferred.await(secondEnded) } : {}),
               listMessages: Effect.succeed([]),
               close: Effect.sync(() => {
                 if (sessionNumber === 1) firstClosed += 1;
@@ -4517,6 +4836,20 @@ describe("CursorAdapterV2", () => {
         { operation: "resume", agentId: "native-cursor-reopen" },
       ]);
       assert.deepEqual(sends, [2]);
+
+      // A worker that dies while the session is idle is reported before the next send.
+      secondAlive = false;
+      yield* Deferred.succeed(secondEnded, undefined);
+      const gone = yield* runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "provider_session.updated" &&
+            event.providerSession.startupPhase === "launch",
+        ),
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      assert.lengthOf(gone, 1);
     }).pipe(
       Effect.scoped,
       Effect.provide(

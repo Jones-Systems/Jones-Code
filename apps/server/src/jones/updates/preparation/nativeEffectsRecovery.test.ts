@@ -320,6 +320,8 @@ it.each([
   "db27743d342b3b25c1e64bb5d2f85ca084d26a62",
   "24a8fddb1adcc0eac2785394218253621bc26727",
   "02f2dc63e2b216dbf5f9033afec52de380b02585",
+  "7c92ecf0944474e96e823dcc357b4188be82b47c",
+  "16d685c4c81f6b90aa098659e369eb0fa1a89e09",
 ])(
   "releases producer %s only after durable proof, preserving native effects and identity",
   async (installedSource) =>
@@ -377,6 +379,21 @@ it.each([PREPARATION_LOCK, preparationJobLock(jobId)])(
       });
     }),
 );
+
+it("requires durable release readback after a rename whose directory sync failed", async () =>
+  fixture(async (f) => {
+    const proof = String((await f.inspect()).proofSha256);
+    f.dependencies.syncLifecycleDirectory = async () => {
+      throw new Error("simulated directory sync failure");
+    };
+    await expect(f.apply(proof)).rejects.toThrow("simulated directory sync failure");
+    const visible = await NodeFSP.readFile(f.lifecycle, "utf8");
+    expect(JSON.parse(visible).state).toBe("released");
+    await expect(f.apply(proof)).rejects.toThrow("simulated directory sync failure");
+    delete f.dependencies.syncLifecycleDirectory;
+    expect((await f.apply(proof)).state).toBe("released");
+    expect(await NodeFSP.readFile(f.lifecycle, "utf8")).toBe(visible);
+  }));
 
 it.each([worker.pid, -worker.processGroup])("holds a live or reused identity %s", async (live) =>
   fixture(async (f) => {
@@ -476,7 +493,57 @@ it("requires the exact inspect proof and rejects request CAS mismatch", async ()
     ).rejects.toThrow();
   }));
 
-it.each(["producer", "shadow"])(
+const unlisted = "a".repeat(40);
+
+it.each([
+  ["an unstamped", null, false],
+  ["another build's", "b".repeat(40), false],
+  ["its own", unlisted, true],
+] as const)(
+  "qualifies an unlisted producer only for %s build source",
+  async (_label, buildSource, eligible) =>
+    fixture(async (f) => {
+      f.dependencies.buildSource = buildSource;
+      if (!eligible) {
+        await expect(f.inspect()).rejects.toThrow();
+        expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+        return;
+      }
+      const inspected = await f.inspect();
+      expect(inspected).toMatchObject({
+        state: "eligible",
+        evidence: { producerContract: { source: unlisted } },
+      });
+      expect((await f.apply(String(inspected.proofSha256))).state).toBe("released");
+      expect(JSON.parse(await NodeFSP.readFile(f.effects, "utf8")).phase).toBe("native-effects");
+    }, unlisted),
+);
+
+async function rewriteRequest(
+  f: Awaited<ReturnType<typeof setup>>,
+  change: (job: Record<string, unknown>) => void,
+) {
+  const path = NodePath.join(f.base, "runtime", "jones-preparation", "jobs", jobId, "request.json");
+  const request = JSON.parse(await NodeFSP.readFile(path, "utf8"));
+  change(request.job);
+  return { ...f.input, expected: { ...f.input.expected, request: await f.write(path, request) } };
+}
+
+it.each(["private", "legacy"])("recovers a stage request with %s storage", async (storage) =>
+  fixture(async (f) => {
+    const input = await rewriteRequest(f, (job) => {
+      job.storage = storage;
+    });
+    const inspected = await recoverNativeEffects(input, "inspect", undefined, f.dependencies);
+    expect(inspected.state).toBe("eligible");
+    const proof = String(inspected.proofSha256);
+    expect((await recoverNativeEffects(input, "apply", proof, f.dependencies)).state).toBe(
+      "released",
+    );
+  }, "16d685c4c81f6b90aa098659e369eb0fa1a89e09"),
+);
+
+it.each(["producer", "shadow", "storage-shadow", "storage-value"])(
   "holds a stage request outside the verified %s contract",
   async (kind) =>
     fixture(async (f) => {
@@ -490,7 +557,11 @@ it.each(["producer", "shadow"])(
       );
       const request = JSON.parse(await NodeFSP.readFile(path, "utf8"));
       if (kind === "producer") request.job.candidate.installedSource = "0".repeat(40);
-      else request.job.shadow = true;
+      else if (kind === "storage-value") request.job.storage = "shared";
+      else {
+        if (kind === "storage-shadow") request.job.storage = "private";
+        request.job.shadow = true;
+      }
       const requestHash = await f.write(path, request);
       await expect(
         recoverNativeEffects(

@@ -266,7 +266,14 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 166, name: "TaskFolderTeardown" },
           { id: 167, name: "WorkflowAgentJournal" },
           { id: 168, name: "PersonalWorkstreamFleet" },
-          { id: 169, name: "AutoAccountBindings" },
+          { id: 169, name: "PreparedStartCheckouts" },
+          { id: 170, name: "DiscardedSteerBatches" },
+          { id: 171, name: "WakeSteerOutcomes" },
+          { id: 172, name: "DelegatedLaunchFences" },
+          { id: 173, name: "TaskOwnedStops" },
+          { id: 174, name: "TaskStopAttempts" },
+          { id: 175, name: "ProjectRootRecovery" },
+          { id: 176, name: "AutoAccountBindings" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

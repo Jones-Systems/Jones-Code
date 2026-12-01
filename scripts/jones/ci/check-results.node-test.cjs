@@ -160,6 +160,45 @@ test("test evidence binds complete case counts and a digest to the run, and refu
   assert.equal(receipt(null, { outcome: "failure" }).reportSha256, null);
 });
 
+test("test evidence rejects a passing report with no cases or with an empty test file", () => {
+  const module = (name, ...statuses) => ({
+    name,
+    assertionResults: statuses.map((status, index) => ({ title: `case ${index}`, status })),
+  });
+  const report = (...testResults) =>
+    JSON.stringify({
+      numTotalTests: testResults.reduce((total, file) => total + file.assertionResults.length, 0),
+      numPassedTests: 0,
+      numFailedTests: 0,
+      numPendingTests: 0,
+      testResults,
+    });
+  assert.throws(() => receipt(report(), { outcome: "success" }), /at least one case/);
+  assert.throws(
+    () => receipt(JSON.stringify({ numPassedTests: 0 }), { outcome: "success" }),
+    /at least one case/,
+  );
+  assert.throws(
+    () =>
+      receipt(report(module("/repo/a.test.ts", "passed"), module("/repo/scripts/b.test.mjs")), {
+        outcome: "success",
+      }),
+    (error) =>
+      /must report cases/.test(error.message) &&
+      error.message.includes("/repo/scripts/b.test.mjs") &&
+      !error.message.includes("/repo/a.test.ts"),
+  );
+  // Skipped cases are still cases: a file whose cases are all gated is accepted.
+  assert.equal(
+    receipt(report(module("/repo/a.test.ts", "passed"), module("/repo/c.test.ts", "skipped")), {
+      outcome: "success",
+    }).totalTests,
+    2,
+  );
+  // A failed run keeps its receipt whatever the report says, so the failure is recorded.
+  assert.equal(receipt(report(module("/repo/b.test.mjs")), { outcome: "failure" }).totalTests, 0);
+});
+
 test("native lint gate skips only Swift E2E inputs while preserving production and enrollment inputs", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/ci.yml", `file://${__filename}`),

@@ -28,6 +28,7 @@ export interface ElectronMenuTemplateInput {
   readonly window: Electron.BrowserWindow;
   readonly template: readonly Electron.MenuItemConstructorOptions[];
   readonly frame?: Electron.WebFrameMain;
+  readonly source: Option.Option<NonNullable<Electron.PopupOptions["sourceType"]>>;
 }
 
 const ElectronMenuOperation = Schema.Literals([
@@ -246,6 +247,7 @@ export const make = Effect.gen(function* () {
               Electron.Menu.buildFromTemplate([...input.template]).popup({
                 window: input.window,
                 ...(input.frame ? { frame: input.frame } : {}),
+                ...(Option.isSome(input.source) ? { sourceType: input.source.value } : {}),
               }),
             catch: (cause) =>
               new ElectronMenuOperationError({

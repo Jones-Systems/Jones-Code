@@ -2,7 +2,11 @@ import { act, render, stubGlobal, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import * as Cause from "effect/Cause";
-import { AuthOrchestrationReadScope, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationReadScope,
+  EnvironmentId,
+  EnvironmentInternalError,
+} from "@t3tools/contracts";
 import {
   JonesOperationNotSentError,
   type JonesStopCommand,
@@ -554,6 +558,7 @@ describe("production web review authority", () => {
         input: {
           action: "operationRead",
           input: { environmentId: a, operationIds: [operationId] },
+          beforeSend: expect.any(Function),
         },
       });
       if (outcome === "already settled") {
@@ -586,81 +591,239 @@ describe("production web review authority", () => {
     },
   );
 
-  it("keeps one Stop through pointer/keyboard, remount, wrong proofs and a late start response", async () => {
-    await using _fixture = await fixture();
-    const { a } = hosts();
-    const { stagedHandle: _stage, ...unstaged } = state(a, true);
-    const initial = { ...unstaged, phase: "available" as const };
-    h.observations.set(a, { state: initial, freshness: "fresh" });
-    let start!: JonesOperationStartInput, finish!: (value: unknown) => void;
-    h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) => {
-      if (input.action === "operationStart") {
-        start = input.input;
-        return new Promise((resolve) => {
-          finish = resolve;
+  it.each(["unannotated", "unreadable", "batch timeout", "singleton timeout"] as const)(
+    "reads archived Stop results with %s",
+    async (scenario) => {
+      await using _fixture = await fixture();
+      const { a } = hosts();
+      const updatedAt = "2026-10-27T04:00:00Z";
+      const count = scenario === "unreadable" ? 3 : 2;
+      const scenarioDigit = {
+        unannotated: 1,
+        unreadable: 2,
+        "batch timeout": 3,
+        "singleton timeout": 4,
+      }[scenario];
+      const operationIds = Array.from(
+        { length: count },
+        (_, index) => `1${scenarioDigit}00000${index + 1}-1111-4111-8111-111111111111`,
+      );
+      const stopIds = Array.from(
+        { length: count },
+        (_, index) => `2${scenarioDigit}00000${index + 1}-1111-4111-8111-111111111111`,
+      );
+      const completed = new Map<string, JonesOperationReceipt>();
+      await act(async () => {
+        for (const [index, operationId] of operationIds.entries()) {
+          const stopId = stopIds[index]!;
+          const running: JonesOperationReceipt = {
+            protocol: 1,
+            operationId,
+            environmentId: a,
+            expectedInstalledSource: old,
+            action: { kind: "download-exact", targetSource: source },
+            phase: "running",
+            acceptedAt: updatedAt,
+            updatedAt,
+          };
+          await webJonesJournal.reserve({
+            id: stopId,
+            environmentId: a,
+            kind: "stop",
+            action: "stop",
+            targetSource: source,
+            operationId,
+            stopId,
+            receipt: running,
+          });
+          const terminal: JonesOperationReceipt = {
+            ...running,
+            phase: "completed",
+            updatedAt: "2026-10-27T04:01:00Z",
+            staged: { stagedHandle: "prepared", sourceSha: source, sourceTree: old, artifactId: 1 },
+          };
+          if (index !== 2) await webJonesJournal.reconcileReceipt(terminal, { ledgerRead: true });
+          completed.set(
+            operationId,
+            index !== 1
+              ? {
+                  ...terminal,
+                  updatedAt: "2026-10-27T04:02:00Z",
+                  stop: { stopId, requestedAt: terminal.updatedAt, result: "too-late" },
+                }
+              : terminal,
+          );
+        }
+      });
+      h.canRead.add(a);
+      h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) => {
+        if (input.action !== "operationRead") throw new Error("Unexpected operation");
+        const ids = input.input.operationIds;
+        if (scenario === "batch timeout" || (scenario === "singleton timeout" && ids.length === 1))
+          return {
+            _tag: "Failure",
+            cause: Cause.fail({ _tag: "RemoteEnvironmentAuthTimeoutError", timeoutMs: 60_000 }),
+          };
+        if (
+          (scenario === "unreadable" || scenario === "singleton timeout") &&
+          ids.includes(operationIds[1]!)
+        )
+          return {
+            _tag: "Failure",
+            cause: Cause.fail(
+              new EnvironmentInternalError({
+                code: "internal_error",
+                reason: "internal_error",
+                traceId: "fixture",
+              }),
+            ),
+          };
+        return success({
+          receipts: ids.map((operationId) => ({
+            operationId,
+            receipt: completed.get(operationId) ?? null,
+          })),
         });
+      });
+      await draw("connections", a);
+      if (scenario === "batch timeout" || scenario === "singleton timeout") {
+        await click("Check");
+        expect(h.operation).toHaveBeenCalledTimes(scenario === "batch timeout" ? 1 : 2);
+        expect(h.legacy).toHaveBeenCalledExactlyOnceWith({
+          environmentId: a,
+          input: { action: "check" },
+        });
+        expect(container.textContent).toContain("Read operation status");
+        expect(h.stop).not.toHaveBeenCalled();
+        return;
       }
-      return success({ receipts: [] });
-    });
-    await draw("connections", a);
-    await click("Download");
-    const running: JonesOperationReceipt = {
-      protocol: 1,
-      ...start,
-      phase: "running",
-      acceptedAt: "2026-10-27T04:00:00Z",
-      updatedAt: "2026-10-27T04:00:00Z",
-    };
-    h.observations.set(a, { state: { ...initial, operation: running }, freshness: "fresh" });
-    await draw("connections", a);
-    h.stop.mockResolvedValue({ _tag: "Failure" });
-    await click("Stop download");
-    await click("Stop download");
-    const stopId = h.stop.mock.calls[0]![0].input.input.stopId as string;
-    await root.rerender(null);
-    await draw("connections", a);
-    await click("Stop download");
-    await userEvent.keyboard("{Enter} ");
-    expect(h.stop).toHaveBeenCalledTimes(1);
-    let answer: JonesOperationReceipt = { ...running, phase: "stopped" };
-    h.operation.mockImplementation(async () =>
-      success({ receipts: [{ operationId: running.operationId, receipt: answer }] }),
-    );
-    const callsBeforeRead = h.operation.mock.calls.length;
-    await click("Read operation status");
-    expect(h.operation.mock.calls).toHaveLength(callsBeforeRead);
-    h.canRead.add(a);
-    await click("Read operation status");
-    expect(container.textContent).toContain("Read operation status");
-    answer = {
-      ...answer,
-      stop: {
-        stopId: "88888888-1111-4111-8111-111111111111",
-        requestedAt: running.updatedAt,
-        result: "stopped",
-      },
-    };
-    await click("Read operation status");
-    expect(container.textContent).toContain("Read operation status");
-    answer = { ...answer, stop: { ...answer.stop!, stopId } };
-    const exact = success({ receipts: [{ operationId: running.operationId, receipt: answer }] });
-    const readReply = Promise.withResolvers<typeof exact>();
-    h.operation.mockImplementationOnce(() => readReply.promise);
-    await click("Read operation status");
-    h.canRead.delete(a);
-    await act(async () => readReply.resolve(exact));
-    expect(webJonesJournal.getSnapshot().duties.some((d) => d.id === stopId)).toBe(true);
-    h.canRead.add(a);
-    await click("Read operation status");
-    expect(webJonesJournal.getSnapshot().duties.filter((d) => d.environmentId === a)).toEqual([]);
-    const stopped = () =>
-      webJonesJournal.getSnapshot().history.find((d) => d.environmentId === a && d.kind === "stop")
-        ?.receipt;
-    expect(stopped()).toMatchObject({ phase: "stopped", stop: { stopId, result: "stopped" } });
-    await act(async () => finish(success(running)));
-    expect(stopped()).toMatchObject({ phase: "stopped", stop: { stopId, result: "stopped" } });
-    expect(container.textContent).not.toContain("Read operation status");
-    expect(container.textContent).toContain("stopped");
-    expect(h.stop).toHaveBeenCalledTimes(1);
-  });
+      await click("Read operation status");
+      expect(webJonesJournal.getSnapshot().duties.filter((d) => d.environmentId === a)).toEqual([]);
+      const stopped = webJonesJournal.getSnapshot().history.filter((d) => d.environmentId === a);
+      expect(stopped.find((d) => d.operationId === operationIds[0])?.receipt?.stop).toMatchObject({
+        stopId: stopIds[0],
+        result: "too-late",
+      });
+      expect(stopped.find((d) => d.operationId === operationIds[1])?.receipt?.stop).toBeUndefined();
+      if (scenario === "unreadable") {
+        expect(stopped.find((d) => d.operationId === operationIds[2])?.receipt?.stop).toMatchObject(
+          {
+            stopId: stopIds[2],
+            result: "too-late",
+          },
+        );
+      }
+      expect(container.textContent).toContain("Read operation status");
+      expect(h.stop).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["remount", "own-late", "foreign-late"] as const)(
+    "keeps one Stop through exact reads with %s",
+    async (scenario) => {
+      await using _fixture = await fixture();
+      const { a } = hosts();
+      const { stagedHandle: _stage, ...unstaged } = state(a, true);
+      const initial = { ...unstaged, phase: "available" as const };
+      h.observations.set(a, { state: initial, freshness: "fresh" });
+      let start!: JonesOperationStartInput, finish!: (value: unknown) => void;
+      h.operation.mockImplementation(async ({ input }: { input: JonesOperationCommand }) => {
+        if (input.action === "operationStart") {
+          start = input.input;
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        }
+        return success({ receipts: [] });
+      });
+      await draw("connections", a);
+      await click("Download");
+      const running: JonesOperationReceipt = {
+        protocol: 1,
+        ...start,
+        phase: "running",
+        acceptedAt: "2026-10-27T04:00:00Z",
+        updatedAt: "2026-10-27T04:00:00Z",
+      };
+      h.observations.set(a, { state: { ...initial, operation: running }, freshness: "fresh" });
+      await draw("connections", a);
+      h.stop.mockResolvedValue({ _tag: "Failure" });
+      await click("Stop download");
+      await click("Stop download");
+      const stopId = h.stop.mock.calls[0]![0].input.input.stopId as string;
+      if (scenario === "remount") {
+        await root.rerender(null);
+        await draw("connections", a);
+      } else {
+        expect(container.textContent).toContain("Stop is not confirmed");
+      }
+      await click("Stop download");
+      await userEvent.keyboard("{Enter} ");
+      expect(h.stop).toHaveBeenCalledTimes(1);
+      let answer: JonesOperationReceipt = running;
+      h.operation.mockImplementation(async () =>
+        success({ receipts: [{ operationId: running.operationId, receipt: answer }] }),
+      );
+      const callsBeforeRead = h.operation.mock.calls.length;
+      await click("Read operation status");
+      expect(h.operation.mock.calls).toHaveLength(callsBeforeRead);
+      h.canRead.add(a);
+      await click("Read operation status");
+      expect(container.textContent).toContain("Read operation status");
+      answer = {
+        ...running,
+        operationId: "88888888-1111-4111-8111-111111111111",
+        phase: "stopped",
+      };
+      await click("Read operation status");
+      expect(container.textContent).toContain("Read operation status");
+      const stoppedReceipt = { ...running, phase: "stopped" } as const;
+      const annotation = { stopId, requestedAt: running.updatedAt, result: "stopped" } as const;
+      const completed: JonesOperationReceipt = {
+        ...running,
+        phase: "completed",
+        staged: {
+          stagedHandle: "prepared",
+          sourceSha: source,
+          sourceTree: "c".repeat(40),
+          artifactId: 1,
+        },
+      };
+      answer = scenario === "remount" ? { ...stoppedReceipt, stop: annotation } : completed;
+      const exact = success({ receipts: [{ operationId: running.operationId, receipt: answer }] });
+      const readReply = Promise.withResolvers<typeof exact>();
+      h.operation.mockImplementationOnce(() => readReply.promise);
+      await click("Read operation status");
+      h.canRead.delete(a);
+      await act(async () => readReply.resolve(exact));
+      expect(webJonesJournal.getSnapshot().duties.some((d) => d.id === stopId)).toBe(true);
+      h.canRead.add(a);
+      await click("Read operation status");
+      expect(webJonesJournal.getSnapshot().duties.filter((d) => d.environmentId === a)).toEqual([]);
+      const stopped = () =>
+        webJonesJournal
+          .getSnapshot()
+          .history.find((d) => d.environmentId === a && d.kind === "stop")?.receipt;
+      expect(stopped()).toEqual(answer);
+      await act(async () => finish(success(running)));
+      expect(stopped()).toEqual(answer);
+      if (scenario !== "remount") {
+        expect(container.textContent).toContain("Read operation status");
+        answer = {
+          ...completed,
+          stop: {
+            ...annotation,
+            stopId: scenario === "own-late" ? stopId : "77777777-1111-4111-8111-111111111111",
+            result: "too-late",
+          },
+        };
+        await click("Read operation status");
+        expect(stopped()).toEqual(answer);
+      }
+      expect(container.textContent).not.toContain("Read operation status");
+      expect(container.textContent).not.toContain("Stop is not confirmed");
+      if (scenario === "remount") expect(container.textContent).toContain("stopped");
+      expect(h.stop).toHaveBeenCalledTimes(1);
+    },
+  );
 });

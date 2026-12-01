@@ -54,6 +54,9 @@ and permission claims match what the protocol can enforce.
   awaited request with one meaning, never a timer. Clear it the moment the provider can be doing
   something else. Clients show it until the run's first output. A session that serves several
   threads names the one it describes with `startupPhaseThreadId`.
+  Before a turn opens, even before the server has the send, clients show "Starting" only when the
+  session is not live or reports a phase. A live session with no process reports `launch` while no
+  turn is open; an open turn, even one being stopped, would read it as starting.
   Nothing an adapter emits during `openSession` is visible, because the session is not attached yet.
   Turn start republishes `runtime.providerSession`, so a phase that spans it must be on that record.
 - **Reject conversation rollback before touching files** when the provider cannot roll back its
@@ -74,9 +77,14 @@ and permission claims match what the protocol can enforce.
 
 ## Model manifest
 
-The bundled [`model-manifest.json`](../../apps/server/src/provider/model-manifest.json) enables
-offline startup while remote fetches from `main` update metadata between releases. A bundled
-manifest outranks the cached remote copy by `updatedAt`, so **bump `updatedAt` on every edit**.
+The bundled [`model-manifest.json`](../../apps/server/src/provider/model-manifest.json) is the only
+manifest a Jones build reads. Upstream T3 Code also fetches its own `main` manifest hourly and
+caches it on disk; Jones disables that
+([`modelManifestSource.ts`](../../apps/server/src/jones/modelManifestSource.ts)) because upstream
+policies match Jones's package version against open-ended `t3CodeRange` values, so an upstream floor
+raised for upstream's adapter would flag or refuse CLIs Jones's adapter handles. Jones also ignores a
+disk cache written by an earlier build. In the upstream path a bundled manifest outranks a cached
+remote copy by `updatedAt`, so **bump `updatedAt` on every edit**.
 Declare broken-version minimums in the manifest policy rather than as driver constants. Test catalog
 and adapter semantics with synthetic model names so adding a model never requires duplicating config
 in tests.

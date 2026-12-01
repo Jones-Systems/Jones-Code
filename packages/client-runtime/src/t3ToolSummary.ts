@@ -76,6 +76,11 @@ function readInput(value: unknown): Record<string, unknown> | undefined {
   return input && typeof input.toolName === "string" ? asRecord(input.args) : input;
 }
 
+/** Read the native provider's recorded MCP arguments and result without interpreting prose. */
+export function readT3ToolCall(input: unknown, output: unknown) {
+  return { args: readInput(input), result: readResult(output) };
+}
+
 /** MCP errors can be returned as data even when the provider completed the tool call. */
 export function t3ToolResultIndicatesFailure(output: unknown): boolean {
   return readResult(output).failed;
@@ -1711,6 +1716,23 @@ export function summarizeT3ToolCalls(
         : resolve(
             msg(
               "{count, plural, one {Tried to list pull requests {count} time} other {Tried to list pull requests {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "search-repo-prs": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, =1 {Searched pull requests} other {Searched pull requests {count} times}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, =1 {Tried to search pull requests} other {Tried to search pull requests {count} times}}",
               { count },
             ),
           );

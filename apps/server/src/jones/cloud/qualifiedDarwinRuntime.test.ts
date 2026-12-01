@@ -13,6 +13,7 @@ import {
   type DarwinStageRunner,
 } from "./qualifiedDarwinRuntime.ts";
 import { QualifiedRuntimeBlockedError, recentQualifiedDigestTimings } from "./qualifiedRuntime.ts";
+import { NATIVE_EFFECTS_PRODUCER_CONTRACT } from "../updates/preparation/nativeEffectsRecovery.ts";
 
 // Staging imports Node timers directly. Route those timers through the clock controlled by Vitest.
 vi.mock(import("node:timers"), async (importOriginal) => ({
@@ -161,6 +162,8 @@ async function cancellationFixture(
   readonly primary: Error;
   readonly mount: string;
   readonly calls: ReadonlyArray<DarwinStageCommand>;
+  readonly provedClean: number;
+  readonly nativeEffectsAt: ReadonlyArray<number>;
 }> {
   const baseDir = NodePath.join(root, "home");
   const destination = NodePath.join(root, "payload");
@@ -170,10 +173,19 @@ async function cancellationFixture(
   const primary = new Error("Synthetic cancellation during app copy.");
   const calls: DarwinStageCommand[] = [];
   let mount = "";
+  let provedClean = 0;
+  const nativeEffectsAt: number[] = [];
   const failure = await extractQualifiedDarwinRuntime({
     artifact: stagedArtifact(root),
     baseDir,
     destination,
+    beforeAttach: async () => {
+      nativeEffectsAt.push(calls.length);
+    },
+    onCleanupProved: async () => {
+      await NodeAssert.rejects(NodeFSP.lstat(NodePath.dirname(mount)), { code: "ENOENT" });
+      provedClean += 1;
+    },
     ...(omitSignal ? {} : { signal: controller.signal }),
     run: withInventory(root, async (command) => {
       calls.push(command);
@@ -198,7 +210,7 @@ async function cancellationFixture(
     () => undefined,
     (cause: unknown) => cause,
   );
-  return { failure, primary, mount, calls };
+  return { failure, primary, mount, calls, provedClean, nativeEffectsAt };
 }
 
 it("checks packed ASAR version/source and its headless server entry without launching Electron", async () => {
@@ -290,6 +302,38 @@ it.each(["extraction", "staging"] as const)(
   },
 );
 
+// Native recovery qualifies its own build's holds because they share this producer. Keep both
+// sides of that contract in step: attachment, retained geometry, refusal text and effect marker.
+it("leaves exactly the held geometry that native recovery proves for its own build", async () => {
+  await fixture(async (root) => {
+    const result = await cancellationFixture(root, async () => {
+      throw new Error("Synthetic detach failure.");
+    });
+    const attaches = result.calls.filter(({ args }) => args[0] === "attach");
+    assert.equal(attaches.length, 1);
+    const attach = attaches[0]!;
+    assert.equal(attach.command, NATIVE_EFFECTS_PRODUCER_CONTRACT.command);
+    assert.deepEqual(
+      attach.args,
+      NATIVE_EFFECTS_PRODUCER_CONTRACT.attachArguments(
+        result.mount,
+        await NodeFSP.realpath(NodePath.join(root, "candidate.dmg")),
+      ),
+    );
+    // The native-effects marker precedes the only attachment and is never followed by "clean".
+    assert.deepEqual(result.nativeEffectsAt, [result.calls.indexOf(attach)]);
+    assert.equal(result.provedClean, 0);
+    const runtime = NodePath.join(root, "home", "runtime");
+    assert.isTrue(NATIVE_EFFECTS_PRODUCER_CONTRACT.ownsMountPath(runtime, result.mount));
+    assert.isTrue((await NodeFSP.lstat(result.mount)).isDirectory());
+    assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
+    const blocked = result.failure as QualifiedRuntimeBlockedError;
+    assert.equal(blocked.name, "QualifiedRuntimeBlockedError");
+    assert.equal(blocked.reason, "busy");
+    assert.equal(NATIVE_EFFECTS_PRODUCER_CONTRACT.heldMountPath(blocked.message), result.mount);
+  });
+});
+
 it("detaches the owned device after the job is cancelled and preserves the cancellation", async () => {
   await fixture(async (root) => {
     const detached: DarwinStageCommand[] = [];
@@ -300,6 +344,7 @@ it("detaches the owned device after the job is cancelled and preserves the cance
     assert.equal(detached.length, 1);
     assert.deepEqual(detached[0]!.args, ["detach", "/dev/disk123"]);
     assert.equal(result.failure, result.primary);
+    assert.equal(result.provedClean, 1);
     await NodeAssert.rejects(NodeFSP.lstat(NodePath.dirname(result.mount)), { code: "ENOENT" });
   });
 });
@@ -331,6 +376,7 @@ it("retains the exact mount and both staging and cleanup failures when forced de
     const result = await cancellationFixture(root, async ({ args }) => {
       throw args.includes("-force") ? forced : ordinary;
     });
+    assert.equal(result.provedClean, 0);
     assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
     const blocked = result.failure as QualifiedRuntimeBlockedError;
     assert.equal(blocked.reason, "busy");

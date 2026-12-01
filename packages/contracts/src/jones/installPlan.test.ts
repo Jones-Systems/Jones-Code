@@ -1,7 +1,9 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId } from "../baseSchemas.ts";
 import type { DesktopBridge } from "../ipc.ts";
 import {
+  confirmsInstallPlanCancellation,
   JonesInstallPlan,
   JonesInstallPlanCliRequest,
   JonesInstallPlanDevice,
@@ -512,6 +514,15 @@ describe("install-plan persisted and native output contracts", () => {
     };
     const observed = { ...state, laptop: { ...state.laptop, ordinaryRecovery } };
     expect(decodeIncomingRecovery2(observed)).toEqual(observed);
+    const unproved = {
+      ...state,
+      laptop: { ...state.laptop, ordinaryRecoveryUnproved: "readiness-unavailable" },
+    };
+    expect(decodeIncomingRecovery2(unproved)).toEqual(unproved);
+    for (const ordinaryRecoveryUnproved of ["", "Readiness", "x".repeat(65), "bad code"])
+      expect(compiledIs1({ ...state, laptop: { ...state.laptop, ordinaryRecoveryUnproved } })).toBe(
+        false,
+      );
     expect(
       compiledIs1({
         ...observed,
@@ -741,4 +752,32 @@ it("negotiates recovery history and exact displayed revisions on wire version on
     action: { type: "read", planId },
   } as const;
   expect(decodeCli(request)).toEqual(request);
+});
+
+it("confirms a cancellation only for the recorded revision", () => {
+  const action = {
+    type: "cancel-plan",
+    planId,
+    environmentId: EnvironmentId.make(laptop.environmentId),
+    expectedRevision: 1,
+    confirmed: true,
+  } as const;
+  const closed = { ...plan, cancelled: true, dismissedAt: at, revision: 8 } as const;
+  const decodeResult = Schema.decodeUnknownSync(JonesInstallPlanResult);
+  const response = (last: unknown) =>
+    decodeResult({
+      state: {
+        ...state,
+        current: null,
+        last,
+        laptop: { ...state.laptop, environmentId: laptop.environmentId },
+      },
+    });
+  expect(confirmsInstallPlanCancellation(response(closed), action)).toBe(false);
+  expect(
+    confirmsInstallPlanCancellation(response({ ...closed, cancelledFromRevision: 2 }), action),
+  ).toBe(false);
+  expect(
+    confirmsInstallPlanCancellation(response({ ...closed, cancelledFromRevision: 1 }), action),
+  ).toBe(true);
 });

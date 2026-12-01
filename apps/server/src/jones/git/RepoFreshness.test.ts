@@ -47,7 +47,11 @@ it.effect(
       let waits = 0;
       let beforeAdvertise: Effect.Effect<void> | undefined;
       let beforeStatus: Effect.Effect<void> | undefined;
-      let scheduledUpdate: Deferred.Deferred<void> | undefined;
+      // Background refreshes are observed through their spans so the test can start and settle them
+      // without letting the TestClock jump across Git commands that real processes still own.
+      let refreshStarts = 0;
+      let refreshesActive = 0;
+      let refreshesIdle: Deferred.Deferred<void> | undefined;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.gen(function* () {
           if (ChildProcess.isStandardCommand(command)) {
@@ -59,13 +63,6 @@ it.effect(
                 beforeAdvertise = undefined;
                 yield* change;
               }
-            }
-            if (
-              command.args.includes("--no-recurse") &&
-              command.args.includes("symbolic-ref") &&
-              scheduledUpdate
-            ) {
-              yield* Deferred.succeed(scheduledUpdate, undefined);
             }
             if (command.args.includes("--porcelain=v2") && beforeStatus !== undefined) {
               const change = beforeStatus;
@@ -95,9 +92,72 @@ it.effect(
               if (++waits === 2) Deferred.doneUnsafe(bothJoined, Effect.void);
             };
           }
+          if (options.name === "RepoFreshness.refreshProject") {
+            refreshStarts++;
+            refreshesActive++;
+            const end = span.end.bind(span);
+            span.end = (endTime, exit) => {
+              end(endTime, exit);
+              if (--refreshesActive === 0 && refreshesIdle !== undefined) {
+                Deferred.doneUnsafe(refreshesIdle, Effect.void);
+                refreshesIdle = undefined;
+              }
+            };
+          }
           return span;
         },
       });
+
+      // Real Git owns these waits, so they use the live clock; the TestClock stays where it is.
+      const SIGNAL_TIMEOUT = "30 seconds";
+      const MAX_TICK_STEPS = 15;
+      const diagnostics = Effect.gen(function* () {
+        const testClockMs = yield* Clock.currentTimeMillis;
+        return (
+          `testClockMs=${testClockMs} processes=${processes} advertisements=${advertisements} ` +
+          `fetches=${fetches} joinedChecks=${waits} refreshStarts=${refreshStarts} ` +
+          `refreshesActive=${refreshesActive}`
+        );
+      });
+      const awaitSignal = (label: string, signal: Deferred.Deferred<void>) =>
+        Effect.gen(function* () {
+          const arrived = yield* Deferred.await(signal).pipe(
+            Effect.as(true),
+            Effect.timeoutOrElse({ duration: SIGNAL_TIMEOUT, orElse: () => Effect.succeed(false) }),
+            TestClock.withLive,
+          );
+          if (!arrived) {
+            return yield* Effect.die(
+              new Error(
+                `Timed out after ${SIGNAL_TIMEOUT} of real time waiting for ${label}. ` +
+                  (yield* diagnostics),
+              ),
+            );
+          }
+        });
+      // Advance one second at a time so the clock stops at the first tick that starts a background
+      // refresh, before any real Git command it owns can see a jump across its timeout.
+      const advanceToBackgroundRefresh = (label: string) =>
+        Effect.gen(function* () {
+          const before = refreshStarts;
+          for (let steps = 0; steps < MAX_TICK_STEPS; steps++) {
+            yield* TestClock.adjust("1 second");
+            if (refreshStarts > before) return;
+          }
+          return yield* Effect.die(
+            new Error(
+              `No background refresh started after ${MAX_TICK_STEPS} one-second TestClock ` +
+                `steps while waiting for ${label}. ${yield* diagnostics}`,
+            ),
+          );
+        });
+      const awaitRefreshesIdle = (label: string) =>
+        Effect.suspend(() => {
+          if (refreshesActive === 0) return Effect.void;
+          const idle = refreshesIdle ?? Deferred.makeUnsafe<void>();
+          refreshesIdle = idle;
+          return awaitSignal(label, idle);
+        });
 
       yield* Effect.gen(function* () {
         const driver = yield* GitVcsDriver.make;
@@ -156,9 +216,9 @@ it.effect(
           const manual = yield* Effect.all(
             [service.refresh(primary.id), service.refresh(alias.id)],
             { concurrency: 2 },
-          ).pipe(Effect.withTracer(tracer), Effect.forkScoped);
-          yield* Deferred.await(held);
-          yield* Deferred.await(bothJoined);
+          ).pipe(Effect.forkScoped);
+          yield* awaitSignal("the first manual refresh to start the shared fetch", held);
+          yield* awaitSignal("both manual refreshes to join the shared fetch", bothJoined);
           expect(fetches).toBe(1);
           expect((yield* service.status(primary.id)).latestVerified).toBeNull();
           yield* Deferred.succeed(release, undefined);
@@ -323,16 +383,16 @@ it.effect(
           yield* git(updater, "commit", "-am", "scheduled remote advance");
           yield* git(updater, "push", "origin", "trunk");
           const scheduledSha = (yield* git(updater, "rev-parse", "HEAD")).stdout.trim();
-          scheduledUpdate = yield* Deferred.make<void>();
+          // Age the manual evidence before enabling the scheduler, so its first tick must fetch.
+          yield* TestClock.adjust("120 seconds");
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [primary.id]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 120 },
             },
           });
           const beforeSchedule = { advertisements, fetches };
-          yield* TestClock.adjust("135 seconds");
-          yield* Deferred.await(scheduledUpdate);
-          scheduledUpdate = undefined;
+          yield* advanceToBackgroundRefresh("the scheduled refresh to become due");
+          yield* awaitRefreshesIdle("the scheduled refresh to finish");
           expect(advertisements - beforeSchedule.advertisements).toBe(1);
           expect(fetches - beforeSchedule.fetches).toBe(1);
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(scheduledSha);
@@ -354,6 +414,9 @@ it.effect(
           });
           expect((yield* service.status(primary.id)).freshness).toBe("fresh");
           yield* TestClock.adjust("300 seconds");
+          // The jump can start scheduled checks against the offline remote; let them finish before
+          // the target changes so no late check records evidence for the replacement remote.
+          yield* awaitRefreshesIdle("scheduled checks started by the 300 second jump to finish");
           expect((yield* service.status(primary.id)).freshness).toBe("stale");
 
           yield* git(repo, "remote", "set-url", "mirror", path.join(scratch, "another.git"));
@@ -378,6 +441,8 @@ it.effect(
               ),
             ),
           ),
+          // The tracer must also cover the layer build so scheduled refreshes inherit it.
+          Effect.withTracer(tracer),
         );
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

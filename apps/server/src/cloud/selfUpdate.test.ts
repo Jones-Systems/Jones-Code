@@ -21,6 +21,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
 import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
+import { privateStagePath, reserveStageStorage } from "../jones/cloud/stageStorage.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
@@ -32,6 +33,7 @@ interface HarnessOptions {
   readonly qualified?: boolean;
   readonly archiveProvenance?: boolean;
   readonly qualifiedRecovery?: boolean;
+  readonly qualifiedPrivateStaging?: boolean;
   readonly releaseBaseUrl?: string | null;
   readonly managed?: boolean;
   readonly launcherProtocol?: 3 | typeof SERVICE_LAUNCHER_PROTOCOL;
@@ -83,6 +85,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const order: string[] = [];
   const urls: string[] = [];
   const preflightProtocols: Array<string | undefined> = [];
+  const preflightCommands: string[] = [];
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -150,6 +153,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           }
         }
         order.push("preflight");
+        preflightCommands.push(input.command);
         // Like a release, report back the launcher protocol the server named.
         const named = input.args[input.args.indexOf("--launcher-protocol") + 1];
         preflightProtocols.push(named);
@@ -182,6 +186,7 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       ? { qualifiedUpdates: true, currentVersion: "0.0.0-preview.20261002.100" }
       : {}),
     ...(options.qualifiedRecovery ? { qualifiedRecovery: true } : {}),
+    ...(options.qualifiedPrivateStaging ? { qualifiedPrivateStaging: true } : {}),
     requiresQualifiedTrialGate: false,
     prepareQualifiedTrial: () => Effect.die("ordinary release must not use qualified startup"),
     requestUpdate:
@@ -230,7 +235,15 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
       ),
     ),
   );
-  return { selfUpdate, order, urls, baseDir, preflightProtocols, dbPath: config.dbPath };
+  return {
+    selfUpdate,
+    order,
+    urls,
+    baseDir,
+    preflightProtocols,
+    preflightCommands,
+    dbPath: config.dbPath,
+  };
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
@@ -545,6 +558,70 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         expect(proofs).toBe(1);
         expect(order).toEqual([]);
         expect(cleared).toEqual([marked]);
+      }),
+  );
+
+  it.effect(
+    "preflights the exact private stage before sending Install to a compatible launcher",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { selfUpdate, order, baseDir, dbPath, preflightCommands } = yield* makeHarness({
+          qualified: true,
+          qualifiedPrivateStaging: true,
+        });
+        yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
+        yield* fs.writeFileString(dbPath, "untouched database");
+        const home = yield* fs.realPath(baseDir);
+        const canonicalDbPath = yield* fs.realPath(dbPath);
+        const scratch = path.join(home, "runtime", "fixture-job");
+        yield* fs.makeDirectory(scratch, { recursive: true, mode: 0o700 });
+        const handle = "12345678-1234-4234-8234-123456789abc";
+        const version = "0.0.0-preview.20261002.101.1";
+        yield* Effect.promise(() =>
+          reserveStageStorage(home, scratch, 1, { handle, version, mode: "private" }, scratch),
+        );
+        const directory = privateStagePath(home, handle);
+        yield* fs.makeDirectory(directory);
+        yield* fs.writeFileString(path.join(directory, ".install-complete"), version);
+        const result = yield* selfUpdate.installQualified!({
+          stagedHandle: handle,
+          verifyStaged: async () => ({
+            protocol: 1,
+            stagedHandle: handle,
+            privateStage: true,
+            binding: {
+              baseDir: home,
+              dbPath: canonicalDbPath,
+              environmentId: "synthetic",
+              activeVersion: "0.0.0-preview.20261002.100",
+              activeSourceSha: "a".repeat(40),
+            },
+            receipt: {
+              protocol: 1,
+              repository: "Jones-Systems/Jones-Code",
+              channel: "jones-main",
+              version,
+              sourceSha: "b".repeat(40),
+              sourceTree: "c".repeat(40),
+              installedSourceSha: "a".repeat(40),
+              workflow: ".github/workflows/artifact-cli-linux.yml",
+              runId: 101,
+              runAttempt: 1,
+              artifactId: 102,
+              artifactDigest: `sha256:${"d".repeat(64)}`,
+              archiveSha256: "e".repeat(64),
+              payloadSha256: "f".repeat(64),
+              platform: "linux",
+              architecture: "x64",
+            },
+          }),
+        });
+        expect(result.updateId).toBe("launcher-id");
+        expect(order).toEqual(["preflight", "accept"]);
+        expect(preflightCommands).toEqual([path.join(directory, "t3")]);
+        expect(yield* fs.exists(path.join(home, "runtime", "versions", version))).toBe(false);
       }),
   );
 

@@ -47,21 +47,30 @@ def digest(path):
 def app_digest(root, opaque_profile=False, original_directories=None):
     root = pathlib.Path(root).resolve()
     result = hashlib.sha256()
-    entries = sorted(root.rglob('*'), key=lambda value: value.relative_to(root).as_posix().encode('utf8'))
-    if len(entries) > 200000: raise RuntimeError('Native app exceeds its file-count bound.')
+    # A recovery digest must include every entry. Path.rglob can suppress listing errors.
+    entries = []
+    directories = [root]
+    while directories:
+        with os.scandir(directories.pop()) as children:
+            for child in children:
+                if len(entries) >= 200000: raise RuntimeError('Native app exceeds its file-count bound.')
+                entry = pathlib.Path(child.path)
+                info = entry.lstat()
+                entries.append((entry, info))
+                if stat.S_ISDIR(info.st_mode): directories.append(entry)
+    entries.sort(key=lambda item: item[0].relative_to(root).as_posix().encode('utf8'))
     total_bytes = 0
-    for entry in entries:
+    for entry, info in entries:
         relative = entry.relative_to(root).as_posix()
-        info = entry.lstat()
-        if entry.is_symlink():
+        if stat.S_ISLNK(info.st_mode):
             target = os.readlink(entry)
             if not opaque_profile and not entry.resolve().is_relative_to(root): raise RuntimeError('App symlink escapes the staged app.')
             record = ['link', relative, target]
-        elif entry.is_file():
+        elif stat.S_ISREG(info.st_mode):
             total_bytes += info.st_size
             if total_bytes > 8 * 1024 * 1024 * 1024: raise RuntimeError('Native app exceeds its payload-size bound.')
             record = ['file', relative, info.st_mode & 0o777, digest(entry)]
-        elif entry.is_dir():
+        elif stat.S_ISDIR(info.st_mode):
             mode = info.st_mode & 0o777
             if original_directories is not None:
                 original = (original_directories / relative).lstat()
@@ -241,7 +250,8 @@ def prove_quiescence(expected):
             descriptor_open = False
         elif line: raise RuntimeError('Native file-writer output was invalid.')
     if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
-    if result.returncode == 1 and result.stdout.strip(): raise RuntimeError('Native writer inspection returned an inconsistent result.')
+    # lsof exits 1 when any requested item is unmatched, even if other items
+    # produced valid output; the parse above already accepted only read-only access.
 
 
 def preserve_restart_tunnel(expected, transaction_id):
@@ -461,10 +471,34 @@ def swap_bundle(expected, incoming, previous):
             sync_parent(stable)
         raise
 
+def verify_bundle_generation(app, expected_digest):
+    if app.is_symlink() or not app.is_dir() or app_digest(app) != expected_digest:
+        raise RuntimeError('Native bundle digest changed; paired rollback held.')
+
+def installed_bundle_digest(expected, captured_digest=None):
+    stable = pathlib.Path(expected['appPath'])
+    known_digest = captured_digest if captured_digest is not None else expected.get('appDigest')
+    if known_digest is None:
+        bundle_identity(expected)
+        return app_digest(stable)
+    verify_bundle_generation(stable, known_digest)
+    return known_digest
+
+def prove_bundle_rollback(expected, rollback_digest, staged, incoming, previous):
+    stable = pathlib.Path(expected['appPath'])
+    if not previous.exists() and not previous.is_symlink():
+        verify_bundle_generation(stable, rollback_digest)
+        verify_rollback_signature(expected, stable)
+        return False
+    if incoming.exists() or incoming.is_symlink():
+        raise RuntimeError('Occupied trial bundle path; rollback held.')
+    verify_bundle_generation(previous, rollback_digest)
+    verify_rollback_signature(expected, previous)
+    verify_bundle_generation(stable, staged['appDigest'])
+    return True
+
 def restore_bundle(expected, incoming, previous):
     stable = pathlib.Path(expected['appPath'])
-    if not previous.exists(): return
-    if incoming.exists(): raise RuntimeError('Occupied trial bundle path; rollback held.')
     verify_rollback_signature(expected, previous)
     os.rename(stable, incoming)
     sync_parent(stable)
@@ -1451,7 +1485,7 @@ def selection_command(operation, active, handle, selection_path, expected_digest
 
 PRE_EFFECT_PHASES = ('intent', 'preparing', 'quiescent')
 
-def pre_effect_unchanged(expected, tx, journal):
+def pre_effect_unchanged(expected, tx, journal, captured_digest=None):
     if journal.get('phase') not in PRE_EFFECT_PHASES or not same_binding(read(manifest_path), expected): return False
     pair = tx / 'previous-pair'
     if pair.is_symlink() or (pair / 'pair.json').exists() or (pair / 'pair.json').is_symlink(): return False
@@ -1463,7 +1497,12 @@ def pre_effect_unchanged(expected, tx, journal):
     incoming = stable.with_name(stable.name + '.jones-incoming-' + tx.name)
     if previous.exists() or previous.is_symlink(): return False
     if journal.get('previousBundle', str(previous)) != str(previous) or journal.get('incomingBundle', str(incoming)) != str(incoming): return False
-    return not any(key in journal for key in ('candidateWriter', 'trialReceipt', 'recovery', 'preSwapPreparationRecovery'))
+    if any(key in journal for key in ('candidateWriter', 'trialReceipt', 'recovery', 'preSwapPreparationRecovery')): return False
+    try:
+        installed_bundle_digest(expected, captured_digest)
+    except Exception:
+        return False
+    return True
 
 def recorded_processes_exited(proofs):
     if not valid_process_proofs(proofs): return False
@@ -1524,6 +1563,10 @@ def settle_interrupted_activation(transaction_id):
             if raw != journal_raw or (info.st_dev, info.st_ino) != (journal_info.st_dev, journal_info.st_ino):
                 raise SelectionRefused('unknown-state')
         if not pre_effect_unchanged(active, tx, journal): raise SelectionRefused('transaction-unsettled')
+        try:
+            verify_rollback_signature(active, pathlib.Path(active['appPath']))
+        except Exception:
+            raise SelectionRefused('transaction-unsettled') from None
     except SelectionRefused as refused:
         return dict(result, reason=refused.reason)
     except Exception:
@@ -1694,6 +1737,7 @@ def activate(intent_file):
     candidate = None
     backend_process = None
     incoming = previous = None
+    rollback_digest = None
     startup_unknown = False
     exclusive_writers = []
     recovery_reserves = []
@@ -1711,6 +1755,9 @@ def activate(intent_file):
         record('preparing', recoveryReserves=list(recovery_reserves))
         preparation_step = 'bundle'
         incoming, previous = prepare_bundle(expected, staged, intent['transactionId'])
+        preparation_step = 'installed-bundle'
+        rollback_digest = installed_bundle_digest(expected)
+        preparation_step = 'bundle'
         record('preparing', incomingBundle=str(incoming), previousBundle=str(previous))
         preserve_restart_tunnel(expected, intent['transactionId'])
         preparation_step = 'stop-processes'
@@ -1804,7 +1851,8 @@ def activate(intent_file):
             return
         if journal['phase'] in PRE_EFFECT_PHASES:
             try:
-                unchanged = pre_effect_unchanged(expected, tx, journal)
+                unchanged = preparation_step != 'installed-bundle' and pre_effect_unchanged(expected, tx, journal, rollback_digest)
+                if unchanged: verify_rollback_signature(expected, pathlib.Path(expected['appPath']))
             except Exception:
                 unchanged = False
             if unchanged:
@@ -1837,10 +1885,13 @@ def activate(intent_file):
             stop_exact(proofs)
             prove_quiescence(expected)
             if not exclusive_writers: exclusive_writers = acquire_writer_exclusion(expected)
+            if rollback_digest is None: raise RuntimeError('Original bundle generation is unproved.')
+            swap_back = prove_bundle_rollback(expected, rollback_digest, staged, incoming, previous)
+            if swap_back: restore_bundle(expected, incoming, previous)
+            verify_bundle_generation(pathlib.Path(expected['appPath']), rollback_digest)
             release_recovery_reserve(recovery_reserves)
             recovery_capacity_before_restore(expected, tx / 'previous-pair')
             restore_pair(expected, tx / 'previous-pair', tx / 'advanced-state', staged)
-            if incoming is not None and previous is not None: restore_bundle(expected, incoming, previous)
             record('rolled-back', message='Update rolled back: ' + str(failure))
         except Exception as recovery_failure:
             diagnostics = {'recoveryDiagnostics': {key: value for key, value in recovery_failure.diagnostic.items() if isinstance(value, (str, int))}} if isinstance(recovery_failure, KernelProcessError) else {}

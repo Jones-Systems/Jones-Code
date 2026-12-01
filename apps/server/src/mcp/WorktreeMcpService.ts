@@ -777,15 +777,20 @@ export const make = Effect.gen(function* () {
                   "already_in_worktree",
                   "A shared thread binding changed during handoff.",
                 );
+              const commandId = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
               yield* threadManagement
                 .dispatch({
                   type: "thread.metadata.update",
-                  commandId: CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`),
+                  commandId,
                   threadId: memberId,
                   branch: input.branch,
                   worktreePath,
+                  expectedWorktreePath: fresh.thread.worktreePath,
                 })
-                .pipe(asOperationFailed("Unable to bind shared handoff checkout"));
+                .pipe(
+                  Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId),
+                  asOperationFailed("Unable to bind shared handoff checkout"),
+                );
               yield* policy
                 .markAttached(member)
                 .pipe(asOperationFailed("Unable to record shared checkout binding"));

@@ -3106,46 +3106,69 @@ it("proves ordinary recovery only with the exact manual receipt, current owner a
       },
     });
     expect((await controller.laptopEvidence()).committedTransactionId).toBeUndefined();
-    for (const invalid of [
-      { ...receipt, phase: "held" },
-      { ...receipt, automaticContinuationRequested: true },
-      { ...receipt, transactionId: "unrelated" },
-      { ...receipt, nextActive: { ...active, profile: "other-profile" } },
-      { ...receipt, candidate: { ...candidate, sourceSha: "9".repeat(40) } },
-      { ...receipt, candidate: { ...candidate, sourceTree: "9".repeat(40) } },
-      { ...receipt, candidate: { ...candidate, appDigest: "wrong" } },
-      { ...receipt, candidate: { ...candidate, executablePath: "/outside-stage/Jones" } },
-    ]) {
+    expect((await controller.laptopEvidence()).ordinaryRecoveryUnproved).toBeUndefined();
+    const refusal = async () => {
+      const evidence = await controller.laptopEvidence();
+      expect(evidence.ordinaryRecovery).toBeUndefined();
+      return evidence.ordinaryRecoveryUnproved;
+    };
+    for (const [invalid, code] of [
+      [{ ...receipt, phase: "held" }, "proof-unreadable"],
+      [{ ...receipt, automaticContinuationRequested: true }, "proof-unreadable"],
+      [{ ...receipt, transactionId: "unrelated" }, "binding-mismatch"],
+      [{ ...receipt, nextActive: { ...active, profile: "other-profile" } }, "binding-mismatch"],
+      [{ ...receipt, candidate: { ...candidate, sourceSha: "9".repeat(40) } }, "binding-mismatch"],
+      [{ ...receipt, candidate: { ...candidate, sourceTree: "9".repeat(40) } }, "binding-mismatch"],
+      [{ ...receipt, candidate: { ...candidate, appDigest: "wrong" } }, "binding-mismatch"],
+      [
+        { ...receipt, candidate: { ...candidate, executablePath: "/outside-stage/Jones" } },
+        "binding-mismatch",
+      ],
+    ] as const) {
       await NodeFSP.writeFile(receiptPath, JSON.stringify(invalid));
-      expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+      expect(await refusal()).toBe(code);
     }
+    // A clone-required launched receipt carries recovery and storage evidence; it is still exact.
+    await NodeFSP.writeFile(
+      receiptPath,
+      JSON.stringify({
+        ...receipt,
+        stateRecovery: "clone-required",
+        recovery: { method: "clone", strictClone: true, copyFallback: false },
+        storage: { stateRecovery: "clone-required" },
+      }),
+    );
+    expect((await controller.laptopEvidence()).ordinaryRecovery).toBeDefined();
+    await NodeFSP.rename(receiptPath, `${receiptPath}.moved`);
+    expect(await refusal()).toBe("receipt-unavailable");
+    await NodeFSP.rename(`${receiptPath}.moved`, receiptPath);
     await NodeFSP.writeFile(receiptPath, receiptRaw);
     readiness.mockResolvedValueOnce(undefined);
-    expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+    expect(await refusal()).toBe("readiness-unavailable");
     for (const binding of [
       { ...owner.binding, environmentId: "other-environment" },
       { ...owner.binding, profile: "other-profile" },
       { ...owner.binding, manifestSha256: "9".repeat(64) },
     ]) {
       readiness.mockResolvedValueOnce({ ...ready, owner: { ...owner, binding } });
-      expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+      expect(await refusal()).toBe("binding-mismatch");
     }
     readiness.mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...ready, backendPid: 4243 });
-    expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+    expect(await refusal()).toBe("readiness-changed");
     readiness.mockResolvedValueOnce(ready).mockResolvedValueOnce({ ...ready, run: {} });
-    expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+    expect(await refusal()).toBe("readiness-changed");
     for (const path of [receiptPath, controller.manifestPath]) {
       readiness.mockResolvedValueOnce(ready).mockImplementationOnce(async () => {
         await NodeFSP.appendFile(path, " ");
         return ready;
       });
-      expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+      expect(await refusal()).toBe("proof-changed");
       await NodeFSP.writeFile(path, path === receiptPath ? receiptRaw : manifestRaw);
     }
     owner.assertCurrent.mockImplementationOnce(() => {
       throw new Error("Owner lost");
     });
-    expect((await controller.laptopEvidence()).ordinaryRecovery).toBeUndefined();
+    expect(await refusal()).toBe("owner-not-current");
     expect((await controller.laptopEvidence()).ordinaryRecovery).toBeDefined();
   } finally {
     await f.cleanup();

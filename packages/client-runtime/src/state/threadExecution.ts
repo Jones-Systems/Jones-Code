@@ -41,7 +41,7 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
-import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -55,6 +55,7 @@ import {
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 import { hasThreadProviderActivity } from "../jones/threadActivityLabel.ts";
+import { isProviderLimitNotice } from "../jones/providerLimitNotice.ts";
 import { msg, mFallback } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
 import type { MFunctionType } from "gt-i18n/types";
@@ -63,6 +64,23 @@ const ACTIVITY_RUN_STATUSES = new Set(["preparing", "starting", "running", "wait
 const INTERRUPTIBLE_RUN_STATUSES = new Set(["preparing", "starting", "running"]);
 // Preparing runs show their workspace setup instead.
 const PROVIDER_STARTING_RUN_STATUSES = new Set(["starting", "running"]);
+const LIVE_PROVIDER_SESSION_STATUSES = new Set(["ready", "running", "waiting"]);
+
+/** The startup a send to this instance waits on, or null when its session is live and idle. */
+export function pendingProviderStartup(
+  projection: ThreadStructure | null,
+  instanceId: ProviderInstanceId,
+): { readonly phase: string | undefined } | null {
+  const session = projection?.providerSessions.findLast(
+    (candidate) => candidate.providerInstanceId === instanceId,
+  );
+  const phase = projection === null ? undefined : startupPhaseFor(projection, session);
+  return phase !== undefined || sessionNeedsLaunch(session) ? { phase } : null;
+}
+
+function sessionNeedsLaunch(session: Pick<OrchestrationV2ProviderSession, "status"> | undefined) {
+  return session === undefined || !LIVE_PROVIDER_SESSION_STATUSES.has(session.status);
+}
 
 const EMPTY_EXTENSION_STATUSES: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]> =
   [];
@@ -235,11 +253,12 @@ function summarizeThreadRun(
       projection.messages.findLast(
         (message) => message.runId === run.id && message.role === "assistant",
       )?.id ?? null,
-    // A run counts as running before its provider opens; until a turn appears,
-    // the provider can still be launching for minutes. Some providers keep
-    // preparing after their turn opens and report that step until the first output.
+    // A run counts as running before its provider opens, which can take minutes. A live
+    // session reaches its turn at once unless it reports a slow step, and some providers
+    // keep reporting that step after their turn opens, until the first output.
     ...(turnStatus === undefined
-      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status)
+      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
+        (phase !== undefined || sessionNeedsLaunch(session))
         ? providerStarting(run, session, phase, providers)
         : {}
       : turnStatus === "pending" || turnStatus === "running"
@@ -434,7 +453,10 @@ export function formatProviderSubagentStatus(
       ? Number.NaN
       : Date.parse(status.completedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end)) return label;
-  const elapsed = formatDuration(Math.max(1_000, Math.floor((end - start) / 1_000) * 1_000));
+  const elapsed = formatDuration(
+    Math.max(1_000, Math.floor((end - start) / 1_000) * 1_000),
+    resolve,
+  );
   return live
     ? resolve(msg("{label} {elapsed}", { label, elapsed }))
     : resolve(msg("{label} in {elapsed}", { label, elapsed }));
@@ -586,13 +608,9 @@ function threadErrorSource(
 
 export interface UsageLimitNoticeRows {
   readonly itemIds: ReadonlySet<ThreadStructureTurnItem["id"]>;
-  /** Hidden only when its text reads as the provider's limit message; see PROVIDER_LIMIT_NOTICE. */
+  /** Hidden only when its text reads as the provider's limit message; see isProviderLimitNotice. */
   readonly providerNoticeItemId: ThreadStructureTurnItem["id"] | null;
 }
-
-// Claude Code's own limit messages, such as "You've hit your 5-hour limit · resets 7:10am".
-const PROVIDER_LIMIT_NOTICE =
-  /^(?:You[’']ve hit your (?:(?:5-hour|session|weekly|usage) )?limit|You[’']re out of extra usage|Claude AI usage limit reached)(?: · resets (?:[1-9]|1[0-2])(?::[0-5]\d)?(?:am|pm)(?: \([A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*\))?)?\.?$/i;
 
 /**
  * The timeline rows that repeat a usage-limit pause while its recovery notice shows: the run's
@@ -655,7 +673,7 @@ export function withoutUsageLimitNoticeRows<
     notice.itemIds.has(item.id) ||
     (item.id === notice.providerNoticeItemId &&
       item.type === "assistant_message" &&
-      PROVIDER_LIMIT_NOTICE.test(item.text.trim()));
+      isProviderLimitNotice(item.text));
   return rows.some(hidden) ? rows.filter((row) => !hidden(row)) : rows;
 }
 
@@ -751,7 +769,7 @@ export function presentRunStop(
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;
   for (const item of projection.turnItems) {
-    if (item.runId !== run.id) continue;
+    if (item.runId !== run.id || item.status === "cancelled") continue;
     if (item.type === "run_interrupt_result") return null;
     if (item.type === "run_interrupt_request") request = item;
   }
@@ -924,7 +942,7 @@ export function presentProviderGoal(
     );
   }
   if (goal.timeUsedSeconds !== undefined && goal.timeUsedSeconds >= 60) {
-    usage.push(formatDuration(goal.timeUsedSeconds * 1_000));
+    usage.push(formatDuration(goal.timeUsedSeconds * 1_000, resolve));
   }
   if (goal.checks !== undefined && goal.checks > 0) {
     usage.push(

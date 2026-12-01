@@ -14,6 +14,7 @@ import { m } from "../i18n/messages";
 import {
   EnvironmentId as EnvironmentIdSchema,
   ModelSelection as ModelSelectionSchema,
+  MessageId,
   ComposerContextId,
   ComposerContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
@@ -147,8 +148,8 @@ function markComposerDraftReset(draftKey: string): void {
 
 /**
  * Raised when a draft's text is replaced outright (sent, discarded), or when the editor switches
- * drafts. iOS editor events read it synchronously, so an edit the editor made before applying the
- * reset cannot restore the text or land in the next draft. Android ignores it.
+ * drafts. Native editor events read it synchronously, so an edit the editor made before applying
+ * the reset cannot restore the text or land in the next draft.
  */
 export function useComposerDraftResetGeneration(draftKey: string | null): () => number {
   const atom = draftKey === null ? NO_COMPOSER_DRAFT_RESET_ATOM : composerDraftResetAtom(draftKey);
@@ -463,6 +464,8 @@ const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError)
 
 export interface ComposerDraft {
   readonly importedHistoryCorrelation?: string;
+  readonly orchestratorSubmission?: { readonly messageId: MessageId; readonly text: string };
+  readonly lastOrchestratorRecoveryId?: MessageId;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -545,6 +548,10 @@ const PersistedComposerContextSchema = Schema.Struct({
 
 const ComposerDraftSchema = Schema.Struct({
   importedHistoryCorrelation: Schema.optional(Schema.String),
+  orchestratorSubmission: Schema.optional(
+    Schema.Struct({ messageId: MessageId, text: Schema.String }),
+  ),
+  lastOrchestratorRecoveryId: Schema.optional(MessageId),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -759,7 +766,9 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.interactionMode === undefined &&
     draft.freshContext !== true &&
     draft.workspaceSelection === undefined &&
-    draft.importedHistoryCorrelation === undefined
+    draft.importedHistoryCorrelation === undefined &&
+    draft.orchestratorSubmission === undefined &&
+    draft.lastOrchestratorRecoveryId === undefined
   );
 }
 
@@ -1670,6 +1679,81 @@ function updateComposerDrafts(
 export function setStickyComposerModelSelection(modelSelection: ModelSelection): void {
   appAtomRegistry.set(stickyComposerModelSelectionAtom, modelSelection);
   schedulePersistComposerState();
+}
+
+/** Move an unassigned prompt when the owner chooses its first dispatcher. */
+export function assignOrchestratorDraft(from: string, to: string): void {
+  updateComposerDrafts((current) => {
+    const source = current[from];
+    const target = normalizeDraft(current[to]);
+    if (!source?.text || target.text || target.orchestratorSubmission) return current;
+    markComposerDraftReset(from);
+    markComposerDraftReset(to);
+    return withComposerDraft(withComposerDraft(current, from, { ...source, text: "" }), to, {
+      ...target,
+      text: source.text,
+    });
+  });
+}
+
+/** Save a handoff record and consume the submitted text in the same draft write. */
+export function stageOrchestratorSubmission(
+  draftKey: string,
+  messageId: MessageId,
+  text: string,
+): boolean {
+  const draft = getComposerDraftSnapshot(draftKey);
+  if (!text || draft.orchestratorSubmission || draft.text !== text) return false;
+  markComposerDraftReset(draftKey);
+  updateComposerDrafts((current) =>
+    withComposerDraft(current, draftKey, {
+      ...draft,
+      text: "",
+      orchestratorSubmission: { messageId, text },
+    }),
+  );
+  return true;
+}
+
+function prependDraftText(text: string, existing: string): string {
+  return existing ? `${text}\n\n${existing}` : text;
+}
+
+/** A durable outbox row owns the text. Without one, restore the original editor contents. */
+export function finishOrchestratorSubmission(
+  draftKey: string,
+  messageId: MessageId,
+  queued: boolean,
+): void {
+  updateComposerDrafts((current) => {
+    const draft = current[draftKey];
+    if (!draft || draft.orchestratorSubmission?.messageId !== messageId) return current;
+    const submission = draft.orchestratorSubmission;
+    if (!queued) markComposerDraftReset(draftKey);
+    return withComposerDraft(current, draftKey, {
+      ...draft,
+      text: queued ? draft.text : prependDraftText(submission.text, draft.text),
+      orchestratorSubmission: undefined,
+    });
+  });
+}
+
+/** Retain the last recovery ID until the per-thread outbox has moved past that message. */
+export function recoverOrchestratorSubmission(
+  draftKey: string,
+  messageId: MessageId,
+  text: string,
+): void {
+  updateComposerDrafts((current) => {
+    const draft = normalizeDraft(current[draftKey]);
+    if (draft.lastOrchestratorRecoveryId === messageId) return current;
+    markComposerDraftReset(draftKey);
+    return withComposerDraft(current, draftKey, {
+      ...draft,
+      text: prependDraftText(text, draft.text),
+      lastOrchestratorRecoveryId: messageId,
+    });
+  });
 }
 
 export function setComposerDraftText(draftKey: string, value: string): void {

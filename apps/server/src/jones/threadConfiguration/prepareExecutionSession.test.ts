@@ -46,6 +46,119 @@ it.effect.each(["no-proof", "wrong-proof", "no-release"] as const)(
     }),
 );
 
+it.effect.each([
+  { name: "a detached session that held no runtime", sourceLive: true, unrecorded: false },
+  { name: "an ended session with a recorded generation", sourceLive: false, unrecorded: false },
+  { name: "a released session with no recorded generation", sourceLive: false, unrecorded: true },
+] as const)(
+  "restart admits the replacement when the original writer is proved absent: $name",
+  ({ sourceLive, unrecorded }) =>
+    Effect.gen(function* () {
+      const fixture = makeFixture(
+        "restart_and_resume",
+        "no-proof",
+        false,
+        retiredNativeDestination(),
+        undefined,
+        { absent: true, unrecordedGeneration: unrecorded, sourceLive },
+      );
+      const result = yield* fixture.start;
+      assert.equal(result.providerSessionId, "self-configure:retirement-run:retirement-attempt");
+      assert.equal(result.nativeThreadRef?.nativeId, "retired-native");
+      assert.deepEqual(
+        fixture.order,
+        sourceLive ? ["detach", "persist", "open"] : ["persist", "open"],
+      );
+      assert.deepEqual(fixture.absenceProofs, [
+        {
+          threadId: ThreadId.make("retirement-thread"),
+          providerSessionId: ProviderSessionId.make("retired-session"),
+          runtimeGeneration: unrecorded ? undefined : "retired-generation",
+        },
+      ]);
+      assert.deepEqual(
+        fixture.writes[0]!.events.map((event) => event.type),
+        sourceLive
+          ? ["provider-session.detached", "provider-thread.updated"]
+          : ["provider-thread.updated"],
+      );
+    }),
+);
+
+it.effect.each([
+  { name: "a recorded generation", unrecorded: false },
+  { name: "no recorded generation", unrecorded: true },
+] as const)(
+  "restart stays refused while the original writer with $name is not proved absent",
+  ({ unrecorded }) =>
+    Effect.gen(function* () {
+      for (const sourceLive of [true, false]) {
+        const fixture = makeFixture(
+          "restart_and_resume",
+          "no-proof",
+          false,
+          retiredNativeDestination(),
+          undefined,
+          { absent: false, unrecordedGeneration: unrecorded, sourceLive },
+        );
+        const error = yield* Effect.flip(fixture.start);
+        assert.isTrue(isRevalidationError(error));
+        assert.equal(
+          isRevalidationError(error) ? error.cause : undefined,
+          unrecorded
+            ? "The original writer has no exact captured retirement binding."
+            : "Detachment did not retain the original writer retirement.",
+        );
+        assert.lengthOf(fixture.absenceProofs, 1);
+        assert.deepEqual(fixture.order, sourceLive ? ["detach"] : []);
+        assert.deepEqual(fixture.writes, []);
+      }
+    }),
+);
+
+it.effect("a retirement receipt for another writer is refused even when absence is claimed", () =>
+  Effect.gen(function* () {
+    const fixture = makeFixture(
+      "restart_and_resume",
+      "wrong-proof",
+      false,
+      retiredNativeDestination(),
+      undefined,
+      { absent: true },
+    );
+    const error = yield* Effect.flip(fixture.start);
+    assert.isTrue(isRevalidationError(error));
+    assert.equal(
+      isRevalidationError(error) ? error.cause : undefined,
+      "Retirement receipt belongs to another provider writer.",
+    );
+    assert.deepEqual(fixture.absenceProofs, []);
+    assert.deepEqual(fixture.order, ["detach"]);
+    assert.deepEqual(fixture.writes, []);
+  }),
+);
+
+/** The account switch destination continues the original writer's native conversation. */
+function retiredNativeDestination() {
+  return {
+    marked: false,
+    wait: Effect.void,
+    provider: {
+      id: ProviderThreadId.make("target-provider"),
+      appThreadId: ThreadId.make("retirement-thread"),
+      ownerNodeId: null,
+      providerInstanceId: ProviderInstanceId.make("target"),
+      driver: ProviderDriverKind.make("codex"),
+      providerSessionId: ProviderSessionId.make("target-session"),
+      nativeThreadRef: {
+        driver: ProviderDriverKind.make("codex"),
+        nativeId: "retired-native",
+        strength: "strong",
+      },
+    } as unknown as OrchestrationV2ProviderThread,
+  };
+}
+
 it.effect(
   "retirement persists the released identity before returning for restart and handoff; retries keep event IDs",
   () =>
@@ -140,23 +253,35 @@ function makeFixture(
     readonly marked: boolean;
     readonly wait: Effect.Effect<void>;
     readonly stoppedBinding?: ProviderRuntimeBinding;
-    readonly stoppedProvider?: OrchestrationV2ProviderThread;
+    readonly provider?: OrchestrationV2ProviderThread;
     readonly stopped?: boolean;
   },
   recoverySession?: "idle" | "busy" | "unloaded",
+  writerAbsence?: {
+    readonly absent: boolean;
+    /** The released writer no longer records a runtime generation. */
+    readonly unrecordedGeneration?: boolean;
+    /** The manager's session is live in the projection and gets detached first. */
+    readonly sourceLive?: boolean;
+  },
 ) {
   const previousWorkspace =
     recoverySession === undefined ? undefined : "/removed-recovery-checkout";
   const projection = {
     thread: {
       id: ThreadId.make("retirement-thread"),
-      activeProviderThreadId: null,
+      // The conversation being replaced still names the original writer as its provider.
+      activeProviderThreadId:
+        writerAbsence === undefined ? null : ProviderThreadId.make("retired-provider"),
       modelSelection: { instanceId: ProviderInstanceId.make("target"), model: "synthetic" },
     },
     runs: [
       {
         id: RunId.make("retirement-run"),
         threadId: ThreadId.make("retirement-thread"),
+        ordinal: 2,
+        startedAt: null,
+        providerThreadId: retirement?.provider?.id ?? ProviderThreadId.make("target-provider"),
         activeAttemptId: RunAttemptId.make("retirement-attempt"),
         providerInstanceId: ProviderInstanceId.make("target"),
         modelSelection: { instanceId: ProviderInstanceId.make("target"), model: "synthetic" },
@@ -164,7 +289,7 @@ function makeFixture(
       },
     ],
     providerThreads: [
-      retirement?.stoppedProvider ?? {
+      retirement?.provider ?? {
         id: ProviderThreadId.make("target-provider"),
         appThreadId: ThreadId.make("retirement-thread"),
         providerInstanceId: ProviderInstanceId.make("target"),
@@ -180,6 +305,7 @@ function makeFixture(
       {
         id: ProviderThreadId.make("retired-provider"),
         appThreadId: ThreadId.make("retirement-thread"),
+        ownerNodeId: null,
         driver: ProviderDriverKind.make("codex"),
         providerInstanceId: ProviderInstanceId.make("source"),
         providerSessionId: ProviderSessionId.make("retired-session"),
@@ -188,7 +314,9 @@ function makeFixture(
           nativeId: "retired-native",
           strength: "strong",
         },
-        runtimeIdentity: { runtimeGeneration: "retired-generation" },
+        ...(writerAbsence?.unrecordedGeneration === true
+          ? {}
+          : { runtimeIdentity: { runtimeGeneration: "retired-generation" } }),
       },
     ],
     providerSessions: [
@@ -206,6 +334,9 @@ function makeFixture(
     ],
   } as unknown as OrchestrationV2ThreadProjection;
   const order: string[] = [];
+  const absenceProofs: Array<
+    Parameters<NonNullable<Sessions.ProviderSessionManagerV2Shape["proveThreadWriterAbsent"]>>[0]
+  > = [];
   const writes: Array<Parameters<Sink.EventSinkV2Shape["writeIfRunCurrent"]>[0]> = [];
   const start = prepareExecutionSession(
     projection.runs[0]!,
@@ -244,7 +375,8 @@ function makeFixture(
               releaseProviderSessionIds:
                 transition === "switch_model_in_session" ||
                 transition === "reuse" ||
-                fault === "no-release"
+                fault === "no-release" ||
+                writerAbsence?.sourceLive === false
                   ? []
                   : [projection.providerSessions[0]!.id],
               transition: { type: transition },
@@ -266,6 +398,11 @@ function makeFixture(
                     }),
                   },
             ),
+          proveThreadWriterAbsent: (input) =>
+            Effect.sync(() => {
+              absenceProofs.push(input);
+              return writerAbsence?.absent ?? false;
+            }),
           awaitThreadRetirement: () => retirement?.wait ?? Effect.void,
           get: () =>
             recoverySession === "idle" || recoverySession === "busy"
@@ -304,7 +441,7 @@ function makeFixture(
       ),
     ),
   );
-  return { projection, start, order, writes };
+  return { projection, start, order, writes, absenceProofs };
 }
 
 it.effect.each(["switch_model_in_session", "create_with_handoff"] as const)(
@@ -422,6 +559,84 @@ it.effect("an unmarked reusable runtime keeps its logical session and writes no 
   }),
 );
 
+function pooledDestination(
+  status: OrchestrationV2ProviderThread["status"],
+  firstRunOrdinal: number,
+): OrchestrationV2ProviderThread {
+  return {
+    id: ProviderThreadId.make("target-provider"),
+    appThreadId: ThreadId.make("retirement-thread"),
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("target"),
+    providerSessionId: ProviderSessionId.make("target-pool"),
+    nativeThreadRef: null,
+    nativeConversationHeadRef: null,
+    status,
+    firstRunOrdinal,
+    lastRunOrdinal: 2,
+  } as OrchestrationV2ProviderThread;
+}
+
+it.effect.each(["active", "not_loaded"] as const)(
+  "a fresh %s handoff reservation gets a new key when its pool has a retired writer",
+  (status) =>
+    Effect.gen(function* () {
+      const provider = pooledDestination(status, 2);
+      const fixture = makeFixture("create_with_handoff", undefined, false, {
+        marked: true,
+        wait: Effect.void,
+        provider,
+      });
+      const result = yield* fixture.start;
+      assert.equal(result.providerSessionId, "self-configure:retirement-run:retirement-attempt");
+      assert.equal(result.nativeThreadRef, null);
+      assert.deepEqual(fixture.order, ["detach", "persist", "open"]);
+      assert.deepEqual(
+        fixture.writes[0]!.events.map((event) => event.type),
+        ["provider-session.detached", "provider-thread.updated"],
+      );
+      assert.equal(fixture.writes[0]!.runtimeIdentityBoundary?.expectedGeneration, null);
+      if (status === "active") {
+        assert.equal(fixture.writes[0]!.expectedProviderThreadId, provider.id);
+        assert.isUndefined(
+          fixture.writes[0]!.runtimeIdentityBoundary?.expectedActiveProviderThreadId,
+        );
+      }
+      assert.equal(
+        fixture.writes[0]!.runtimeIdentityBoundary?.expectedProviderThreadIdentity
+          ?.providerSessionId,
+        provider.providerSessionId,
+      );
+    }),
+);
+
+it.effect.each(["prior reservation", "native reference"] as const)(
+  "an active destination with a %s still needs exact retirement proof",
+  (evidence) =>
+    Effect.gen(function* () {
+      const provider =
+        evidence === "prior reservation"
+          ? pooledDestination("active", 1)
+          : {
+              ...pooledDestination("active", 2),
+              nativeThreadRef: {
+                driver: ProviderDriverKind.make("codex"),
+                nativeId: "unknown-writer",
+                strength: "strong" as const,
+              },
+            };
+      const fixture = makeFixture("reuse", undefined, false, {
+        marked: true,
+        wait: Effect.void,
+        provider,
+      });
+      const error = yield* Effect.flip(fixture.start);
+      assert.isTrue(isRevalidationError(error));
+      assert.deepEqual(fixture.order, []);
+      assert.deepEqual(fixture.writes, []);
+    }),
+);
+
 it.effect.each(["exact", "wrong-session", "wrong-native", "unknown", "new-generation"] as const)(
   "ordinary send after Stop requires exact completed proof: %s",
   (mode) =>
@@ -453,7 +668,7 @@ it.effect.each(["exact", "wrong-session", "wrong-native", "unknown", "new-genera
       const fixture = makeFixture("reuse", undefined, false, {
         marked: false,
         wait: Effect.void,
-        stoppedProvider: provider,
+        provider,
         stopped: mode !== "unknown" && mode !== "new-generation",
         stoppedBinding: {
           ...binding,

@@ -262,7 +262,7 @@ export const layer = Layer.effect(
                 ),
               ),
           }),
-      // Absorb window errors so readiness can reset restartAttempt.
+      // Absorb window errors so a ready run can stay ready long enough to reset restartAttempt.
       onReady: (httpBaseUrl, pid) =>
         FiberHandle.run(updateMarkerWait, releaseUpdateMarker(httpBaseUrl, pid)).pipe(
           Effect.andThen(reloadStaleMain),

@@ -20,6 +20,7 @@ import * as IdAllocator from "./IdAllocator.ts";
 import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
 import { providerRuntimeBindingFailureCodeFromCause } from "./jones/ProviderRuntimeBindingDiagnostics.ts";
+import { classifyStartRefusal } from "./jones/startRefusal.ts";
 
 export class ContextHandoffBudgetError extends Schema.TaggedError<ContextHandoffBudgetError>()(
   "ContextHandoffBudgetError",
@@ -358,9 +359,18 @@ export function makeProviderFailure(input: {
   const requestTooLarge =
     input.message !== undefined &&
     (REQUEST_TOO_LARGE_STATUS.test(input.message) || REQUEST_TOO_LARGE_REASON.test(input.message));
+  // Jones: a start refusal T3 can name replaces the generic wrapper text.
+  const startRefusal =
+    input.message === undefined && curated.known === undefined
+      ? classifyStartRefusal(input.cause)
+      : undefined;
   const rawMessage = requestTooLarge
     ? REQUEST_TOO_LARGE_MESSAGE
-    : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
+    : (input.message ??
+      curated.known ??
+      startRefusal?.message ??
+      curated.category ??
+      DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
   const rawCode =
     input.code ??
@@ -375,7 +385,7 @@ export function makeProviderFailure(input: {
     class: input.class ?? "unknown",
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
-    retryable: requestTooLarge ? false : (input.retryable ?? null),
+    retryable: requestTooLarge ? false : (input.retryable ?? startRefusal?.retryable ?? null),
     ...(input.class === "usage_limit" &&
     input.resetAt != null &&
     Number.isFinite(Date.parse(input.resetAt))

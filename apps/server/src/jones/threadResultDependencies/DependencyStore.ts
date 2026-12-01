@@ -21,6 +21,7 @@ import { admitOriginWake } from "../remoteAdmissionOrigin/OriginStore.ts";
 import { makeWakeObligations, wakeEligible, type WakeHoldState } from "./WakeObligations.ts";
 import type { StartRefusals } from "../startRefusal/Store.ts";
 import { forThread } from "./DependencyDuties.ts";
+import { makeTaskStopStore } from "../remoteDelegation/StopScope.ts";
 
 export type IntentScope = Pick<
   McpThreadInvocationScope,
@@ -122,6 +123,7 @@ export function makeDependencyStore(
   establish?: StartRefusals["Service"]["establish"],
 ) {
   const wakes = makeWakeObligations(sql, tables);
+  const scopedStops = makeTaskStopStore(sql);
   const hydrate = Effect.fnUntraced(function* (row: DependencyRow) {
     const wakeHold = yield* wakes.holdState(row.dependency_id, row.generation);
     return { ...dependency(row), ...(wakeHold === undefined ? {} : { wakeHold }) };
@@ -181,8 +183,16 @@ export function makeDependencyStore(
   const calculateDuties = Effect.fnUntraced(function* (
     threadId: ThreadId,
     cancelledRunIds: ReadonlySet<RunId>,
+    ownedRunIds?: ReadonlySet<RunId>,
   ) {
-    const outgoing = yield* dependencies(threadId);
+    const dependenciesForThread = yield* dependencies(threadId);
+    // Legacy rows without a waiter run cannot be attributed more narrowly.
+    const outgoing =
+      ownedRunIds === undefined
+        ? dependenciesForThread
+        : dependenciesForThread.filter(
+            (item) => item.waiterRunId === null || ownedRunIds.has(item.waiterRunId),
+          );
     const owed = yield* requests(threadId);
     const wakeRuns = new Map<string, { status: string }>();
     for (const item of outgoing) {
@@ -208,8 +218,11 @@ export function makeDependencyStore(
     }
     return forThread(outgoing, owed, wakeRuns);
   });
-  const duties = Effect.fn("DependencyStore.duties")(function* (threadId: ThreadId) {
-    return yield* calculateDuties(threadId, new Set());
+  const duties = Effect.fn("DependencyStore.duties")(function* (
+    threadId: ThreadId,
+    ownedRunIds?: ReadonlySet<RunId>,
+  ) {
+    return yield* calculateDuties(threadId, new Set(), ownedRunIds);
   });
   const dutiesAfterQueuedWakeCancellations = Effect.fn(
     "DependencyStore.dutiesAfterQueuedWakeCancellations",
@@ -246,7 +259,9 @@ export function makeDependencyStore(
     if (yield* fenced(input.originEnvironmentId, input.operationId)) return yield* conflict();
     if (input.localDependency) {
       if (
-        (yield* waiterGeneration(input.originThreadId)) !== input.localDependency.waiterGeneration
+        (yield* waiterGeneration(input.originThreadId)) !==
+          input.localDependency.waiterGeneration ||
+        (yield* scopedStops.hasRun(input.originThreadId, input.localDependency.waiterRunId))
       )
         return yield* conflict();
       const live =
@@ -298,7 +313,10 @@ export function makeDependencyStore(
         return yield* conflict();
       return previous;
     }
-    if ((yield* waiterGeneration(input.waiterThreadId)) !== input.waiterGeneration)
+    if (
+      (yield* waiterGeneration(input.waiterThreadId)) !== input.waiterGeneration ||
+      (yield* scopedStops.hasRun(input.waiterThreadId, input.waiterRunId))
+    )
       return yield* conflict();
     const live =
       yield* sql`SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${input.waiterThreadId} AND deleted_at IS NULL AND archived_at IS NULL`;
@@ -378,6 +396,17 @@ export function makeDependencyStore(
         for (const request of requests) yield* changed(ThreadId.make(request.target_thread_id));
       }
     return rows.length > 0;
+  });
+  const releaseRunWaits = Effect.fn("DependencyStore.releaseRunWaits")(function* (
+    threadId: ThreadId,
+    runIds: ReadonlyArray<RunId>,
+  ) {
+    if (runIds.length === 0 || !(yield* available)) return;
+    const rows = yield* sql<{ dependency_id: string }>`
+      SELECT dependency_id FROM jones_thread_result_dependencies
+      WHERE waiter_thread_id = ${threadId} AND waiter_run_id IN ${sql.in(runIds)}
+        AND state IN ('sending', 'awaiting', 'resolved')`;
+    for (const row of rows) yield* release(threadId, row.dependency_id);
   });
   const answer = Effect.fn("DependencyStore.answer")(function* (
     threadId: ThreadId,
@@ -531,6 +560,7 @@ export function makeDependencyStore(
     observe,
     resolve,
     release,
+    releaseRunWaits,
     answer,
     disposeRequests,
     disposeRunRequests,

@@ -21,6 +21,7 @@ export interface LauncherCapabilityReceipt {
   readonly launcherProtocol: 4;
   readonly qualifiedUpdatesProtocol: 1;
   readonly startupGateProtocol: 1;
+  readonly privateStageProtocol?: 1;
   readonly updateSettlementProtocol?: 1;
   readonly launcherHandoffProtocol?: 1;
   readonly launcherPointer?: Pick<
@@ -55,6 +56,7 @@ function decode(value: unknown): LauncherCapabilityReceipt {
     receipt.launcherProtocol !== 4 ||
     receipt.qualifiedUpdatesProtocol !== 1 ||
     receipt.startupGateProtocol !== 1 ||
+    (receipt.privateStageProtocol !== undefined && receipt.privateStageProtocol !== 1) ||
     (receipt.updateSettlementProtocol !== undefined && receipt.updateSettlementProtocol !== 1) ||
     typeof receipt.baseDir !== "string" ||
     !NodePath.isAbsolute(receipt.baseDir) ||

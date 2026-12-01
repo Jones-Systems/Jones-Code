@@ -663,6 +663,37 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect("unpacks web fonts and device models for macOS differential updates", () =>
+    Effect.gen(function* () {
+      for (const [platform, target] of [
+        ["mac", "zip"],
+        ["linux", "AppImage"],
+        ["win", "nsis"],
+      ] as const) {
+        const config = yield* createBuildConfig(
+          platform,
+          target,
+          "1.2.3",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+        const unpacked = (file: string) =>
+          (config.asarUnpack as string[]).some((glob) => NodePath.matchesGlob(file, glob));
+        for (const ext of ["otf", "ttf", "woff", "woff2", "glb"]) {
+          assert.equal(
+            unpacked(`apps/server/dist/client/assets/example.${ext}`),
+            platform === "mac",
+          );
+        }
+        assert.isFalse(unpacked("apps/server/dist/client/assets/parser.wasm"));
+        assert.isFalse(unpacked("apps/server/dist/client/assets/main.js"));
+        assert.isFalse(unpacked("node_modules/example/font.ttf"));
+      }
+    }),
+  );
+
   it.effect("names the Electron window class in the Linux desktop entry", () =>
     Effect.gen(function* () {
       const linux = yield* createBuildConfig(
@@ -855,7 +886,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       });
       assert.deepStrictEqual(planned.patchedDependencies, {
         "node-pty@1.2.0-beta.15": "patches/node-pty@1.2.0-beta.15.patch",
-        "@cursor/sdk@1.5.0": "patches/@cursor__sdk@1.5.0.patch",
+        "@cursor/sdk@1.5.2": "patches/@cursor__sdk@1.5.2.patch",
         "@ff-labs/fff-node@0.11.0": "patches/@ff-labs__fff-node@0.11.0.patch",
       });
       for (const [name, spec] of Object.entries(input.desktopDependencies)) {
@@ -870,8 +901,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }
       assert.notProperty(planned.dependencies, "effect");
       assert.equal(
-        input.workspace.patchedDependencies?.["effect@4.1.5"],
-        "patches/effect@4.1.5.patch",
+        input.workspace.patchedDependencies?.["effect@4.1.6"],
+        "patches/effect@4.1.6.patch",
+      );
+      assert.match(
+        input.lockfile,
+        /'@cursor\/sdk@1\.5\.2': 36e758640184e5aa00b8137b56133d3578478681a0d0c4c7f855daa3305bee0a\b/,
       );
       const overrides = resolveCatalogDependencies(
         input.workspace.overrides ?? {},

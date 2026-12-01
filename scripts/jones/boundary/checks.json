@@ -51,16 +51,65 @@
       ]
     },
     {
+      "id": "jones-antigravity-global-rules",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/provider/antigravityAuthSupport.test.ts --maxWorkers=1"
+      ]
+    },
+    {
+      "id": "jones-linked-task-stop",
+      "tests": [
+        "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
+        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdk.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+        "packages/provider-cursor/src/server/adapter.test.ts"
+      ],
+      "commands": [
+        "cd apps/server && vp test run --maxWorkers=1 src/jones/orchestration/SupersededTerminal.integration.test.ts src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts src/orchestration-v2/ProviderSessionManager.test.ts src/orchestration-v2/ThreadLaunchService.test.ts src/orchestration-v2/ThreadStop.test.ts",
+        "cd packages/provider-cursor && vp test run --maxWorkers=1 src/server/CursorAgentSdk.test.ts src/server/CursorAgentSdkProcessRunner.test.ts src/server/adapter.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-source-handoff-custody",
+      "tests": [
+        "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
+        "apps/server/src/jones/provider/codex/AuthoredHandoff.integration.test.ts",
+        "apps/server/src/jones/provider/codex/CodexRetirement.test.ts",
+        "apps/server/src/provider/CodexManagedRuntime.test.ts",
+        "apps/server/src/provider/CodexChatGptAuth.test.ts",
+        "apps/server/src/provider/ProviderInstanceRegistry.test.ts",
+        "apps/server/src/textGeneration/jones/CodexRemoteRequestEvaluation.test.ts",
+        "packages/provider-core/src/server/providerAuthFlow.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts apps/server/src/jones/provider/codex/AuthoredHandoff.integration.test.ts apps/server/src/jones/provider/codex/CodexRetirement.test.ts apps/server/src/provider/CodexChatGptAuth.test.ts apps/server/src/provider/CodexManagedRuntime.test.ts apps/server/src/provider/ProviderInstanceRegistry.test.ts apps/server/src/textGeneration/jones/CodexRemoteRequestEvaluation.test.ts packages/provider-core/src/server/providerAuthFlow.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-mobile-orchestrator",
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
         "apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts",
         "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts",
         "apps/mobile/app.config.test.ts"
       ],
       "commands": [
-        "cd apps/mobile && vp test run --project unit --project react src/jones/mobileOrchestrator/queues.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts",
+        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/state/thread-outbox.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts",
         "vp run --filter @t3tools/mobile typecheck",
+        "node scripts/mobile-native-static-check.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -868,11 +917,12 @@
         "packages/client-runtime/src/voice-review.test.ts",
         "apps/web/src/components/voiceReview/voiceReviewActions.test.ts",
         "apps/web/src/jones/workQueue/UnifiedQueuePage.browser.test.tsx",
-        "apps/server/src/provider/AgentContextBudget.test.ts"
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"
       ],
       "commands": [
         "vp test run apps/web/src/reactCompilerCoverage.test.ts -t \"compiles apps/web/src/(components/voiceReview/(VoiceReviewPage|useVoiceReview|voiceReviewActions)|jones/workQueue/UnifiedQueuePage)\" --maxWorkers=1",
-        "vp test run apps/server/src/voiceReview/bridge.test.ts apps/server/src/voiceReview/composition.test.ts packages/contracts/src/voiceReview.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/voiceReview/http.test.ts apps/server/src/voiceReview/config.test.ts packages/client-runtime/src/voice-review.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/voiceReview/bridge.test.ts apps/server/src/voiceReview/composition.test.ts packages/contracts/src/voiceReview.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/voiceReview/http.test.ts apps/server/src/voiceReview/config.test.ts packages/client-runtime/src/voice-review.test.ts apps/server/scripts/jones/voiceReviewFixture/broker.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/components/voiceReview/voiceReviewActions.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
@@ -999,6 +1049,19 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/updates/systemComposerBanners.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
+      "id": "jones-running-agents",
+      "tests": [
+        "apps/web/src/jones/runningAgents/model.test.ts",
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/runningAgents/model.test.ts",
+        "vp run --filter @t3tools/web test src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -1425,13 +1488,14 @@
         "apps/web/src/jones/workQueue/promptItems.test.ts",
         "apps/web/src/jones/workQueue/promptOrganize.test.ts",
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
+        "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/voiceReview/bridge.test.ts packages/contracts/src/settings.test.ts apps/server/src/jones/workQueueMetadata/WorkQueueMetadataService.test.ts apps/server/src/jones/workQueueMetadata/http.test.ts packages/client-runtime/src/jones/workQueueMetadata.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts packages/contracts/src/jones/workQueueMetadata.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp run --filter @t3tools/web test src/components/settings/settingsSearch.test.ts src/jones/workQueue/classifySentPrompts.test.ts src/jones/workQueue/promptAttention.test.ts src/jones/workQueue/promptItems.test.ts src/jones/workQueue/promptOrganize.test.ts src/jones/workQueue/promptPresentation.test.ts src/jones/workQueue/promptWorkstreams.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web test src/components/settings/settingsSearch.test.ts src/jones/workQueue/classifySentPrompts.test.ts src/jones/workQueue/promptAttention.test.ts src/jones/workQueue/promptItems.test.ts src/jones/workQueue/promptOrganize.test.ts src/jones/workQueue/promptPresentation.test.ts src/jones/workQueue/promptStageMemory.test.ts src/jones/workQueue/promptWorkstreams.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run packages/contracts/src/jones/promptViewSettings.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/components/workQueue/WorkQueuePage.browser.test.tsx src/jones/workQueue/PromptsSettings.browser.test.tsx src/jones/workQueue/SentPrompts.browser.test.tsx src/jones/workQueue/UnifiedQueuePage.browser.test.tsx src/jones/workQueue/WorkQueueMetadataPanel.browser.test.tsx src/jones/workQueue/PromptDetail.browser.test.tsx src/jones/workQueue/PromptList.browser.test.tsx src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx src/components/voiceReview/RecentVoicePrompts.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser --maxWorkers=1",
@@ -1892,6 +1956,39 @@
       ]
     },
     {
+      "id": "jones-provider-recovery-delivery",
+      "tests": [
+        "apps/server/src/orchestration-v2/EffectWorker.test.ts",
+        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts",
+        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+        "packages/provider-pi/src/server/adapter.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/orchestration-v2/EffectWorker.test.ts apps/server/src/orchestration-v2/RunExecutionService.test.ts apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts apps/server/src/orchestration-v2/ProviderContinuationService.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts packages/provider-pi/src/server/adapter.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-recovery-start-parent-stop",
+      "tests": [
+        "apps/server/src/jones/persistence/EventLogPruning.test.ts",
+        "apps/server/src/jones/provider/RecoveryStartParentStop.integration.test.ts",
+        "apps/server/src/jones/provider/UnsentStartRecovery.integration.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/persistence/EventLogPruning.test.ts apps/server/src/jones/provider/RecoveryStartParentStop.integration.test.ts apps/server/src/jones/provider/UnsentStartRecovery.integration.test.ts apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts apps/server/src/orchestration-v2/EffectWorker.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "git diff --check"
+      ]
+    },
+    {
       "id": "jones-deletion-worktree-removal",
       "tests": [
         "apps/server/src/jones/cleanup/DeletionWorktreeRemoval.test.ts",
@@ -2044,6 +2141,7 @@
         "packages/tailscale/src/jones/serveOwnership.test.ts",
         "scripts/lib/dev-share.test.ts",
         "scripts/dev-runner.test.ts",
+        "scripts/jones/dev-runner/voiceQueueEnv.test.ts",
         "packages/ssh/src/tunnel.test.ts",
         "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
         "apps/server/src/jones/hostService/adoption.test.ts",
@@ -2058,7 +2156,7 @@
         "vp run --filter t3 typecheck",
         "vp run --filter @t3tools/tailscale typecheck",
         "vp run --filter @t3tools/scripts typecheck",
-        "vp test run apps/server/src/jones/hostService/linuxPriorityPolicy.test.ts apps/server/src/jones/hostService/systemBootService.test.ts apps/server/src/cloud/bootService.test.ts apps/server/src/cloud/pinnedRuntime.test.ts apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cli/service.test.ts apps/server/src/cli/update.test.ts apps/server/src/cli/pair.test.ts apps/server/src/jones/hostService/artifactVerification.test.ts apps/server/src/jones/hostService/releasePolicy.test.ts apps/server/src/jones/hostService/HostServiceConfig.test.ts apps/server/src/jones/hostService/HostService.test.ts apps/server/src/jones/hostService/cli.test.ts packages/tailscale/src/tailscale.test.ts packages/tailscale/src/jones/serveOwnership.test.ts scripts/lib/dev-share.test.ts scripts/dev-runner.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts apps/server/src/jones/hostService/adoption.test.ts apps/server/src/jones/hostService/privateSetupCompatibility.test.ts apps/server/src/jones/hostService/systemServiceControl.test.ts apps/server/src/jones/hostService/systemAdoption.test.ts"
+        "vp test run apps/server/src/jones/hostService/linuxPriorityPolicy.test.ts apps/server/src/jones/hostService/systemBootService.test.ts apps/server/src/cloud/bootService.test.ts apps/server/src/cloud/pinnedRuntime.test.ts apps/server/src/cloud/selfUpdate.test.ts apps/server/src/cli/service.test.ts apps/server/src/cli/update.test.ts apps/server/src/cli/pair.test.ts apps/server/src/jones/hostService/artifactVerification.test.ts apps/server/src/jones/hostService/releasePolicy.test.ts apps/server/src/jones/hostService/HostServiceConfig.test.ts apps/server/src/jones/hostService/HostService.test.ts apps/server/src/jones/hostService/cli.test.ts packages/tailscale/src/tailscale.test.ts packages/tailscale/src/jones/serveOwnership.test.ts scripts/lib/dev-share.test.ts scripts/dev-runner.test.ts scripts/jones/dev-runner/voiceQueueEnv.test.ts packages/ssh/src/tunnel.test.ts packages/ssh/src/jones/persistentRemoteLifecycle.test.ts apps/server/src/jones/hostService/adoption.test.ts apps/server/src/jones/hostService/privateSetupCompatibility.test.ts apps/server/src/jones/hostService/systemServiceControl.test.ts apps/server/src/jones/hostService/systemAdoption.test.ts"
       ]
     },
     {
@@ -2408,6 +2506,7 @@
         "apps/desktop/src/app/DesktopConnectionCompatibilityHintStore.test.ts",
         "apps/desktop/src/jones/fleetUpdates/store.test.ts",
         "apps/mobile/src/connection/storage.test.ts",
+        "apps/server/src/cloud/serviceLauncherClient.test.ts",
         "apps/server/src/environment/ServerEnvironment.test.ts",
         "apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts",
         "apps/server/src/jones/fleetUpdates/service.test.ts",
@@ -2423,6 +2522,7 @@
         "apps/server/src/jones/updates/preparation/stage.test.ts",
         "apps/server/src/jones/updates/preparation/supervisor.test.ts",
         "apps/server/src/jones/updates/preparation/sweep.test.ts",
+        "apps/server/src/terminal/Manager.test.ts",
         "apps/web/src/connection/storage.test.ts",
         "apps/web/src/jones/fleetUpdates/EnvironmentRow.browser.test.tsx",
         "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
@@ -2431,6 +2531,7 @@
         "apps/web/src/jones/fleetUpdates/blockedHostCommand.test.ts",
         "apps/web/src/jones/fleetUpdates/followerStatus.test.ts",
         "apps/web/src/jones/fleetUpdates/publicationStatus.test.ts",
+        "apps/web/src/jones/fleetUpdates/runtime.test.ts",
         "apps/web/src/jones/fleetUpdates/sourceCurrency.test.ts",
         "packages/client-runtime/src/connection/registry.test.ts",
         "packages/client-runtime/src/jones/fleetUpdates/campaignController.test.ts",
@@ -2441,12 +2542,13 @@
         "packages/contracts/src/jones/ipcUpdateReports.test.ts"
       ],
       "commands": [
-        "vp test run apps/desktop/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/web/src/jones/fleetUpdates/FleetEnrollmentControls.test.tsx apps/web/src/jones/fleetUpdates/blockedHostCommand.test.ts apps/web/src/jones/fleetUpdates/sourceCurrency.test.ts packages/client-runtime/src/jones/fleetUpdates/campaignController.test.ts packages/client-runtime/src/jones/fleetUpdates/updateBridge.test.ts packages/contracts/src/jones/fleetUpdates/source.test.ts packages/client-runtime/src/jones/fleetUpdates/hostBridge.test.ts",
+        "vp test run apps/desktop/src/jones/fleetUpdates/store.test.ts apps/server/src/jones/fleetUpdates/service.test.ts apps/server/src/jones/fleetUpdates/store.test.ts apps/web/src/jones/fleetUpdates/FleetEnrollmentControls.test.tsx apps/web/src/jones/fleetUpdates/blockedHostCommand.test.ts apps/web/src/jones/fleetUpdates/runtime.test.ts apps/web/src/jones/fleetUpdates/sourceCurrency.test.ts packages/client-runtime/src/jones/fleetUpdates/campaignController.test.ts packages/client-runtime/src/jones/fleetUpdates/updateBridge.test.ts packages/contracts/src/jones/fleetUpdates/source.test.ts packages/client-runtime/src/jones/fleetUpdates/hostBridge.test.ts",
         "vp test run packages/client-runtime/src/platform/storageDocument.test.ts packages/client-runtime/src/connection/registry.test.ts apps/web/src/connection/storage.test.ts apps/mobile/src/connection/storage.test.ts apps/desktop/src/app/DesktopConnectionCatalogStore.test.ts apps/desktop/src/app/DesktopConnectionCompatibilityHintStore.test.ts packages/contracts/src/jones/ipcUpdateReports.test.ts",
         "vp test run apps/server/src/environment/ServerEnvironment.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/fleetUpdates/JonesBlockedHostUpdates.browser.test.tsx src/jones/fleetUpdates/EnvironmentRow.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/updates/followerPolicy.test.ts apps/server/src/jones/updates/hostWork.test.ts apps/server/src/jones/updates/UpdateAdmissionFence.test.ts apps/server/src/jones/updates/UpdateAdmissionFence.webhook.test.ts apps/web/src/jones/fleetUpdates/followerStatus.test.ts apps/server/src/jones/updates/handoffOutcome.test.ts",
         "vp test run apps/server/src/jones/updates/preparation/protocol.test.ts apps/server/src/jones/updates/preparation/sweep.test.ts apps/server/src/jones/updates/preparation/supervisor.test.ts apps/server/src/jones/updates/preparation/stage.test.ts apps/server/src/jones/updates/preparation/responsiveness.test.ts apps/server/src/jones/updates/preparation/responsivenessSource.test.ts apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/terminal/Manager.test.ts apps/server/src/cloud/serviceLauncherClient.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/jones/fleetUpdates/publicationStatus.test.ts apps/web/src/jones/fleetUpdates/FleetController.test.tsx apps/web/src/jones/fleetUpdates/followerStatus.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -2825,7 +2927,8 @@
       "commands": [
         "vp test run packages/contracts/src/jones/delegatedTaskWorkspace.test.ts packages/contracts/src/orchestratorMcp.test.ts packages/provider-core/src/jones/orchestrationInstructions.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/orchestrator/tools.test.ts",
         "vp test run apps/server/src/jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.test.ts --maxWorkers=1",
-        "vp test run apps/server/src/orchestration-v2/ThreadLaunchService.test.ts -t \"delegated worktrees|cancels tracked setup|top-level existing-worktree setup running in the background after Stop\" --maxWorkers=1",
+        "vp test run apps/server/src/orchestration-v2/ThreadLaunchService.test.ts -t \"cancels tracked setup\" --maxWorkers=1",
+        "vp test run apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts -t \"top-level existing-worktree setup running in the background after Stop\" --maxWorkers=1",
         "vp test run apps/server/src/orchestration-v2/ThreadManagementService.test.ts apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts apps/server/src/orchestration-v2/ThreadStop.test.ts apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts --maxWorkers=1",
         "vp test run apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts --maxWorkers=1",
         "vp run --filter @t3tools/contracts --filter @t3tools/provider-core --filter t3 --concurrency-limit 1 typecheck",
@@ -2932,6 +3035,7 @@
         "apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts",
+        "apps/server/src/jones/mcp/callerKeyNamespace.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts",
         "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -2955,8 +3059,8 @@
       ],
       "commands": [
         "vp test run apps/server/src/jones/orchestration/IdleWorktreeAdmission.test.ts apps/server/src/jones/orchestration/IdleWorktreeAdmission.integration.test.ts apps/server/src/jones/persistence/Migrations/135_JonesIdleWorktreeAdmission.test.ts apps/server/src/jones/updates/migrationPlan.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run packages/contracts/src/jones/clientLaunch.test.ts apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts packages/contracts/src/orchestratorMcp.test.ts apps/server/src/jones/persistence/ForeignHistoryCompatibility.test.ts apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/McpToolAccess.race.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts apps/server/src/mcp/toolkits/core.test.ts apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/jones/nativeCreation/NativeCreationRepositoryMigration.test.ts apps/server/src/jones/persistence/Migrations.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp lint apps/server/src/ws.ts packages/contracts/src/jones/clientLaunch.ts packages/contracts/src/jones/clientLaunch.test.ts packages/contracts/src/index.ts packages/contracts/src/orchestratorMcp.ts apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.ts apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.test.ts apps/server/src/jones/persistence/JonesMigrations.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.ts apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts apps/server/src/mcp/toolkits/project/tools.ts apps/server/src/mcp/toolkits/project/handlers.ts apps/server/src/mcp/McpToolAccess.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts packages/shared/src/t3McpToolPresentation.ts packages/shared/src/t3McpToolPresentation.test.ts packages/client-runtime/src/t3ToolSummary.ts packages/client-runtime/src/t3ToolSummary.test.ts apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/jones/nativeCreation/NativeCreationRepositoryMigration.test.ts apps/server/src/jones/persistence/Migrations.test.ts",
+        "vp test run packages/contracts/src/jones/clientLaunch.test.ts apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/jones/mcp/callerKeyNamespace.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts packages/contracts/src/orchestratorMcp.test.ts apps/server/src/jones/persistence/ForeignHistoryCompatibility.test.ts apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/McpToolAccess.race.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts apps/server/src/mcp/toolkits/core.test.ts apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/jones/nativeCreation/NativeCreationRepositoryMigration.test.ts apps/server/src/jones/persistence/Migrations.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/ws.ts packages/contracts/src/jones/clientLaunch.ts packages/contracts/src/jones/clientLaunch.test.ts packages/contracts/src/index.ts packages/contracts/src/orchestratorMcp.ts apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.ts apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.test.ts apps/server/src/jones/persistence/JonesMigrations.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.ts apps/server/src/jones/mcp/callerKeyNamespace.ts apps/server/src/jones/mcp/callerKeyNamespace.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.ts apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts apps/server/src/mcp/toolkits/project/tools.ts apps/server/src/mcp/toolkits/project/handlers.ts apps/server/src/mcp/McpToolAccess.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts packages/shared/src/t3McpToolPresentation.ts packages/shared/src/t3McpToolPresentation.test.ts packages/client-runtime/src/t3ToolSummary.ts packages/client-runtime/src/t3ToolSummary.test.ts apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/jones/nativeCreation/NativeCreationRepositoryMigration.test.ts apps/server/src/jones/persistence/Migrations.test.ts",
         "vp run --filter @t3tools/contracts --filter t3 --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp run --filter @t3tools/shared test src/t3McpToolPresentation.test.ts --maxWorkers=1",
@@ -2977,12 +3081,12 @@
         "apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts",
         "apps/server/src/jones/requestEconomy/foregroundReads.test.ts",
         "apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts",
-        "packages/shared/src/httpObservability.test.ts",
+        "packages/shared/src/observability.test.ts",
         "apps/server/src/checkpointing/CheckpointDiffQuery.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/vcs/VcsProcess.test.ts apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts packages/client-runtime/src/state/threadCommands.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/jones/requestEconomy/foregroundReads.test.ts apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts packages/shared/src/httpObservability.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/requestEconomy/foregroundReads.test.ts apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts packages/shared/src/observability.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/jones/requestEconomy/GitActionsControl.browser.test.tsx --maxWorkers=1",
         "vp run --filter @t3tools/mobile test src/state/use-selected-thread-git-state.test.tsx --maxWorkers=1",
         "vp run test:perf:v2-wire",
@@ -3017,7 +3121,7 @@
       ],
       "commands": [
         "vp test run apps/server/src/jones/scheduledTasks/ apps/server/src/scheduledTasks/ --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts -t \"restarted watch reactor\"",
+        "vp test run apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts -t \"restarted watch reactor\"",
         "vp test run apps/server/src/jones/persistence/ apps/server/src/jones/nativeCreation/NativeCreationRepositoryMigration.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
@@ -3027,6 +3131,9 @@
     {
       "id": "jones-cross-host-integration",
       "tests": [
+        "apps/server/src/jones/remoteDelegation/Lifecycle.test.ts",
+        "apps/server/src/peer/RemoteDelegation.test.ts",
+        "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
         "apps/server/src/mcp/McpToolAccess.test.ts",
         "apps/server/src/mcp/McpHttpServer.test.ts",
         "apps/server/src/mcp/linkOrigin.test.ts",
@@ -3045,6 +3152,7 @@
         "apps/mobile/src/features/threads/threadAgentsPresentation.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/src/jones/remoteDelegation/Lifecycle.test.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/orchestration-v2/ThreadManagementService.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/McpHttpServer.test.ts apps/server/src/mcp/linkOrigin.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts packages/client-runtime/src/state/peerLinks.test.ts packages/client-runtime/src/state/commandPermissions.test.ts apps/mobile/src/jones/linkedEnvironments/threadAgentsPresentation.test.ts apps/mobile/src/features/threads/threadAgentsPresentation.test.ts apps/mobile/src/state/thread-order.test.ts apps/mobile/src/features/home/useThreadListActions.test.ts apps/server/src/mcp/TaskCancelNativeSubagent.integration.test.ts apps/server/src/mcp/OrchestratorMcpService.activity.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/components/ThreadNotificationCoordinator.badge.browser.test.ts src/components/chat/MessagesTimeline.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --filter @t3tools/web --filter @t3tools/mobile --filter t3 --concurrency-limit 1 typecheck",
@@ -3103,6 +3211,10 @@
     {
       "id": "jones-remote-delegation",
       "tests": [
+        "apps/server/src/jones/remoteDelegation/FollowUp.test.ts",
+        "apps/server/src/jones/remoteDelegation/SendIngress.test.ts",
+        "apps/server/src/jones/orchestration/RemoteSendReceiptStore.test.ts",
+        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts",
         "apps/server/src/jones/remoteDelegation/IntentStore.test.ts",
@@ -3118,9 +3230,13 @@
         "apps/server/src/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/remoteDelegation/PeerMonitor.test.ts",
         "apps/server/src/jones/remoteDelegation/shared.test.ts",
-        "apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts"
+        "apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+        "apps/server/src/orchestration-v2/ThreadStop.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/orchestration-v2/ThreadStop.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/remoteDelegation/FollowUp.test.ts apps/server/src/jones/remoteDelegation/SendIngress.test.ts apps/server/src/jones/orchestration/RemoteSendReceiptStore.test.ts apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts apps/server/src/jones/remoteDelegation/IntentStore.test.ts apps/server/src/jones/remoteDelegation/Lifecycle.test.ts apps/server/src/orchestration-v2/ThreadManagementService.test.ts apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/server/src/jones/remoteDelegation/FinalText.test.ts apps/server/src/jones/remoteDelegation/ChildProgress.test.ts apps/server/src/jones/remoteDelegation/BlockingQuestions.test.ts apps/server/src/jones/remoteDelegation/ObservationHooks.test.ts apps/server/src/jones/remoteDelegation/PeerMonitor.test.ts apps/server/src/jones/remoteDelegation/shared.test.ts packages/contracts/src/jones/remoteTaskObservation.test.ts apps/server/src/mcp/OrchestratorMcpService.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -3476,6 +3592,9 @@
       "id": "jones-context-handoff-recovery",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexHandoffCompaction.test.ts",
+        "apps/server/src/jones/provider/codex/CodexInlineHandoffRejection.test.ts",
+        "apps/server/src/jones/provider/codex/CodexLateStartRecovery.test.ts",
+        "packages/effect-codex-app-server/src/protocol.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
@@ -3483,7 +3602,9 @@
         "apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.test.ts apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts apps/server/src/jones/provider/codex/CodexHandoffCompaction.test.ts apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.test.ts apps/server/src/jones/provider/codex/CodexInlineHandoffRejection.test.ts apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts apps/server/src/jones/provider/codex/CodexHandoffCompaction.test.ts apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/provider/codex/CodexLateStartRecovery.test.ts packages/effect-codex-app-server/src/protocol.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter effect-codex-app-server typecheck",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -4709,7 +4830,7 @@
       "id": "jones-install-qualification-fixture-lifecycle",
       "tests": ["infra/task-cache/src/runHook.test.ts"],
       "commands": [
-        "vp test run infra/task-cache/src/runHook.test.ts -t \"uses one machine hook across fresh worktrees\" --maxWorkers=1 --no-file-parallelism",
+        "vp test run infra/task-cache/src/runHook.test.ts --maxWorkers=1 --no-file-parallelism",
         "node --test --test-concurrency=1 scripts/jones/updates/install-preview-qualification.node-test.mjs",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -4895,6 +5016,7 @@
         "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
+        "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts"
@@ -4908,6 +5030,7 @@
         "vp test run apps/server/src/jones/threadConfiguration/SharedSessionWorkspace.test.ts apps/server/src/jones/providerRetirement/accountTransferRetirement.test.ts apps/server/src/jones/providerRetirement/AccountTransferRetirement.integration.test.ts apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts apps/server/src/jones/providerRetirement/RetirementLedger.test.ts apps/server/src/jones/provider/codex/CodexRetirement.test.ts apps/server/src/jones/orchestration/LateSteer.test.ts apps/server/src/jones/threadConfiguration/prepareExecutionSession.test.ts apps/server/src/orchestration-v2/ProviderSessionManager.test.ts apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts apps/server/src/orchestration-v2/EffectWorker.test.ts apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/providerRetirement/writerAbsence.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/orchestration/ControlAdmission.test.ts apps/server/src/jones/orchestration/RestartPreparation.test.ts apps/server/src/jones/runtime/RuntimeStop.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -5040,7 +5163,8 @@
         "packages/effect-codex-app-server/src/protocol.test.ts",
         "packages/client-runtime/src/jones/planCreationOperation.test.ts",
         "apps/web/src/jones/pendingSends/planCreation.test.ts",
-        "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts"
+        "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts",
+        "apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts"
       ],
       "commands": [
         "vp test run apps/server/src/provider/ProviderInstanceRegistry.test.ts apps/server/src/provider/ProviderRegistry.test.ts apps/server/src/provider/providerStatusCache.test.ts apps/server/src/jones/provider/catalog/cachePublication.test.ts apps/server/src/jones/provider/catalog/publication.integration.test.ts apps/server/src/jones/provider/catalog/modelOptions.integration.test.ts apps/server/src/provider/providerCompatibility.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -5048,7 +5172,7 @@
         "vp test run apps/server/src/jones/mcp/admissionReplay.integration.test.ts apps/server/src/mcp/OrchestratorMcpService.test.ts apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts apps/server/src/orchestration-v2/ThreadManagementService.test.ts apps/server/src/orchestration-v2/CommandPolicy.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/relay/AgentAwarenessRelay.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/remoteAdmissionIntegration/RequestContextAdmission.http.test.ts apps/server/src/jones/remoteAdmissionIntegration/registration.test.ts apps/server/src/jones/threadResultDependencies/AdmissionObservation.integration.test.ts apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts apps/server/src/orchestration-v2/Adapters/GrokAdapterV2.test.ts apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/provider/ProviderAuthService.test.ts apps/server/src/provider/providerInstallation.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/mobile/src/dependency-graph.test.ts apps/mobile/src/reactCompilerCoverage.test.ts apps/mobile/src/state/edit-pending-thread-message.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts apps/mobile/src/jones/threadConfiguration/outboxDrainReplay.test.ts apps/mobile/src/jones/threadConfiguration/outboxRecovery.test.ts apps/mobile/src/jones/threadConfiguration/outboxSelection.test.ts apps/mobile/src/state/thread-outbox.test.ts apps/mobile/src/state/threadOutboxDelivery.test.ts apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts apps/mobile/src/state/thread-outbox-removal.test.ts apps/mobile/src/state/use-composer-drafts.test.ts apps/mobile/src/state/edit-pending-thread-message.test.ts apps/mobile/src/state/pending-thread-creation.test.ts apps/mobile/src/state/composer-attachment-uploads.test.ts apps/mobile/src/state/thread-task-permissions.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/mobile/src/jones/threadConfiguration/outboxDelivery.test.ts apps/mobile/src/jones/threadConfiguration/outboxDrainReplay.test.ts apps/mobile/src/jones/threadConfiguration/outboxRecovery.test.ts apps/mobile/src/jones/threadConfiguration/outboxSelection.test.ts apps/mobile/src/state/thread-outbox.test.ts apps/mobile/src/state/threadOutboxDelivery.test.ts apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts apps/mobile/src/state/thread-outbox-removal.test.ts apps/mobile/src/state/use-composer-drafts.test.ts apps/mobile/src/state/edit-pending-thread-message.test.ts apps/mobile/src/state/pending-thread-creation.test.ts apps/mobile/src/state/composer-attachment-uploads.test.ts apps/mobile/src/state/thread-task-permissions.test.ts apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/jones/pendingSends/recovery.browser.test.tsx apps/web/src/jones/threadConfiguration/providerAvailability.browser.test.tsx apps/web/src/jones/threadConfiguration/sendPaths.browser.test.tsx apps/web/src/jones/pendingSends/app.browser.test.tsx apps/web/src/jones/pendingSends/PendingSendStatus.browser.test.tsx apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
         "vp run --filter t3 typecheck",
@@ -5498,6 +5622,7 @@
         "apps/mobile/src/features/workstreams/personalStorage.test.ts",
         "apps/web/src/jones/workstreams/personalThreadReorder.test.ts",
         "apps/web/src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "apps/web/src/jones/workstreams/personalSidebarPlacement.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalThreadDrag.browser.test.tsx",
         "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
         "apps/web/src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx",
@@ -5519,8 +5644,7 @@
         "vp test run apps/desktop/src/jones/workstreams/personalStartup.test.ts apps/mobile/src/features/workstreams/personalPresentation.test.ts apps/server/src/jones/workstreams/personal/service.test.ts apps/server/src/jones/workstreamsLegacyHttp.test.ts apps/web/src/jones/workstreams/personalNotifications.test.ts apps/web/src/jones/workstreams/personalPresentation.test.ts packages/client-runtime/src/jones/workstreams/personal/controller.test.ts packages/contracts/src/jones/workstreamsPersonal.test.ts packages/contracts/src/jones/workstreamsPersonalRpc.test.ts packages/contracts/src/jones/workstreamsPersonalHttp.test.ts apps/server/src/jones/workstreams/personal/bearerHttp.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/jones/workstreams/personalNative.browser.test.tsx src/jones/workstreams/personalSettings.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "cd apps/mobile && vp test run --project unit src/features/workstreams/personalStorage.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/web/src/jones/workstreams/personalThreadReorder.test.ts src/jones/workstreams/personalThreadWindow.test.ts --maxWorkers=1 --no-file-parallelism",
-        "cd apps/web && vp test run --project browser src/jones/workstreams/personalSidebarOrder.browser.test.tsx src/jones/workstreams/personalThreadDrag.browser.test.tsx src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx src/jones/workstreams/personalThreadWindow.browser.test.tsx src/jones/workstreams/personalInlineRename.browser.test.tsx src/jones/workstreams/personalBulkControls.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/workstreams/personalSidebarOrder.browser.test.tsx src/jones/workstreams/personalSidebarPlacement.browser.test.tsx src/jones/workstreams/personalThreadDrag.browser.test.tsx src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx src/jones/workstreams/personalThreadWindow.browser.test.tsx src/jones/workstreams/personalInlineRename.browser.test.tsx src/jones/workstreams/personalBulkControls.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project unit src/jones/workstreams/personalThreadPlacement.test.ts src/jones/workstreams/personalThreadReorder.test.ts src/jones/workstreams/personalThreadWindow.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project unit src/reactCompilerCoverage.test.ts -t 'Workstream(NativeSidebar|SidebarSection)|PersonalWorkstreamTitleEditor|PersonalSidebarGroupHeader|PersonalStatusPill|PersonalWorkstreamsHeader' --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project unit src/hooks/useThreadActionMenu.test.ts src/components/threadActionMenu.logic.test.ts --maxWorkers=1 --no-file-parallelism",
@@ -5685,14 +5809,14 @@
         "apps/server/src/jones/storageCleanup/RetirementReport.test.ts",
         "apps/server/src/jones/mcp/storageCleanup/handlers.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
-        "apps/web/src/jones/storageCleanupResults/runStatus.test.ts",
-        "apps/web/src/jones/storageCleanupResults/retirementCopy.test.ts",
+        "apps/web/src/jones/storageCleanupResults/runStatus.node-test.mjs",
+        "apps/web/src/jones/storageCleanupResults/retirementCopy.node-test.mjs",
         "apps/web/src/jones/storageCleanupResults/CleanupResults.preserve.browser.test.tsx",
         "apps/server/src/jones/workspaceRetirement/PreserveOutcome.test.ts",
         "packages/contracts/src/jones/storageCleanupReportStatus.test.ts"
       ],
       "commands": [
-        "vp test run apps/web/src/jones/storageCleanupResults/runStatus.test.ts apps/web/src/jones/storageCleanupResults/retirementCopy.test.ts packages/contracts/src/jones/storageCleanupReportStatus.test.ts apps/server/src/jones/workspaceRetirement/OwnerAction.test.ts apps/server/src/jones/workspaceRetirement/PreserveOutcome.test.ts apps/server/src/jones/storageCleanup/RetirementReport.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run packages/contracts/src/jones/storageCleanupReportStatus.test.ts apps/server/src/jones/workspaceRetirement/OwnerAction.test.ts apps/server/src/jones/workspaceRetirement/PreserveOutcome.test.ts apps/server/src/jones/storageCleanup/RetirementReport.test.ts --maxWorkers=1 --no-file-parallelism",
         "TZ=America/New_York node --test --test-concurrency=1 apps/web/src/jones/storageCleanupResults/runStatus.node-test.mjs apps/web/src/jones/storageCleanupResults/retirementCopy.node-test.mjs",
         "vp test run apps/server/src/jones/storageCleanup/ReportRead.test.ts apps/server/src/jones/mcp/storageCleanup/handlers.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run --project browser src/components/settings/StorageSettings.browser.test.tsx src/jones/storageCleanupResults/CleanupResults.preserve.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
@@ -5903,6 +6027,169 @@
       "commands": [
         "vp test run apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-history-navigation-shortcuts",
+      "tests": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
+        "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx apps/web/src/components/UsageToggleShortcut.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/web/src/components/AppSidebarLayout.tsx apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-history-navigation-focus",
+      "tests": [
+        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
+        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx",
+        "apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/navigation/historyShortcutFocus.test.ts apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/web/src/jones/navigation/historyShortcutFocus.ts apps/web/src/components/AppSidebarLayout.tsx apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-claude-start-refusal",
+      "tests": [
+        "packages/provider-core/src/server/jones/startRefusal.test.ts",
+        "apps/server/src/jones/provider/prePromptStartRetry.test.ts",
+        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/provider-core/src/server/jones/startRefusal.test.ts packages/provider-core/src/server/failure.test.ts apps/server/src/jones/provider/prePromptStartRetry.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts -t \"busy continued Claude session|retains missed images\" --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint packages/provider-core/src/server/jones/startRefusal.ts apps/server/src/jones/provider/prePromptStartRetry.ts",
+        "vp run --filter @t3tools/provider-core typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts",
+        "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts apps/server/src/jones/orchestration/LimitedChildResult.test.ts apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts -t \"scheduled usage-limit continuation\" --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts -t \"usage-limit\" --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/orchestration/LimitResumeOutcome.ts apps/server/src/jones/orchestration/LimitedChildResult.ts apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-codex-undecodable-lifecycle",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
+        "packages/effect-codex-app-server/src/client.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts packages/effect-codex-app-server/src/client.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts packages/effect-codex-app-server/src/client.ts",
+        "vp run --filter effect-codex-app-server typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-claude-limit-notice",
+      "tests": [
+        "apps/server/src/jones/provider/claudeLimitNotice.test.ts",
+        "packages/client-runtime/src/jones/providerLimitNotice.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/claudeLimitNotice.test.ts packages/client-runtime/src/jones/providerLimitNotice.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/provider/claudeLimitNotice.ts packages/client-runtime/src/jones/providerLimitNotice.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts packages/client-runtime/src/state/threadExecution.ts",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts apps/desktop/src/backend/DesktopBackendManager.test.ts apps/desktop/src/app/DesktopStartupRecovery.test.ts",
+        "vp lint apps/desktop/src/jones/backendSupervision apps/desktop/src/backend/DesktopBackendManager.ts apps/desktop/src/app/DesktopStartupRecovery.ts",
+        "vp run --filter @t3tools/desktop typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-desktop-local-session",
+      "tests": [
+        "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
+        "apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
+        "apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts",
+        "apps/desktop/src/backend/DesktopLocalEnvironmentAuth.test.ts",
+        "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/desktop/src/jones/localSession/currentBearerToken.test.ts apps/desktop/src/jones/updates/jonesNativePreparation.test.ts apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts apps/desktop/src/backend/DesktopLocalEnvironmentAuth.test.ts",
+        "vp test run apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts apps/web/src/environments/primary/httpLayer.test.ts",
+        "vp lint apps/desktop/src/jones/localSession/currentBearerToken.ts apps/web/src/jones/localSession/desktopBearer.ts apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts apps/desktop/src/jones/updates/jonesNativePreparation.ts apps/desktop/src/jones/updates/jonesQuitPreparation.ts apps/desktop/src/updates/DesktopUpdates.ts apps/desktop/src/ipc/methods/window.ts apps/web/src/environments/primary/desktopAuth.ts apps/web/src/connection/platform.ts",
+        "vp run --filter @t3tools/desktop typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-project-root-recovery",
+      "tests": [
+        "apps/server/src/jones/projectRootRecovery/Checkout.test.ts",
+        "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.test.ts",
+        "apps/server/src/jones/workspaceRetirement/ProjectRootRefusal.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+      ],
+      "commands": [
+        "cd apps/server && vp test run --maxWorkers=1 src/jones/projectRootRecovery/Checkout.test.ts src/jones/projectRootRecovery/ProjectRootRecovery.test.ts src/jones/workspaceRetirement/ProjectRootRefusal.test.ts src/jones/persistence/Migrations.test.ts src/jones/persistence/UpstreamIsolation.test.ts src/jones/updates/migrationPlan.test.ts src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "git diff --check"
+      ]
+    },
+    {
+      "id": "jones-settings-file-health",
+      "tests": [
+        "apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts",
+        "packages/contracts/src/jones/settingsHealth.test.ts",
+        "packages/client-runtime/src/jones/settingsFileIssues.test.ts",
+        "apps/server/src/serverSettings.test.ts",
+        "packages/client-runtime/src/state/serverConfigProjection.test.ts",
+        "apps/server/src/ws.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts packages/contracts/src/jones/settingsHealth.test.ts packages/client-runtime/src/jones/settingsFileIssues.test.ts apps/server/src/serverSettings.test.ts packages/client-runtime/src/state/serverConfigProjection.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/ws.test.ts -t \"config|settings.json\" --maxWorkers=1",
+        "vp lint apps/server/src/jones/settingsHealth/SettingsFileHealth.ts packages/contracts/src/jones/settingsHealth.ts packages/client-runtime/src/jones/settingsFileIssues.ts apps/server/src/serverSettings.ts apps/server/src/ws.ts packages/contracts/src/server.ts packages/contracts/src/settings.ts packages/client-runtime/src/state/serverConfigProjection.ts",
+        "vp run --filter @t3tools/contracts typecheck",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     }

@@ -19,6 +19,7 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import {
   makeEventNdjsonLogStore,
@@ -481,27 +482,82 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     }),
   );
 
-  it.effect("retires a thread log once a retention interval passes without writes", () =>
+  it.effect("counts abandoned rotation payloads toward the log budget", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
       const basePath = NodePath.join(tempDir, "events.log");
-      const finishedPath = ownedLogPath(basePath, "finished");
-      const activePath = ownedLogPath(basePath, "active");
+      const abandoned = ownedLogPath(basePath, "abandoned");
+      const unrelated = ownedLogPath(basePath, "unrelated");
+      const rotation = [
+        `${abandoned}.rotating`,
+        `${abandoned}.rotating.oldest`,
+        `${abandoned}.rotating.json`,
+        `${abandoned}.2`,
+      ];
 
       try {
-        const store = yield* makeEventNdjsonLogStore(basePath, {
-          batchWindowMs: 0,
-        });
+        for (const file of rotation) {
+          NodeFS.writeFileSync(file, "pending");
+          NodeFS.utimesSync(file, 1, 1);
+        }
+        NodeFS.truncateSync(rotation[0]!, 512 * 1024 * 1024);
+        NodeFS.utimesSync(rotation[0]!, 1, 1);
+        NodeFS.writeFileSync(unrelated, "unrelated");
+        NodeFS.utimesSync(unrelated, 2, 2);
+
+        const store = yield* makeEventNdjsonLogStore(basePath);
+        yield* store.close();
+        assert.equal(
+          rotation.some((file) => NodeFS.existsSync(file)),
+          false,
+        );
+        assert.equal(NodeFS.readFileSync(unrelated, "utf8"), "unrelated");
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.effect("retires a thread log once a retention interval passes without writes", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tempDir = yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"))),
+          (directory) =>
+            Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+        );
+        const basePath = NodePath.join(tempDir, "events.log");
+        const finishedPath = ownedLogPath(basePath, "finished");
+        const activePath = ownedLogPath(basePath, "active");
+        const maxTotalBytes = 1_024;
+        const finishedRemoved = yield* Deferred.make<void>();
+        const remove = NodeFS.promises.rm;
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi.spyOn(NodeFS.promises, "rm").mockImplementation(async (filePath, options) => {
+              await remove(filePath, options);
+              if (filePath === finishedPath) Deferred.doneUnsafe(finishedRemoved, Effect.void);
+            }),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+        const store = yield* Effect.acquireRelease(
+          makeEventNdjsonLogStore(basePath, { batchWindowMs: 0, maxTotalBytes }),
+          (store) => store.close(),
+        );
         const logger = store.logger("native");
 
         yield* logger.write({ id: "finished-first" }, ThreadId.make("finished"));
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("4 minutes");
         yield* logger.write({ id: "active-first" }, ThreadId.make("active"));
         assert.equal(NodeFS.existsSync(finishedPath), true);
-        NodeFS.truncateSync(finishedPath, 512 * 1024 * 1024 + 1);
+        NodeFS.truncateSync(finishedPath, maxTotalBytes + 1);
+        const finishedMtimeSeconds = NodeFS.statSync(activePath).mtimeMs / 1_000 - 1;
+        NodeFS.utimesSync(finishedPath, finishedMtimeSeconds, finishedMtimeSeconds);
 
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("1 minute");
         yield* logger.write({ id: "active-second" }, ThreadId.make("active"));
+        yield* Deferred.await(finishedRemoved);
         assert.equal(NodeFS.existsSync(finishedPath), false);
         assert.equal(NodeFS.existsSync(activePath), true);
 
@@ -514,10 +570,8 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
             .map((line) => parseLogLine(line).payload),
           ['{"id":"finished-again"}'],
         );
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
+      }),
+    ),
   );
 
   it.effect("attributes batches that were written before a later chunk fails", () =>

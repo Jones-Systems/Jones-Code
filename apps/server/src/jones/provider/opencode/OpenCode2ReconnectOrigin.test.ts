@@ -111,6 +111,11 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
   replyData("permission.list", []),
   out("session.form.list", { sessionID: SESSION }),
   replyData("session.form.list", []),
+  out("session.update", {
+    sessionID: SESSION,
+    permissions: [...sessionInfo.permissions, { action: "t3u-*", resource: "*", effect: "deny" }],
+  }),
+  reply("session.update", null),
   out("session.instructions.entry.put", { sessionID: SESSION, key: "t3-code", value: "<any>" }),
   reply("session.instructions.entry.put", null),
   out("session.prompt", { sessionID: SESSION, id: PROMPT_ID, text: "<any>" }),
@@ -209,7 +214,10 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
       Effect.forkScoped,
     );
     yield* runtime.startTurn({
-      appThread: { title: "Prime check" } as OrchestrationV2AppThread,
+      appThread: {
+        title: "Prime check",
+        lineage: { parentThreadId: null },
+      } as OrchestrationV2AppThread,
       threadId,
       runId: RunId.make("run:opencode2-adapter"),
       runOrdinal: 1,

@@ -90,6 +90,8 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   private var autoCorrect = true
   private var spellCheck = true
   private var nativeEventCount = 0
+  private var resetGeneration = 0
+  private var lastPasteEventCount = 0
 
   init {
     editor.setBackgroundColor(Color.TRANSPARENT)
@@ -119,13 +121,8 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     }
     editor.pasteContextListener = { payload ->
       nativeEventCount += 1
-      onComposerPasteContext(
-        payload + mapOf(
-          "value" to editor.text.toString(),
-          "eventCount" to nativeEventCount,
-          "selection" to currentSelectionPayload(),
-        )
-      )
+      lastPasteEventCount = nativeEventCount
+      onComposerPasteContext(payload + editorEventPayload())
     }
     val contextGestures =
       GestureDetector(
@@ -163,14 +160,8 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     }
     editor.pasteTextListener = { text, start, end ->
       nativeEventCount += 1
-      onComposerPasteText(
-        mapOf(
-          "value" to editor.text.toString(),
-          "eventCount" to nativeEventCount,
-          "text" to text,
-          "selection" to currentSelectionPayload(start, end),
-        ),
-      )
+      lastPasteEventCount = nativeEventCount
+      onComposerPasteText(editorEventPayload(start, end) + ("text" to text))
     }
     editor.submitListener = { alternate ->
       onComposerSubmit(mapOf("alternate" to alternate))
@@ -194,16 +185,8 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
 
         override fun afterTextChanged(editable: Editable?) {
           if (applyingNativeValue) return
-          val nextValue = editable.toString()
-          val selection = currentSelectionPayload()
           nativeEventCount += 1
-          onComposerChange(
-            mapOf(
-              "value" to nextValue,
-              "selection" to selection,
-              "eventCount" to nativeEventCount,
-            ),
-          )
+          onComposerChange(editorEventPayload())
           emitContentSizeIfNeeded()
         }
       },
@@ -226,10 +209,15 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
       return
     }
     val mostRecentEventCount = document.optInt("mostRecentEventCount", -1)
-    if (mostRecentEventCount < nativeEventCount) return
+    val nextGeneration = document.optInt("resetGeneration", 0)
+    if (mostRecentEventCount < 0 || nextGeneration < resetGeneration) return
+
+    // A parent reset replaces the draft even when JS has not received its last native edit.
+    val isReset = nextGeneration > resetGeneration
+    if (!isReset && mostRecentEventCount < nativeEventCount) return
 
     val value = document.optString("value")
-    if (document.optBoolean("isNativeEcho") && editor.text.toString() != value) return
+    if (!isReset && document.optBoolean("isNativeEcho") && editor.text.toString() != value) return
 
     val nextTokensJson = document.optString("tokensJson", "[]")
     val nextTokens = if (nextTokensJson == tokensJson) tokens else parseTokens(nextTokensJson)
@@ -240,6 +228,12 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
 
     applyingNativeValue = true
     try {
+      if (isReset) {
+        resetGeneration = nextGeneration
+        lastPasteEventCount = 0
+        BaseInputConnection.removeComposingSpans(editor.editableText)
+      }
+      nativeEventCount = mostRecentEventCount
       if (valueChanged) {
         editor.setText(value)
       }
@@ -284,6 +278,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
   }
 
   fun setFontFamily(fontFamily: String) {
+    chipTypeface = T3ContextChip.typefaceFor(fontFamily)
     editor.typeface = if (fontFamily.contains("Mono", ignoreCase = true)) {
       Typeface.MONOSPACE
     } else {
@@ -291,6 +286,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
     }
     applyLineHeight()
     editor.applyPlaceholder()
+    applyTokenSpans()
   }
 
   fun setFontSize(fontSize: Float) {
@@ -440,18 +436,26 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
       "end" to maxOf(start, end).coerceAtLeast(0),
     )
 
+  private fun editorEventPayload(
+    start: Int = editor.selectionStart,
+    end: Int = editor.selectionEnd
+  ): Map<String, Any> =
+    mapOf(
+      "value" to editor.text.toString(),
+      "selection" to currentSelectionPayload(start, end),
+      "eventCount" to nativeEventCount,
+      "resetGeneration" to resetGeneration,
+    )
+
+  fun readState(): Map<String, Any> =
+    editorEventPayload() + ("pasteEventCount" to lastPasteEventCount)
+
   private fun emitSelectionChange(start: Int, end: Int) {
     // Caret moves advance the revision counter like text edits do: a
     // controlled payload computed before this move is stale and must fail the
     // revision guard instead of yanking the caret back mid-typing.
     nativeEventCount += 1
-    onComposerSelectionChange(
-      mapOf(
-        "value" to editor.text.toString(),
-        "selection" to currentSelectionPayload(start, end),
-        "eventCount" to nativeEventCount,
-      ),
-    )
+    onComposerSelectionChange(editorEventPayload(start, end))
   }
 
   private fun emitContentSizeIfNeeded() {
@@ -489,6 +493,8 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
       x >= minOf(left, right) && x <= maxOf(left, right)
   }
 
+  private var chipTypeface = T3ContextChip.typefaceFor("DMSans-Regular")
+
   private fun applyTokenSpans() {
     val editable = editor.text ?: return
     editable.getSpans(
@@ -511,6 +517,7 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
               tintsIcon = token.tintsIcon
             ),
             fontSize = editor.textSize,
+            chipTypeface = chipTypeface,
             color = T3ContextChip.color(token.accent, editor.currentTextColor),
             maximumWidth = (
               editor.width.takeIf {

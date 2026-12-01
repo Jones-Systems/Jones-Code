@@ -504,9 +504,7 @@ it("lints an Astro component and runs knip when only it changed", () => {
     "--no-error-on-unmatched-pattern",
     page,
   ]);
-  const commands = calls.map(({ args }) => args);
-  expect(commands).toContainEqual(["exec", "knip", "--include", "files"]);
-  expect(commands).toContainEqual(["exec", "knip", "--exports"]);
+  expect(calls.map(({ args }) => args)).toContainEqual(["run", "knip:check"]);
 });
 
 it.each(["install", "lint"])("reports a failing %s step with its output", (step) => {

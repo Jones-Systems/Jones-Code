@@ -19,6 +19,7 @@ import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -128,10 +129,9 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped();
-        // ServerEnvironment is constructed first, as in the real server bootstrap.
-        const environment = yield* ServerEnvironment.ServerEnvironment.pipe(
-          Effect.provide(layerServerEnvironment(baseDir)),
-        );
+        // Keep the environment's background reads scoped to both descriptor requests.
+        const services = yield* Layer.build(layerServerEnvironment(baseDir));
+        const environment = Context.get(services, ServerEnvironment.ServerEnvironment);
         const before = yield* environment.getDescriptor;
         expect(before.capabilities.workstreamsPersonal).toEqual({ version: 1 });
         for (const key of [
@@ -196,6 +196,7 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
       );
       expect(served.jonesSource).toBeDefined();
       expect(served.capabilities.workstreamsPersonalHttp).toEqual({ version: 1 });
+      expect(served.capabilities.voiceReview).toEqual({ version: 1 });
       const maximal: ExecutionEnvironmentDescriptor = {
         ...served,
         label: "Synthetic environment label of typical hostname size",

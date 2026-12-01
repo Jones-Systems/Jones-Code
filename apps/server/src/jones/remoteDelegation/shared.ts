@@ -2,7 +2,6 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 
 /**
@@ -47,13 +46,7 @@ export const isTerminalStatus = (status: string): boolean =>
 const BACKOFF_BASE = Duration.seconds(2);
 const BACKOFF_CAP = Duration.minutes(5);
 
-/** Retry delays from two seconds, doubling to a five minute cap, each jittered by 20%. */
-export const backoffSchedule = Schedule.exponential(BACKOFF_BASE).pipe(
-  Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, BACKOFF_CAP))),
-  Schedule.jittered,
-);
-
-/** The same delays for a caller that tracks failures itself. `failures` counts from one. */
+/** Retry delays double from two seconds to five minutes, starting at attempt one. */
 export const backoffDelayMillis = (failures: number, jitter: number): number =>
   Math.min(
     Duration.toMillis(BACKOFF_CAP),

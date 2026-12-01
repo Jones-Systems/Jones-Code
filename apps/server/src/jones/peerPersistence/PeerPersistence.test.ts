@@ -286,6 +286,7 @@ it.effect("only upstream's own migrations and dev-copy script name upstream's li
       "scripts/migrate-dev-db.ts",
       "src/persistence/Migrations/070_PeerLinks.ts",
       "src/persistence/Migrations/071_PeerLinkFence.ts",
+      "src/persistence/Migrations/120_PeerLinkReachabilityErrors.ts",
     ]);
   }).pipe(Effect.provide(NodeFileSystem.layer)),
 );

@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import {
   FleetEnrollment,
   FleetHostOperation,
+  FleetLeaderReportRevision,
   FleetOperationId,
   FleetSourceSha,
 } from "@t3tools/contracts/jones/fleet-updates";
@@ -41,6 +42,7 @@ export const FleetFollowerRecord = Schema.Struct({
       /** Absent on a record written before the laptop sent provenance; it waits for a new one. */
       committedTree: Schema.optionalKey(FleetSourceSha),
       publishedAt: Schema.String,
+      revision: Schema.optionalKey(FleetLeaderReportRevision),
     }),
   ),
   /** The follower's own operation, reused until it settles so a retry never mints another install. */
@@ -76,8 +78,9 @@ export type FleetFollowerRecord = typeof FleetFollowerRecord.Type;
 
 export interface FleetHostStore {
   readonly readEnrollment: () => Promise<FleetEnrollment | null>;
+  /** Runs an asynchronous change under the same lock as reviewed route admission. */
   readonly editEnrollment: (
-    change: (old: FleetEnrollment | null) => FleetEnrollment,
+    change: (old: FleetEnrollment | null) => FleetEnrollment | Promise<FleetEnrollment>,
   ) => Promise<FleetEnrollment>;
   readonly readOperation: (id: string) => Promise<FleetHostOperation | null>;
   readonly editOperation: (
@@ -85,14 +88,13 @@ export interface FleetHostStore {
     change: (old: FleetHostOperation | null) => FleetHostOperation,
   ) => Promise<FleetHostOperation>;
   readonly readFollower: () => Promise<FleetFollowerRecord | null>;
-  readonly readConfirmedFollower: () => Promise<FleetFollowerRecord | null>;
   readonly withConfirmedOperationRoute: <A>(
     admit: (enrollment: FleetEnrollment | null, follower: FleetFollowerRecord | null) => Promise<A>,
   ) => Promise<A>;
   readonly editFollower: (
     change: (old: FleetFollowerRecord | null) => FleetFollowerRecord,
   ) => Promise<FleetFollowerRecord>;
-  readonly transactDirective: <A>(
+  readonly transactFollower: <A>(
     change: (
       old: FleetFollowerRecord | null,
       enrollment: FleetEnrollment | null,
@@ -228,7 +230,7 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
     readEnrollment: () => locked(() => read(enrollment, isEnrollment)),
     editEnrollment: (change) =>
       locked(async () => {
-        const next = change(await read(enrollment, isEnrollment));
+        const next = await change(await read(enrollment, isEnrollment));
         if (!isEnrollment(next)) throw new Error("Invalid fleet enrollment.");
         await replace(enrollment, next);
         return next;
@@ -244,13 +246,6 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
         return next;
       }),
     readFollower: () => locked(readFollower),
-    readConfirmedFollower: () =>
-      locked(async () => {
-        const record = await readFollower();
-        // Status can confirm a directive after a rename whose directory sync failed.
-        if (record?.directive !== undefined) await syncDirectory(directory);
-        return record;
-      }),
     withConfirmedOperationRoute: (admit) =>
       locked(async () => {
         const enrollmentRecord = await read(enrollment, isEnrollment);
@@ -265,7 +260,7 @@ export function createFleetHostStore(baseDir: string): FleetHostStore {
         await writeFollower(next);
         return next;
       }),
-    transactDirective: (change) =>
+    transactFollower: (change) =>
       locked(async () => {
         const current = await readFollower();
         const { record, result } = change(current, await read(enrollment, isEnrollment));

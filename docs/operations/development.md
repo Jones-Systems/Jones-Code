@@ -29,8 +29,15 @@ original thread's state. Automatic cleanup protects registered project folders;
 manual and external cleanup must preserve the same dependencies. Missing or
 incomplete binding evidence is a reason to retain the candidate.
 
-If a project folder is missing, verify the surviving repository's origin,
-retained branch and commit before restoring a dedicated checkout. Update the
+If a project folder is missing, the next turn started in that project tries to
+recreate it at the same path from facts recorded while it existed: a worktree
+of its Git common directory on its recorded branch, or a clone of its recorded
+origin or repository identity. The thread notice says what it used or why it
+failed; recovery never writes over an existing path. Facts are recorded when a
+turn starts in the project, so a folder deleted before any such turn on a
+build with this recovery has nothing recorded. To restore by hand, verify the
+surviving repository's origin, retained branch and commit before restoring a
+dedicated checkout. Update the
 project through the native project service and read back its folder and
 repository identity; verify native worktree discovery succeeds. Preserve
 existing thread bindings and reconcile their separate checkout paths before

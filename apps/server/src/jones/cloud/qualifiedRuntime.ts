@@ -8,8 +8,10 @@ import * as NodePath from "node:path";
 import * as NodeModule from "node:module";
 import * as NodeSqlite from "node:sqlite";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeWorkerThreads from "node:worker_threads";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
+import { confirmedPrivateStagePath, privateStagePath } from "./stageStorage.ts";
 
 const nodeRequire = NodeModule.createRequire(import.meta.url);
 
@@ -83,6 +85,10 @@ export interface QualifiedDigestOptions {
     readonly version: string;
     readonly host: { readonly platform: string; readonly architecture: string };
   }) => Promise<QualifiedRuntimeReceipt>;
+  readonly fullStageVerification?: (input: {
+    readonly stage: StagedQualifiedRuntime;
+    readonly host: { readonly platform: string; readonly architecture: string };
+  }) => Promise<StagedQualifiedRuntime>;
   readonly signal?: AbortSignal;
   readonly role?: QualifiedDigestTiming["role"];
   readonly runtimeVersion?: string;
@@ -172,6 +178,7 @@ export interface StagedQualifiedRuntime {
   readonly stagedHandle: string;
   readonly binding: QualifiedRuntimeBinding;
   readonly receipt: QualifiedRuntimeReceipt;
+  readonly privateStage?: true;
 }
 
 export class QualifiedRuntimeBlockedError extends Error {
@@ -182,12 +189,25 @@ export class QualifiedRuntimeBlockedError extends Error {
     | "integrity-mismatch"
     | "occupied-cache"
     | "busy";
-  constructor(reason: QualifiedRuntimeBlockedError["reason"], message: string) {
+  /** Another holder owns the lock now; it can clear without intervention. */
+  readonly contended: boolean;
+  constructor(
+    reason: QualifiedRuntimeBlockedError["reason"],
+    message: string,
+    options: { readonly contended?: boolean } = {},
+  ) {
     super(message);
     this.name = "QualifiedRuntimeBlockedError";
     this.reason = reason;
+    this.contended = options.contended === true;
   }
 }
+
+const contended = (): never => {
+  throw new QualifiedRuntimeBlockedError("busy", "Another updater already owns this home.", {
+    contended: true,
+  });
+};
 
 const blocked = (reason: QualifiedRuntimeBlockedError["reason"], message: string): never => {
   throw new QualifiedRuntimeBlockedError(reason, message);
@@ -238,6 +258,7 @@ export function decodeStagedQualifiedRuntime(value: unknown): StagedQualifiedRun
     typeof r.stagedHandle !== "string" ||
     !HANDLE.test(r.stagedHandle) ||
     receipt === undefined ||
+    (r.privateStage !== undefined && r.privateStage !== true) ||
     b === undefined
   )
     return undefined;
@@ -262,6 +283,7 @@ export function decodeStagedQualifiedRuntime(value: unknown): StagedQualifiedRun
     stagedHandle: r.stagedHandle,
     binding: b as unknown as QualifiedRuntimeBinding,
     receipt,
+    ...(r.privateStage === true ? { privateStage: true as const } : {}),
   };
 }
 
@@ -272,13 +294,18 @@ const stagedPath = (baseDir: string, handle: string) => {
   return NodePath.join(baseDir, "runtime", "staged-updates", `${handle}.json`);
 };
 
-async function readRegularJson(file: string): Promise<unknown> {
+export function qualifiedRuntimeSelectionPath(binding: QualifiedRuntimeBinding): string {
+  const key = NodeCrypto.createHash("sha256").update(JSON.stringify(binding)).digest("hex");
+  return NodePath.join(binding.baseDir, "runtime", "jones-updates", "selections", `${key}.json`);
+}
+
+async function readRegularJson(file: string, privateFile = false): Promise<unknown> {
   const fd = await NodeFSP.open(file, NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW);
   try {
     const stat = await fd.stat();
     if (
       !stat.isFile() ||
-      (stat.mode & 0o022) !== 0 ||
+      (stat.mode & (privateFile ? 0o077 : 0o022)) !== 0 ||
       stat.size > 64 * 1024 ||
       (typeof process.getuid === "function" && stat.uid !== process.getuid())
     )
@@ -295,12 +322,31 @@ export async function withQualifiedRuntimeLock<A>(
   name: string,
   operation: () => Promise<A>,
 ): Promise<A> {
+  const release = await acquireQualifiedRuntimeLock(baseDir, name);
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
+
+export async function acquireQualifiedRuntimeLock(
+  baseDir: string,
+  name: string,
+): Promise<() => void> {
   const runtime = NodePath.join(baseDir, "runtime");
   await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
   const lockPath = NodePath.join(runtime, `${name}.sqlite`);
-  if (localLocks.has(lockPath)) return blocked("busy", "Another updater already owns this home.");
+  if (localLocks.has(lockPath)) return contended();
   localLocks.add(lockPath);
   let database: NodeSqlite.DatabaseSync | undefined;
+  const release = () => {
+    try {
+      database?.close();
+    } finally {
+      localLocks.delete(lockPath);
+    }
+  };
   try {
     const descriptor = await NodeFSP.open(lockPath, "ax", 0o600).catch(
       (error: NodeJS.ErrnoException) => {
@@ -321,15 +367,12 @@ export async function withQualifiedRuntimeLock<A>(
     try {
       database.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
     } catch {
-      return blocked("busy", "Another updater already owns this home.");
+      return contended();
     }
-    return await operation();
-  } finally {
-    try {
-      database?.close();
-    } finally {
-      localLocks.delete(lockPath);
-    }
+    return release;
+  } catch (cause) {
+    release();
+    throw cause;
   }
 }
 
@@ -621,6 +664,23 @@ export async function readQualifiedRuntimeReceipt(
   },
   options?: QualifiedDigestOptions,
 ): Promise<QualifiedRuntimeReceipt> {
+  return readQualifiedRuntimeReceiptAt(
+    baseDir,
+    version,
+    runtimeDirectory(baseDir, version),
+    host,
+    options,
+  );
+}
+
+async function readQualifiedRuntimeReceiptAt(
+  baseDir: string,
+  version: string,
+  directory: string,
+  host: { readonly platform: string; readonly architecture: string },
+  options?: QualifiedDigestOptions,
+  stage?: StagedQualifiedRuntime,
+): Promise<QualifiedRuntimeReceipt> {
   options?.signal?.throwIfAborted();
   if (!VERSION.test(version))
     return blocked(
@@ -628,9 +688,9 @@ export async function readQualifiedRuntimeReceipt(
       "The active runtime has no qualified Jones preview version.",
     );
   const receipt = decodeQualifiedRuntimeReceipt(
-    await readRegularJson(
-      NodePath.join(runtimeDirectory(baseDir, version), QUALIFIED_RUNTIME_RECEIPT),
-    ).catch(() => undefined),
+    await readRegularJson(NodePath.join(directory, QUALIFIED_RUNTIME_RECEIPT)).catch(
+      () => undefined,
+    ),
   );
   options?.signal?.throwIfAborted();
   if (receipt === undefined || receipt.version !== version)
@@ -640,7 +700,6 @@ export async function readQualifiedRuntimeReceipt(
     );
   if (receipt.platform !== host.platform || receipt.architecture !== host.architecture)
     return blocked("invalid-artifact", "Runtime receipt does not match this host platform.");
-  const directory = runtimeDirectory(baseDir, version);
   const fingerprint = await qualifiedPayloadFingerprint(directory, receipt, options?.signal);
   if (options?.mode === "receipt") {
     const cached = await readQualifiedVerification(baseDir, version);
@@ -651,7 +710,13 @@ export async function readQualifiedRuntimeReceipt(
       JSON.stringify(cachedReceipt) === JSON.stringify(receipt)
     )
       return receipt;
-    if (options.fullVerification !== undefined) {
+    if (stage !== undefined && options.fullStageVerification !== undefined) {
+      const verified = await options.fullStageVerification({ stage, host });
+      if (JSON.stringify(verified) !== JSON.stringify(stage))
+        return blocked("integrity-mismatch", "Private stage changed during worker verification.");
+      return verified.receipt;
+    }
+    if (stage === undefined && options.fullVerification !== undefined) {
       const verified = await options.fullVerification({ baseDir, version, host });
       if (JSON.stringify(verified) !== JSON.stringify(receipt))
         return blocked(
@@ -724,6 +789,7 @@ export async function currentQualifiedRuntimeBinding(
 
 export async function stageQualifiedRuntime(input: {
   readonly stagedHandle?: string;
+  readonly privateStage?: true;
   readonly artifact: QualifiedRuntimeArtifact;
   /** Only the preparation worker transfers its exclusively owned extraction root. Other callers copy. */
   readonly consumePayload?: boolean;
@@ -787,20 +853,27 @@ export async function stageQualifiedRuntime(input: {
         "Candidate does not bind this qualified runtime and platform.",
       );
     let stagedReceipt = receipt;
-    const destination = runtimeDirectory(current.baseDir, receipt.version);
-    const occupied = await NodeFSP.lstat(destination).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return false;
-      },
-    );
-    if (occupied) {
-      const cached = await readQualifiedRuntimeReceipt(current.baseDir, receipt.version, host, {
-        ...input.options,
-        mode: "receipt",
-        role: "staging",
-      }).catch(() =>
+    const handle = input.stagedHandle ?? NodeCrypto.randomUUID();
+    const published = runtimeDirectory(current.baseDir, receipt.version);
+    const reserved =
+      input.privateStage === true
+        ? await confirmedPrivateStagePath(current.baseDir, handle, receipt.version)
+        : undefined;
+    // An already published, exactly matching runtime is borrowed; its bytes stay shared.
+    const privateStage = reserved !== undefined && !(await pathExists(published));
+    const destination = privateStage ? reserved : published;
+    if (await pathExists(destination)) {
+      const cached = await readQualifiedRuntimeReceiptAt(
+        current.baseDir,
+        receipt.version,
+        destination,
+        host,
+        {
+          ...input.options,
+          mode: "receipt",
+          role: "staging",
+        },
+      ).catch(() =>
         blocked(
           "occupied-cache",
           "The occupied runtime cache has no matching qualified receipt; it was preserved.",
@@ -819,10 +892,9 @@ export async function stageQualifiedRuntime(input: {
       await input.validate(NodePath.join(destination, "t3"));
       stagedReceipt = cached;
     } else {
-      await NodeFSP.mkdir(NodePath.dirname(destination), { recursive: true, mode: 0o700 });
-      const ownedScratch = await NodeFSP.mkdtemp(
-        NodePath.join(NodePath.dirname(destination), ".jones-stage-"),
-      );
+      const versions = NodePath.dirname(published);
+      await NodeFSP.mkdir(versions, { recursive: true, mode: 0o700 });
+      const ownedScratch = await NodeFSP.mkdtemp(NodePath.join(versions, ".jones-stage-"));
       const scratch = NodePath.join(ownedScratch, "payload");
       try {
         if (input.consumePayload === true) {
@@ -882,14 +954,44 @@ export async function stageQualifiedRuntime(input: {
         await removeQualifiedScratch(ownedScratch);
       }
     }
+    input.options?.signal?.throwIfAborted();
+    if (input.stagedHandle === undefined || privateStage) {
+      const retained = await readRegularJson(qualifiedRuntimeSelectionPath(current), true).catch(
+        (cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return undefined;
+          throw cause;
+        },
+      );
+      const prior = decodeStagedQualifiedRuntime(retained);
+      if (retained !== undefined && prior === undefined)
+        return blocked("occupied-cache", "The retained selection is unknown; it was preserved.");
+      if (prior !== undefined && JSON.stringify(prior.binding) !== JSON.stringify(current))
+        return blocked("binding-mismatch", "The retained selection belongs to another binding.");
+      if (prior !== undefined && JSON.stringify(prior.receipt) === JSON.stringify(stagedReceipt)) {
+        // An earlier selection link can be visible after an fsync error. Keep its handle, but
+        // make this preparation validate the candidate and compute its own plan as usual.
+        const verified = await verifyStagedQualifiedRuntime(
+          current.baseDir,
+          current.activeVersion,
+          prior.stagedHandle,
+          input.host,
+          input.options,
+        );
+        if (JSON.stringify(verified) !== JSON.stringify(prior))
+          return blocked("occupied-cache", "The retained selection differs from its receipt.");
+        input.options?.signal?.throwIfAborted();
+        return verified;
+      }
+    }
     const staged: StagedQualifiedRuntime = {
       protocol:
         stagedReceipt.installedSourceSha === current.activeSourceSha
           ? QUALIFIED_UPDATES_PROTOCOL
           : RECOVERED_QUALIFIED_STAGE_PROTOCOL,
-      stagedHandle: input.stagedHandle ?? NodeCrypto.randomUUID(),
+      stagedHandle: handle,
       binding: current,
       receipt: stagedReceipt,
+      ...(privateStage ? { privateStage: true as const } : {}),
     };
     const path = stagedPath(current.baseDir, staged.stagedHandle);
     if (input.stagedHandle !== undefined) {
@@ -931,6 +1033,43 @@ export async function stageQualifiedRuntime(input: {
   });
 }
 
+async function pathExists(path: string): Promise<boolean> {
+  return NodeFSP.lstat(path).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    },
+  );
+}
+
+export async function readStagedQualifiedReceipt(
+  baseDir: string,
+  handle: string,
+): Promise<StagedQualifiedRuntime> {
+  const staged = decodeStagedQualifiedRuntime(await readRegularJson(stagedPath(baseDir, handle)));
+  if (staged === undefined || staged.stagedHandle !== handle)
+    return blocked("invalid-artifact", "Staged handle has no valid durable receipt.");
+  return staged;
+}
+
+/** Resolve only the exact handle's private payload, or the public destination once promoted. */
+export async function stagedRuntimeDirectory(stage: StagedQualifiedRuntime): Promise<string> {
+  const { baseDir } = stage.binding;
+  const published = runtimeDirectory(baseDir, stage.receipt.version);
+  if (stage.privateStage !== true) return published;
+
+  const privatePath = privateStagePath(baseDir, stage.stagedHandle);
+  const directory = (await pathExists(privatePath))
+    ? await confirmedPrivateStagePath(baseDir, stage.stagedHandle, stage.receipt.version)
+    : published;
+  if ((await NodeFSP.realpath(directory)) !== directory)
+    return blocked("integrity-mismatch", "Private runtime storage no longer matches its handle.");
+  const complete = await NodeFSP.lstat(NodePath.join(directory, ".install-complete"));
+  if (!complete.isFile()) return blocked("integrity-mismatch", "Private runtime is not complete.");
+  return directory;
+}
+
 export async function verifyStagedQualifiedRuntime(
   baseDir: string,
   activeVersion: string,
@@ -939,9 +1078,7 @@ export async function verifyStagedQualifiedRuntime(
   options?: QualifiedDigestOptions,
 ): Promise<StagedQualifiedRuntime> {
   options?.signal?.throwIfAborted();
-  const staged = decodeStagedQualifiedRuntime(await readRegularJson(stagedPath(baseDir, handle)));
-  if (staged === undefined)
-    return blocked("invalid-artifact", "Staged handle has no valid durable receipt.");
+  const staged = await readStagedQualifiedReceipt(baseDir, handle);
   const current = await currentQualifiedRuntimeBinding(baseDir, activeVersion, host, {
     ...options,
     mode: "receipt",
@@ -951,10 +1088,107 @@ export async function verifyStagedQualifiedRuntime(
       "binding-mismatch",
       "The staged handle belongs to a different home, database, environment or active source.",
     );
-  const receipt = await readQualifiedRuntimeReceipt(baseDir, staged.receipt.version, host, options);
+  const directory = await stagedRuntimeDirectory(staged);
+  const receipt =
+    directory === runtimeDirectory(staged.binding.baseDir, staged.receipt.version)
+      ? await readQualifiedRuntimeReceipt(baseDir, staged.receipt.version, host, options)
+      : await readQualifiedRuntimeReceiptAt(
+          baseDir,
+          staged.receipt.version,
+          directory,
+          host ?? { platform: process.platform, architecture: process.arch },
+          options,
+          staged,
+        );
   if (JSON.stringify(receipt) !== JSON.stringify(staged.receipt))
     return blocked("integrity-mismatch", "Staged receipt does not match the qualified runtime.");
   return staged;
+}
+
+/** How long promotion waits for a short-lived holder, such as a preparation sweep. */
+export const PROMOTION_LOCK_WAIT_MS = 5_000;
+const PROMOTION_LOCK_RETRY_MS = 100;
+
+async function acquireQualifiedRuntimeLockWithin(
+  baseDir: string,
+  name: string,
+  waitMs: number,
+): Promise<() => void> {
+  const deadline = NodePerfHooks.performance.now() + waitMs;
+  for (;;) {
+    try {
+      return await acquireQualifiedRuntimeLock(baseDir, name);
+    } catch (cause) {
+      // Unknown lock ownership is also "busy" but will not clear by waiting.
+      if (
+        !(cause instanceof QualifiedRuntimeBlockedError) ||
+        !cause.contended ||
+        NodePerfHooks.performance.now() + PROMOTION_LOCK_RETRY_MS > deadline
+      )
+        throw cause;
+      await NodeTimersPromises.setTimeout(PROMOTION_LOCK_RETRY_MS);
+    }
+  }
+}
+
+/**
+ * Publishes an accepted private stage before its trial starts. It waits a
+ * bounded time for a busy runtime lock, then refuses; the launcher records the
+ * cause and exits so restart recovery settles the accepted Install.
+ */
+export async function promotePrivateStagedRuntime(
+  stage: StagedQualifiedRuntime,
+  options: QualifiedDigestOptions,
+  lockWaitMs = PROMOTION_LOCK_WAIT_MS,
+): Promise<void> {
+  const { baseDir, activeVersion } = stage.binding;
+  const release = await acquireQualifiedRuntimeLockWithin(
+    baseDir,
+    "qualified-runtime-lock",
+    lockWaitMs,
+  );
+  try {
+    const verified = await verifyStagedQualifiedRuntime(
+      baseDir,
+      activeVersion,
+      stage.stagedHandle,
+      undefined,
+      options,
+    );
+    if (JSON.stringify(verified) !== JSON.stringify(stage))
+      return blocked("integrity-mismatch", "Accepted stage changed before promotion.");
+
+    const published = runtimeDirectory(baseDir, stage.receipt.version);
+    const candidate = await stagedRuntimeDirectory(stage);
+    if (candidate !== published && !(await pathExists(published))) {
+      // A concurrent publisher can win. POSIX rename cannot replace its nonempty directory.
+      await NodeFSP.rename(candidate, published).catch(async (error: NodeJS.ErrnoException) => {
+        if (!["EEXIST", "ENOTEMPTY"].includes(error.code ?? "") || !(await pathExists(published)))
+          throw error;
+      });
+    }
+    const receipt = await readQualifiedRuntimeReceipt(
+      baseDir,
+      stage.receipt.version,
+      undefined,
+      options,
+    );
+    if (JSON.stringify(receipt) !== JSON.stringify(stage.receipt))
+      return blocked(
+        "occupied-cache",
+        "The published version differs from the accepted stage. It was preserved.",
+      );
+    for (const parent of new Set([NodePath.dirname(candidate), NodePath.dirname(published)])) {
+      const directory = await NodeFSP.open(parent, "r");
+      try {
+        await directory.sync();
+      } finally {
+        await directory.close();
+      }
+    }
+  } finally {
+    release();
+  }
 }
 
 /** Enrolls an independently verified bootstrap payload; never replaces an occupied runtime. */

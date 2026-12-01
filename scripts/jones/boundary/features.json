@@ -43,14 +43,54 @@
       "scope": "Opt-in native Codex and Claude account selection for fresh launches in an existing execution directory. Promptless, contextual provider authentication and ordinary allowance govern admission. The existing immutable launch claim records a concrete instance for replay and follow-ups. Web and desktop share a fresh-thread picker. Mobile persists Auto intent in version 5 outbox rows, preserves the legacy draft file through sign-out, and reconciles by the original command ID. The CLI checks the active MCP capability. Local keyed and unkeyed MCP launches and explicit local delegation use contextual admission. Shared-file hooks expose the optional wire intent and capability, attach provider observations, and integrate existing launch, picker and outbox paths. Shared integration tests reuse the established transport, renderer and delivery harnesses. Native recovery, scheduled selections, and persisted server event shapes retain their existing contracts."
     },
     {
+      "id": "antigravity-global-rules",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "scope": "The existing Antigravity profile preparation shares the user's global rule files and modular rules directory while keeping hooks, MCP servers, and credentials private to each profile. The shared helper and its existing integration tests cover profile creation and refresh."
+    },
+    {
+      "id": "linked-task-stop",
+      "tests": [
+        "apps/server/src/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
+        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdk.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+        "packages/provider-cursor/src/server/adapter.test.ts"
+      ],
+      "scope": "Linked Stop confirms the captured provider attempt and its known shell work. Cursor closes shell admission and drains callbacks before reporting its roster. Shared adapter and ingestion changes carry that proof into the existing writer transaction. The writer stores the proof and verified superseded terminals in Jones-owned rows keyed by attempt and provider thread. Late owned shells join the same writer transaction as their roster. After a witnessed exit, the captured session can record the exact attempt's sealed empty roster. Session release retains unresolved captured shells. The writer rejects app-local terminals for superseded attempts. The accepted SEND prompt identifies the attempt that owns linked Stop, and task parent nodes preserve the original descendants across same-run steering restarts. Launch claims and queued completion wakes use the same attempt attribution. Run finalization preserves the live Cursor roster inside the writer transaction. Accepted failover continuations use retained message and run attribution in Stop and start admission after event pruning. A cancelled in-place SEND leaves the predecessor's start and waits intact and public Stop still reaches its live turn. Named SEND settlement uses a negotiated, receipt-bound selector and a captured reply item. Shared fixtures exercise Stop ingress, historical ingestion, effect claims and session release."
+    },
+    {
+      "id": "source-handoff-custody",
+      "tests": [
+        "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
+        "apps/server/src/jones/provider/codex/AuthoredHandoff.integration.test.ts",
+        "apps/server/src/jones/provider/codex/CodexRetirement.test.ts",
+        "apps/server/src/provider/CodexManagedRuntime.test.ts",
+        "apps/server/src/provider/CodexChatGptAuth.test.ts",
+        "apps/server/src/provider/ProviderInstanceRegistry.test.ts",
+        "apps/server/src/textGeneration/jones/CodexRemoteRequestEvaluation.test.ts",
+        "packages/provider-core/src/server/providerAuthFlow.test.ts"
+      ],
+      "scope": "Guarded native dispatch clears older managed Codex handoff custody at enqueue and captures fresh custody after the original normal start acknowledgement, before publishing the root. Only the exact completed native root can authorize authorship. The projection store serializes the last source visibility check with the fetch invocation. The driver registry supplies exact registration and the provider auth flow reports credential changes at admission. Immediate and queued portable switches use a bounded tool-free request on a verified launch profile before source retirement. A pooled source without local custody at acceptance follows ordinary detach. After acceptance, CodexRetirement can join the exact idle unsubscribe, or send one retirement unsubscribe after a matched pre-application rejection. For managed local-store archives, the adapter registers the exact root notification and the tracker pairs it with the archive acknowledgement for that load. Native reload invalidates prior proof. Exact close handling releases retained late starts and queued Stops before waking the original retirement waiter. The shared app-server replay checks late background notifications on the serialized reader with one unsubscribe, including while a resume remains pending. Held-start integration covers one saved-history successor while a pooled sibling stays running, and reloads an archived child on its exact native ID. Structured delivery checks saved-visible history after a rewind before recovery builds or injects its payload, records intact items, and preserves inherited fork snapshots. Compatible native account transfers retain exact writer retirement."
+    },
+    {
       "id": "mobile-orchestrator",
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
         "apps/mobile/src/features/layout/workspace/navigation-tab-order.test.ts",
         "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts",
         "apps/mobile/app.config.test.ts"
       ],
-      "scope": "The native Orchestrator workspace sends dictated requests to a saved scoped routing thread through the existing mobile outbox. Input reuses native approval and question handling. Done orders unsettled main conversations by recorded completion in the last hour. Queue navigation resolves adjacent scoped threads and leaves read state independent of membership. Shared edits register the native tab and full-screen thread route, persist optional mobile preferences, and reuse the existing model picker and provider descriptors. Separate opt-in iOS signing uses Jones-owned Expo and Apple identifiers. No server, wire protocol, or database changes."
+      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. The compact iOS tab bar registers Orchestrator so iPhone users can open it. The dispatcher modal owns its safe-area layout so its list remains visible on iOS. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text under its original environment and dispatcher. A persisted draft handoff avoids duplicate sends after restart. The Android bridge reuses the iOS reset-generation and native snapshot contract to keep delayed edits from overwriting restored or submitted drafts. Versioned prompt keys correlate MCP tool results with the dispatcher run and use existing work-log detail reads for compacted results. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Wire and database contracts are unchanged."
     },
     {
       "id": "thread-title-drag",
@@ -285,6 +325,11 @@
         "scripts/jones/updates/packaged-desktop-pair.node-test.mjs"
       ],
       "scope": "Unchanged packaged macOS app-pair identity binding, external one-shot helper preparation faults, captured-PID startup/dialog and protected-mutation refusal orchestration. Optional normal-Install controller custody holds the original helper after real process capture at first storage entry, binds parent/controller/kernel identities and input hashes, requires an exclusive acknowledgment plus writer exit and real quiescence before a quiet baseline, and retains an independent missed-fault pair/swap/trial guard. Optional fixture launch context pins the LaunchServices script transformation, preserves helper bytes and URL/selector/options, limits home/temp paths and mock-Keychain/CDP arguments, and links effective-request receipts. Deferred before-pair/exit-wait relaunch requires a fresh artifact-equal previous-app copy and a pre-effect injected native custody controller bound to helper, merged candidate and synthetic startup inputs; outer holds survive unknown birth, inventory and closure through all descendants/resources and bridge settlement. Portable controls cover the seam only; the native controller, scheduling, isolation effectiveness, escaped-launch custody and package correspondence remain unqualified. Executable source controls do not prove Apple interpreter, native dialog, packaged matrix, process descendants outside the captured group or installed continuity; those remain separately admitted acceptance."
+    },
+    {
+      "id": "dev-runner-voice-queue-env",
+      "tests": ["scripts/jones/dev-runner/voiceQueueEnv.test.ts", "scripts/dev-runner.test.ts"],
+      "scope": "The dev runner removes every inherited T3CODE_VOICE_REVIEW_* and T3CODE_WORK_QUEUE_METADATA_* variable from a dev server's environment, so a shell that carries live broker, token, identity-binding or queue-artifact values cannot point a dev server at live prompts. Either family can pass only when the home came from --home-dir (a worktree default or ambient T3CODE_HOME never qualifies) and is not the live ~/.t3 or inside ~/.t3/userdata, compared by device and inode and by canonical path for both $HOME and the account's home directory. The voice family then passes only when the token file's canonical path is inside <home>/fixture/ and the broker URL is exactly http://127.0.0.1[:port] or http://[::1][:port]; the queue family passes only when the artifact's canonical path is inside the same directory. A path through a dangling link is rejected. The three legacy identity-binding names are always removed. The runner logs removed names, never values. The accepted-shared dev runner gains one call, one log line and an optional t3HomeFromFlag input set from --home-dir; the policy lives in a Jones-owned module. No wire, server, persisted-state or installed-runtime change."
     },
     {
       "id": "dev-proxy-cookie-auth",
@@ -632,6 +677,14 @@
       "scope": "Client guidance for unequal Jones preview sources includes an explicit download and confirmed install toward the full source baked into the running client. Exact-source capability and endpoint preserve legacy offered-build fallback only for a matching source. Stale, disconnected, unprivileged and mismatched staged states refuse actions. Existing source-scoped dismissal remains. Synthetic production-controller fixtures and browser interactions cover download, confirmation, refusal and lost-response reconciliation; no mobile comparison or native host installation is claimed."
     },
     {
+      "id": "running-agents",
+      "tests": [
+        "apps/web/src/jones/runningAgents/model.test.ts",
+        "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
+      ],
+      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine marks the total with a question mark. Hover and keyboard focus show a per-machine breakdown. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill. The only shared edit is one pill render and import in SidebarChrome."
+    },
+    {
       "id": "thread-status-filter",
       "tests": [
         "apps/web/src/components/Sidebar.statusFilter.test.tsx",
@@ -728,8 +781,14 @@
         "apps/web/src/components/voiceReview/voiceReviewActions.test.ts",
         "apps/server/src/voiceReview/composition.test.ts",
         "apps/server/src/voiceReview/native.test.ts",
-        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx"
+        "apps/web/src/components/voiceReview/RecentVoicePrompts.browser.test.tsx",
+        "packages/contracts/src/jones/tolerantDecode.test.ts",
+        "packages/contracts/src/jones/voiceReviewCompatibility.test.ts"
       ]
+    },
+    {
+      "id": "voice-review-fixture",
+      "tests": ["apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"]
     },
     {
       "id": "work-queue-preview",
@@ -802,6 +861,7 @@
         "apps/server/src/jones/orchestration/ProviderRuntimeBindingDiagnostics.test.ts",
         "apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts",
         "apps/server/src/jones/orchestration/EventSink.runtimeIdentity.jones.test.ts",
+        "apps/server/src/orchestration-v2/EventSink.providerSettlement.test.ts",
         "packages/contracts/src/jones/providerRuntimeIdentity.test.ts",
         "packages/provider-core/src/server/failure.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
@@ -809,7 +869,7 @@
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts"
       ],
-      "scope": "Closed binding-refusal diagnostics and persisted reason codes; runtime retirement checks the active provider conversation atomically so superseded records cannot become selected again."
+      "scope": "Closed binding-refusal diagnostics and persisted reason codes. Runtime retirement checks the active provider conversation atomically. Fresh provider-switch session replacement checks the exact unbound row and the current attempt's reserved provider thread in the same EventSink transaction."
     },
     {
       "id": "process-placement",
@@ -938,6 +998,7 @@
         "apps/web/src/jones/workQueue/promptItems.test.ts",
         "apps/web/src/jones/workQueue/promptOrganize.test.ts",
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
+        "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
         "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts"
@@ -1072,6 +1133,30 @@
         "apps/server/src/jones/provider/CapturedRuntimeStop.test.ts"
       ],
       "scope": "Captured current-runtime Stop owns durable observation, adapter execution, queued-start fences and saved client correlation. Its acceptance settles exact first starts with zero claims or a writer-ordered predispatch witness. Warm prepared releases require the accepted release, original producer generation and persisted root scope. Exact fenced queued runs settle or retain a queue hold. Queue actions revalidate their affected inputs and Stop fences before committing events and effects. Delegated follow-up finalization reads the run and nested work together. The worker keeps the existing retirement and cancellation barriers after executor entry. Completed stopped-binding proof selects a fresh logical session for a subsequent send. Background coverage remains partial."
+    },
+    {
+      "id": "provider-recovery-delivery",
+      "tests": [
+        "apps/server/src/orchestration-v2/EffectWorker.test.ts",
+        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts",
+        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+        "packages/provider-pi/src/server/adapter.test.ts"
+      ],
+      "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
+    },
+    {
+      "id": "recovery-start-parent-stop",
+      "tests": [
+        "apps/server/src/jones/persistence/EventLogPruning.test.ts",
+        "apps/server/src/jones/provider/RecoveryStartParentStop.integration.test.ts",
+        "apps/server/src/jones/provider/UnsentStartRecovery.integration.test.ts"
+      ],
+      "scope": "The outbox checks durable delegated Stop authority before leasing a recovered start and native admission checks again before dispatch. A proven unclaimed denial settles the exact run, attempt and root with the outbox transition under one writer. The denial reads only possible start and restart predecessors. Ambiguous custody and missing or pruned reconciliation evidence leave projections unresolved. Only a claim that queues publication uses the EventSink publication lane. Tests cover ordinary claim progress, unavailable Stop fan-out, later admission, delegated birth, repeated reconciliation, original attachments, and checkout identity at release."
     },
     {
       "id": "deletion-worktree-removal",
@@ -1345,7 +1430,7 @@
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/jones/provider/codex/CodexLateStartRecovery.test.ts"
       ],
-      "scope": "Codex capacity errors continue the same logical turn with twelve five-second promptless retries, including exact model-capacity messages, completion-only failures and acknowledged native goal followups; native retry ownership, settings, cancellation and unknown starts remain bounded. The original turn/start RPC remains owned by its exact producer after caller timeout or cancellation. A ten-minute acknowledgement ceiling keeps slow live starts attached to their original attempt and queued siblings; Stop ends only the caller wait and preserves the unknown native outcome. A bounded Jones ledger lifts admission only after matching late acknowledgement and terminal evidence, without replaying or reviving the failed attempt. Shared adapter hooks retain producer scope and admission ownership; integration tests stay in the upstream replay harness to prove real RPC correlation and new/resumed sibling admission."
+      "scope": "Codex capacity errors continue the same logical turn with twelve five-second promptless retries, including exact model-capacity messages, completion-only failures and acknowledged native goal followups; native retry ownership, settings, cancellation and unknown starts remain bounded. The original turn/start RPC remains owned by its exact producer after caller timeout or cancellation. A ten-minute acknowledgement ceiling keeps slow live starts attached to their original attempt and queued siblings; Stop ends only the caller wait and preserves the unknown native outcome. A Jones ledger reconciles late starts with the exact acknowledgement and native terminal or an exact current -32602 when there is no pending inline history. A synchronous exact rejection can release the live hold under the same no-pending condition. The acknowledgement records compaction context in dispatch order. The failed attempt stays in the audit history. Shared adapter hooks retain producer scope and admission ownership; integration tests stay in the upstream replay harness to prove real RPC correlation and new/resumed sibling admission."
     },
     {
       "id": "connection-diagnostics",
@@ -1442,9 +1527,13 @@
         "apps/server/src/jones/updates/preparation/stage.test.ts",
         "apps/web/src/jones/fleetUpdates/publicationStatus.test.ts",
         "apps/web/src/jones/fleetUpdates/FleetController.test.tsx",
-        "apps/web/src/jones/fleetUpdates/followerStatus.test.ts"
+        "apps/web/src/jones/fleetUpdates/followerStatus.test.ts",
+        "apps/server/src/terminal/Manager.test.ts",
+        "apps/server/src/jones/updates/UpdateAdmissionFence.test.ts",
+        "apps/server/src/cloud/serviceLauncherClient.test.ts",
+        "apps/web/src/jones/fleetUpdates/runtime.test.ts"
       ],
-      "scope": "Publication observations validate source, environment, enrollment and autonomous-follow authority before campaign handoff. Directive-held or uncertain publication preserves accepted-operation reconciliation and blocks new dispatch. Native withheld reasons and independent per-host receipt observations remain visible, including stale or missing evidence; installed-source labels never authorize publication."
+      "scope": "Publication observations validate source, environment, enrollment and autonomous-follow authority before campaign handoff. Directive-held or uncertain publication preserves accepted-operation reconciliation and blocks new dispatch. Native withheld reasons and independent per-host receipt observations remain visible, including stale or missing evidence; installed-source labels never authorize publication. The launcher integration check binds update authority to native dispatch. The shared terminal tests use the PTY manager to exercise input and startup during automatic handoff."
     },
     {
       "id": "update-continuity",
@@ -1811,6 +1900,7 @@
         "apps/server/src/jones/persistence/Migrations/112_JonesClientLaunchRequests.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts",
+        "apps/server/src/jones/mcp/callerKeyNamespace.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts",
         "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -1845,7 +1935,7 @@
         "apps/server/src/jones/requestEconomy/bitbucketAuthProbe.test.ts",
         "apps/server/src/jones/requestEconomy/foregroundReads.test.ts",
         "apps/server/src/jones/platformCompatibility/observability/RpcInstrumentation.test.ts",
-        "packages/shared/src/httpObservability.test.ts",
+        "packages/shared/src/observability.test.ts",
         "apps/server/src/jones/platformCompatibility/rpcInitialItems.memory.test.ts",
         "apps/server/src/checkpointing/CheckpointDiffQuery.test.ts",
         "apps/web/src/components/GitActionsControl.composition.browser.test.tsx"
@@ -1876,6 +1966,9 @@
     {
       "id": "cross-host-integration",
       "tests": [
+        "apps/server/src/jones/remoteDelegation/Lifecycle.test.ts",
+        "apps/server/src/peer/RemoteDelegation.test.ts",
+        "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
         "apps/server/src/mcp/McpToolAccess.test.ts",
         "apps/server/src/mcp/McpHttpServer.test.ts",
         "apps/server/src/mcp/linkOrigin.test.ts",
@@ -1963,6 +2056,10 @@
     {
       "id": "remote-delegation",
       "tests": [
+        "apps/server/src/jones/remoteDelegation/FollowUp.test.ts",
+        "apps/server/src/jones/remoteDelegation/SendIngress.test.ts",
+        "apps/server/src/jones/orchestration/RemoteSendReceiptStore.test.ts",
+        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts",
         "apps/server/src/jones/remoteDelegation/IntentStore.test.ts",
@@ -1978,9 +2075,11 @@
         "apps/server/src/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/remoteDelegation/PeerMonitor.test.ts",
         "apps/server/src/jones/remoteDelegation/shared.test.ts",
-        "apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts"
+        "apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+        "apps/server/src/orchestration-v2/ThreadStop.test.ts"
       ],
-      "scope": "Jones-owned durable remote delegation intent and peer monitoring integrate with the imported remote service. Reservation precedes remote launch; acknowledged child binding, cancellation debt and completion survive reconnect/restart. Shared orchestration commands and event emission remain with their existing owner to preserve atomic event projection and replay. Existing service/orchestrator tests remain in the real delegation harness instead of duplicating its projection, wake and stop machinery. ThreadManagementService keeps pending owner input nonterminal until the request resolves and wakes the existing long poll; ProviderRuntimeRecoveryService preserves unbound remote reservations during local provider recovery. Their existing integration tests exercise those shared lifecycle owners. PeerForwarding retains its existing test harness with the synthetic lifecycle dependencies required by the composed remote service. Final reply assembly is Jones-owned and validates exact-run text continuations before publishing a complete result. Additive, versioned question observations and exact-original-run child progress use Jones-owned contracts and sparse storage. Existing MCP, thread-management and reactor harnesses cover parent wake, restart, cancellation and unchanged original results. Unsupported peer observations remain explicit. New launches negotiate the versioned observation capability before any remote launch attempt. Existing legacy terminal tasks reconcile complete exact-run results after one bounded wait; unsupported nonterminal work fails visibly through existing Stop debt. Lost launch receipts preserve their pending intent and admission with a stable reconciliation notice, never fabricated no-effect. Launch forwarding uses the persisted intent creation time across retries and restarts without applying it to other calls. Remote delegation state stays bounded: finished intent, observation and admission rows are deleted after a thirty day retention window, startup recovery processes only open work, stored rows are schema-validated, a claim left dispatching by a stopped process is closed with a recorded failure, and the peer monitor never holds a permit across a long poll. Owning follower, startup scan and subscription retry non-interruption failures, including defects; observation re-arms open work without replacing completion gates."
+      "scope": "Jones-owned durable remote delegation intent and peer monitoring integrate with the imported remote service. Reservation precedes remote launch; acknowledged child binding, cancellation debt and completion survive reconnect/restart. Shared orchestration commands and event emission remain with their existing owner to preserve atomic event projection and replay. Existing service/orchestrator tests remain in the real delegation harness instead of duplicating its projection, wake and stop machinery. ThreadManagementService keeps pending owner input nonterminal until the request resolves and wakes the existing long poll; ProviderRuntimeRecoveryService preserves unbound remote reservations during local provider recovery. Their existing integration tests exercise those shared lifecycle owners. PeerForwarding retains its existing test harness with the synthetic lifecycle dependencies required by the composed remote service. Final reply assembly is Jones-owned and validates exact-run text continuations before publishing a complete result. Additive, versioned question observations and exact-original-run child progress use Jones-owned contracts and sparse storage. Existing MCP, thread-management and reactor harnesses cover parent wake, restart, cancellation and unchanged original results. Unsupported peer observations remain explicit. New launches negotiate the versioned observation capability before any remote launch attempt. Followers negotiate named work settlement through the bounded peer wait and retain an exact run and restart-chain wait on older peers. Existing legacy terminal tasks reconcile complete exact-run results after one bounded wait; unsupported nonterminal work fails visibly through existing Stop debt. Lost launch receipts preserve their pending intent and admission with a stable reconciliation notice, never fabricated no-effect. Launch forwarding uses the persisted intent creation time across retries and restarts without applying it to other calls. Remote delegation state stays bounded: finished intent, observation and admission rows are pruned after a thirty day retention window. Recorded launch and follow-up intents keep their request and Stop identities while their projected task exists. Versioned peer tools qualify cancelled launches from their durable creation and original-message receipts and persist exact key fences. Linked task Stop records run-owned control and fan-out only, validates the captured generation, and leaves debt on incompatible or replaced links. Public whole-thread Stop retains its semantics. Startup recovery processes only open work, stored rows are schema-validated, a claim left dispatching by a stopped process is closed with a recorded failure, and the peer monitor never holds a permit across a long poll. The existing delivery integration suite exercises linked result custody against the real projection owner. Durable follow-up receipt fixtures cover late held responses and exact pre-dispatch refusals. Owning follower, startup scan and subscription retry non-interruption failures, including defects; observation re-arms open work without replacing completion gates."
     },
     {
       "id": "peer-transport",
@@ -2217,13 +2316,16 @@
       "id": "context-handoff-recovery",
       "tests": [
         "apps/server/src/jones/provider/codex/CodexHandoffCompaction.test.ts",
+        "apps/server/src/jones/provider/codex/CodexInlineHandoffRejection.test.ts",
+        "apps/server/src/jones/provider/codex/CodexLateStartRecovery.test.ts",
+        "packages/effect-codex-app-server/src/protocol.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.test.ts",
         "apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts"
       ],
-      "scope": "One confirmed Codex maintenance compaction after a local reclaimable handoff budget rejection; never attributes the unsent request to maintenance. Shared adapter replay and turn-start test exceptions exercise existing native and orchestration harnesses. ProviderAdapter adds an optional server-only capability; session hooks preserve activity. Other providers and explicit /compact retain existing paths. Session-manager integration tests prove the scoped maintenance activity lease survives delivery and clears on failure without clearing an accepted prompt lease. Jones recovery imports the existing upstream ContextHandoffDelivery helper to preserve budget selection and persistence semantics. Current-invocation history outcome evidence restores exact prior records after proved-unsent injection or inline prompt refusal, including partial pending persistence. Ambiguous dispatch, response decoding, interrupted dispatch, failed accepted-injection recording and old pending markers remain fenced. Restoration uses current attempt/native binding and effect-claim ownership without reopening native start admission. The shared ContextHandoffDelivery hook preserves existing selection and invokes Jones outcome bookkeeping; ProviderTurnStartService retains the existing event persistence and adds its ownership-bound restoration callback. CodexAdapterV2 records local injection/start refusal evidence and exact method-attributed RPC rejection evidence. ContextHandoffBudget, ProviderTurnStartService and CodexAdapterV2 test additions are explicit Jones integration exceptions because their existing delivery, projection and native replay harnesses own these seams. Curated provider-core failure guidance directs uncertain delivery to a new thread without promising blind retry recovery. No wire, persisted schema, native identity or goal preservation changes."
+      "scope": "One confirmed Codex maintenance compaction after a local reclaimable handoff budget rejection; never attributes the unsent request to maintenance. Shared adapter replay and turn-start test exceptions exercise existing native and orchestration harnesses. ProviderAdapter adds an optional server-only capability; session hooks preserve activity. Other providers and explicit /compact retain existing paths. Session-manager integration tests prove the scoped maintenance activity lease survives delivery and clears on failure without clearing an accepted prompt lease. Jones recovery imports the existing upstream ContextHandoffDelivery helper to preserve budget selection and persistence semantics. Definitive pre-dispatch prompt refusal and proved-unsent injection can restore the current invocation's exact pending receipt, including partial persistence. A statement failure can retry once after verified rollback and compares the receipt again. Any revocable turn/start wire rejection leaves pending inline delivery fenced through commit and reconstruction. The shared protocol hook validates and records admission in the same unbounded queue offer after logging and encoding. Its transport fixture owns the actual writes. Turn start, maintenance compaction and history injection retain their exact generation and native-thread guards up to this boundary. Only the queued maintenance's matching turn and compaction item contribute to confirmation. A qualifying late ACK and terminal can record the original native receipt while its exact inline marker stays pending across writer publication, commit and reconstruction. An interrupted late turn with no recorded user message keeps the hold. A dropped prompt on the ordinary path can restore only the original pending or inline marker. Acknowledged Steer context shares start dispatch ordering so older replies cannot overwrite newer context. ProviderTurnStartService scopes the inline history flag to the dispatched prompt, and CodexAdapterV2 keeps the live hold for those rejections. The Jones tests exercise a writer held before commit, a reconstructed conversation, identical marker payloads with distinct receipts, pruning, and transient rollback. ContextHandoffBudget, ProviderTurnStartService and CodexAdapterV2 test additions are explicit Jones integration exceptions because their existing delivery, projection and native replay harnesses own these seams. Curated provider-core failure guidance directs uncertain delivery to a new thread without promising blind retry recovery. No wire, persisted schema, native identity or goal preservation changes."
     },
     {
       "id": "worktree-setup",
@@ -3174,11 +3276,12 @@
         "apps/server/src/jones/provider/claudeRetirement/controlOutcome.integration.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
+        "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts"
       ],
-      "scope": "Normal admission distinguishes pending proof from worker failure and waits on the same retained completion within one ten-minute budget, rechecking currentness while pending and before replacement. Expiry fails accurately without ordinary startup retries; cancellation preserves native proof fences. The shared manager captures each saved thread's predecessor once before admitting it to a pooled producer, then rejects changed generations on re-admission. The regression uses the existing manager harness to exercise native resume and binding publication. Shared-manager and turn-start cases remain in their upstream harnesses to verify busy siblings, exact closure, single dispatch, pending run state and terminal settlement. Retain captured session and logical-thread retirement fences through subscriber drain, thread closure and verified Codex process exit. Transfer binding selection excludes known foreign app-thread owners from parent projections while retaining unknown owners as incomplete evidence. The shared manager test harness proves parent retirement with an attached native child, without closing or unloading the child; it stays in that harness to exercise real session attachment and retirement. Confirmed transfer has a narrow optional adapter receipt; ordinary idle unsubscribe keeps native rejoin behavior. Loaded account-transfer detaches are gated by their accepted command receipt in EffectWorker and guarded inside ProviderSessionManager before capture. They return after capture; in-memory conversation keys limit preparation and attach/open barriers to shared native history, while unknown destinations fail closed. Permanent runtime/thread markers force a fresh normal-start key after cancellation or completion. CommandReceiptStore is an explicit executor requirement, including runtime and replay composition; the replay executor observer proves one captured startup attempt while delayed native proof remains pending. Jones account-transfer integration cases remain in the existing manager and executor harnesses to prove attachment-lock, revocation and executor wiring; the subprocess integration stays Jones-owned. ProviderAdapter adds optional internal retained-publication and retirement contracts, and callers use small existing manager hooks. No wire or persisted-state changes. Codex startup distinguishes predispatch refusal, proved non-application, uncertain native outcomes and confirmed opens awaiting local publication. Conversation and logical-target holds preserve independent sibling work; retained local publication uses stable event identities and verifies observation, guard and physical bookkeeping without repeating a native resume or prompt. Exact retirement observers survive pending-ledger removal. The sixty-second caller budget remains a conservative design assumption, with no added healthy-path native RPC. Startup caller deadlines remain injectable for exact-producer response observations. EXEC-FORK-01 extends the existing Codex caller budget to native fork, retaining exact raw request observers and fencing late target binding. Root loadFromProvider makes selected fork failures terminal without another fork attempt; real default-worker startup integration checks persisted run/attempt failure and capacity release. Audit1.1/1.2 captured Claude/Cursor retirement preserves physical termination and persisted terminal evidence separately from cancellation intent, and fences unknown outcomes. The composed Claude control/SQL/outbox case requires exact failed claims, released caller capacity and persisted late terminals while native admission stays fenced."
+      "scope": "Normal admission distinguishes pending proof from worker failure and waits on the same retained completion within one ten-minute budget, rechecking currentness while pending and before replacement. Expiry fails accurately without ordinary startup retries; cancellation preserves native proof fences. The shared manager captures each saved thread's predecessor once before admitting it to a pooled producer, then rejects changed generations on re-admission. The regression uses the existing manager harness to exercise native resume and binding publication. Shared-manager and turn-start cases remain in their upstream harnesses to verify busy siblings, exact closure, single dispatch, pending run state and terminal settlement. Retain captured session and logical-thread retirement fences through subscriber drain, thread closure and verified Codex process exit. Transfer binding selection excludes known foreign app-thread owners from parent projections while retaining unknown owners as incomplete evidence. The shared manager test harness proves parent retirement with an attached native child, without closing or unloading the child; it stays in that harness to exercise real session attachment and retirement. Confirmed transfer has a narrow optional adapter receipt; ordinary idle unsubscribe keeps native rejoin behavior. Account-transfer detaches are gated by their accepted command receipt in EffectWorker and guarded inside ProviderSessionManager before capture. If idle unload clears the load key, the same attached Codex producer must recognize the complete exact binding before transfer can join its existing retirement. The subprocess integration orders idle eviction on both sides of the transfer decision while a pooled sibling turn stays active. They return after capture; in-memory conversation keys limit preparation and attach/open barriers to shared native history, while unknown destinations fail closed. Permanent runtime/thread markers force a fresh normal-start key after cancellation or completion. CommandReceiptStore is an explicit executor requirement, including runtime and replay composition; the replay executor observer proves one captured startup attempt while delayed native proof remains pending. Jones account-transfer integration cases remain in the existing manager and executor harnesses to prove attachment-lock, revocation and executor wiring; the subprocess integration stays Jones-owned. ProviderAdapter adds optional internal retained-publication and retirement contracts, and callers use small existing manager hooks. No wire or persisted-state changes. Codex startup distinguishes predispatch refusal, proved non-application, uncertain native outcomes and confirmed opens awaiting local publication. Conversation and logical-target holds preserve independent sibling work; retained local publication uses stable event identities and verifies observation, guard and physical bookkeeping without repeating a native resume or prompt. Exact retirement observers survive pending-ledger removal. The sixty-second caller budget remains a conservative design assumption, with no added healthy-path native RPC. Startup caller deadlines remain injectable for exact-producer response observations. EXEC-FORK-01 extends the existing Codex caller budget to native fork, retaining exact raw request observers and fencing late target binding. Root loadFromProvider makes selected fork failures terminal without another fork attempt; real default-worker startup integration checks persisted run/attempt failure and capacity release. Audit1.1/1.2 captured Claude/Cursor retirement preserves physical termination and persisted terminal evidence separately from cancellation intent, and fences unknown outcomes. The composed Claude control/SQL/outbox case requires exact failed claims, released caller capacity and persisted late terminals while native admission stays fenced."
     },
     {
       "id": "packaged-recovery-harness",
@@ -3288,7 +3391,8 @@
         "packages/effect-codex-app-server/src/protocol.test.ts",
         "packages/client-runtime/src/jones/planCreationOperation.test.ts",
         "apps/web/src/jones/pendingSends/planCreation.test.ts",
-        "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts"
+        "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts",
+        "apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts"
       ],
       "scope": "Command-bound optional dispatch and compound launch evidence preserve accepted creation separately from initial-message delivery. Frozen prepared request serialization supports restart retries without recapturing provider selection, IDs or capabilities. Existing prepare/dispatch behavior and performance checks remain part of the maintained integration recipe. Catalog updates retain exact live-source authority through metadata mutation and cache rename, publish current aggregate state, and respect complete OpenCode empty option metadata. MCP automatic delivery uses the locked shared capability policy; accepted replay reconstructs immutable creation and task bindings before mutable validation; keyed and unkeyed fresh launches independently resolve omitted model and runtime defaults. Mobile persists possibly-issued prepared requests before RPC, replays immutable payloads before fresh validation, preserves legacy unknown outcomes, and restores rejected first messages into the proven created thread without erasing newer editor or explicit selection intent. Web and desktop renderer recover exact rejected sends, preserve uncertain frozen retries and accepted launch targets, retain explicit equal picker intent until matching acknowledgement, show unavailable saved providers, and capture plan/standalone selection before asynchronous work. Exact durable dispatch/launch receipts supply failure evidence at the V2 boundary; the public-intake lifecycle spine covers launch, subsequent sends, explicit switch, lost-response replay and idempotent Stop with real execution services. OpenCode loader completion provenance distinguishes settled empty options from partial/error/timeout progress; direct producer tests and producer-to-registry integration retain known variants until authoritative removal. Legacy existing-thread outbox rows reconcile only exact live accepted content; uncertain edits preserve durable retry ownership across editor and storage races. The mobile projection fixture import is a test-only integration exception reusing the existing canonical V2 projection; no runtime package export is added. Upstream edit/pencil hooks stay in their existing revision, draft, and UI owners. Audit 4.3 adds instance-owned bounded protocol freshness for new OpenCode session/text-generation admission, local executable identity and source-epoch fencing, while existing session handles remain unchanged. Driver/versionProbe test additions are shared harness integration exceptions; pure age/concurrency tests remain Jones-owned. Audit 5.2 separates bounded in-memory diagnostic admission from per-file drain and retention I/O, preserving FIFO, charged in-flight capacity, close and redaction. The held-file regression exercises another logger and real synthetic Codex protocol transport below the global buffer cap; EventNdjsonLogger test edits remain a shared harness exception. C2-OBS-01 persists frozen two-stage plan launch identities before transport and retains accepted target linkage for explicit recovery."
     },
@@ -3538,6 +3642,7 @@
         "apps/mobile/src/features/workstreams/personalStorage.test.ts",
         "apps/web/src/jones/workstreams/personalThreadReorder.test.ts",
         "apps/web/src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "apps/web/src/jones/workstreams/personalSidebarPlacement.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalThreadDrag.browser.test.tsx",
         "apps/web/src/jones/workstreams/sidebarDragAutoScroll.browser.test.ts",
         "apps/web/src/jones/workstreams/personalWorkstreamMenu.browser.test.tsx",
@@ -3654,7 +3759,7 @@
         "apps/server/src/jones/storageCleanup/RetirementReport.test.ts",
         "apps/server/src/jones/mcp/storageCleanup/handlers.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx",
-        "apps/web/src/jones/storageCleanupResults/runStatus.test.ts",
+        "apps/web/src/jones/storageCleanupResults/runStatus.node-test.mjs",
         "packages/contracts/src/jones/storageCleanupReportStatus.test.ts"
       ],
       "scope": "Storage cleanup results initially render five rows total across selected environments, expand by ten, and preserve retirement guards. A read-only MCP adapter pages the same session report with exact filters, snapshot consistency, explicit omissions and a serialized response budget; it cannot evaluate or execute cleanup. The Last run header preserves per-machine completion times, distinguishes proposal and cleanup reports, and separates active or unconfirmed requests from completed results. Optional operation metadata preserves legacy report decoding; report retention remains server-session-only. An owner retire is folded into the retained manual proposal report by one small storageCleanup.ts hook, keeping every other reviewed entry, reporting measured bytes only as freed when the entry was removed, and naming stale-binding refusals as held entries. Accepted shared edits keep the cleanup timestamp in the folded header without duplicating the fold, and use an erased type import in the existing timestamp formatter so native focused checks need no runtime contracts package."
@@ -3751,6 +3856,98 @@
       "id": "remote-file-links",
       "tests": ["apps/web/src/jones/remoteFileLinks/RemoteFilePreview.browser.test.tsx"],
       "scope": "Computer-qualified Markdown file references open in the web and desktop Files sidebar. The preview uses the destination client connection and its existing filesystem read permission and asset viewer."
+    },
+    {
+      "id": "history-navigation-shortcuts",
+      "tests": [
+        "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx",
+        "apps/web/src/components/UsageToggleShortcut.browser.test.tsx"
+      ],
+      "scope": "The app shell dispatches matching history shortcuts before the composer can consume Command-arrow. Keybinding conditions, shortcut recording and active IME composition retain priority. The shared shell owns dispatch and the existing composer integration harness checks consecutive commands and caret movement."
+    },
+    {
+      "id": "history-navigation-focus",
+      "tests": [
+        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
+        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
+      ],
+      "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
+    },
+    {
+      "id": "usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
+      ],
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
+    },
+    {
+      "id": "codex-undecodable-lifecycle",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
+        "packages/effect-codex-app-server/src/client.test.ts"
+      ],
+      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+    },
+    {
+      "id": "claude-limit-notice",
+      "tests": [
+        "apps/server/src/jones/provider/claudeLimitNotice.test.ts",
+        "packages/client-runtime/src/jones/providerLimitNotice.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "scope": "A Claude 429 whose result is Claude Code's own limit sentence, such as \"You've hit your Fable limit · resets 9am (America/New_York)\", keeps that sentence as the failure message instead of the generic rate-limit text, adds that other Claude models may still be available when the limit names a model, and resolves the stated wall-clock reset in its IANA zone to the next such instant. That reset is used only when no structured rate-limit window reported one, so usage-limit recovery can arm; an unreadable reset, or one that passed within the last 15 minutes, stays unknown. Known window names never get the model hedge. The client still hides the provider's own sentence for window-named limits, now including dated resets, but keeps a model-named sentence visible because the recovery notice does not name the model. The adapter case stays in the upstream adapter test because it needs the adapter harness."
+    },
+    {
+      "id": "claude-start-refusal",
+      "tests": [
+        "packages/provider-core/src/server/jones/startRefusal.test.ts",
+        "apps/server/src/jones/provider/prePromptStartRetry.test.ts",
+        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+      ],
+      "scope": "A Claude turn start that the adapter proves offered no prompt (the failure came before the turn attached) and whose cause clears within seconds, such as a continued session still busy with a background task, a query that ended before the turn, or a rejected live model, settings or permission-mode change, is started once more in the same attempt after a 2 s delay, with no new dispatch or command. A guarded task continuation never retries a refusal that would need a new Claude process. A stop request, a stopped attempt or a failed admission check during the delay prevents the retry. For a session busy with background work the main improvement is the truthful message; the single retry only helps when that work finishes within the delay. Named start refusals, and a Claude session that cannot start a new process until the previous one is confirmed stopped, show truthful messages instead of the generic retry text."
+    },
+    {
+      "id": "desktop-backend-supervision",
+      "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
+      ],
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in a Jones module; the upstream manager applies its decisions, the recovery window keeps the latest report, and the pool comment is corrected."
+    },
+    {
+      "id": "desktop-local-session",
+      "tests": [
+        "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
+        "apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts"
+      ],
+      "scope": "The desktop keeps one bearer session for its local backend. Install and quit preparation for the primary backend reuse it instead of minting a desktop-bootstrap session, which the server would let revoke the renderer's. When the server reports the cached session unauthenticated (revoked from another device or expired), the desktop exchanges once more; the renderer asks again for each connection attempt so it picks up the replacement. Intended consequence: revoking the desktop session from another device no longer locks out the local desktop, which mints a new session on its next connection attempt, as a relaunch already did. Quit preparation uses the cached token without the check to stay within its 3 s budget."
+    },
+    {
+      "id": "project-root-recovery",
+      "tests": [
+        "apps/server/src/jones/projectRootRecovery/Checkout.test.ts",
+        "apps/server/src/jones/projectRootRecovery/ProjectRootRecovery.test.ts",
+        "apps/server/src/jones/workspaceRetirement/ProjectRootRefusal.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+      ],
+      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
+    },
+    {
+      "id": "settings-file-health",
+      "tests": [
+        "apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts",
+        "packages/contracts/src/jones/settingsHealth.test.ts",
+        "packages/client-runtime/src/jones/settingsFileIssues.test.ts"
+      ],
+      "scope": "A settings.json the server cannot use is reported instead of silently replaced by safe defaults. A file that does not parse, or that the settings schema rejects, adds a settings.malformed config issue naming the path and failure class; a file that exists but cannot be read (EACCES, EISDIR, not a file that vanished mid-replace) adds settings.unreadable with its errno code. Issues ride the config snapshot and an optional settingsIssues field on settingsUpdated; the file watcher clears them once the file is fixed, and a read that finds a previously unreadable file readable again publishes the change itself. A save refused over the file names the reason (invalid JSON, settings format, or unreadable), still leaves the file untouched, and sends clients no parse or schema detail, which can quote the file. While the file is unreadable, a new config snapshot carries the last settings this process loaded together with the issue; when the file has been unreadable since the server started, the snapshot still fails as before and never falls back to defaults. The untrusted-defaults fallback for a malformed file is unchanged. Clients do not render the issue yet."
     }
   ]
 }

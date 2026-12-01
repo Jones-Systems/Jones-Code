@@ -10,6 +10,7 @@ interface CachedTestTask {
   cache:
     | false
     | {
+        env: Array<string>;
         input: Array<string | { auto: true }>;
         output: Array<string>;
       };
@@ -29,6 +30,10 @@ const runTask = "test-cache:run";
 const runCommand = (run: string) => `node -e "" ${run}`;
 
 export const testResultDirectory = "node_modules/.cache/test-cache-reports";
+
+// Cached tasks run in a clean environment, so a variable a test reads must be declared here.
+// Declared variables are part of the cache key: changing one invalidates stored results.
+export const cachedTestEnv = ["JONES_CHECKOUT_TEST_SCRATCH"];
 
 export function cachedTestTaskName(files: ReadonlyArray<string>) {
   const key = NodeCrypto.createHash("sha256").update(files.join("\0")).digest("hex");
@@ -157,6 +162,7 @@ export function cachedTestTasks(
         cache: uncached.includes(group[0]!)
           ? false
           : {
+              env: cachedTestEnv,
               // Vitest reads and rewrites these caches while running otherwise unchanged tests.
               input: [
                 { auto: true },

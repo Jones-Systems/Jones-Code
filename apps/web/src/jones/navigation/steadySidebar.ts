@@ -5,6 +5,7 @@ import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state
 import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
+import { environmentPresentations } from "../../state/presentation";
 import { environmentShell } from "../../state/shell";
 import { threadEnvironment } from "../../state/threads";
 
@@ -17,6 +18,7 @@ const steadyShells = createSteadyShellAtoms({
 });
 const sidebarShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
+  connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
   snapshotAtom: steadyShells.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });

@@ -7,10 +7,13 @@ import {
   type OrchestrationV2Subagent,
   type ThreadId,
 } from "@t3tools/contracts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import * as Queue from "effect/Queue";
+import * as Random from "effect/Random";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
@@ -20,7 +23,11 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { LinkedRequestSentAtOverride } from "../peerTransport/LinkedRequestContext.ts";
 import * as IntentStore from "./IntentStore.ts";
 import * as ObservationSupport from "./ObservationSupport.ts";
-import { backoffSchedule, makeKeyedLock, terminalRetentionCutoff } from "./shared.ts";
+import { backoffDelayMillis, makeKeyedLock, terminalRetentionCutoff } from "./shared.ts";
+import {
+  CancelDelegatedLaunchTool,
+  DELEGATED_LAUNCH_CANCELLATION_VERSION,
+} from "./LaunchCancellation.ts";
 import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.ts";
 
 // The synchronous submit attempt is excluded. Held approval polls never spend
@@ -28,6 +35,15 @@ import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.t
 const recoveryFailureBudget = 8;
 const heldAdmission = (error: OrchestratorMcpFailure) =>
   error.code === "remote_admission_pending" && error.remoteAdmission?.status === "held";
+const terminalAdmission = (admission: IntentStore.Intent["admission"] | undefined) =>
+  admission?.status === "denied" || admission?.status === "cancelled";
+const matchesFirstHold = (
+  intent: IntentStore.Intent,
+  admission: NonNullable<OrchestratorMcpFailure["remoteAdmission"]>,
+) =>
+  intent.admission?.firstExactHold === true &&
+  intent.admission.id === admission.id &&
+  intent.admission.bindingDigest === admission.bindingDigest;
 const permanentRefusal = (error: OrchestratorMcpFailure) =>
   error.code === "invalid_request" ||
   error.code === "request_conflict" ||
@@ -61,24 +77,63 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
   const links = yield* PeerLinks.PeerLinks;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const scope = yield* Scope.Scope;
-  const recovering = new Set<CommandId>();
+  const recovering = new Map<CommandId, Queue.Queue<void>>();
   // A command's lock is dropped once nobody holds or awaits it.
   const { locked } = makeKeyedLock<CommandId>();
   const taskFor = (intent: IntentStore.Intent) =>
-    threads.getThreadRecords(intent.envelope.request.parentThreadId, ["subagents"]).pipe(
-      Effect.map(({ subagents }) => subagents.find((task) => task.id === intent.taskId)),
-      Effect.mapError(unavailable),
-    );
+    threads
+      .getThreadRecords(
+        intent.envelope.request.parentThreadId,
+        ["subagents"],
+        intent.taskId === null ? {} : { subagentIds: [intent.taskId] },
+      )
+      .pipe(
+        Effect.map(({ subagents }) => subagents.find((task) => task.id === intent.taskId)),
+        Effect.mapError(unavailable),
+      );
   const reserve = Effect.fn("RemoteDelegationLifecycle.reserve")(function* (
     intent: IntentStore.Intent,
   ) {
     if (intent.taskId !== null) return intent;
-    const recorded = yield* threads
-      .dispatch(intent.envelope.request)
-      .pipe(Effect.mapError(unavailable));
+    if (intent.status === "denied")
+      return yield* new OrchestratorMcpFailure({
+        code: "parent_not_active",
+        message:
+          "The original remote delegation reservation was refused. Use a new clientRequestId for new work.",
+      });
+    const dispatched = yield* threads.dispatch(intent.envelope.request).pipe(Effect.result);
+    if (dispatched._tag === "Failure") {
+      const receipt = yield* threads
+        .getCommandReceipt(intent.commandId)
+        .pipe(Effect.mapError(unavailable));
+      if (
+        Option.isSome(receipt) &&
+        receipt.value.status === "rejected" &&
+        receipt.value.threadId === intent.envelope.request.parentThreadId &&
+        receipt.value.commandType === intent.envelope.request.type
+      ) {
+        yield* store.finish(intent.commandId, "denied");
+        return yield* new OrchestratorMcpFailure({
+          code: "parent_not_active",
+          message:
+            "The original remote delegation reservation was refused. Use a new clientRequestId for new work.",
+        });
+      }
+      return yield* unavailable();
+    }
+    const recorded = dispatched.success;
     const event = recorded.storedEvents.find((stored) => stored.event.type === "subagent.updated");
-    const taskId = event?.event.type === "subagent.updated" ? event.event.payload.id : undefined;
-    // Command receipts replay their original events, including the task identity.
+    let taskId = event?.event.type === "subagent.updated" ? event.event.payload.id : undefined;
+    if (taskId === undefined && recorded.replayed) {
+      const derived = derive.delegatedTaskNode({ commandId: intent.commandId });
+      const retained = yield* taskFor({ ...intent, taskId: derived });
+      if (
+        retained?.driver === "remote" &&
+        retained.origin === "app_owned" &&
+        retained.runId === intent.envelope.request.parentRunId
+      )
+        taskId = derived;
+    }
     if (taskId === undefined) return yield* unavailable();
     yield* store.reserved(intent.commandId, taskId);
     return { ...intent, taskId };
@@ -88,6 +143,9 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     error: OrchestratorMcpFailure,
   ) {
     if (intent.taskId === null) return yield* unavailable();
+    const task = yield* taskFor(intent);
+    if (task === undefined) return yield* unavailable();
+    if (task.result !== null) return yield* store.finish(intent.commandId, "stopped");
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
@@ -108,6 +166,7 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
   const park = Effect.fn("RemoteDelegationLifecycle.park")(function* (id: CommandId) {
     const intent = yield* store.get(id);
     if (intent === undefined || intent.status !== "pending" || intent.taskId === null) return;
+    if ((yield* taskFor(intent))?.result !== null) return;
     const progress = `Remote launch reconciliation in ${intent.envelope.label} is on hold; execution may already exist. Review observation support, the original request and connection, then retry reconciliation; do not launch a replacement.`;
     yield* threads
       .dispatch({
@@ -134,6 +193,54 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
       })
       .pipe(Effect.mapError(unavailable));
   });
+  const reconcileCancelledLaunch = Effect.fn("RemoteDelegationLifecycle.reconcileCancelledLaunch")(
+    function* (intent: IntentStore.Intent, expectedGeneration: string) {
+      const { envelope } = intent;
+      const { clientRequestId, projectId, modelSelection } = envelope.launch;
+      if (clientRequestId === undefined || projectId === undefined || modelSelection === undefined)
+        return yield* unavailable();
+      const caller = scopeOf(intent);
+      const options = { expectedGeneration, existingTask: true } as const;
+      const { features } = yield* forwarding.call(
+        caller,
+        ObservationSupport.capabilities,
+        envelope.environmentId,
+        {},
+        options,
+      );
+      if (features.delegatedLaunchCancellationVersion !== DELEGATED_LAUNCH_CANCELLATION_VERSION) {
+        // Old receivers can still withdraw an exact held request; they cannot fence a late submission.
+        if (intent.admission !== null && !terminalAdmission(intent.admission))
+          yield* forwarding.call(
+            caller,
+            CancelRemoteAdmissionTool,
+            envelope.environmentId,
+            {
+              id: intent.admission.id,
+              bindingDigest: intent.admission.bindingDigest,
+            },
+            options,
+          );
+        return yield* unavailable();
+      }
+      const result = yield* forwarding.call(
+        caller,
+        CancelDelegatedLaunchTool,
+        envelope.environmentId,
+        { clientRequestId, projectId },
+        options,
+      );
+      if (result.projectId !== projectId || result.state === "unknown") return yield* unavailable();
+      if (result.state === "closed") return null;
+      return {
+        threadId: result.threadId,
+        projectId,
+        modelSelection,
+        runId: result.runId,
+        status: null,
+      };
+    },
+  );
   const attempt = (id: CommandId): Effect.Effect<void, OrchestratorMcpFailure> =>
     locked(
       id,
@@ -143,12 +250,30 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         const intent = yield* reserve(saved);
         const task = yield* taskFor(intent);
         if (task === undefined) return yield* unavailable();
+        const admission = intent.admission;
+        if (
+          task.result === null &&
+          intent.launched === null &&
+          admission?.firstExactHold === true &&
+          terminalAdmission(admission)
+        )
+          return yield* finishDenied(
+            intent,
+            new OrchestratorMcpFailure({
+              code: "remote_admission_denied",
+              message: "The original held admission ended.",
+              remoteAdmission: admission,
+            }),
+          );
         if (task.result !== null && !intent.launchStarted) {
           yield* store.finish(id, "stopped");
           return;
         }
         return yield* Effect.gen(function* () {
           const { envelope } = intent;
+          const generation = yield* links
+            .currentGeneration(envelope.environmentId)
+            .pipe(Effect.map(Option.getOrUndefined), Effect.mapError(unavailable));
           const link = yield* links.get(envelope.environmentId).pipe(Effect.mapError(unavailable));
           if (Option.isNone(link) || DateTime.formatIso(link.value.linkedAt) !== envelope.linkedAt)
             return yield* new OrchestratorMcpFailure({
@@ -156,27 +281,30 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
               message:
                 "The original remote delegation link is unavailable or was replaced; execution remains unresolved.",
             });
+          if (
+            generation === undefined ||
+            (envelope.linkGeneration !== undefined
+              ? envelope.linkGeneration !== generation
+              : intent.launchStarted)
+          )
+            return yield* unavailable();
+          // Older reservations can capture a generation before their first claim. A
+          // possibly submitted legacy intent cannot substitute a different binding.
+          if (envelope.linkGeneration === undefined)
+            yield* store.captureUnsubmittedLink(intent.commandId, generation);
           const caller = scopeOf(intent);
-          if (task.result !== null && intent.admission != null && intent.launched === null) {
-            const withdrawn = yield* forwarding.call(
-              caller,
-              CancelRemoteAdmissionTool,
-              envelope.environmentId,
-              {
-                id: intent.admission.id,
-                bindingDigest: intent.admission.bindingDigest,
-              },
-            );
-            if (withdrawn.status === "cancelled" || withdrawn.status === "denied") {
-              yield* store.finish(id, "stopped");
-              return;
-            }
-          }
           let launched = intent.launched;
           // A successful launch response with no attributed run may already have effects.
           // Retain its child/response identity and park reconciliation without another mutation.
           if (launched !== null && launched.runId === null && task.result === null)
             return yield* park(id);
+          if ((launched === null || launched.runId === null) && task.result !== null) {
+            launched = yield* reconcileCancelledLaunch(intent, generation);
+            if (launched === null) return yield* store.finish(id, "stopped");
+            if (intent.launched !== null && intent.launched.threadId !== launched.threadId)
+              return yield* unavailable();
+            yield* store.launched(id, launched);
+          }
           if (launched === null) {
             if (
               !intent.launchStarted &&
@@ -186,17 +314,39 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
               yield* resolveRuntimeMode(link.value.access, envelope.launch.runtimeMode);
             }
             if (
-              !(yield* ObservationSupport.supported(forwarding, caller, envelope.environmentId))
+              !(yield* ObservationSupport.supported(
+                forwarding,
+                caller,
+                envelope.environmentId,
+                generation,
+              ))
             ) {
               return yield* ObservationSupport.unsupported();
             }
-            yield* store.beginLaunch(id);
+            const claim = yield* store.claimLaunch(intent, taskFor(intent));
+            if (claim === "task_ended") return yield* unavailable();
+            if (claim === "parent_stopped") {
+              yield* threads
+                .dispatch({
+                  type: "delegated_task.remote.complete",
+                  commandId: CommandId.make(`${id}:before-launch-stop`),
+                  parentThreadId: envelope.request.parentThreadId,
+                  taskId: task.id,
+                  status: "interrupted",
+                  result: "Stopped with its parent.",
+                })
+                .pipe(Effect.mapError(unavailable));
+              if (!intent.launchStarted) yield* store.finish(id, "stopped");
+              else return yield* unavailable();
+              return;
+            }
             const outcome = yield* forwarding
               .call(
                 caller,
                 ProjectToolkit.tools.t3_thread_launch,
                 envelope.environmentId,
                 envelope.launch,
+                { expectedGeneration: generation },
               )
               .pipe(
                 Effect.provideService(LinkedRequestSentAtOverride, intent.createdAt),
@@ -204,9 +354,16 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
               );
             if (outcome._tag === "Failure") {
               const error = outcome.failure;
-              if (error.remoteAdmission !== undefined)
-                yield* store.admission(id, error.remoteAdmission);
-              if (heldAdmission(error)) {
+              if (error.remoteAdmission !== undefined) {
+                const firstExactHold =
+                  (!intent.launchStarted && heldAdmission(error)) ||
+                  matchesFirstHold(intent, error.remoteAdmission);
+                yield* store.admission(id, {
+                  ...error.remoteAdmission,
+                  ...(firstExactHold ? { firstExactHold: true } : {}),
+                });
+              }
+              if (heldAdmission(error) && (yield* taskFor(intent))?.result === null) {
                 const progress = `Awaiting owner approval in ${envelope.label}.`;
                 yield* threads
                   .dispatch({
@@ -246,7 +403,10 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
             title: envelope.launch.title,
             ...(launched.runId === null ? {} : { runId: launched.runId }),
           };
-          if (launched.runId === null && task.result === null) return;
+          if (launched.runId === null) {
+            if ((yield* taskFor(intent))?.result !== null) return yield* unavailable();
+            return;
+          }
           yield* threads
             .dispatch({
               type: "delegated_task.remote.bind",
@@ -264,7 +424,14 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
               if (!permanentRefusal(error)) return Effect.fail(error);
               // A refusal on a later attempt cannot disprove an earlier launch.
               // Never clear launchStarted to turn uncertainty into a rejection.
-              return (intent.launchStarted ? park(id) : finishDenied(intent, error)).pipe(
+              const exactHeldRefusal =
+                error.code === "remote_admission_denied" &&
+                error.remoteAdmission !== undefined &&
+                terminalAdmission(error.remoteAdmission) &&
+                matchesFirstHold(intent, error.remoteAdmission);
+              return (
+                intent.launchStarted && !exactHeldRefusal ? park(id) : finishDenied(intent, error)
+              ).pipe(
                 Effect.catchTags({
                   OrchestratorMcpFailure: () =>
                     Effect.logWarning(
@@ -277,27 +444,35 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         );
       }),
     );
-  const activate = (id: CommandId, synchronous = false) =>
+  const activate = (id: CommandId, synchronous = false, wake = false) =>
     Effect.uninterruptibleMask((restore) =>
-      Effect.suspend(() => {
-        if (recovering.has(id)) return Effect.void;
-        recovering.add(id);
-        // Guard ownership passes to the fork atomically; network work stays interruptible.
+      Effect.gen(function* () {
+        const signal = yield* Queue.sliding<void>(1);
+        const current = recovering.get(id);
+        if (current !== undefined) {
+          if (wake) yield* Queue.offer(current, undefined);
+          return;
+        }
+        recovering.set(id, signal);
+        // The single owner can wake early on cancellation without starting a second call.
         const recovery = restore(
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             let failures = 0;
-            return attempt(id).pipe(
-              Effect.retry({
-                schedule: backoffSchedule,
-                while: (error) => heldAdmission(error) || ++failures < recoveryFailureBudget,
-              }),
-              Effect.catchTags({ OrchestratorMcpFailure: () => park(id) }),
-              Effect.catchTags({
-                OrchestratorMcpFailure: () =>
-                  Effect.logWarning("Unable to record remote delegation reconciliation hold."),
-              }),
-            );
-          }),
+            let retries = 0;
+            while (true) {
+              const result = yield* attempt(id).pipe(Effect.result);
+              if (result._tag === "Success") return;
+              if (!heldAdmission(result.failure) && ++failures >= recoveryFailureBudget)
+                return yield* park(id);
+              const delay = backoffDelayMillis(++retries, yield* Random.nextBetween(0.8, 1.2));
+              yield* Queue.take(signal).pipe(Effect.timeoutOption(delay));
+            }
+          }).pipe(
+            Effect.catchTags({
+              OrchestratorMcpFailure: () =>
+                Effect.logWarning("Unable to record remote delegation reconciliation hold."),
+            }),
+          ),
         ).pipe(
           Effect.ensuring(
             Effect.sync(() => {
@@ -307,9 +482,9 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
           Effect.forkIn(scope),
           Effect.asVoid,
         );
-        if (!synchronous) return recovery;
+        if (!synchronous) return yield* recovery;
         let background = false;
-        return restore(attempt(id)).pipe(
+        yield* restore(attempt(id)).pipe(
           Effect.catchTags({
             OrchestratorMcpFailure: () => {
               background = true;
@@ -329,9 +504,10 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     request: unknown,
     envelope: IntentStore.IntentEnvelope,
   ) {
+    // The thread's key can resolve to an intent saved under an earlier credential's id.
     const intent = yield* store.prepare(commandId, request, envelope);
-    const reserved = yield* locked(commandId, reserve(intent));
-    yield* activate(commandId, true);
+    const reserved = yield* locked(intent.commandId, reserve(intent));
+    yield* activate(intent.commandId, true);
     return { taskId: reserved.taskId! };
   });
   const replay = Effect.fn("RemoteDelegationLifecycle.replay")(function* (
@@ -348,18 +524,15 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
   });
   const cancelPending = Effect.fn("RemoteDelegationLifecycle.cancelPending")(function* (
     task: OrchestrationV2Subagent,
+    commandId: CommandId,
     reason?: string,
   ) {
-    const intent = yield* store.byTask(task.id);
-    if (intent === undefined)
-      return yield* new OrchestratorMcpFailure({
-        code: "task_not_found",
-        message: "Remote delegation intent was not found.",
-      });
+    // The reservation can be visible before its intent gains the task index.
+    // The local cancellation still fences the launch when reservation resumes.
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
-        commandId: CommandId.make(`${intent.commandId}:cancel-pending`),
+        commandId,
         parentThreadId: task.threadId,
         taskId: task.id,
         status: "cancelled",
@@ -369,13 +542,20 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
             : `Cancelled: ${reason}. Remote launch reconciliation remains pending.`,
       })
       .pipe(Effect.mapError(unavailable));
-    yield* activate(intent.commandId);
+    const intent = yield* store.byTask(task.id);
+    if (intent?.status === "pending") yield* activate(intent.commandId, false, true);
     return { taskId: task.id, status: "cancel_requested" as const };
   });
   return {
+    byTask: store.byTask,
+    byCallerKey: store.findByCallerKey,
     submit,
     replay,
     cancelPending,
+    taskEnded: Effect.fn("RemoteDelegationLifecycle.taskEnded")(function* (taskId: NodeId) {
+      const intent = yield* store.byTask(taskId);
+      if (intent?.status === "pending") yield* activate(intent.commandId, false, true);
+    }),
     // Startup first drops long-finished intents, then resumes only the pending ones.
     // A failed prune never blocks recovery.
     start: terminalRetentionCutoff.pipe(

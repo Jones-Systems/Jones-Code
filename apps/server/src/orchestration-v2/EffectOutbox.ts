@@ -1,3 +1,4 @@
+import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type * as Statement from "effect/sql/Statement";
 import type { SqlError } from "effect/sql/SqlError";
@@ -5,8 +6,37 @@ import { URGENT_ACTION_EFFECT_TYPES } from "../jones/orchestration/actionWorkerA
 import type { NativeCreationExecutionReferenceV2 } from "../jones/nativeCreation/NativeCreationExecutionTypes.ts";
 import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectCompletion.ts";
 import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperation.ts";
+import {
+  pendingSteerBatchRestoration,
+  makeDiscardedSteerBatchStore,
+  processLossCancellation,
+  recordedSteerBatchRestoration,
+  restoreSteerBatchAfterProcessLoss,
+  restoreSteerBatchRetry,
+} from "../jones/orchestration/SteerRecovery.ts";
+import {
+  admitsPendingContinuationStart,
+  admitsRecoveryStartClaim,
+  pendingRecoveryStartSettlement,
+  pendingRecoveryStartSettlementRow,
+  recoveryStartParentAllowed,
+  recoveryStartSettlementDelayMs,
+  restartContinuationAllowed,
+  scopedTaskStartAllowed,
+} from "../jones/provider/RecoveryStartParentStop.ts";
+import type { RecoveryStartDenial } from "../jones/provider/RecoveryStartDenial.ts";
 import { makeRuntimeStartDispatch } from "../jones/runtime/RuntimeStartDispatch.ts";
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import { makeWakeSteerOutcomes } from "../jones/orchestration/DelegatedWakeDelivery.ts";
+import { isTaskStopEffect, makeTaskStopStore } from "../jones/remoteDelegation/StopScope.ts";
+import {
+  CommandId,
+  type MessageId,
+  ThreadId,
+  type RunId,
+  type RunAttemptId,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -51,6 +81,7 @@ export const REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS = [
   "thread-content.purge",
   "thread-title.generate",
   "delegated-tasks.stop",
+  "delegated-tasks.stop-owned",
 ] as const satisfies ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
 
 export const PROCESS_BOUND_EFFECT_TYPES = [
@@ -58,6 +89,7 @@ export const PROCESS_BOUND_EFFECT_TYPES = [
   "provider-session.apply-thread-title",
   "provider-turn.start",
   "provider-turn.interrupt",
+  "provider-turn.interrupt-owned",
   "provider-turn.steer",
   "provider-turn.steer-batch",
   "provider-turn.restart",
@@ -113,11 +145,12 @@ export interface EffectOutboxV2Shape {
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
-  /** The original steer records which runs were already queued when the message was sent. */
-  readonly firstSteer: (
+  /** Retained ordered delivery attempts, including every member of a batch. */
+  readonly listSteersByMessageIds: (
     threadId: ThreadId,
-    messageId: MessageId,
-  ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
+    messageIds: ReadonlyArray<MessageId>,
+    restorationEvidence?: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly listByThreadId: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
@@ -125,6 +158,10 @@ export interface EffectOutboxV2Shape {
     readonly threadId: ThreadId;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
+    readonly keepEffectIds?: ReadonlyArray<string>;
+    readonly runIds?: ReadonlyArray<RunId>;
+    readonly restartAttemptIds?: ReadonlyArray<RunAttemptId>;
+    readonly preserveSteerBatchRestorations?: true;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
@@ -143,7 +180,19 @@ export interface EffectOutboxV2Shape {
     readonly maxRunningTitleGenerations?: number;
     readonly excludeTitleGeneration?: boolean;
     readonly urgentOnly?: boolean;
+    readonly recoveryStartDenial?: RecoveryStartDenial["Service"];
   }) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
+  readonly allowsClaimedRecoveryStart: (
+    claim: OrchestrationEffectV2,
+    run: Pick<OrchestrationV2Run, "activeAttemptId" | "delegatedTaskId">,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly allowsClaimedTaskStart: (
+    claim: OrchestrationEffectV2,
+    attemptId: RunAttemptId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly allowsClaimedContinuationStart: (
+    claim: OrchestrationEffectV2,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly startDispatch?: {
     readonly hasWitness: (claim: OrchestrationEffectV2) => boolean;
     readonly begin: (claim: OrchestrationEffectV2) => Effect.Effect<boolean, EffectOutboxError>;
@@ -153,6 +202,9 @@ export interface EffectOutboxV2Shape {
     readonly excludeTitleGeneration?: boolean;
     readonly urgentOnly?: boolean;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
+  readonly markSteerBatchRestoration: (
+    claim: OrchestrationEffectV2,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly succeed: (input: {
     readonly effectId: string;
     readonly workerId: string;
@@ -170,6 +222,7 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly error: string;
     readonly claim?: OrchestrationEffectV2;
+    readonly recoveryStartDenial?: RecoveryStartDenial["Service"];
   }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly pruneSettled: Effect.Effect<number, EffectOutboxError>;
 }
@@ -192,6 +245,10 @@ type EffectRow = {
   readonly updated_at: string;
   readonly completed_at: string | null;
   readonly last_error: string | null;
+};
+type ClaimRow = EffectRow & {
+  readonly rejected_unclaimed: number;
+  readonly rejected_settlement_retry: number;
 };
 
 const decodeRequest = Schema.decodeUnknownEffect(
@@ -243,20 +300,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
   EffectOutboxV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const discardedSteerBatches = makeDiscardedSteerBatchStore(sql);
+    const wakeSteerOutcomes = makeWakeSteerOutcomes(sql);
+    const scopedStops = makeTaskStopStore(sql);
+    const tables = makeJonesTablePresence(sql);
     const deletionWriterFence = yield* DeletionWriterFence.make;
-    // Only the SQL statement runs under this transaction; existing publication,
-    // cancellation and wake effects remain after its commit.
-    const guardedRows = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
+    const withDeletionWriterFence = Effect.fn("EffectOutbox.withDeletionWriterFence")(function* <A>(
       column: Statement.Fragment,
       execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError>,
     ) {
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const allowed = yield* deletionWriterFence.excludeReservedThreads(column);
-          return yield* execute(allowed);
-        }),
-      );
+      const allowed = yield* deletionWriterFence.excludeReservedThreads(column);
+      return yield* execute(allowed);
     });
+    const guardedRows = <A>(
+      column: Statement.Fragment,
+      execute: (allowed: Statement.Fragment) => Effect.Effect<A, SqlError>,
+    ) => sql.withTransaction(withDeletionWriterFence(column, execute));
     const available = yield* Queue.dropping<void>(64);
     const completionChanges = yield* PubSub.sliding<void>(64);
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
@@ -306,6 +365,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         AND lease_owner = ${claim.leaseOwner} AND updated_at = ${claim.updatedAt}
         AND payload_json = ${claim.payloadIdentity}`;
     };
+    const recoveryStartAdmissionError =
+      "The recovered provider start no longer has durable execution authority.";
+    const recoveryClaimAdmission = admitsRecoveryStartClaim(sql);
+    const continuationClaimAdmission = admitsPendingContinuationStart(sql);
     const notifyAvailable = (count = 1) =>
       Queue.offerAll(
         available,
@@ -326,6 +389,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        AND ${continuationClaimAdmission}
         AND NOT (candidate.effect_type = 'provider-runtime.continue'
           AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
         AND (
@@ -503,22 +567,46 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "list", cause }),
           ),
         ),
-      firstSteer: (threadId, messageId) =>
+      listSteersByMessageIds: (threadId, messageIds, restorationEvidence) =>
         sql<EffectRow>`
-          SELECT * FROM orchestration_v2_effect_outbox
-          WHERE thread_id = ${threadId}
-            AND effect_type = 'provider-turn.steer'
-            AND json_extract(payload_json, '$.messageId') = ${messageId}
-          ORDER BY rowid ASC
-          LIMIT 1
+          WITH messages AS MATERIALIZED (SELECT value AS id FROM json_each(${JSON.stringify(messageIds)}))
+          ${
+            restorationEvidence === undefined
+              ? sql``
+              : sql`, evidence AS MATERIALIZED (
+            SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND status = 'cancelled' AND attempt_count = 0
+              AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+              AND last_error = ${processLossCancellation}
+            UNION
+            SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId} AND ${recordedSteerBatchRestoration(sql)}
+            UNION
+            SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
+            WHERE effect_id IN (SELECT value FROM json_each(${JSON.stringify(restorationEvidence)}))
+          )`
+          }
+          SELECT effect.* FROM ${
+            restorationEvidence === undefined
+              ? sql`orchestration_v2_effect_outbox AS effect`
+              : sql`evidence CROSS JOIN orchestration_v2_effect_outbox AS effect
+                ON effect.rowid = evidence.effect_rowid`
+          }
+          WHERE effect.thread_id = ${threadId}
+            AND effect.effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+            AND CASE WHEN json_valid(effect.payload_json) THEN
+              json_extract(effect.payload_json, '$.messageId') IN (SELECT id FROM messages)
+              OR EXISTS (SELECT 1 FROM json_each(effect.payload_json, '$.messageIds')
+                WHERE value IN (SELECT id FROM messages))
+              ELSE 0 END
+          ORDER BY effect.rowid ASC
         `.pipe(
           NodeSqliteClient.readOnly,
-          Effect.flatMap((rows) => decodeRows("first-steer", rows)),
-          Effect.map((effects) => Option.fromNullishOr(effects[0])),
+          Effect.flatMap((rows) => decodeRows("list-steers", rows)),
           Effect.mapError((cause) =>
             isEffectOutboxError(cause)
               ? cause
-              : new EffectOutboxError({ operation: "first-steer", cause }),
+              : new EffectOutboxError({ operation: "list-steers", cause }),
           ),
         ),
       listByThreadId: (threadId) =>
@@ -532,8 +620,17 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason }) {
-          if (effectTypes.length === 0) return [];
+        function* ({
+          threadId,
+          effectTypes,
+          reason,
+          keepEffectIds,
+          runIds,
+          restartAttemptIds,
+          preserveSteerBatchRestorations,
+        }) {
+          if (effectTypes.length === 0 || (runIds?.length === 0 && !restartAttemptIds?.length))
+            return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,
@@ -548,6 +645,27 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             WHERE thread_id = ${threadId}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
+              AND (
+                ${runIds === undefined ? sql`1` : runIds.length === 0 ? sql`0` : sql`json_extract(payload_json, '$.runId') IN ${sql.in(runIds)}`}
+                ${
+                  restartAttemptIds?.length
+                    ? sql`OR (
+                  effect_type = 'provider-turn.restart' AND EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_run_attempts AS replacement
+                    JOIN orchestration_v2_projection_run_attempts AS previous
+                      ON previous.thread_id = replacement.thread_id AND previous.run_id = replacement.run_id
+                      AND previous.attempt_ordinal = replacement.attempt_ordinal - 1
+                    WHERE replacement.thread_id = ${threadId}
+                      AND replacement.attempt_id IN ${sql.in(restartAttemptIds)}
+                      AND replacement.run_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.runId')
+                      AND previous.attempt_id = json_extract(orchestration_v2_effect_outbox.payload_json, '$.interruptedAttemptId')
+                  )
+                )`
+                    : sql``
+                }
+              )
+              AND ${keepEffectIds?.length ? sql`effect_id NOT IN ${sql.in(keepEffectIds)}` : sql`1`}
+              AND ${preserveSteerBatchRestorations ? sql`NOT (${pendingSteerBatchRestoration(sql)})` : sql`1`}
               AND ${allowed}
             RETURNING effect_id
           `,
@@ -595,13 +713,16 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             lease_owner = NULL,
             completed_at = ${now},
             updated_at = ${now},
-            last_error = 'Cancelled because the server process ended before the effect completed.'
+            last_error = ${processLossCancellation}
           WHERE status IN ('pending', 'running')
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
+            AND NOT (${pendingRecoveryStartSettlementRow(sql)})
+            AND NOT (${pendingSteerBatchRestoration(sql)})
             AND ${allowed}
           RETURNING effect_id
         `,
         );
+        // A recorded batch restoration retries only the local queue transaction.
         const requeuedRows = yield* guardedRows(
           sql`orchestration_v2_effect_outbox.thread_id`,
           (allowed) => sql<{ readonly effect_id: string }>`
@@ -611,9 +732,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             lease_owner = NULL,
             available_at = ${now},
             updated_at = ${now},
-            last_error = 'Requeued after the previous server process ended.'
-          WHERE status = 'running'
-            AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
+            last_error = CASE
+              WHEN instr(last_error, ${restoreSteerBatchAfterProcessLoss}) = 1 THEN last_error
+              WHEN ${pendingSteerBatchRestoration(sql)} THEN
+                ${restoreSteerBatchAfterProcessLoss} || substr(last_error, ${restoreSteerBatchRetry.length + 1})
+              ELSE 'Requeued after the previous server process ended.' END
+          WHERE ((status = 'running'
+            AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)})
+            OR (${pendingSteerBatchRestoration(sql)}))
             AND ${allowed}
           RETURNING effect_id
         `,
@@ -648,41 +774,130 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           maxRunningTitleGenerations,
           excludeTitleGeneration = false,
           urgentOnly = false,
+          recoveryStartDenial,
         }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
-          const claimStatement = guardedRows(sql`candidate.thread_id`, (allowed) =>
-            sql<EffectRow>`
-            UPDATE orchestration_v2_effect_outbox
-            SET
-              status = 'running',
-              attempt_count = attempt_count + 1,
-              lease_owner = ${workerId},
-              updated_at = ${nowIso},
-              last_error = NULL
-            WHERE effect_id = (
-              SELECT candidate.effect_id
+          const claimStatement = withDeletionWriterFence(
+            sql`candidate.thread_id`,
+            (allowed) => sql<ClaimRow>`
+            WITH candidate AS MATERIALIZED (
+              SELECT candidate.effect_id, candidate.command_id, candidate.thread_id,
+                candidate.effect_type, candidate.attempt_count, candidate.payload_json,
+                candidate.lease_owner, candidate.completed_at, candidate.last_error
               FROM orchestration_v2_effect_outbox AS candidate
               WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations, maxRunningTitleGenerations, excludeTitleGeneration, urgentOnly)}
                 AND ${allowed}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
               ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
               LIMIT 1
+            ), selected AS MATERIALIZED (
+              SELECT candidate.effect_id, ${recoveryClaimAdmission} AS admitted FROM candidate
             )
-            RETURNING *
-          `.pipe(
-              Effect.tap((rows) =>
-                Effect.sync(() => {
-                  if (rows[0] !== undefined) startDispatch.claim(rows[0], trackStartDispatch);
-                }),
-              ),
+            UPDATE orchestration_v2_effect_outbox AS effect
+            SET
+              status = CASE WHEN selected.admitted THEN 'running' ELSE 'failed' END,
+              attempt_count = attempt_count + CASE WHEN selected.admitted THEN 1 ELSE 0 END,
+              lease_owner = CASE WHEN selected.admitted THEN ${workerId} ELSE NULL END,
+              updated_at = ${nowIso},
+              completed_at = CASE WHEN selected.admitted THEN completed_at ELSE ${nowIso} END,
+              last_error = CASE
+                WHEN selected.admitted AND effect_type = 'provider-turn.steer-batch'
+                  AND instr(last_error, ${restoreSteerBatchRetry}) = 1 THEN last_error
+                WHEN selected.admitted THEN NULL
+                WHEN last_error IS ${pendingRecoveryStartSettlement}
+                  THEN 'The recovered provider start failed and will not be retried.'
+                ELSE ${recoveryStartAdmissionError}
+              END
+            FROM selected WHERE effect.effect_id = selected.effect_id
+            RETURNING *, CASE WHEN status = 'failed' THEN (
+              SELECT attempt_count = 0 AND lease_owner IS NULL AND completed_at IS NULL
+              FROM candidate
+            ) ELSE 0 END AS rejected_unclaimed,
+            CASE WHEN status = 'failed' THEN (
+              SELECT attempt_count = 1 AND lease_owner IS NULL AND completed_at IS NULL
+                AND last_error IS ${pendingRecoveryStartSettlement}
+              FROM candidate
+            ) ELSE 0 END AS rejected_settlement_retry
+          `,
+          );
+          const claim = claimStatement.pipe(
+            Effect.map(([row]) => row),
+            Effect.tap((row) =>
+              row?.status === "running"
+                ? Effect.sync(() => startDispatch.claim(row, trackStartDispatch))
+                : Effect.void,
             ),
           );
+          let retryingSettlement: ClaimRow | undefined;
+          const settleDenied = (row: ClaimRow | undefined) => {
+            if (row === undefined) return undefined;
+            const retrying = row.rejected_settlement_retry === 1;
+            if (row.rejected_unclaimed !== 1 && !retrying) return undefined;
+            return Effect.gen(function* () {
+              const decoded = yield* Effect.option(rowToEffect(row));
+              if (Option.isSome(decoded)) {
+                if (recoveryStartDenial === undefined)
+                  return yield* new EffectOutboxError({
+                    operation: "claim",
+                    effectId: row.effect_id,
+                    cause: "Recovered start denial requires a run settlement owner.",
+                  });
+                if (retrying) retryingSettlement = row;
+                yield* recoveryStartDenial.settle(
+                  decoded.value,
+                  now,
+                  retrying ? "claimed-failure" : undefined,
+                );
+              }
+            });
+          };
+          // A zero-claim denial can append run events before releasing this writer.
+          // Ordinary claims commit without waiting for the event publication lane.
+          const commitClaim = (
+            recoveryStartDenial === undefined || urgentOnly
+              ? sql.withTransaction(Effect.tap(claim, (row) => settleDenied(row) ?? Effect.void))
+              : recoveryStartDenial.withClaimTransaction(claim, settleDenied)
+          ).pipe(Effect.withTracerEnabled(false));
           while (true) {
-            const rows = yield* claimStatement.pipe(Effect.withTracerEnabled(false));
-            const row = rows[0];
+            retryingSettlement = undefined;
+            const row = yield* commitClaim.pipe(
+              Effect.catchCause((cause) => {
+                const retrying = retryingSettlement;
+                if (retrying === undefined || Cause.hasInterruptsOnly(cause))
+                  return Effect.failCause(cause);
+                // The failed transaction rolled back the outbox update. Delay only
+                // that settlement so a bad run write cannot starve other threads.
+                return guardedRows(
+                  sql`orchestration_v2_effect_outbox.thread_id`,
+                  (allowed) => sql`
+                    UPDATE orchestration_v2_effect_outbox
+                    SET available_at = ${DateTime.formatIso(DateTime.add(now, { milliseconds: recoveryStartSettlementDelayMs }))}
+                    WHERE effect_id = ${retrying.effect_id} AND status = 'pending'
+                      AND thread_id = ${retrying.thread_id} AND command_id = ${retrying.command_id}
+                      AND effect_type = ${retrying.effect_type} AND payload_json = ${retrying.payload_json}
+                      AND attempt_count = 1 AND lease_owner IS NULL AND completed_at IS NULL
+                      AND last_error = ${pendingRecoveryStartSettlement}
+                      AND available_at = ${retrying.available_at} AND ${allowed}
+                  `,
+                ).pipe(
+                  Effect.andThen(
+                    Effect.logWarning("Deferred recovered start settlement", {
+                      effectId: retrying.effect_id,
+                      cause: Cause.pretty(cause),
+                    }),
+                  ),
+                  Effect.as(undefined),
+                );
+              }),
+            );
             if (row === undefined) return Option.none();
+            if (row.status === "failed") {
+              yield* signalSettled([row.effect_id]);
+              yield* PubSub.publish(completionChanges, undefined);
+              continue;
+            }
             const decoded = yield* Effect.result(rowToEffect(row));
             if (Result.isSuccess(decoded)) {
               cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
@@ -705,6 +920,65 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           isEffectOutboxError(cause) ? cause : new EffectOutboxError({ operation: "claim", cause }),
         ),
       ),
+      allowsClaimedRecoveryStart: (claim, run) =>
+        sql<{ readonly allowed: number }>`
+          SELECT 1 AS allowed FROM orchestration_v2_effect_outbox AS effect
+          WHERE ${capturedClaim(claim)} AND status = 'running' AND attempt_count = 1
+            AND ${recoveryStartParentAllowed(sql, sql`effect.thread_id`, sql`json_extract(effect.payload_json, '$.runId')`, run)}
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({
+                operation: "recovery-start-admission",
+                effectId: claim.id,
+                cause,
+              }),
+          ),
+        ),
+      allowsClaimedTaskStart: (claim, attemptId) =>
+        tables("jones_codex_failover_steps").pipe(
+          Effect.flatMap(
+            (failover) =>
+              sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE ${capturedClaim(claim)} AND status = 'running'
+            AND ${scopedTaskStartAllowed(
+              sql,
+              sql`effect.thread_id`,
+              sql`json_extract(effect.payload_json, '$.runId')`,
+              sql`${attemptId}`,
+              failover,
+            )}
+        `,
+          ),
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({
+                operation: "task-start-admission",
+                effectId: claim.id,
+                cause,
+              }),
+          ),
+        ),
+      allowsClaimedContinuationStart: (claim) =>
+        sql`SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+          WHERE ${capturedClaim(claim)} AND status = 'running'
+            AND ${restartContinuationAllowed(sql, sql`effect.thread_id`, sql`json_extract(effect.payload_json, '$.runId')`)}
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.map((rows) => rows.length === 1),
+          Effect.mapError(
+            (cause) =>
+              new EffectOutboxError({
+                operation: "continuation-start-admission",
+                effectId: claim.id,
+                cause,
+              }),
+          ),
+        ),
       startDispatch: {
         hasWitness: startDispatch.hasWitness,
         begin: Effect.fn("EffectOutbox.beginStartDispatch")(
@@ -765,9 +1039,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         function* ({ effectId, workerId, claim }) {
           const now = DateTime.formatIso(yield* DateTime.now);
           const settle = (guard: typeof ordinaryPayload) =>
-            guardedRows(
-              sql`orchestration_v2_effect_outbox.thread_id`,
-              (allowed) => sql<{ readonly effect_id: string }>`
+            guardedRows(sql`orchestration_v2_effect_outbox.thread_id`, (allowed) =>
+              Effect.gen(function* () {
+                const rows = yield* sql<{
+                  readonly effect_type: string;
+                  readonly command_id: CommandId;
+                }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'succeeded',
@@ -781,8 +1058,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${capturedClaim(claim)}
               AND ${guard}
               AND ${allowed}
-            RETURNING effect_id
-          `,
+            RETURNING effect_type, command_id
+          `;
+                const row = rows[0];
+                if (row !== undefined && isTaskStopEffect(row.effect_type))
+                  yield* scopedStops.confirmEffect(row.command_id);
+                return rows;
+              }),
             );
           let rows = yield* settle(ordinaryPayload);
           if (rows.length === 0) {
@@ -816,6 +1098,34 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "succeed", effectId, cause }),
+            ),
+          ),
+      ),
+      markSteerBatchRestoration: Effect.fn("EffectOutbox.markSteerBatchRestoration")(
+        function* (claim) {
+          // Preserve the claim timestamp so marking a local-only phase does not change its lease.
+          const rows = yield* guardedRows(
+            sql`orchestration_v2_effect_outbox.thread_id`,
+            (allowed) => sql<{ readonly effect_id: string }>`
+              UPDATE orchestration_v2_effect_outbox
+              SET last_error = ${restoreSteerBatchRetry + "Provider turn could not take the batch."}
+              WHERE effect_type = 'provider-turn.steer-batch'
+                AND status = 'running' AND ${ordinaryPayload}
+                AND ${allowed} AND ${capturedClaim(claim)}
+              RETURNING effect_id
+            `,
+          );
+          return rows.length === 1;
+        },
+        (effect, claim) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({
+                  operation: "mark-steer-batch-restoration",
+                  effectId: claim.id,
+                  cause,
+                }),
             ),
           ),
       ),
@@ -860,9 +1170,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       fail: Effect.fn("EffectOutbox.fail")(
-        function* ({ effectId, workerId, error, claim }) {
-          const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* guardedRows(
+        function* ({ effectId, workerId, error, claim, recoveryStartDenial }) {
+          const failedAt = yield* DateTime.now;
+          const now = DateTime.formatIso(failedAt);
+          const write = withDeletionWriterFence(
             sql`orchestration_v2_effect_outbox.thread_id`,
             (allowed) => sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
@@ -880,6 +1191,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `,
           );
+          const rows =
+            recoveryStartDenial !== undefined && claim !== undefined
+              ? yield* recoveryStartDenial.withClaimTransaction(write, (matched) =>
+                  matched.length === 1
+                    ? recoveryStartDenial.settle(claim, failedAt, "claimed-failure")
+                    : undefined,
+                )
+              : yield* sql.withTransaction(write);
           if (rows.length === 1) {
             cancellationSignals.delete(effectId);
             yield* signalSettled([effectId]);
@@ -930,7 +1249,11 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         while (true) {
           const deleted = (yield* deleteBatch).length;
           pruned += deleted;
-          if (deleted < PRUNE_BATCH_SIZE) return pruned;
+          if (deleted < PRUNE_BATCH_SIZE) {
+            yield* discardedSteerBatches.prune;
+            yield* wakeSteerOutcomes.prune;
+            return pruned;
+          }
           yield* Effect.yieldNow;
         }
       }).pipe(

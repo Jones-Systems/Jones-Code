@@ -97,6 +97,7 @@ describe("offline Settle", () => {
         shellStatusAtom: () => statusAtom,
         apply: (thread) => ({ ...thread, settledOverride: "settled" }),
         send: () => Effect.die("Offline changes cannot be replayed"),
+        readFamily: { label: "test:read-family", run: () => Effect.die("No trimmed shell") },
       });
       const unavailable = new EnvironmentRpcUnavailableError({
         environmentId,

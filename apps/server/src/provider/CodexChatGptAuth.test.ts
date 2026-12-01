@@ -23,7 +23,12 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProviderCredentialStore from "./ProviderCredentialStore.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
-import { makeCodexChatGptAuth } from "./CodexChatGptAuth.ts";
+import { makeCodexChatGptAuth, type CodexChatGptCredentials } from "./CodexChatGptAuth.ts";
+import {
+  makeSourceHandoffFixture,
+  recorded,
+  turn,
+} from "../jones/provider/codex/SourceHandoffCustody.testkit.ts";
 
 const assertSameCallback = (actual: string | null, expected: string | null) => {
   const left = new URL(actual!);
@@ -286,16 +291,21 @@ const makeHarnessFor = Effect.fnUntraced(function* (
         callbackResponses.push({ body: await response.text(), headers: response.headers });
       });
     });
-  const seedExpired = Effect.gen(function* () {
-    const stored = yield* auth.read;
-    const record = Option.getOrThrow(stored);
-    const store = yield* ProviderCredentialStore.make("codex-chatgpt", instanceId).pipe(
-      Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
-    );
-    yield* store.set(new TextEncoder().encode(JSON.stringify({ ...record, expiresAt: 0 })));
-  });
+  const rewriteCredential = (
+    change: (record: CodexChatGptCredentials) => CodexChatGptCredentials,
+  ) =>
+    Effect.gen(function* () {
+      const stored = yield* auth.read;
+      const record = Option.getOrThrow(stored);
+      const store = yield* ProviderCredentialStore.make("codex-chatgpt", instanceId).pipe(
+        Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
+      );
+      yield* store.set(new TextEncoder().encode(JSON.stringify(change(record))));
+    });
+  const seedExpired = rewriteCredential((record) => ({ ...record, expiresAt: 0 }));
   return {
     auth,
+    rewriteCredential,
     jwksRequests: () => jwksRequests,
     rotateSigningKey: () => {
       signingKey = signingKeyFor("rotated");
@@ -1746,9 +1756,12 @@ it.effect("a running session renews its bound profile but refuses a replacement 
       const first = yield* h.bindProfile(profileKey);
       const second = yield* h.bindProfile(profileKey);
       yield* h.seedExpired;
-      const renewed = yield* Effect.all([first.access, second.access], {
-        concurrency: "unbounded",
-      });
+      const renewed = yield* Effect.all(
+        [first.access, h.auth.withVerifiedHandoffAccess(profileKey, Effect.succeed)],
+        {
+          concurrency: "unbounded",
+        },
+      );
       assert.equal(h.refreshes(), 1);
       assert.equal(renewed[0].accessToken, "access-1");
       assert.deepEqual(renewed[0], renewed[1]);
@@ -1760,12 +1773,166 @@ it.effect("a running session renews its bound profile but refuses a replacement 
       const replacement = Option.getOrThrow(yield* h.auth.read);
       assert.equal(replacement.clientId, renewed[0].clientId);
       assert.equal(replacement.subject, renewed[0].subject);
+      const replacementProfileKey = yield* h.auth.profileKey(replacement);
+      assert.notEqual(replacementProfileKey, profileKey);
       yield* h.seedExpired;
       assert.equal((yield* first.access.pipe(Effect.flip)).operation, "access");
+      assert.equal(
+        (yield* first
+          .withVerifiedHandoffAccess(replacementProfileKey, Effect.succeed)
+          .pipe(Effect.flip)).operation,
+        "access",
+      );
+      assert.equal(
+        (yield* h.auth.withVerifiedHandoffAccess(profileKey, Effect.succeed).pipe(Effect.flip))
+          .operation,
+        "access",
+      );
       assert.equal(h.refreshes(), 1);
       yield* h.auth.revoke;
       assert.equal((yield* second.access.pipe(Effect.flip)).operation, "access");
       assert.isTrue(Option.isNone(yield* h.auth.read));
+    }),
+  ),
+);
+
+it.effect("legacy credentials can launch but are refused under the handoff account lock", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      yield* h.rewriteCredential(({ idToken: _idToken, issuer: _issuer, ...record }) => record);
+      const legacy = yield* h.auth.access;
+      const key = yield* h.auth.profileKey(legacy);
+      const bound = yield* h.bindProfile(key);
+      assert.equal((yield* bound.access).accessToken, legacy.accessToken);
+      assert.isUndefined(yield* h.auth.currentHandoffProfileKey);
+      assert.equal(
+        (yield* bound
+          .withVerifiedHandoffAccess(key, () => Effect.die("Legacy handoff access"))
+          .pipe(Effect.flip)).operation,
+        "access",
+      );
+    }),
+  ),
+);
+
+it.effect("revocation invalidates handoff access before waiting for its credential lock", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      const key = yield* h.auth.profileKey(Option.getOrThrow(yield* h.auth.read));
+      const entered = yield* Deferred.make<() => boolean>();
+      const release = yield* Deferred.make<void>();
+      const handoff = yield* h.auth
+        .withVerifiedHandoffAccess(key, (_record, authorized) =>
+          Deferred.succeed(entered, authorized).pipe(Effect.andThen(Deferred.await(release))),
+        )
+        .pipe(Effect.flip, Effect.forkChild);
+      const authorized = yield* Deferred.await(entered);
+      assert.isTrue(authorized());
+      const revoke = yield* Effect.forkChild(h.auth.revoke, { startImmediately: true });
+      assert.isFalse(authorized());
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* Fiber.join(handoff)).operation, "access");
+      yield* Fiber.join(revoke);
+      assert.isTrue(Option.isNone(yield* h.auth.read));
+    }),
+  ),
+);
+
+it.effect.each(["reconnect", "logout", "adopt"] as const)(
+  "%s admission revokes held source authorization before teardown can finish",
+  (operation) =>
+    provision(
+      Effect.gen(function* () {
+        const h = yield* makeHarness;
+        yield* h.signIn;
+        yield* h.phase("succeeded");
+        const key = yield* h.auth.profileKey(Option.getOrThrow(yield* h.auth.read));
+        const transport = yield* Deferred.make<void>();
+        const resumeTransport = yield* Deferred.make<void>();
+        const teardown = yield* Deferred.make<void>();
+        const resumeTeardown = yield* Deferred.make<void>();
+        const stop = Deferred.succeed(teardown, undefined).pipe(
+          Effect.andThen(Deferred.await(resumeTeardown)),
+        );
+        const originalProducer = yield* h.bindProfile(key);
+        const access = {
+          launchProfileKey: key,
+          withProfileAccess: originalProducer.withVerifiedHandoffAccess,
+        };
+        const positive = yield* makeSourceHandoffFixture(access);
+        positive.completed();
+        assert.isNotNull(yield* positive.custody.author(turn, recorded));
+        assert.lengthOf(positive.requests, 1);
+        const pending = yield* makeSourceHandoffFixture({
+          ...access,
+          transportBarrier: Deferred.succeed(transport, undefined).pipe(
+            Effect.andThen(Deferred.await(resumeTransport)),
+          ),
+        });
+        pending.completed();
+        const summary = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
+        yield* Deferred.await(transport);
+        const { controller } = h.auth;
+        const change = yield* (
+          operation === "reconnect"
+            ? controller.start("owner", stop, "chatgpt")
+            : operation === "logout"
+              ? controller.logout(stop)
+              : controller.adoptCredentials!(Effect.void, stop)
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(teardown);
+        yield* Deferred.succeed(resumeTransport, undefined);
+        assert.isNull(yield* Fiber.join(summary));
+        const denied = yield* h.auth
+          .withVerifiedHandoffAccess(key, () => Effect.die("Credential change is still pending"))
+          .pipe(Effect.flip);
+        assert.equal(denied.operation, "access");
+        assert.deepEqual(pending.requests, []);
+        if (operation === "reconnect") {
+          const state = yield* Fiber.join(change);
+          yield* controller.cancel("owner", state.flowId!);
+          yield* Deferred.succeed(resumeTeardown, undefined);
+        } else {
+          yield* Deferred.succeed(resumeTeardown, undefined);
+          yield* Fiber.join(change);
+        }
+      }),
+    ),
+);
+
+it.effect("releases the source credential lease while the fetch response is pending", () =>
+  provision(
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      yield* h.signIn;
+      yield* h.phase("succeeded");
+      const key = yield* h.auth.profileKey(Option.getOrThrow(yield* h.auth.read));
+      const fetchInvoked = Promise.withResolvers<void>();
+      const releaseResponse = Promise.withResolvers<void>();
+      const pending = yield* makeSourceHandoffFixture({
+        launchProfileKey: key,
+        withProfileAccess: h.auth.withVerifiedHandoffAccess,
+        responseBarrier: async () => {
+          fetchInvoked.resolve();
+          await releaseResponse.promise;
+        },
+      });
+      pending.completed();
+      const summary = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
+      yield* Effect.promise(() => fetchInvoked.promise);
+      // Join an ordinary renewal first to prove the locks are free before revoking.
+      yield* h.auth.access;
+      yield* h.auth.revoke;
+      assert.isTrue(Option.isNone(yield* h.auth.read));
+      releaseResponse.resolve();
+      assert.isNull(yield* Fiber.join(summary));
+      assert.lengthOf(pending.requests, 1);
     }),
   ),
 );

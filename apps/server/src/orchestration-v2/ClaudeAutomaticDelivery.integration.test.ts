@@ -31,6 +31,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -157,6 +158,8 @@ const completeActiveTurn = Effect.fnUntraced(function* (
 
 const deliveries = [
   "child completion",
+  "discarded child completion",
+  "unconfirmed child completion",
   "scheduled message",
   "user steering",
   "promoted queued message",
@@ -166,6 +169,9 @@ it.effect.each(deliveries)(
   "delivers %s without Claude cancelling the pending tool calls in its batch",
   (delivery) =>
     Effect.gen(function* () {
+      const discardedWake = delivery === "discarded child completion";
+      const unconfirmedWake = delivery === "unconfirmed child completion";
+      const childWake = delivery === "child completion" || discardedWake || unconfirmedWake;
       const cwd = yield* checkpointWorkspace("claude-automatic-delivery");
       const sdkMessages = yield* Queue.unbounded<SDKMessage, Cause.Done>();
       const offers: SDKUserMessage[] = [];
@@ -273,7 +279,7 @@ it.effect.each(deliveries)(
         const parent = before.runs[0]!;
         if (parent.rootNodeId === null) return yield* Effect.die("parent has no root node");
         const messageId = MessageId.make("automatic-notice");
-        if (delivery === "child completion") {
+        if (childWake) {
           const taskId = NodeId.make("completed-child");
           const now = yield* DateTime.now;
           const sink = yield* EventSink.EventSinkV2;
@@ -439,15 +445,75 @@ it.effect.each(deliveries)(
         assert.equal(batchAbort.signal.aborted, false);
         assert.lengthOf(offers, queuesBehindActiveTurn ? 1 : 2);
         if (!queuesBehindActiveTurn) assert.equal(offers[1]?.priority, "next");
+        if (childWake) {
+          const offered = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(offered.subagents[0]?.completionDelivery?.state, "claimed");
+          assert.equal(offered.runs[0]?.delegatedCompletion?.delivery?.messageId, messageId);
+        }
+        if (unconfirmedWake) {
+          const uncertain = yield* watch(
+            (event) =>
+              event.type === "turn-item.updated" &&
+              event.payload.title === "Delegated result delivery not confirmed",
+          );
+          const ended = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === parent.id &&
+              event.payload.status === "failed",
+          );
+          yield* Queue.end(sdkMessages);
+          yield* Fiber.join(ended);
+          yield* worker.drain();
+          yield* Fiber.join(uncertain);
+          yield* orchestrator.recoverDelegatedTasks;
+          yield* worker.drain();
+          const stopped = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(stopped.subagents[0]?.completionDelivery?.state, "claimed");
+          assert.equal(stopped.subagents[0]?.result, "done");
+          assert.isNull(stopped.runs[0]?.delegatedCompletion?.delivery);
+          assert.lengthOf(stopped.runs, 1);
+          assert.lengthOf(offers, 2);
+          return;
+        }
         const finished = yield* watch(
           (event) =>
             event.type === "run.updated" &&
             event.payload.id === parent.id &&
             event.payload.status === "completed",
         );
+        if (childWake) {
+          yield* Queue.offer(
+            sdkMessages,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: "foreign-offer",
+              state: "started",
+              uuid: "foreign-started",
+              session_id: sessionId,
+            }),
+          );
+        }
         yield* Queue.offer(sdkMessages, toolResult("build", false));
         for (const id of statusIds)
           yield* Queue.offer(sdkMessages, toolResult(id, batchAbort.signal.aborted));
+        if (discardedWake) {
+          yield* Queue.offer(
+            sdkMessages,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: offers[1]!.uuid,
+              state: "discarded",
+              uuid: "discarded-wake",
+              session_id: sessionId,
+            }),
+          );
+        }
+        const redelivered = discardedWake
+          ? yield* watch(
+              (event) => event.type === "run.created" && event.payload.userMessageId === messageId,
+            )
+          : undefined;
         yield* Queue.offer(
           sdkMessages,
           delivery === "child completion"
@@ -456,6 +522,10 @@ it.effect.each(deliveries)(
         );
         yield* Fiber.join(finished);
         yield* worker.drain();
+        if (redelivered !== undefined) {
+          yield* Fiber.join(redelivered);
+          yield* worker.drain();
+        }
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
         if (queuesBehindActiveTurn) {
@@ -470,6 +540,21 @@ it.effect.each(deliveries)(
           yield* Fiber.join(noticeFinished);
           yield* worker.drain();
         }
+        if (discardedWake) {
+          const wake = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+            (run) => run.userMessageId === messageId,
+          );
+          assert.exists(wake);
+          const wakeFinished = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === wake!.id &&
+              event.payload.status === "completed",
+          );
+          yield* Queue.offer(sdkMessages, result("recovered-wake", false));
+          yield* Fiber.join(wakeFinished);
+          yield* worker.drain();
+        }
         const after = yield* orchestrator.getThreadProjection(threadId);
         const reads = after.turnItems.filter((item) =>
           statusIds.includes(item.nativeItemRef?.nativeId ?? ""),
@@ -480,7 +565,7 @@ it.effect.each(deliveries)(
           assert.equal(read.toolNonExecutionKind, undefined);
           assert.equal(read.type === "dynamic_tool" && read.output === refusal, false);
         }
-        assert.lengthOf(offers, 2);
+        assert.lengthOf(offers, discardedWake ? 3 : 2);
         assert.equal(offers.filter((offer) => offer.priority === "now").length, 0);
         if (delivery === "child completion") {
           assert.lengthOf(after.runs, 1);
@@ -490,6 +575,11 @@ it.effect.each(deliveries)(
               .map((message) => message.runId),
             [parent.id],
           );
+          assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
+        } else if (discardedWake) {
+          assert.lengthOf(after.runs, 2);
+          const wake = after.runs.find((run) => run.userMessageId === messageId);
+          assert.equal(wake?.status, "completed");
           assert.equal(after.subagents[0]?.completionDelivery?.state, "delivered");
         } else if (queuesBehindActiveTurn) {
           assert.lengthOf(after.runs, 2);
@@ -501,13 +591,13 @@ it.effect.each(deliveries)(
         yield* orchestrator.recoverDelegatedTasks;
         yield* orchestrator.resumeQueuedRuns;
         yield* worker.drain();
-        assert.equal(offers.length, 2);
+        assert.equal(offers.length, discardedWake ? 3 : 2);
       }).pipe(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistry(
             { name: "claude-automatic-delivery" },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { runEffectWorker: false },
+            { runEffectWorker: false, runContinuationWorker: discardedWake || unconfirmedWake },
           ),
         ),
       );
@@ -1123,14 +1213,56 @@ it.effect.each([
   "Claude cancels it twice",
   "the Claude process exits",
   "the server restarts",
+  "the server restarts before a steer claim",
+  "the server restarts before a lone steer claim",
+  "the server restarts after mixed batch and single promotions",
+  "the server restarts and batch restoration cannot write the second member",
+  "the server restarts before a batch claim",
+  "the server restarts before a reordered single promotion is claimed",
+  "the server restarts after an inherited single promotion and a new saved model",
+  "Claude discards a batch offer",
+  "Claude discards a batch and a later promoted single",
+  "Claude discards mixed promotions and the older batch write fails",
+  "a late draft cancellation arrives while the older batch restore is blocked",
+  "Claude exits with an unconfirmed batch offer",
+  "the server restarts after a promoted single loses its queue predecessor",
+  "the server restarts twice before either promotion is claimed",
   "Claude cancels it and the user stops",
 ] as const)("handles an unread steer when %s", (outcome) =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("claude-unread-steer");
     const threadId = ThreadId.make("thread:unread-steer");
     const steerId = MessageId.make("steer");
+    const rePromote = outcome === "the server restarts twice before either promotion is claimed";
+    const lostPredecessor =
+      outcome === "the server restarts after a promoted single loses its queue predecessor";
+    const inheritedSingle =
+      outcome === "the server restarts after an inherited single promotion and a new saved model";
+    const newer = { ...modelSelection, model: "claude-opus-4-1" };
+    const lateDraftCancellation =
+      outcome === "a late draft cancellation arrives while the older batch restore is blocked";
+    const blockedLiveBatch =
+      outcome === "Claude discards mixed promotions and the older batch write fails" ||
+      lateDraftCancellation;
+    const discardedMixed =
+      outcome === "Claude discards a batch and a later promoted single" || blockedLiveBatch;
+    const discardedBatch = outcome === "Claude discards a batch offer" || discardedMixed;
+    const unknownBatch = outcome === "Claude exits with an unconfirmed batch offer";
+    const reorderSingle =
+      outcome === "the server restarts before a reordered single promotion is claimed" ||
+      lostPredecessor;
+    const reorderedSingle = reorderSingle || inheritedSingle;
+    const loneSteer = outcome === "the server restarts before a lone steer claim" || rePromote;
+    const unclaimedSingle =
+      outcome === "the server restarts before a steer claim" || loneSteer || reorderedSingle;
+    const mixedPromotions =
+      outcome === "the server restarts after mixed batch and single promotions";
+    const blockedBatchTail =
+      outcome === "the server restarts and batch restoration cannot write the second member";
+    const unclaimedBatch =
+      outcome === "the server restarts before a batch claim" || mixedPromotions || blockedBatchTail;
     const restartSnapshot =
-      outcome === "the server restarts"
+      outcome === "the server restarts" || unclaimedSingle || unclaimedBatch
         ? (yield* Path.Path).join(
             yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
               prefix: "claude-unread-steer-restart-",
@@ -1213,12 +1345,12 @@ it.effect.each([
             event.payload.id === runId &&
             event.payload.status === status,
         );
-      const pending = () =>
+      const pending = (messageId = steerId) =>
         watch(
           (event) =>
             event.type === "turn-item.updated" &&
             event.payload.type === "user_message" &&
-            event.payload.messageId === steerId &&
+            event.payload.messageId === messageId &&
             event.payload.status === "pending",
         );
       const answer = (offer: SDKUserMessage) =>
@@ -1283,15 +1415,287 @@ it.effect.each([
       yield* worker.drain();
       yield* Fiber.join(running);
       const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      yield* send("before", { type: "queue_after_active" });
-      const unread = yield* pending();
-      yield* send("steer", { type: "steer_active", targetRunId: parent.id });
-      yield* worker.drain();
-      yield* Fiber.join(unread);
-      yield* send("after", { type: "queue_after_active" }, "claude-opus-4-1");
+      const batch = unclaimedBatch || discardedBatch || unknownBatch;
+      if (!batch && !loneSteer && !reorderedSingle)
+        yield* send("before", { type: "queue_after_active" });
+      if (batch) {
+        yield* send("steer", { type: "queue_after_active" });
+        yield* send("steer-tail", { type: "queue_after_active" });
+        const beforeReorder = queued(yield* orchestrator.getThreadProjection(threadId));
+        if (unclaimedBatch)
+          yield* orchestrator.dispatch({
+            type: "queued-run.reorder",
+            commandId: CommandId.make("reorder-batch"),
+            threadId,
+            runId: beforeReorder[1]!.id,
+            beforeRunId: beforeReorder[0]!.id,
+          });
+        const batchProjection = yield* orchestrator.getThreadProjection(threadId);
+        const queuedMembers = queued(batchProjection).filter(
+          (run) => run.userMessageId === steerId || run.userMessageId === "steer-tail",
+        );
+        assert.lengthOf(queuedMembers, 2);
+        yield* orchestrator.dispatch({
+          type: "queued-message.promote-batch-to-steer",
+          commandId: CommandId.make("promote-batch"),
+          threadId,
+          targetRunId: parent.id,
+          items: queuedMembers.map((run) => ({
+            queuedRunId: run.id,
+            messageId: run.userMessageId,
+            messageUpdatedAt: DateTime.formatIso(
+              batchProjection.messages.find((message) => message.id === run.userMessageId)!
+                .updatedAt,
+            ),
+          })),
+        });
+        if (discardedBatch || unknownBatch) {
+          const unread = yield* pending();
+          const thirdId = MessageId.make("third");
+          const thirdUnread = discardedMixed ? yield* pending(thirdId) : undefined;
+          if (discardedMixed) {
+            yield* send("third", { type: "queue_after_active" });
+            const [third] = queued(yield* orchestrator.getThreadProjection(threadId));
+            yield* orchestrator.dispatch({
+              type: "queued-message.promote-to-steer",
+              commandId: CommandId.make("promote-discarded-third"),
+              threadId,
+              queuedRunId: third!.id,
+              targetRunId: parent.id,
+            });
+            yield* send("after", { type: "queue_after_active" });
+          }
+          yield* worker.drain();
+          yield* Fiber.join(unread);
+          if (thirdUnread !== undefined) yield* Fiber.join(thirdUnread);
+          assert.lengthOf(offers, discardedMixed ? 3 : 2);
+          assert.include(offeredText(offers[1]), "Message steer");
+          assert.include(offeredText(offers[1]), "Message steer-tail");
+          if (discardedBatch) {
+            const ended = yield* settled(parent.id, "completed");
+            const restored = blockedLiveBatch
+              ? undefined
+              : yield* watch(
+                  (event) =>
+                    event.type === "run.created" && event.payload.userMessageId === steerId,
+                );
+            const restoredThird = discardedMixed
+              ? yield* watch(
+                  (event) =>
+                    event.type === "run.created" && event.payload.userMessageId === thirdId,
+                )
+              : undefined;
+            const sql = yield* SqlClient.SqlClient;
+            if (blockedLiveBatch) {
+              yield* sql`CREATE TRIGGER reject_older_steer_restore
+                BEFORE INSERT ON orchestration_v2_projection_runs
+                WHEN NEW.status = 'queued'
+                  AND json_extract(NEW.payload_json, '$.userMessageId') = 'steer-tail'
+                BEGIN SELECT RAISE(ABORT, 'fixture blocked older steer restore'); END`;
+            }
+            yield* answer(offers[0]!);
+            yield* Queue.offer(
+              sdkMessages,
+              frame({
+                type: "command_lifecycle",
+                command_uuid: offers[1]!.uuid,
+                state: "discarded",
+                uuid: "discarded-batch",
+                session_id: sessionId,
+              }),
+            );
+            if (discardedMixed) {
+              assert.include(offeredText(offers[2]), "Message third");
+              yield* Queue.offer(
+                sdkMessages,
+                frame({
+                  type: "command_lifecycle",
+                  command_uuid: offers[2]!.uuid,
+                  state: "discarded",
+                  uuid: "discarded-third",
+                  session_id: sessionId,
+                }),
+              );
+            }
+            yield* Fiber.join(ended);
+            yield* worker.drain();
+            if (restoredThird !== undefined) yield* Fiber.join(restoredThird);
+            if (blockedLiveBatch) {
+              const resume = () =>
+                orchestrator.dispatch({
+                  type: "queue.resume",
+                  commandId: CommandId.make("resume-after-live-restore-error"),
+                  threadId,
+                });
+              if (lateDraftCancellation) {
+                const sink = yield* EventSink.EventSinkV2;
+                const oldDraft = beforeReorder[0]!;
+                const cancelled = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+                  (run) => run.id === oldDraft.id,
+                )!;
+                assert.equal(cancelled.status, "cancelled");
+                yield* sink.write({
+                  events: [
+                    {
+                      id: EventId.make("late-draft-cancellation"),
+                      type: "run.updated",
+                      threadId,
+                      runId: cancelled.id,
+                      occurredAt: cancelled.completedAt!,
+                      payload: cancelled,
+                    },
+                  ],
+                });
+                yield* TestClock.adjust("1 millis");
+                assert.isFalse(
+                  (yield* orchestrator.getThreadProjection(threadId)).runs.some(
+                    (run) => run.status === "starting" || run.status === "running",
+                  ),
+                );
+              } else {
+                const staleSteer = yield* send("stale-steer", {
+                  type: "steer_active",
+                  targetRunId: parent.id,
+                }).pipe(Effect.exit);
+                assert.equal(staleSteer._tag, "Failure");
+              }
+              const blocked = yield* resume().pipe(Effect.exit);
+              assert.equal(blocked._tag, "Failure");
+              const held = yield* orchestrator.getThreadProjection(threadId);
+              assert.isFalse(
+                held.runs.some((run) => run.status === "starting" || run.status === "running"),
+              );
+              assert.deepEqual(
+                queued(held).map((run) => run.userMessageId),
+                [thirdId, "after"],
+              );
+              yield* worker.drain();
+              assert.lengthOf(offers, 3);
+
+              yield* sql`DROP TRIGGER reject_older_steer_restore`;
+              yield* resume();
+            }
+            if (restored !== undefined) {
+              yield* worker.drain();
+              yield* Fiber.join(restored);
+            }
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            if (discardedMixed) {
+              const active = projection.runs.filter(
+                (run) => run.status === "running" || run.status === "starting",
+              );
+              assert.deepEqual(
+                [...active, ...queued(projection)].map((run) => run.userMessageId),
+                [steerId, "steer-tail", thirdId, "after"],
+              );
+            }
+            assert.isTrue(
+              projection.runs.some(
+                (run) =>
+                  run.userMessageId === steerId &&
+                  run.id !== parent.id &&
+                  (run.status === "queued" ||
+                    run.status === "starting" ||
+                    run.status === "running"),
+              ),
+            );
+            assert.lengthOf(
+              projection.runs.filter(
+                (run) => run.userMessageId === "steer-tail" && run.status === "queued",
+              ),
+              1,
+            );
+          } else {
+            const disposition = yield* watch(
+              (event) =>
+                (event.type === "turn-item.updated" &&
+                  event.payload.type === "system_notice" &&
+                  event.payload.title === "Steer delivery not confirmed") ||
+                (event.type === "run.created" && event.payload.userMessageId === steerId),
+            );
+            yield* Queue.end(sdkMessages);
+            yield* Fiber.join(disposition);
+            yield* worker.drain();
+            assert.isEmpty(yield* queuedOrder);
+            assert.lengthOf(offers, 2);
+          }
+          return;
+        }
+        if (mixedPromotions) {
+          yield* send("third", { type: "queue_after_active" });
+          const [third] = queued(yield* orchestrator.getThreadProjection(threadId));
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote-third"),
+            threadId,
+            queuedRunId: third!.id,
+            targetRunId: parent.id,
+          });
+        }
+      } else if (reorderedSingle) {
+        yield* send("steer", { type: "queue_after_active" });
+        yield* send("after", { type: "queue_after_active" });
+        const [original, neighbor] = queued(yield* orchestrator.getThreadProjection(threadId));
+        if (reorderSingle)
+          yield* orchestrator.dispatch({
+            type: "queued-run.reorder",
+            commandId: CommandId.make("reorder-single"),
+            threadId,
+            runId: neighbor!.id,
+            beforeRunId: original!.id,
+          });
+        yield* orchestrator.dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote-reordered-single"),
+          threadId,
+          queuedRunId: original!.id,
+          targetRunId: parent.id,
+        });
+        if (inheritedSingle) {
+          yield* TestClock.adjust("1 millis");
+          yield* orchestrator.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make("save-model-after-promotion"),
+            threadId,
+            modelSelection: newer,
+          });
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.modelSelection,
+            newer,
+          );
+        }
+        if (lostPredecessor) {
+          yield* orchestrator.dispatch({
+            type: "queued-run.cancel",
+            commandId: CommandId.make("cancel-single-steer-predecessor"),
+            threadId,
+            runId: neighbor!.id,
+          });
+          yield* send("steer-tail", { type: "queue_after_active" });
+          const [tail] = queued(yield* orchestrator.getThreadProjection(threadId));
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote-single-without-predecessor"),
+            threadId,
+            queuedRunId: tail!.id,
+            targetRunId: parent.id,
+          });
+          yield* send("later", { type: "queue_after_active" });
+        }
+      } else if (unclaimedSingle) {
+        yield* send("steer", { type: "steer_active", targetRunId: parent.id });
+      } else {
+        const unread = yield* pending();
+        yield* send("steer", { type: "steer_active", targetRunId: parent.id });
+        yield* worker.drain();
+        yield* Fiber.join(unread);
+      }
+      if (!loneSteer && !reorderedSingle) {
+        yield* send("after", { type: "queue_after_active" }, "claude-opus-4-1");
+      }
       assert.deepEqual(
         offers.map((offer) => offer.priority),
-        [undefined, "next"],
+        unclaimedSingle || unclaimedBatch ? [undefined] : [undefined, "next"],
       );
 
       if (outcome === "Claude cancels it twice") {
@@ -1431,6 +1835,12 @@ it.effect.each([
       if (restartSnapshot !== undefined) {
         // Preserve the crash state before gracefully stopping the fixture's original process.
         const sql = yield* SqlClient.SqlClient;
+        if (blockedBatchTail) {
+          yield* sql`CREATE TRIGGER reject_restored_batch_tail
+            BEFORE INSERT ON orchestration_v2_projection_runs
+            WHEN NEW.status = 'queued' AND json_extract(NEW.payload_json, '$.userMessageId') = 'steer'
+            BEGIN SELECT RAISE(ABORT, 'fixture could not restore batch tail'); END`;
+        }
         yield* sql`VACUUM INTO ${restartSnapshot}`;
         yield* orchestrator.dispatch({
           type: "run.interrupt",
@@ -1451,32 +1861,227 @@ it.effect.each([
       ),
     );
     if (restartSnapshot !== undefined) {
+      const offersBeforeRecovery = offers.length;
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
+        if (blockedBatchTail) {
+          assert.deepEqual(queueOrder(yield* orchestrator.getThreadProjection(threadId)), [
+            [MessageId.make("after"), true],
+          ]);
+          const sql = yield* SqlClient.SqlClient;
+          const resume = () =>
+            orchestrator.dispatch({
+              type: "queue.resume",
+              commandId: CommandId.make("resume-after-startup-restore-error"),
+              threadId,
+            });
+          assert.equal((yield* resume().pipe(Effect.exit))._tag, "Failure");
+          assert.deepEqual(queueOrder(yield* orchestrator.getThreadProjection(threadId)), [
+            [MessageId.make("after"), true],
+          ]);
+          yield* sql`DROP TRIGGER reject_restored_batch_tail`;
+          yield* resume();
+          const resumed = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            resumed.runs.find((run) => run.status === "starting")?.userMessageId,
+            "steer-tail",
+          );
+          assert.deepEqual(queueOrder(resumed), [
+            [steerId, false],
+            [MessageId.make("after"), false],
+          ]);
+          assert.equal(offers.length, offersBeforeRecovery);
+          return;
+        }
         const recovered = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(
           recovered.runs.find((run) => run.userMessageId === "first")?.status,
           "cancelled",
         );
-        assert.deepEqual(queueOrder(recovered), [
-          [MessageId.make("before"), true],
-          [steerId, true],
-          [MessageId.make("after"), true],
-        ]);
-        assert.equal(offers.length, 2);
+        assert.deepEqual(
+          queueOrder(recovered),
+          reorderedSingle
+            ? [
+                ...(reorderSingle && !lostPredecessor ? [[MessageId.make("after"), true]] : []),
+                [steerId, true],
+                ...(inheritedSingle ? [[MessageId.make("after"), true]] : []),
+                ...(lostPredecessor
+                  ? [
+                      [MessageId.make("steer-tail"), true],
+                      [MessageId.make("later"), true],
+                    ]
+                  : []),
+              ]
+            : [
+                ...(unclaimedBatch || loneSteer ? [] : [[MessageId.make("before"), true]]),
+                ...(unclaimedBatch ? [[MessageId.make("steer-tail"), true]] : []),
+                ...(unclaimedSingle || unclaimedBatch ? [[steerId, true]] : []),
+                ...(mixedPromotions ? [[MessageId.make("third"), true]] : []),
+                ...(loneSteer ? [] : [[MessageId.make("after"), true]]),
+              ],
+        );
+        if (!unclaimedSingle && !unclaimedBatch) {
+          assert.isTrue(
+            recovered.turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.title === "Steer delivery not confirmed" &&
+                item.message?.includes("Message steer"),
+            ),
+          );
+        }
+        assert.equal(offers.length, offersBeforeRecovery);
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.deepEqual(
+          queueOrder(yield* orchestrator.getThreadProjection(threadId)),
+          queueOrder(recovered),
+        );
+        if (inheritedSingle) {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          assert.equal(
+            recovered.messages.find(({ id }) => id === steerId)?.followsThreadSelection,
+            true,
+          );
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume-promoted-single"),
+            threadId,
+          });
+          const resumed = yield* orchestrator.getThreadProjection(threadId);
+          const next = resumed.runs.find(
+            (run) => run.userMessageId === steerId && run.status === "starting",
+          );
+          assert.deepEqual(next?.modelSelection, newer);
+          assert.deepEqual(resumed.thread.modelSelection, newer);
+          yield* worker.drain();
+          assert.lengthOf(offers, offersBeforeRecovery + 1);
+          assert.include(JSON.stringify(offers.at(-1)?.message.content), "Message steer");
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-restored-model-fixture"),
+            threadId,
+            runId: next!.id,
+            holdQueue: true,
+          });
+          yield* worker.drain();
+        }
+        if (rePromote) {
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const sql = yield* SqlClient.SqlClient;
+          const nextId = MessageId.make("second-turn");
+          const events = yield* orchestrator.acquireDomainEvents;
+          const running = yield* events.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "provider-turn.updated" && event.payload.status === "running",
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("send-second-turn"),
+            threadId,
+            messageId: nextId,
+            text: "A new turn",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const queuedSecond = queued(yield* orchestrator.getThreadProjection(threadId)).find(
+            (run) => run.userMessageId === nextId,
+          );
+          if (queuedSecond !== undefined) {
+            yield* orchestrator.dispatch({
+              type: "queued-run.start",
+              commandId: CommandId.make("start-second-turn"),
+              threadId,
+              runId: queuedSecond.id,
+            });
+          }
+          const admitted = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            admitted.runs.some((run) => run.userMessageId === nextId && run.status === "starting"),
+          );
+          yield* worker.drain();
+          yield* Fiber.join(running);
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          const next = current.runs.find(
+            (run) => run.userMessageId === nextId && run.status === "running",
+          );
+          const restored = queued(current).find((run) => run.userMessageId === steerId);
+          assert.isDefined(next);
+          assert.isDefined(restored);
+          yield* orchestrator.dispatch({
+            type: "queued-message.promote-to-steer",
+            commandId: CommandId.make("promote-recovered-steer"),
+            threadId,
+            queuedRunId: restored!.id,
+            targetRunId: next!.id,
+          });
+          assert.lengthOf(offers, offersBeforeRecovery + 1);
+          assert.deepEqual(
+            yield* sql`SELECT command_id, status, attempt_count
+              FROM orchestration_v2_effect_outbox
+              WHERE effect_type = 'provider-turn.steer' ORDER BY rowid`,
+            [
+              { command_id: "steer", status: "cancelled", attempt_count: 0 },
+              { command_id: "promote-recovered-steer", status: "pending", attempt_count: 0 },
+            ],
+          );
+          yield* sql`VACUUM INTO ${restartSnapshot + ".again"}`;
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-second-fixture"),
+            threadId,
+            runId: next!.id,
+            holdQueue: true,
+          });
+          yield* worker.drain();
+        }
       }).pipe(
         Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
+          ProviderReplayHarness.layerWithRegistryAndServices(
             { name: "claude-unread-steer-restart" },
             ProviderAdapterRegistry.layerSingle(adapter),
             {
               databaseLayer: NodeSqliteClient.layer({ filename: restartSnapshot }),
               recoverOnStartup: true,
               continueThreadsAfterServerUpdate: false,
+              runEffectWorker: false,
             },
           ),
         ),
       );
+      if (rePromote) {
+        yield* TestClock.adjust("1 millis");
+        const offersBeforeSecondRecovery = offers.length;
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            projection.runs.find((run) => run.userMessageId === "second-turn")?.status,
+            "cancelled",
+          );
+          assert.deepEqual(queueOrder(projection), [[steerId, true]]);
+          assert.lengthOf(offers, offersBeforeSecondRecovery);
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "claude-unread-steer-second-restart" },
+              ProviderAdapterRegistry.layerSingle(adapter),
+              {
+                databaseLayer: NodeSqliteClient.layer({ filename: restartSnapshot + ".again" }),
+                recoverOnStartup: true,
+                continueThreadsAfterServerUpdate: false,
+                runEffectWorker: false,
+              },
+            ),
+          ),
+        );
+      }
     }
   }).pipe(
     Effect.provide(

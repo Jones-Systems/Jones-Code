@@ -6,6 +6,7 @@ import { canonicalJonesCommand } from "@t3tools/client-runtime/jones/updates/act
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   JonesInstallPlanRequest as RequestSchema,
+  JONES_INSTALL_PLAN_COMMAND_LIMIT,
   ordinaryJonesLaptopProof as ordinaryProof,
   verifiedRunningLaptop,
   type JonesInstallPlanRequest,
@@ -43,7 +44,6 @@ import { RecoveryPreflightRefused } from "../updates/recoveryPreflight.ts";
 import type { JonesDesktopUpdateController } from "../updates/JonesDesktopUpdates.ts";
 import {
   PlanStorageError,
-  MAX_PLAN_COMMANDS,
   MAX_PLAN_DISPOSITIONS,
   closedPlans,
   retainedPlans,
@@ -63,6 +63,7 @@ import {
   receiptDetailsFit,
   recoveryHistory,
   replaceRetainedPlan,
+  unpersistedVerifiedUnsupportedReceipt,
 } from "./journal.ts";
 
 export interface LaptopInstallBinding {
@@ -118,6 +119,8 @@ const LEASE_MS = 120_000;
 const PAUSED_GATE_MESSAGE =
   "Laptop verification is temporarily unavailable. Check the Laptop before continuing.";
 const DEVICE_RECOVERY_HOLD = "An earlier plan still needs recovery on this device.";
+const PUBLICATION_WITHHELD_MESSAGE =
+  "Follower publication requires an unmanaged, natively verified active build.";
 
 const verificationBlocked = (evidence: JonesInstallPlanLaptopEvidence) =>
   evidence.activationBlocked || evidence.reopenToCheckInstall === true;
@@ -258,6 +261,7 @@ function appliedFollowerAdmission(
 
 function refreshCommands(document: PlanDocument): PlanDocument {
   if (document.commands === undefined) return document;
+  const plans = retainedPlans(document);
   let changed = false;
   const commands = document.commands.map((entry) => {
     const receipt =
@@ -265,13 +269,28 @@ function refreshCommands(document: PlanDocument): PlanDocument {
         ? { ...entry.receipt, bodyHash: entry.body }
         : entry.receipt;
     if (receipt !== entry.receipt) changed = true;
+    const normalized = receipt === entry.receipt ? entry : { ...entry, receipt };
     const wasUnsupported = receipt.outcome === "terminal" && receipt.code === "unsupported";
-    if (receipt.outcome !== "reserved" && !wasUnsupported)
-      return receipt === entry.receipt ? entry : { ...entry, receipt };
-    const plan = retainedPlans(document).find((p) => p.planId === receipt.planId);
+    if (entry.orphanReceipt !== undefined || (receipt.outcome !== "reserved" && !wasUnsupported))
+      return normalized;
+    const plan = plans.find((p) => p.planId === receipt.planId);
+    if (plan === undefined) {
+      if (!wasUnsupported || receipt.requestType !== "claim") return normalized;
+      changed = true;
+      const { code: _unsupported, ...binding } = receipt;
+      return { ...entry, receipt: { ...binding, outcome: "reserved" as const } };
+    }
     const { environmentId, action, targetSource, stagedHandle } = receipt.command;
-    if (plan === undefined || plan.target.sourceSha !== targetSource)
-      return receipt === entry.receipt ? entry : { ...entry, receipt };
+    if (plan.target.sourceSha !== targetSource) return normalized;
+    const orphanReceipt = unpersistedVerifiedUnsupportedReceipt(plan, normalized);
+    if (orphanReceipt !== undefined) {
+      changed = true;
+      return {
+        ...entry,
+        receipt: { ...receipt, outcome: "terminal" as const, code: "unsupported" },
+        orphanReceipt,
+      };
+    }
     const step = action === "install" ? "install" : "download";
     const local =
       plan.laptop.environmentId === environmentId && receipt.requestType !== "claim"
@@ -306,7 +325,7 @@ function refreshCommands(document: PlanDocument): PlanDocument {
       (!settled && !correctedInFlight) ||
       (wasUnsupported && (remoteReceipt === undefined || code === receipt.code))
     )
-      return receipt === entry.receipt ? entry : { ...entry, receipt };
+      return normalized;
     changed = true;
     const { code: _previousCode, ...binding } = receipt;
     return {
@@ -1136,7 +1155,7 @@ export function createInstallPlanCoordinator(options: {
                     },
             };
           }
-          if ((document.commands?.length ?? 0) >= MAX_PLAN_COMMANDS) {
+          if ((document.commands?.length ?? 0) >= JONES_INSTALL_PLAN_COMMAND_LIMIT) {
             document = commitRevision(snapshot.document, document);
             return {
               document,
@@ -1429,8 +1448,8 @@ export function createInstallPlanCoordinator(options: {
           const environmentId = options.localEnvironmentId();
           const running = verifiedRunningLaptop(evidence, environmentId, options.now());
           const heldEnvironments = [
-            ...new Set(
-              retainedPlans(document)
+            ...new Set([
+              ...retainedPlans(document)
                 .filter((entry) => entry.hostOnly === true)
                 .flatMap((entry) =>
                   entry.devices
@@ -1441,7 +1460,10 @@ export function createInstallPlanCoordinator(options: {
                     )
                     .map((device) => device.environmentId),
                 ),
-            ),
+              ...orphanedPlanCommands(document)
+                .filter(({ receipt }) => receipt.requestType === "claim")
+                .map(({ receipt }) => receipt.command.environmentId),
+            ]),
           ];
           const holds =
             heldEnvironments.length > 0 && req.acceptHostOnlyHolds === 1
@@ -1463,6 +1485,10 @@ export function createInstallPlanCoordinator(options: {
                     (running.ordinaryRecovery !== undefined && req.acceptOrdinaryRecovery !== 1)
                   ? "unproved"
                   : undefined;
+          const unprovedReason =
+            code === "unproved" && evidence.ordinaryRecoveryUnproved !== undefined
+              ? ` Ordinary recovery proof: ${evidence.ordinaryRecoveryUnproved}.`
+              : "";
           extras = {
             publication:
               code === undefined
@@ -1479,8 +1505,7 @@ export function createInstallPlanCoordinator(options: {
                 : {
                     kind: "withheld",
                     code,
-                    message:
-                      "Follower publication requires an unmanaged, natively verified active build.",
+                    message: `${PUBLICATION_WITHHELD_MESSAGE}${unprovedReason}`,
                     ...holds,
                   },
           };

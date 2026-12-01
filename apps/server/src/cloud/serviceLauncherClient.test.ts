@@ -13,6 +13,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as Semaphore from "effect/Semaphore";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
@@ -23,6 +25,8 @@ import {
 import { posixLauncherScript } from "./pinnedRuntime.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import * as UpdateAdmission from "../jones/updates/UpdateAdmissionFence.ts";
+import { FollowerLauncherAdmission } from "../jones/fleetUpdates/launcherAdmission.ts";
+import { findActivationWithdrawal } from "../jones/updates/followerPolicy.ts";
 
 function qualifiedFixture(protocol: 3 | 4 = 4, startupGateProtocol?: 1) {
   const fromVersion = "0.0.0-preview.20261002.100";
@@ -308,6 +312,74 @@ it.effect("preserves a launcher rejection as a distinct error", () =>
   }),
 );
 
+it.effect.each(["explicit rejection", "timeout"] as const)(
+  "distinguishes a legacy launcher %s by exact request identity",
+  (outcome) =>
+    Effect.gen(function* () {
+      const host = new FakeLauncherProcess({
+        protocol: SERVICE_LAUNCHER_PROTOCOL,
+        childVersion: "1.0.0",
+        qualifiedUpdatesProtocol: 1,
+        startupGateProtocol: 1,
+        updateOperationsProtocol: 1,
+      });
+      const operationId = "11111111-1111-4111-8111-111111111111";
+      const other = "22222222-2222-4222-8222-222222222222";
+      const client = yield* makeClient(host, "1.0.0");
+      const request = yield* client
+        .requestUpdate({
+          operationId,
+          targetVersion: "1.1.0",
+          stagedHandle: other,
+          dbPath: "/tmp/state.sqlite",
+        })
+        .pipe(Effect.forkChild);
+      yield* Effect.promise(() => host.sentSignal.promise);
+      expect(client.qualifiedOutcomes).toBe(false);
+      host.emit({ type: "update-rejected", operationId: other, reason: "unrelated refusal" });
+      host.emit({ type: "update-rejected", reason: "unbound refusal" });
+      if (outcome === "explicit rejection") {
+        host.emit({ type: "update-rejected", operationId, reason: "declined before acceptance" });
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({
+          _tag: "ServiceLauncherRejectedError",
+          operationId,
+          reason: "declined before acceptance",
+        });
+      } else {
+        yield* TestClock.adjust("30 seconds");
+        expect(yield* Fiber.join(request).pipe(Effect.flip)).toMatchObject({
+          _tag: "ServiceLauncherClientError",
+          operation: "timeout",
+        });
+      }
+    }),
+);
+
+it.effect("withdraws an obsolete follower install before sending launcher IPC", () =>
+  Effect.gen(function* () {
+    const host = new FakeLauncherProcess({
+      protocol: SERVICE_LAUNCHER_PROTOCOL,
+      childVersion: "1.0.0",
+    });
+    const client = yield* makeClient(host, "1.0.0");
+    const publicationGate = yield* Semaphore.make(1);
+    const reason = "The laptop reported a different build before automatic installation.";
+    const error = yield* client
+      .requestUpdate({ targetVersion: "1.1.0", dbPath: "/tmp/state.sqlite" })
+      .pipe(
+        Effect.provideService(FollowerLauncherAdmission, {
+          publicationGate,
+          check: Effect.succeed(reason),
+        }),
+        Effect.flip,
+      );
+    expect(error).toMatchObject({ _tag: "ServiceLauncherRejectedError", reason });
+    expect(error).not.toHaveProperty("operationId");
+    expect(findActivationWithdrawal(error)?.message).toBe(reason);
+    expect(host.sent).toEqual([]);
+  }),
+);
+
 it.effect("stops the server when the launcher asks over IPC", () =>
   Effect.gen(function* () {
     const host = new FakeLauncherProcess({
@@ -392,6 +464,35 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
         assert.equal(yield* fs.readFileString(installed), posixLauncherScript(exe("2.0.0")));
         assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
+  );
+
+  // regression: #45698 an update from the app left the Windows t3.cmd shim on the old runtime
+  it.effect("moves the Windows t3.cmd shim the installer wrote to the new runtime", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+      const baseDir = path.join(root, ".t3");
+      const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3.exe");
+      const shim = path.join(root, ".local/bin/t3.cmd");
+      for (const file of [exe("1.0.0"), exe("2.0.0")]) {
+        yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+        yield* fs.writeFileString(file, "");
+      }
+      yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
+      yield* fs.writeFileString(shim, `@echo off\r\n"${exe("1.0.0")}" %*`);
+      yield* fs.writeFileString(path.join(baseDir, "runtime/launchers"), `${shim}\n`);
+
+      yield* ServiceLauncherClient.repointLaunchers({ baseDir, targetVersion: "2.0.0" }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          USERPROFILE: root,
+          T3CODE_INSTALL_BIN_DIR: path.dirname(shim),
+          PATH: path.dirname(shim),
+        }),
+      );
+
+      assert.equal(yield* fs.readFileString(shim), `@echo off\r\n"${exe("2.0.0")}" %*`);
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
   );
 
   it.effect("still moves the PATH launcher when the install bin one cannot be rewritten", () =>

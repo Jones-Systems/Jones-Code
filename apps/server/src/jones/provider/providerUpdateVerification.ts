@@ -21,10 +21,13 @@ export function resolveProviderUpdateVerification(input: {
     targetVersion === undefined &&
     advisoryRefreshed &&
     provider?.versionAdvisory?.status === "behind_latest";
+  const startupFailure = provider?.status === "error" ? provider.message?.trim() : undefined;
   return {
     status: "unchanged",
     message: outdated
       ? "Update command completed, but T3 Code still detects an outdated provider version."
-      : "Update command completed, but T3 Code could not verify the provider version.",
+      : startupFailure
+        ? `Update command completed, but the provider cannot start: ${startupFailure}`
+        : "Update command completed, but T3 Code could not verify the provider version.",
   };
 }

@@ -1,3 +1,4 @@
+import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
 import { PanelFindProvider, PanelFindScope } from "../jones/panelFind/PanelFind";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -156,22 +157,32 @@ export function registerNavigationHistoryCommands(router: AnyRouter): () => void
       "navigation.back": (event) => {
         event.preventDefault();
         event.stopPropagation();
+        markHistoryShortcutNavigation();
         window.history.back();
       },
       "navigation.forward": (event) => {
         event.preventDefault();
         event.stopPropagation();
+        markHistoryShortcutNavigation();
         window.history.forward();
       },
     },
     {
-      when: (event) => !isKeybindingCaptureTarget(event),
+      // Thread entry focuses the composer, which handles Command-arrow for caret movement.
+      capture: true,
+      when: (event) => !event.isComposing && !isKeybindingCaptureTarget(event),
       context: () => ({
         ...readRoutePanelsOpen(router),
         usagePageOpen: readUsagePageOpen(router),
+        // Dispatch runs before the composer's own scope, so `composerFocus` conditions need it here.
+        composerFocus: isComposerEditorFocused(),
       }),
     },
   );
+}
+
+function isComposerEditorFocused() {
+  return document.activeElement?.closest('[data-testid="composer-editor"]') != null;
 }
 
 // Capture phase, so F6 also leaves widgets that swallow keys, such as the terminal.

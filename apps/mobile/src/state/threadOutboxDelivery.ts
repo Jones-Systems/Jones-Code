@@ -1,3 +1,6 @@
+import { dispatcherBlockReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
+import { orchestratorDraftKey, recoverOrchestratorDraft } from "../jones/mobileOrchestrator/draft";
+import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -10,6 +13,7 @@ import {
   type StartThreadTurnInput,
 } from "@t3tools/client-runtime/operations";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -28,6 +32,7 @@ import {
   MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
+  type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -124,10 +129,12 @@ import {
   appendComposerDraftAttachments,
   cloudOutboxArchiveFencesAtom,
   composerDraftsAtom,
+  finishOrchestratorSubmission,
   flushComposerDrafts,
   type ComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
+  recoverOrchestratorSubmission,
   replaceComposerDraftAttachments,
   removeDeliveredCloudQueuedMessage,
   undoComposerDraftMerge,
@@ -275,6 +282,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
       "undo-draft-merge",
       "load-drafts",
       "flush-drafts",
+      "finalize-orchestrator-draft",
       "remove-recovered",
       "remove-restored",
     ]),
@@ -386,7 +394,9 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
 ) {
   if (!canComplete()) return "failed" as const;
   clearThreadComposerError(
-    scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
+    queuedMessage.fromOrchestrator
+      ? orchestratorDraftKey(queuedMessage)
+      : scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
     queuedMessage.messageId,
   );
   yield* forgetCloudQueuedMessage(queuedMessage);
@@ -509,10 +519,12 @@ export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recove
 export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejectedMessage")(
   function* (queuedMessage: QueuedThreadMessage, message: string) {
     const draftKey = recoveryDraftKey(queuedMessage);
-    const threadKey = scopedThreadKey(
-      queuedMessage.environmentId,
-      queuedThreadProvenTarget(queuedMessage) ?? queuedMessage.threadId,
-    );
+    const errorKey = queuedMessage.fromOrchestrator
+      ? draftKey
+      : scopedThreadKey(
+          queuedMessage.environmentId,
+          queuedThreadProvenTarget(queuedMessage) ?? queuedMessage.threadId,
+        );
     const creation = queuedThreadRecoveryCreation(queuedMessage);
     const editing = () => isEditingQueuedMessage(queuedMessage.messageId);
     const canRestore = () =>
@@ -536,12 +548,27 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
         );
         if (!removed) return "deferred" as const;
-        setThreadComposerError(threadKey, message, queuedMessage.messageId);
+        setThreadComposerError(errorKey, message, queuedMessage.messageId);
         return "restored" as const;
       }
       yield* storage("load-drafts", queuedMessage.messageId, () => waitForComposerDraftsLoaded());
       if (!canTransfer() || !isQueuedMessagePayloadCurrent(queuedMessage, revision)) {
         return "deferred" as const;
+      }
+      if (queuedMessage.fromOrchestrator) {
+        recoverOrchestratorSubmission(
+          draftKey,
+          queuedMessage.messageId,
+          recoverOrchestratorDraft(queuedMessage.text),
+        );
+        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
+        if (!canTransfer()) return "deferred" as const;
+        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
+          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
+        );
+        if (!removed) return "deferred" as const;
+        setThreadComposerError(errorKey, message, queuedMessage.messageId);
+        return "restored" as const;
       }
       const originalDraft = getComposerDraftSnapshot(draftKey);
       const existingAttachmentIds = new Set(
@@ -552,7 +579,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       ).length;
       if (existingAttachmentIds.size + addedAttachmentCount > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
         setThreadComposerError(
-          threadKey,
+          errorKey,
           m(
             msg(
               "Remove attachments from the draft before restoring this message. Messages can contain at most {max} attachments.",
@@ -565,12 +592,12 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       }
 
       const withdraw = (merged: ComposerDraft) =>
-        Effect.sync(() => clearThreadComposerError(threadKey, queuedMessage.messageId)).pipe(
+        Effect.sync(() => clearThreadComposerError(errorKey, queuedMessage.messageId)).pipe(
           Effect.andThen(undo(originalDraft, merged)),
           Effect.as("deferred" as const),
         );
       if (!creation) {
-        setThreadComposerError(threadKey, message, queuedMessage.messageId);
+        setThreadComposerError(errorKey, message, queuedMessage.messageId);
       }
       let mergedDraft = originalDraft;
       stampRecoveryDraftProject(queuedMessage, draftKey);
@@ -662,7 +689,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       // After queue removal, the draft owns content and must never roll back.
       rollback = null;
       if (queuedMessage.creation) {
-        if (creation) clearThreadComposerError(threadKey, queuedMessage.messageId);
+        if (creation) clearThreadComposerError(errorKey, queuedMessage.messageId);
         recordPendingThreadCreationOutcome({
           kind: "failed",
           message: queuedMessage,
@@ -685,7 +712,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
             );
           }
           if (!canRestore()) {
-            clearThreadComposerError(threadKey, queuedMessage.messageId);
+            clearThreadComposerError(errorKey, queuedMessage.messageId);
             return "deferred" as const;
           }
           yield* Effect.logWarning(
@@ -693,7 +720,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
             error.cause,
           );
           setThreadComposerError(
-            threadKey,
+            errorKey,
             errorDisplayMessage(error.cause, m) ??
               m(msg("The unsent message could not be restored.")),
             queuedMessage.messageId,
@@ -708,6 +735,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
 
 /** Derive keys from message ids so failed recovery retries reuse the same draft. */
 function recoveryDraftKey(queuedMessage: QueuedThreadMessage): string {
+  if (queuedMessage.fromOrchestrator) return orchestratorDraftKey(queuedMessage);
   return queuedThreadRecoveryCreation(queuedMessage)
     ? restoredNewTaskDraftKey(queuedMessage.messageId)
     : scopedThreadKey(
@@ -1042,6 +1070,7 @@ export function createThreadOutboxDelivery(): {
       if (issuance?.state !== "issued" || !canDispatch()) return;
 
       let sequence: number | undefined;
+      let acceptedLaunch: OrchestrationV2AppThread | undefined;
       let rejection: unknown;
       let evidence = queuedThreadDeliveryEvidence(message);
       if (
@@ -1067,6 +1096,12 @@ export function createThreadOutboxDelivery(): {
         });
         if (AsyncResult.isSuccess(result)) {
           sequence = result.value?.sequence;
+          if (
+            result.value &&
+            "projection" in result.value &&
+            result.value.threadId === message.threadId
+          )
+            acceptedLaunch = result.value.projection.thread;
           evidence = acceptedQueuedThreadDelivery(message);
         } else {
           rejection = Cause.squash(result.cause);
@@ -1122,6 +1157,27 @@ export function createThreadOutboxDelivery(): {
 
       if (current.creation !== undefined) {
         recordPendingThreadCreationOutcome({ kind: "delivered", message: current });
+        if (
+          preparedUsesAutomaticAccounts(issuance.prepared) &&
+          isSkillReloadCommand(current.text) &&
+          canDispatch()
+        ) {
+          const thread =
+            acceptedLaunch ??
+            appAtomRegistry.get(
+              environmentThreadShells.threadShellAtom({
+                environmentId: current.environmentId,
+                threadId: current.threadId,
+              }),
+            );
+          const cwd = thread?.worktreePath ?? current.creation.projectCwd;
+          if (thread && cwd) {
+            yield* deliveryCommand(serverEnvironment.refreshProviders, {
+              environmentId: current.environmentId,
+              input: { instanceId: thread.providerInstanceId, cwd, fresh: true },
+            }).pipe(Effect.forkDetach);
+          }
+        }
       }
       const outcome = yield* completeQueuedMessageDelivery(current, currentRevision, sequence);
       if (outcome === "removed" || isEditingQueuedMessage(current.messageId)) return;
@@ -1222,6 +1278,10 @@ export function createThreadOutboxDelivery(): {
     );
     if (!serverConfig) return yield* retryDelivery;
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
+    if (queuedMessage.fromOrchestrator) {
+      const block = dispatcherBlockReason(thread, settings.modelSelection, serverConfig);
+      if (block) return yield* restoreQueuedMessage(queuedMessage, m(block));
+    }
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         serverConfig,
@@ -1290,6 +1350,10 @@ export function createThreadOutboxDelivery(): {
       liveThread,
       currentConfig.providers,
     );
+    if (persistedMessage.fromOrchestrator) {
+      const block = dispatcherBlockReason(liveThread, sendSettings.modelSelection, currentConfig);
+      if (block) return yield* restoreQueuedMessage(persistedMessage, m(block));
+    }
     if (isModelSelectionUnavailable(currentConfig, sendSettings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
         currentConfig,
@@ -1557,7 +1621,7 @@ export function createThreadOutboxDelivery(): {
         };
       }
       setThreadComposerError(
-        threadKey,
+        nextQueuedMessage.fromOrchestrator ? orchestratorDraftKey(nextQueuedMessage) : threadKey,
         m(
           msg(
             "This saved message may already have been delivered. Its original request is unavailable, so automatic retry is paused.",
@@ -1745,7 +1809,12 @@ export function createThreadOutboxDelivery(): {
         // A reserved creation that now has a thread can hand its unsent text to that composer.
         return yield* creation !== undefined
           ? recoverEditedCreationAfterDelivery(nextQueuedMessage)
-          : removeQueuedMessage("[thread-outbox] failed to remove message for a missing thread");
+          : nextQueuedMessage.fromOrchestrator
+            ? restoreQueuedMessage(
+                nextQueuedMessage,
+                m(msg("The dispatcher is unavailable. The unsent request is back in its draft.")),
+              )
+            : removeQueuedMessage("[thread-outbox] failed to remove message for a missing thread");
       }
       if (creation !== undefined) {
         return yield* creationProjectCwd !== null
@@ -1769,7 +1838,9 @@ export function createThreadOutboxDelivery(): {
       Effect.gen(function* () {
         yield* wake.close;
         const inputs = appAtomRegistry.get(deliveryInputsAtom);
-        const step = nextStep(threadKey, inputs.queuedMessagesByThreadKey[threadKey] ?? [], inputs);
+        const messages = inputs.queuedMessagesByThreadKey[threadKey] ?? [];
+        const head = messages[0];
+        const step = nextStep(threadKey, messages, inputs);
         if (step._tag === "Backoff") {
           scheduleRetry(step.messageId);
           return;
@@ -1791,7 +1862,28 @@ export function createThreadOutboxDelivery(): {
         // A send that started finishes, even when its thread leaves the queue meanwhile; only
         // its wait on a shared upload stops early.
         beginDispatchingQueuedMessage(step.messageId);
-        const sent = yield* step.run.pipe(
+        const run = head?.fromOrchestrator
+          ? Effect.gen(function* () {
+              if (!(yield* confirmQueued(head))) return;
+              const draftKey = orchestratorDraftKey(head);
+              // Finish a cold-start handoff before this row can deliver or disappear.
+              yield* storage("finalize-orchestrator-draft", head.messageId, async () => {
+                await waitForComposerDraftsLoaded();
+                finishOrchestratorSubmission(draftKey, head.messageId, true);
+                await flushComposerDrafts();
+              }).pipe(Effect.catch(() => retryDelivery));
+              if (
+                getComposerDraftSnapshot(draftKey).lastOrchestratorRecoveryId === head.messageId
+              ) {
+                return yield* restoreQueuedMessage(
+                  head,
+                  m(msg("The unsent request is back in its dispatcher draft.")),
+                );
+              }
+              return yield* step.run;
+            })
+          : step.run;
+        const sent = yield* run.pipe(
           Effect.as(true),
           Effect.catchTags({ DeliveryRetry: () => Effect.succeed(false) }),
           // A send that throws backs off like any failure, not straight back into the send.
@@ -1905,7 +1997,12 @@ export function createThreadOutboxDelivery(): {
 
 function loadThreadOutbox(isActive: () => boolean): void {
   void threadOutboxManager.load().then((loaded) => {
-    if (loaded || !isActive()) return;
+    if (!isActive()) return;
+    // Readable queued rows still own their handoff after a partial load.
+    void reconcileOrchestratorDraftSubmissions(loaded).catch((error) => {
+      console.warn("[thread-outbox] could not reconcile saved Orchestrator drafts", error);
+    });
+    if (loaded) return;
     Dialog.alert(
       m(msg("Some queued messages could not be loaded")),
       m(

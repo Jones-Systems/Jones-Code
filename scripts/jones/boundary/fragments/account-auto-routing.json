@@ -12,6 +12,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/mobile/src/features/cloud/cloudAccountService.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
+    },
+    {
       "from": "apps/mobile/src/features/home/usePendingTaskListActions.ts",
       "to": "apps/mobile/src/jones/threadConfiguration/outboxDelivery.ts"
     },
@@ -90,6 +94,10 @@
     {
       "from": "apps/server/src/mcp/toolkits/project/handlers.ts",
       "to": "apps/server/src/jones/mcp/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/project/handlers.ts",
+      "to": "apps/server/src/jones/mcp/callerKeyNamespace.ts"
     },
     {
       "from": "apps/server/src/mcp/toolkits/project/handlers.ts",

@@ -6,6 +6,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
       "to": "apps/server/src/jones/orchestration/ControlAdmission.ts"
     },
@@ -46,12 +50,32 @@
       "to": "apps/server/src/jones/orchestration/RestartPreparation.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/orchestration/HistoricalTerminalHistory.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderEventIngestor.ts",
       "to": "apps/server/src/jones/orchestration/HistoricalTerminalHistory.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProjectionStore.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadManagementService.ts",
+      "to": "apps/server/src/jones/orchestration/SteerRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
+      "to": "apps/server/src/jones/orchestration/LateSteer.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",

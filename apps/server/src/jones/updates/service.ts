@@ -1,4 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import {
+  admitStageReplacement,
+  stageReplacementAuthority,
+} from "../fleetUpdates/stageReplacementAuthority.ts";
 // Native activation receipt and cache paths share the detached launcher protocol.
 import {
   EnvironmentInternalError,
@@ -36,6 +40,7 @@ import type {
 import { createOperationLedger } from "./operations/ledger.ts";
 import { createTargetOperations, unsupportedTargetOperations } from "./operations/operations.ts";
 import type { FollowerOrigin } from "./followerPolicy.ts";
+import { FollowerLauncherAdmission } from "../fleetUpdates/launcherAdmission.ts";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -48,8 +53,22 @@ import * as Stream from "effect/Stream";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
+import * as NodeUtil from "node:util";
 import packageJson from "../../../package.json" with { type: "json" };
-import { retainStagedSelection, restoreStagedSelection } from "./stagedSelection.ts";
+import {
+  confirmRetainedStagedSelection,
+  replaceStagedSelection,
+  retainStagedSelection,
+  restoreStagedSelection,
+  stageRetirementAuthoritySettled,
+  type AutomaticStageReplacementAuthority,
+  type StageReplacementAuthority,
+} from "./stagedSelection.ts";
+import {
+  assertStageNotRevoked,
+  confirmNativeStageRevocation,
+  hasNativeStageRevocation,
+} from "./stageRevocation.ts";
 import {
   NativePreparationRefusal,
   prepareNativeContinuationReceipt,
@@ -66,14 +85,22 @@ import { qualifiedServerCapability } from "./serverCapability.ts";
 import {
   isUpdateOperationId,
   operationBinding,
+  readOperationReservation,
   reconcileUpdateOperation,
+  sameOperationBinding,
   readUpdateOperationSettlement,
   readUpdateOperationCause,
+  type OperationBinding,
   type OperationReconciliation,
 } from "./launcherOperation.ts";
 import { parseServiceState } from "../../cloud/serviceProtocol.ts";
 import { readQualifiedBackupReceipt, inspectQualifiedBackup } from "../cloud/qualifiedBackup.ts";
-import { decodeStagedQualifiedRuntime } from "../cloud/qualifiedRuntime.ts";
+import {
+  decodeStagedQualifiedRuntime,
+  type StagedQualifiedRuntime,
+  acquireQualifiedRuntimeLock,
+} from "../cloud/qualifiedRuntime.ts";
+import { stageOwnerLock } from "../cloud/stageStorage.ts";
 import { readBoundedJson } from "./preparation/protocol.ts";
 import { createRecoveryPreflights } from "./operations/recoveryPreflight.ts";
 import {
@@ -90,14 +117,31 @@ import {
 } from "./preparation/supervisor.ts";
 import { adoptPreparedStage, adoptVerifiedStage } from "./preparation/rebind.ts";
 import * as UpdateAdmissionFence from "./UpdateAdmissionFence.ts";
-import { awaitHandoffOutcome } from "./handoffOutcome.ts";
-import { createFleetHostStore } from "../fleetUpdates/store.ts";
+import { awaitHandoffOutcome, correlatedLauncherRejection } from "./handoffOutcome.ts";
+import { createFleetHostStore, type FleetFollowerRecord } from "../fleetUpdates/store.ts";
+import type { FleetEnrollment } from "@t3tools/contracts/jones/fleet-updates";
 import * as ServerConfig from "../../config.ts";
 import * as SelfUpdate from "../../cloud/selfUpdate.ts";
 import * as Launcher from "../../cloud/serviceLauncherClient.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import * as DesktopReceiver from "../../resourceTelemetry/DesktopTelemetryReceiver.ts";
+
+export interface RejectedStageAdoption extends OperationBinding {
+  readonly operationId: string;
+  readonly sourceTree: string;
+}
+
+const matchesOperationBinding = (
+  actual: OperationBinding | undefined,
+  expected: OperationBinding,
+) =>
+  actual !== undefined &&
+  actual.environmentId === expected.environmentId &&
+  actual.currentVersion === expected.currentVersion &&
+  actual.expectedInstalledSource === expected.expectedInstalledSource &&
+  actual.targetSource === expected.targetSource &&
+  actual.stagedHandle === expected.stagedHandle;
 
 export class JonesUpdates extends Context.Service<
   JonesUpdates,
@@ -141,11 +185,15 @@ export class JonesUpdates extends Context.Service<
     readonly recordRetired: (
       input: JonesUpdateRecordRetiredInput,
     ) => Effect.Effect<JonesUpdateState>;
-    /** Stages the build of one exact source for this host's own operator; no fleet operation. */
-    readonly downloadExact: (input: JonesUpdateExactInput) => Effect.Effect<JonesUpdateState>;
+    /** Only the internal follower supplies the authority it selected for an automatic replacement. */
+    readonly downloadExact: (
+      input: JonesUpdateExactInput,
+      authority?: AutomaticStageReplacementAuthority,
+    ) => Effect.Effect<JonesUpdateState>;
     readonly stageExact: (input: {
       readonly targetSource: string;
       readonly operationId: string;
+      readonly adoptRejectedStage?: RejectedStageAdoption;
     }) => Effect.Effect<JonesUpdateState>;
     readonly installForOperation: (
       input: JonesUpdateInstallInput & {
@@ -157,13 +205,19 @@ export class JonesUpdates extends Context.Service<
         readonly onBeforeDispatchRefusal?: NonNullable<
           JonesUpdaterInstallInput["onBeforeDispatchRefusal"]
         >;
+        readonly onLauncherRejection?: NonNullable<JonesUpdaterInstallInput["onLauncherRejection"]>;
         /** Rechecked just before the launcher handoff; a reason withdraws the activation. */
         readonly admit?: () => Promise<string | undefined>;
+        readonly followerAdmission?: FollowerLauncherAdmission;
       },
     ) => Effect.Effect<JonesUpdateState>;
     readonly retireStagedOperation: (
       input: JonesStagedRetirementInput,
     ) => Effect.Effect<{ readonly retired: boolean; readonly reason?: string }>;
+    /** Internal Fleet enrollment fence for a retirement that may still reach the launcher. */
+    readonly guardAutomaticStageRetirementAuthority: (
+      priorEnrollmentId: string,
+    ) => Effect.Effect<{ readonly safe: boolean; readonly reason?: string }>;
     readonly reconcileOperation: (operationId: string) => Effect.Effect<OperationReconciliation>;
     /**
      * Rereads this host's fleet enrollment and its laptop's published source, and applies them to
@@ -349,6 +403,7 @@ export const layer = Layer.effect(
           retired: false,
           reason: "Caller-bound native updates are unavailable on this host.",
         }),
+      guardAutomaticStageRetirementAuthority: () => Effect.succeed({ safe: true }),
       fleetOperationsSupported: false,
       operationReceiptReadsSupported: false,
       stageExact: () =>
@@ -445,17 +500,34 @@ export const layer = Layer.effect(
       let state = blocked("Waiting for the desktop host's Jones updater.");
       let revision = 0;
       const tokens = new Map<string, string>();
+      // The Install latch is held for the call. After the commit it lasts until the desktop reports
+      // that request failed or a phase other than "installing"; its first "preparing" report does.
+      // A successful install stops this backend, so only a refusal needs to release it.
       let installPending = false;
+      let committedRequestId: string | undefined;
+      const releaseInstall = () => {
+        installPending = false;
+        committedRequestId = undefined;
+      };
       const { latest, changes } = yield* receiver.desktopUpdates;
-      const apply = (next: JonesUpdateState | undefined) => {
+      const apply = (
+        next: JonesUpdateState | undefined,
+        report?: { readonly requestId?: string; readonly outcome?: string },
+      ) => {
         if (next !== undefined) {
           state = { ...next };
           revision += 1;
         }
+        if (
+          committedRequestId !== undefined &&
+          ((report?.requestId === committedRequestId && report.outcome === "failed") ||
+            (next !== undefined && next.phase !== "installing"))
+        )
+          releaseInstall();
       };
       if (Option.isSome(latest)) apply(latest.value.state.jones);
       yield* changes.pipe(
-        Stream.runForEach((report) => Effect.sync(() => apply(report.state.jones))),
+        Stream.runForEach((report) => Effect.sync(() => apply(report.state.jones, report))),
         Effect.forkScoped,
       );
       const snapshot = () => ({ ...state, revision });
@@ -480,8 +552,10 @@ export const layer = Layer.effect(
               return blocked("The desktop updater did not complete this request.");
             const result = report.value.value;
             apply(result.state.jones);
+            // A retry that matches a preparation the desktop still holds is answered with that
+            // preparation's ID, and only that ID can be committed.
             if (result.outcome === "ready-to-install" && state.stagedHandle !== undefined)
-              tokens.set(state.stagedHandle, requestId);
+              tokens.set(state.stagedHandle, result.preparedRequestId ?? requestId);
             return snapshot();
           }),
         ).pipe(
@@ -609,15 +683,31 @@ export const layer = Layer.effect(
                 return blocked("The fixed desktop stage could not be prepared for installation.");
               // The desktop controller claims this selection before asking the prepare endpoint
               // to mark continuations. Committing here only hands it the selected request token.
-              state = { ...state, phase: "installing" };
+              const before = state;
+              const installing = { ...state, phase: "installing" as const };
+              state = installing;
               revision += 1;
-              yield* receiver.commitDesktopUpdate(token).pipe(Effect.orDie);
+              committedRequestId = token;
+              const sent = yield* receiver.commitDesktopUpdate(token).pipe(Effect.result);
               tokens.delete(input.stagedHandle);
+              if (sent._tag === "Failure") {
+                // Nothing reached the desktop, so nothing can report for this request.
+                committedRequestId = undefined;
+                // A desktop report that arrived during the send is newer than this state.
+                if (state === installing) {
+                  state = before;
+                  revision += 1;
+                }
+                return blocked(
+                  "The desktop host did not accept the installation. Try Install again.",
+                );
+              }
               return snapshot();
             }).pipe(
+              // A committed request keeps the latch until the desktop reports on it.
               Effect.ensuring(
                 Effect.sync(() => {
-                  if (state.phase !== "installing") installPending = false;
+                  if (committedRequestId === undefined) releaseInstall();
                 }),
               ),
             );
@@ -676,6 +766,154 @@ export const layer = Layer.effect(
     let terminalSettlement =
       terminal?.status === "failed" ? yield* readSettlement(terminal.id) : undefined;
     let settlementOperationId = terminal?.status === "failed" ? terminal.id : undefined;
+    const fleetStore = createFleetHostStore(config.baseDir);
+    const enrolledHere = (enrollment: FleetEnrollment | null): enrollment is FleetEnrollment =>
+      enrollment !== null && enrollment.enabled && enrollment.environmentId === environmentId;
+    const followerPolicy = (
+      enrollment: FleetEnrollment,
+      follower: FleetFollowerRecord | null,
+    ): JonesUpdatePolicy => {
+      const leader = follower?.leader;
+      const directive = follower?.directive;
+      const review =
+        directive?.enrollmentId === enrollment.enrollmentId
+          ? {
+              reviewTarget: {
+                source: directive.targetSource,
+                tree: directive.targetTree,
+                directiveId: directive.directiveId,
+              },
+            }
+          : {};
+      // A leader recorded without its tree is not provenance; the host waits for a new report.
+      return leader !== null &&
+        leader !== undefined &&
+        leader.enrollmentId === enrollment.enrollmentId &&
+        leader.committedTree !== undefined
+        ? {
+            ...review,
+            role: "follower",
+            leaderSource: leader.committedSource,
+            leaderTree: leader.committedTree,
+          }
+        : { role: "follower", leaderSource: null, ...review };
+    };
+    const readPolicy = async () => {
+      const enrollment = await fleetStore.readEnrollment();
+      return enrolledHere(enrollment)
+        ? followerPolicy(enrollment, await fleetStore.readFollower())
+        : undefined;
+    };
+    const activeLauncherChild = () => {
+      // A promoted child keeps the trial flag for its whole lifetime.
+      const outcome = launcher.qualifiedStartupOutcome;
+      return (
+        !launcher.requiresQualifiedTrialGate ||
+        (outcome?.status === "committed" && outcome.targetVersion === launcher.currentVersion)
+      );
+    };
+    const retireStaged = async (input: JonesStagedRetirementInput) => {
+      if (
+        !launcher.managed ||
+        !activeLauncherChild() ||
+        launcher.qualifiedRetirement !== true ||
+        launcher.retireUpdate === undefined
+      )
+        throw new Error("bootstrap-required: The launcher cannot revoke retired staged updates.");
+      const result = await run(launcher.retireUpdate(input));
+      if (!result.retired)
+        throw new Error(result.reason ?? "Native stage retirement remains held.");
+      preparation?.requestSweep?.();
+    };
+    const confirmRetirementOrdering = async (operationId: string): Promise<boolean> => {
+      if (
+        !launcher.managed ||
+        launcher.qualifiedRetirement !== true ||
+        launcher.qualifiedOutcomes !== true ||
+        launcher.reconcileUpdate === undefined ||
+        !activeLauncherChild() ||
+        (await run(reconcileOperation(operationId))).state !== "absent"
+      )
+        return false;
+      // The launcher answers through its transition queue, which also serializes
+      // retiring a stage and replacing the active child. Retired children cannot
+      // dispatch after the replacement child has received this reply.
+      const reply = await run(launcher.reconcileUpdate(operationId)).catch(() => undefined);
+      return (
+        reply?.outcome === "rejected" &&
+        (await run(reconcileOperation(operationId))).state === "absent"
+      );
+    };
+    const nativeHost = { platform, architecture };
+    const verification = preparedVerificationOptions(preparation);
+    const guardAutomaticStageRetirementAuthority = Effect.fn(
+      "JonesUpdates.guardAutomaticStageRetirementAuthority",
+    )((priorEnrollmentId: string) =>
+      Effect.tryPromise(() =>
+        stageRetirementAuthoritySettled(
+          config.baseDir,
+          version,
+          priorEnrollmentId,
+          nativeHost,
+          verification,
+          {
+            confirmRetirementOrdering,
+            retirementRecorded: async (operationId, previous) =>
+              (await confirmNativeStageRevocation(previous, operationId)) !== undefined,
+          },
+        ),
+      ).pipe(
+        Effect.orElseSucceed(() => false),
+        Effect.map((safe) =>
+          safe
+            ? { safe }
+            : { safe, reason: "Waiting for the launcher to confirm an earlier stage retirement." },
+        ),
+      ),
+    );
+    const admitReplacement = (
+      next: StagedQualifiedRuntime,
+      authority: StageReplacementAuthority,
+      dispatch?: () => Promise<void>,
+    ) => admitStageReplacement(fleetStore, next, authority, dispatch);
+    const assertReplacementAvailable = (next: StagedQualifiedRuntime) =>
+      assertStageNotRevoked(config.baseDir, next.stagedHandle);
+    const operationLedger = createOperationLedger(config.baseDir);
+    const restoreRetired = async (staged: StagedQualifiedRuntime) => {
+      const operationId = await confirmNativeStageRevocation(staged);
+      if (operationId === undefined) return false;
+      const { environmentId, currentVersion, expectedInstalledSource, targetSource, stagedHandle } =
+        operationBinding(staged);
+      const plan = await operationLedger.read(operationId);
+      if (
+        plan?.correlation === undefined ||
+        plan.phase !== "completed" ||
+        plan.environmentId !== environmentId ||
+        plan.expectedInstalledSource !== expectedInstalledSource ||
+        plan.action.kind === "install" ||
+        (plan.action.kind === "download-exact"
+          ? plan.action.targetSource !== targetSource
+          : plan.action.sourceSha !== targetSource ||
+            plan.action.artifactId !== staged.receipt.artifactId) ||
+        plan.staged?.createdByOperation !== true ||
+        plan.staged.stagedHandle !== stagedHandle ||
+        plan.staged.sourceSha !== targetSource ||
+        plan.staged.sourceTree !== staged.receipt.sourceTree ||
+        plan.staged.artifactId !== staged.receipt.artifactId ||
+        (plan.staged.version !== undefined && plan.staged.version !== staged.receipt.version)
+      )
+        throw new Error("The revoked selection has no matching plan-owned retirement.");
+      // The same native queue replays the original retirement and durably removes its pointer.
+      await retireStaged({
+        operationId,
+        environmentId,
+        currentVersion,
+        expectedInstalledSource,
+        targetSource,
+        stagedHandle,
+      });
+      return true;
+    };
     let restoreFailure: string | undefined;
     const restoreStarted = yield* Clock.currentTimeMillis;
     const restored = yield* Effect.tryPromise({
@@ -683,8 +921,16 @@ export const layer = Layer.effect(
         restoreStagedSelection(
           config.baseDir,
           launcher.currentVersion ?? packageJson.version,
-          { platform, architecture },
-          preparedVerificationOptions(preparation),
+          nativeHost,
+          verification,
+          {
+            retire: retireStaged,
+            admit: admitReplacement,
+            assertAvailable: assertReplacementAvailable,
+            restoreRetired,
+            confirmRetirementOrdering,
+            retirementRecorded: hasNativeStageRevocation,
+          },
         ),
       catch: (cause) =>
         cause instanceof Error ? cause.message : "Native staging requires reconciliation.",
@@ -792,13 +1038,25 @@ export const layer = Layer.effect(
       });
     // Best effort: the progress record never fails or delays an update.
     const progressRecorder = createProgressRecorder(config.baseDir);
+    let recordingState = true;
+    yield* Effect.addFinalizer(() =>
+      Effect.promise(async () => {
+        // An interrupted updater check may still resolve after its scoped fiber stops.
+        recordingState = false;
+        await Promise.all([capabilityWrites.catch(() => {}), progressRecorder.flushed()]);
+      }),
+    );
     const startupProgress = reconcileProgressAtStartup(
       yield* Effect.promise(() => readJonesUpdateProgress(config.baseDir)),
       terminal,
       yield* Clock.currentTimeMillis,
     );
     const updater: JonesUpdater = new JonesUpdater({
+      ...(launcher.qualifiedOperations === true
+        ? { newInstallOperationId: () => NodeCrypto.randomUUID() }
+        : {}),
       stateChanged: (state) => {
+        if (!recordingState) return;
         publishCapability(state);
         progressRecorder.persist(state);
       },
@@ -904,62 +1162,105 @@ export const layer = Layer.effect(
           throw new Error(
             "This service requires an Actions artifact matching its native platform.",
           );
-        const job = preparation.start(
-          {
-            kind: "stage",
-            candidate,
-            cacheRoot,
+        const jobId = NodeCrypto.randomUUID();
+        const home = await NodeFSP.realpath(config.baseDir);
+        const unlock = await acquireQualifiedRuntimeLock(home, stageOwnerLock(jobId));
+        const release = () => {
+          unlock();
+          preparation.requestSweep?.();
+        };
+        try {
+          const job = preparation.start(
+            {
+              kind: "stage",
+              storage: launcher.qualifiedPrivateStaging === true ? "private" : "legacy",
+              candidate,
+              cacheRoot,
+              dbPath: config.dbPath,
+              activeVersion,
+              host: preparationHost,
+            },
+            {
+              jobId,
+              signal,
+              ...(onReserved === undefined ? {} : { onReserved }),
+              onPhase: (phase) => (phase === "verifying" ? onVerifying() : undefined),
+            },
+          );
+          onStarted?.(job.settled);
+          const outcome = await job.outcome;
+          await job.settled;
+          signal.throwIfAborted();
+          await onAdopting?.();
+          const selection = await adoptPreparedStage({
+            baseDir: config.baseDir,
             dbPath: config.dbPath,
             activeVersion,
+            candidate,
             host: preparationHost,
-          },
-          {
-            jobId: NodeCrypto.randomUUID(),
-            signal,
-            ...(onReserved === undefined ? {} : { onReserved }),
-            onPhase: (phase) => (phase === "verifying" ? onVerifying() : undefined),
-          },
-        );
-        onStarted?.(job.settled);
-        const outcome = await job.outcome;
-        await job.settled;
-        signal.throwIfAborted();
-        await onAdopting?.();
-        const selection = await adoptPreparedStage({
-          baseDir: config.baseDir,
-          dbPath: config.dbPath,
-          activeVersion,
-          candidate,
-          host: preparationHost,
-          staged: outcome.staged,
-        });
-        await retainStagedSelection(selection);
-        if (outcome.leftover !== undefined)
-          void run(
-            Effect.logWarning("Qualified staging left its scratch directory in place.", {
-              path: outcome.leftover,
-            }),
-          );
-        return {
-          stagedHandle: selection.stagedHandle,
-          version: selection.receipt.version,
-          payloadSha256: selection.receipt.archiveSha256,
-          ...(outcome.migrationPlan === undefined ? {} : { migrationPlan: outcome.migrationPlan }),
-        };
+            staged: outcome.staged,
+          });
+          if (outcome.leftover !== undefined)
+            void run(
+              Effect.logWarning("Qualified staging left its scratch directory in place.", {
+                path: outcome.leftover,
+              }),
+            );
+          return {
+            release,
+            stagedHandle: selection.stagedHandle,
+            version: selection.receipt.version,
+            payloadSha256: selection.receipt.archiveSha256,
+            ...(outcome.migrationPlan === undefined
+              ? {}
+              : { migrationPlan: outcome.migrationPlan }),
+            publishSelection: async (replacement) => {
+              if (replacement === undefined) {
+                await assertReplacementAvailable(selection);
+                await retainStagedSelection(selection, undefined, signal);
+              } else {
+                if (replacement.authority === undefined)
+                  throw new Error("The staged replacement has no exact source authority.");
+                await replaceStagedSelection(
+                  selection,
+                  replacement.retirement,
+                  nativeHost,
+                  verification,
+                  {
+                    authority: replacement.authority,
+                    retire: retireStaged,
+                    admit: admitReplacement,
+                    beforeIntent: replacement.beforeIntent,
+                    beforeRetirement: replacement.beforeRetirement,
+                    assertAvailable: assertReplacementAvailable,
+                    confirmRetirementOrdering,
+                    retirementRecorded: hasNativeStageRevocation,
+                    onUnconfirmed: replacement.onUnconfirmed,
+                  },
+                );
+              }
+            },
+          };
+        } catch (cause) {
+          release();
+          throw cause;
+        }
       },
-      retireStaged: async (input) => {
-        if (launcher.qualifiedRetirement !== true || launcher.retireUpdate === undefined)
-          throw new Error("bootstrap-required: The launcher cannot revoke retired staged updates.");
-        const result = await run(launcher.retireUpdate(input));
-        if (!result.retired)
-          throw new Error(result.reason ?? "Native stage retirement remains held.");
-      },
+      retireStaged,
       install: async (input, reportStep, onPreparationRefused) => {
         if (qualifiedSelfUpdate.installQualified === undefined)
           throw new Error("bootstrap-required: Qualified Install is unavailable.");
-        const operationId =
-          input.operationId ??
-          (launcher.qualifiedOperations === true ? NodeCrypto.randomUUID() : undefined);
+        const operationId = input.operationId;
+        const binding: OperationBinding | undefined =
+          input.expectedInstalledSource === undefined || input.targetSource === undefined
+            ? undefined
+            : {
+                environmentId: input.environmentId,
+                currentVersion: input.currentVersion,
+                expectedInstalledSource: input.expectedInstalledSource,
+                targetSource: input.targetSource,
+                stagedHandle: input.stagedHandle,
+              };
         const installQualified = qualifiedSelfUpdate.installQualified;
         const recoveryRefusal = () =>
           input.recovery === undefined
@@ -991,6 +1292,7 @@ export const layer = Layer.effect(
               operationId,
               cause,
               reconcile: reconcileOperation,
+              ...(binding === undefined ? {} : { binding }),
               ...(launcher.qualifiedOutcomes === true && launcher.reconcileUpdate !== undefined
                 ? { query: launcher.reconcileUpdate }
                 : {}),
@@ -1056,7 +1358,23 @@ export const layer = Layer.effect(
               (step) => Effect.sync(() => reportStep?.(step)),
               () => Effect.sync(() => onPreparationRefused?.()),
             ),
-        });
+        }).pipe(
+          Effect.provideService(FollowerLauncherAdmission, input.followerAdmission),
+          Effect.tapError((error) => {
+            const proof = correlatedLauncherRejection(operationId, error.cause);
+            const report = input.onLauncherRejection;
+            if (proof === undefined || binding === undefined || report === undefined)
+              return Effect.void;
+            return Effect.sync(() =>
+              report({
+                ...binding,
+                environmentId: input.environmentId,
+                ...proof,
+                kind: "launcher-rejected",
+              }),
+            );
+          }),
+        );
         const accepted = await run(
           input.recovery === undefined
             ? installEffect
@@ -1078,37 +1396,6 @@ export const layer = Layer.effect(
       },
     });
     progressRecorder.persist(updater.snapshot());
-    const fleetStore = createFleetHostStore(config.baseDir);
-    const readPolicy = async (): Promise<JonesUpdatePolicy | undefined> => {
-      const enrollment = await fleetStore.readEnrollment();
-      if (enrollment === null || !enrollment.enabled || enrollment.environmentId !== environmentId)
-        return undefined;
-      const follower = await fleetStore.readFollower();
-      const leader = follower?.leader;
-      const directive = follower?.directive;
-      const review =
-        directive?.enrollmentId === enrollment.enrollmentId
-          ? {
-              reviewTarget: {
-                source: directive.targetSource,
-                tree: directive.targetTree,
-                directiveId: directive.directiveId,
-              },
-            }
-          : {};
-      // A leader recorded without its tree is not provenance; the host waits for a new report.
-      return leader !== null &&
-        leader !== undefined &&
-        leader.enrollmentId === enrollment.enrollmentId &&
-        leader.committedTree !== undefined
-        ? {
-            ...review,
-            role: "follower",
-            leaderSource: leader.committedSource,
-            leaderTree: leader.committedTree,
-          }
-        : { role: "follower", leaderSource: null, ...review };
-    };
     const refreshPolicy = Effect.tryPromise(readPolicy).pipe(
       Effect.map((policy) => updater.setPolicy(policy).policy),
       // An unreadable enrollment may be a follower's, so the host holds until it can read it.
@@ -1183,11 +1470,98 @@ export const layer = Layer.effect(
         updater.install({ ...input, origin: input.origin ?? "fleet" }),
       );
     });
+    const stageExact: JonesUpdates["Service"]["stageExact"] = Effect.fn("JonesUpdates.stageExact")((
+      input: Parameters<JonesUpdates["Service"]["stageExact"]>[0],
+    ) => {
+      if (
+        !isUpdateOperationId(input.operationId) ||
+        launcher.qualifiedOperations !== true ||
+        launcher.qualifiedRetirement !== true
+      )
+        return Effect.succeed(
+          blocked("A UUID v4 operation ID and an operation-capable launcher are required."),
+        );
+      const predecessor = input.adoptRejectedStage;
+      if (predecessor === undefined)
+        return Effect.promise((signal) =>
+          updater.stageExact(input.targetSource, undefined, undefined, signal),
+        );
+      return Effect.tryPromise(async (signal) => {
+        if (
+          !fleetOperationsSupported ||
+          !activeLauncherChild() ||
+          launcher.currentVersion !== predecessor.currentVersion ||
+          !isUpdateOperationId(predecessor.operationId) ||
+          predecessor.operationId === input.operationId ||
+          predecessor.targetSource !== input.targetSource
+        )
+          throw new Error("The successor does not match the rejected operation's binding.");
+        const old = await fleetStore.readOperation(predecessor.operationId);
+        if (
+          old === null ||
+          old.phase !== "blocked" ||
+          old.updateId !== undefined ||
+          old.input.operationId !== predecessor.operationId ||
+          old.stagedHandle === undefined ||
+          !matchesOperationBinding(
+            {
+              ...old.input,
+              currentVersion: old.currentVersion,
+              stagedHandle: old.stagedHandle,
+            },
+            predecessor,
+          )
+        )
+          throw new Error("The retained predecessor operation does not match this stage.");
+        const staged = await restoreStagedSelection(
+          config.baseDir,
+          predecessor.currentVersion,
+          nativeHost,
+          { ...verification, signal },
+        );
+        if (
+          staged === undefined ||
+          !matchesOperationBinding(operationBinding(staged), predecessor) ||
+          staged.receipt.sourceTree !== predecessor.sourceTree
+        )
+          throw new Error("The predecessor no longer owns the exact verified selection.");
+        const reservation = await readOperationReservation(
+          staged.binding.baseDir,
+          predecessor.operationId,
+        );
+        if (
+          reservation === undefined ||
+          !sameOperationBinding(reservation.binding, operationBinding(staged))
+        )
+          throw new Error("The native predecessor reservation belongs to a different binding.");
+        const successor = await run(reconcileOperation(input.operationId));
+        const native = await run(reconcileOperation(predecessor.operationId));
+        if (
+          successor.state !== "absent" ||
+          successor.operationId !== input.operationId ||
+          native.operationId !== predecessor.operationId ||
+          native.state !== "rejected" ||
+          native.updateId !== undefined ||
+          !matchesOperationBinding(native.binding, predecessor)
+        )
+          throw new Error("The launcher has no durable rejection for this exact predecessor.");
+        await confirmRetainedStagedSelection(staged, signal);
+        await assertReplacementAvailable(staged);
+        signal.throwIfAborted();
+        return updater.adoptRejectedStage(predecessor);
+      }).pipe(
+        Effect.orElseSucceed(() => ({
+          ...updater.snapshot(),
+          phase: "blocked" as const,
+          message: "The rejected operation's exact retained stage could not be proved.",
+        })),
+      );
+    });
     const targetOperations =
       operationReceiptReadsSupported && preparation !== undefined
         ? createTargetOperations({
             key: config.baseDir,
-            ledger: createOperationLedger(config.baseDir),
+            ledger: operationLedger,
             fleetStore,
             updater,
             preparation,
@@ -1220,6 +1594,19 @@ export const layer = Layer.effect(
       // Restore admission holds before any background checks or fleet pass can start.
       yield* Effect.tryPromise(() => targetOperations.reconcile()).pipe(
         Effect.catch(() => Effect.sync(() => updater.setHeldJobs(["ledger-unreadable"]))),
+      );
+    }
+    if (terminal === undefined && startupProgress?.operationId !== undefined) {
+      // Route construction can precede qualified trial commit. Command readiness follows it.
+      yield* startup.awaitCommandReady.pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            updater.refreshStartupOutcome();
+            preparation?.requestSweep?.();
+          }),
+        ),
+        Effect.ignore,
+        Effect.forkScoped,
       );
     }
     const maintainPreparation = async () => {
@@ -1316,6 +1703,7 @@ export const layer = Layer.effect(
       reconcile: settleOperation,
       recordRetired: settleOperation,
       refreshPolicy,
+      guardAutomaticStageRetirementAuthority,
       retireStagedOperation: Effect.fn("JonesUpdates.retireStagedOperation")((input) =>
         restoreFailure === undefined
           ? Effect.promise(() => updater.retireStagedOperation(input))
@@ -1326,15 +1714,7 @@ export const layer = Layer.effect(
       ),
       fleetOperationsSupported,
       operationReceiptReadsSupported,
-      stageExact: Effect.fn("JonesUpdates.stageExact")((input) =>
-        isUpdateOperationId(input.operationId) &&
-        launcher.qualifiedOperations === true &&
-        launcher.qualifiedRetirement === true
-          ? Effect.promise(() => updater.stageExact(input.targetSource))
-          : Effect.succeed(
-              blocked("A UUID v4 operation ID and an operation-capable launcher are required."),
-            ),
-      ),
+      stageExact,
       installForOperation,
       reconcileOperation,
       prepareNative: Effect.fn("JonesUpdates.prepareNative")(() =>
@@ -1364,17 +1744,60 @@ export const layer = Layer.effect(
       download: Effect.fn("JonesUpdates.download")((input) =>
         Effect.promise(() => updater.download(input)),
       ),
-      downloadExact: Effect.fn("JonesUpdates.downloadExact")((input) =>
-        updater.snapshot().capability.download &&
-        updater.snapshot().capability.exactSource === true &&
-        (input.replace === undefined || updater.snapshot().capability.replaceStaged === true)
-          ? Effect.promise(() => updater.stageExact(input.targetSource, input.replace))
-          : Effect.succeed({
+      downloadExact: Effect.fn("JonesUpdates.downloadExact")((input, automatic) => {
+        const { capability } = updater.snapshot();
+        if (
+          !capability.download ||
+          capability.exactSource !== true ||
+          (input.replace !== undefined && capability.replaceStaged !== true)
+        )
+          return Effect.succeed({
+            ...updater.snapshot(),
+            phase: "blocked" as const,
+            message: "Exact-source download is unavailable on this host.",
+          });
+        const replacement = input.replace;
+        if (replacement === undefined)
+          return Effect.promise(() => updater.stageExact(input.targetSource));
+        return Effect.promise(async (signal) => {
+          const route = await fleetStore
+            .withConfirmedOperationRoute(async (enrollment, follower) => ({ enrollment, follower }))
+            .catch(() => undefined);
+          if (route === undefined)
+            return {
               ...updater.snapshot(),
               phase: "blocked" as const,
-              message: "Exact-source download is unavailable on this host.",
-            }),
-      ),
+              message: "The host could not confirm authority for the exact staged replacement.",
+            };
+          return updater.stageExact(
+            input.targetSource,
+            replacement,
+            undefined,
+            signal,
+            (source, tree) => {
+              const authority = stageReplacementAuthority({
+                ...route,
+                origin: automatic === undefined ? "reviewed" : "automatic",
+                environmentId: replacement.environmentId,
+                source,
+                tree,
+              });
+              if (
+                authority === undefined ||
+                (automatic !== undefined &&
+                  !NodeUtil.isDeepStrictEqual(authority, {
+                    kind: "automatic-leader",
+                    ...automatic,
+                  }))
+              )
+                throw new Error(
+                  "The originally selected authority for this staged replacement changed.",
+                );
+              return authority;
+            },
+          );
+        });
+      }),
       install: Effect.fn("JonesUpdates.install")((input) =>
         Effect.promise(() => updater.install({ ...input, origin: "manual" })),
       ),

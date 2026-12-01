@@ -33,7 +33,11 @@ import {
 } from "./jones/cloud/qualifiedCommitAttempt.ts";
 import {
   verifyStagedQualifiedRuntime,
+  readStagedQualifiedReceipt,
+  stagedRuntimeDirectory,
+  promotePrivateStagedRuntime,
   readQualifiedRuntimeReceipt,
+  QUALIFIED_RUNTIME_RECEIPT,
   withQualifiedRuntimeLock,
   QUALIFIED_UPDATES_PROTOCOL,
   QUALIFIED_RECOVERY_PROTOCOL,
@@ -89,6 +93,7 @@ import {
   type UpdateOperationSettlement,
 } from "./jones/updates/launcherOperation.ts";
 
+import { confirmRetainedStagedSelection } from "./jones/updates/stagedSelection.ts";
 import { assertStageNotRevoked, retireNativeStage } from "./jones/updates/stageRevocation.ts";
 import * as NodeUtil from "node:util";
 import { acquireServiceSelectionLock } from "./cloud/serviceSelectionLock.ts";
@@ -117,6 +122,7 @@ import {
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf,
   serviceUnitLogPathOf,
+  serviceUnitProgramOf,
   SERVICE_ENV_FILE,
   SERVICE_LAUNCHER_LOCK_FILE,
   SERVICE_SERVING_LOCK_FILE,
@@ -136,6 +142,7 @@ import {
 import {
   advanceNativeStoreAuthorityForBaseDir,
   fenceNativeStoreAuthorityForBaseDir,
+  nativeStoreAuthorityPaths,
 } from "./environment/nativeStoreAuthorityPersistence.ts";
 
 const HANDOFF_DELAY_MS = 2_000;
@@ -182,15 +189,15 @@ const runtimePaths = (baseDir: string, version: string) => {
 class QualifiedCandidatePreflightError extends Error {}
 
 const preflightQualifiedCandidate = async (
-  baseDir: string,
   staged: StagedQualifiedRuntime,
 ): Promise<MigrationPlan | undefined> => {
   const env = { ...process.env };
   delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
+  const entryPath = NodePath.join(await stagedRuntimeDirectory(staged), "t3");
   const result = await new Promise<{ readonly code: number | null; readonly stdout: string }>(
     (resolve, reject) => {
       NodeChildProcess.execFile(
-        runtimePaths(baseDir, staged.receipt.version).entryPath,
+        entryPath,
         [
           "__service-preflight",
           "--database-path",
@@ -1133,6 +1140,176 @@ async function replaceFileDurably(filePath: string, contents: string | Uint8Arra
   }
 }
 
+async function readStateContents(statePath: string): Promise<string | undefined> {
+  return NodeFSP.readFile(statePath, "utf8").catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return undefined;
+    throw cause;
+  });
+}
+
+const missingServiceStateRuntime = "Service state is missing and no installed runtime was found.";
+const missingServiceStateEvidence =
+  "Service state is missing and retained runtime or recovery evidence requires reconciliation.";
+
+function recoveryStat(path: string) {
+  return NodeFSP.lstat(path).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code === "ENOENT") return undefined;
+    throw cause;
+  });
+}
+
+function isRecoveryOwned(stat: NodeFS.Stats): boolean {
+  const uid = process.getuid?.();
+  return uid === undefined || (stat.uid === uid && (stat.mode & 0o022) === 0);
+}
+
+async function recoveryDirectoryEntries(path: string) {
+  const stat = await recoveryStat(path);
+  if (stat === undefined) return [];
+  if (!stat.isDirectory() || !isRecoveryOwned(stat)) throw new Error(missingServiceStateEvidence);
+  return NodeFSP.readdir(path, { withFileTypes: true });
+}
+
+async function recoveryRuntimeExists(baseDir: string, version: string): Promise<boolean> {
+  const paths = runtimePaths(baseDir, version);
+  const [directory, entry, sentinel] = await Promise.all([
+    recoveryStat(paths.versionDir),
+    recoveryStat(paths.entryPath),
+    recoveryStat(paths.sentinelPath),
+  ]);
+  return (
+    directory?.isDirectory() === true &&
+    isRecoveryOwned(directory) &&
+    entry?.isFile() === true &&
+    isRecoveryOwned(entry) &&
+    sentinel?.isFile() === true &&
+    isRecoveryOwned(sentinel) &&
+    (await NodeFSP.readFile(paths.sentinelPath, "utf8")).trim() === version
+  );
+}
+
+/** Recover only a legacy install selection. Jones receipts can describe staged or interrupted work. */
+async function installedRuntimeVersion(
+  baseDir: string,
+  serviceUnit: ServiceUnit | undefined,
+): Promise<string | undefined> {
+  const runtime = NodePath.join(baseDir, "runtime");
+  const entries = await NodeFSP.readdir(runtime);
+  const authority = nativeStoreAuthorityPaths(NodePath.join(baseDir, "native-store-authority"));
+  if (
+    [
+      "jones-active-install.json",
+      "jones-host-adoption.json",
+      "jones-launcher-capability.json",
+      "jones-stage-storage",
+      "jones-system-adoption.json",
+      "jones-update-history",
+      "jones-update-operations",
+      "jones-update-settlements",
+      "jones-updates",
+      "launcher",
+      "native-store-authority",
+      "staged-updates",
+    ].some((name) => entries.includes(name)) ||
+    (await recoveryStat(authority.statePath)) !== undefined ||
+    (await recoveryDirectoryEntries(NodePath.join(runtime, "db-backup"))).length > 0
+  ) {
+    throw new Error(missingServiceStateEvidence);
+  }
+
+  const versions = (await recoveryDirectoryEntries(NodePath.join(runtime, "versions")))
+    .filter((entry) => entry.isDirectory() && isExactServiceVersion(entry.name))
+    .map((entry) => entry.name);
+  for (const version of versions) {
+    const { versionDir } = runtimePaths(baseDir, version);
+    if (
+      version.includes("-preview.") ||
+      (await recoveryStat(NodePath.join(versionDir, QUALIFIED_RUNTIME_RECEIPT))) !== undefined ||
+      (await recoveryStat(NodePath.join(versionDir, ".jones-provenance.json"))) !== undefined
+    ) {
+      throw new Error(missingServiceStateEvidence);
+    }
+  }
+
+  const unit =
+    serviceUnit &&
+    (await NodeFSP.readFile(serviceUnit.path)
+      .then(decodeServiceUnit)
+      .catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code === "ENOENT") return undefined;
+        throw cause;
+      }));
+  const unitHome = unit === undefined ? undefined : serviceUnitBaseDirOf(unit);
+  const program = unit === undefined ? undefined : serviceUnitProgramOf(unit);
+  const unitVersion =
+    unit === undefined
+      ? undefined
+      : SERVICE_UNIT_PROGRAMS.map((pattern) => pattern.exec(unit)?.[2]).find(
+          (version) => version !== undefined,
+        );
+  if (
+    unitHome !== undefined &&
+    NodePath.isAbsolute(unitHome) &&
+    unitVersion !== undefined &&
+    versions.includes(unitVersion) &&
+    program !== undefined &&
+    NodePath.isAbsolute(program) &&
+    NodePath.relative(runtimePaths(unitHome, unitVersion).entryPath, program) === ""
+  ) {
+    const realUnitHome = await NodeFSP.realpath(unitHome).catch((cause: NodeJS.ErrnoException) => {
+      if (cause.code === "ENOENT") return undefined;
+      throw cause;
+    });
+    if (realUnitHome === baseDir && (await recoveryRuntimeExists(baseDir, unitVersion))) {
+      return unitVersion;
+    }
+  }
+  let newest: string | undefined;
+  for (const version of versions) {
+    if (
+      (newest === undefined || compareExactServiceVersions(version, newest) > 0) &&
+      (await recoveryRuntimeExists(baseDir, version))
+    ) {
+      newest = version;
+    }
+  }
+  return newest;
+}
+
+async function recoverServiceState(
+  baseDir: string,
+  statePath: string,
+  serviceUnit: ServiceUnit | undefined,
+): Promise<string> {
+  const runtime = await recoveryStat(NodePath.dirname(statePath));
+  if (runtime === undefined) throw new Error(missingServiceStateRuntime);
+  if (
+    !runtime.isDirectory() ||
+    !isRecoveryOwned(runtime) ||
+    (await NodeFSP.realpath(baseDir)) !== baseDir
+  ) {
+    throw new Error(missingServiceStateEvidence);
+  }
+  // Exclude both a serving launcher and a concurrent qualified cache publication before selection.
+  return withQualifiedRuntimeLock(baseDir, "service-launcher-lock", () =>
+    withQualifiedRuntimeLock(baseDir, "qualified-runtime-lock", async () => {
+      const release = await acquireServiceSelectionLock(statePath);
+      try {
+        const written = await readStateContents(statePath);
+        if (written !== undefined) return written;
+        if ((await recoveryStat(statePath)) !== undefined)
+          throw new Error(missingServiceStateEvidence);
+        const activeVersion = await installedRuntimeVersion(baseDir, serviceUnit);
+        if (activeVersion === undefined) throw new Error(missingServiceStateRuntime);
+        await writeServiceState(statePath, { protocol: SERVICE_LAUNCHER_PROTOCOL, activeVersion });
+        return NodeFSP.readFile(statePath, "utf8");
+      } finally {
+        release();
+      }
+    }),
+  );
+}
+
 async function runtimeExists(baseDir: string, version: string): Promise<boolean> {
   const paths = runtimePaths(baseDir, version);
   try {
@@ -1310,6 +1487,7 @@ interface LauncherRecoveryIO {
   readonly settle: typeof publishUpdateOperationSettlement;
   readonly cause: typeof writeUpdateOperationCause;
   readonly writeState: typeof writeServiceState;
+  readonly selectionLock: typeof acquireServiceSelectionLock;
 }
 
 export class Launcher {
@@ -1413,6 +1591,7 @@ export class Launcher {
       settle: publishUpdateOperationSettlement,
       cause: writeUpdateOperationCause,
       writeState: writeServiceState,
+      selectionLock: acquireServiceSelectionLock,
       ...options.recoveryIO,
     };
     this.#updateOperationIO = options.updateOperationIO ?? {
@@ -1689,7 +1868,7 @@ export class Launcher {
   }
 
   async #withCurrentSelection<A>(operation: () => Promise<A>): Promise<A> {
-    const release = await acquireServiceSelectionLock(this.#statePath);
+    const release = await this.#recoveryIO.selectionLock(this.#statePath);
     try {
       const selected = await readServiceState(this.#statePath);
       // Local installs replace the selection and clear its update record. An old
@@ -1806,6 +1985,19 @@ export class Launcher {
   async #startTrial(pending: PendingServiceUpdate): Promise<void> {
     if (await this.#deferForDiskSpace(() => this.#startTrial(pending))) return;
     if (this.#stopRequested) return;
+    if (pending.qualified?.privateStage === true && pending.phase === "accepted") {
+      // Every accepted handoff promotes here, including an active child's early exit.
+      // A refusal exits the launcher; restart recovery settles the accepted Install.
+      try {
+        await promotePrivateStagedRuntime(
+          pending.qualified,
+          this.#digestOptions(pending.id, "receipt", "launcher-activation"),
+        );
+      } catch (cause) {
+        await this.#recordPretrialCause(pending, "reverify", cause);
+        throw cause;
+      }
+    }
     if (pending.qualified !== undefined) {
       try {
         const staged = await this.#recoveryIO.verify(
@@ -2025,6 +2217,12 @@ export class Launcher {
         throw new Error(
           "Selected runtime source no longer matches its native installation transaction.",
         );
+      if (
+        update.qualified.privateStage === true &&
+        version === update.qualified.receipt.version &&
+        JSON.stringify(receipt) !== JSON.stringify(update.qualified.receipt)
+      )
+        throw new Error("Published runtime differs from the accepted private stage.");
     }
     const paths = runtimePaths(this.#baseDir, version);
     const pointer =
@@ -2035,6 +2233,7 @@ export class Launcher {
       childVersion: version,
       launcherVersion: this.#launcherVersion,
       qualifiedUpdatesProtocol: QUALIFIED_UPDATES_PROTOCOL,
+      privateStageProtocol: 1,
       qualifiedRecoveryProtocol: QUALIFIED_RECOVERY_PROTOCOL,
       stateRecoveryPolicyProtocol: 1,
       updateOperationsProtocol: 1,
@@ -2258,6 +2457,7 @@ export class Launcher {
       launcherPid: process.pid,
       launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
       qualifiedUpdatesProtocol: QUALIFIED_UPDATES_PROTOCOL,
+      privateStageProtocol: 1,
       startupGateProtocol: 1,
       updateSettlementProtocol: 1,
       childPid: child.process.pid,
@@ -2592,8 +2792,16 @@ export class Launcher {
       return;
     }
     if (!(await runtimeExists(this.#baseDir, message.targetVersion))) {
-      await reject("The requested target runtime is missing or incomplete.");
-      return;
+      const stage =
+        message.stagedHandle === undefined
+          ? undefined
+          : await readStagedQualifiedReceipt(this.#baseDir, message.stagedHandle).catch(
+              () => undefined,
+            );
+      if (stage?.privateStage !== true || stage.receipt.version !== message.targetVersion) {
+        await reject("The requested target runtime is missing or incomplete.");
+        return;
+      }
     }
     if (message.stagedHandle !== undefined && this.#startupGateProtocol !== 1) {
       await reject("bootstrap-required: The qualified startup gate is not bound on this launcher.");
@@ -2647,7 +2855,10 @@ export class Launcher {
           throw new QualifiedCandidatePreflightError(
             "qualified-recovery-unsupported: The current server cannot read historical enrollment receipts.",
           );
-        migrationPlan = await preflightQualifiedCandidate(this.#baseDir, qualified);
+        if (qualified.privateStage === true) {
+          await confirmRetainedStagedSelection(qualified);
+        }
+        migrationPlan = await preflightQualifiedCandidate(qualified);
         await preflightQualifiedBackup(this.#baseDir, message.dbPath, this.#backupAdapter, {
           cloneRequired: message.stateRecovery === "clone-required",
         });
@@ -2739,16 +2950,32 @@ export class Launcher {
     };
     if (stagingTiming !== undefined) this.#recordDigestTiming(pending.id, stagingTiming);
     const next: ServiceState = { ...this.#state, update: pending };
+    let writeAttempted = false;
     try {
-      await this.#selectState(next, writeServiceState, () => {
+      await this.#selectState(next, this.#recoveryIO.writeState, () => {
         if (qualified !== undefined) {
           this.#assertQualifiedChildLive(child);
           if (this.#exchangeExpired(receivedAt))
             throw new Error("request-expired: Selection lease outlasted Install admission.");
         }
+        writeAttempted = true;
       });
     } catch (cause) {
-      await reject(cause instanceof Error ? cause.message : String(cause));
+      // If only lock release failed, the in-memory state already names the published selection.
+      if (this.#state === next) throw cause;
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      if (!writeAttempted && message.operationId === undefined) {
+        // An unkeyed request refused before writing has no reservation to settle.
+        await reject(reason);
+        return;
+      }
+      // A rename may have selected this operation before the directory sync failed.
+      // Only a durable preimage permits a rejection. A changed or unreadable selection
+      // stops this launcher and leaves restart recovery to settle the reservation.
+      await this.#withCurrentSelection(async () => {
+        await syncDirectory(NodePath.dirname(this.#statePath));
+        await reject(reason);
+      });
       return;
     }
     await this.#retainDigestTimings(next.update);
@@ -3166,7 +3393,10 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     };
     const environment = await readServiceEnvironment(baseDir, managerEnvironment);
     const statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
-    const contents = await NodeFSP.readFile(statePath, "utf8");
+    const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);
+    const contents =
+      (await readStateContents(statePath)) ??
+      (await recoverServiceState(baseDir, statePath, serviceUnit));
     let state = parseServiceState(contents);
     if (state === undefined) {
       state = adoptLegacyServiceState(contents);
@@ -3175,7 +3405,6 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
         throw new Error(`Selected t3@${state.activeVersion} runtime is missing or incomplete.`);
       }
     }
-    const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);
     const logPath = await serviceLogPath(options, serviceUnit);
     if (logPath !== undefined) {
       await boundServiceLog(logPath);

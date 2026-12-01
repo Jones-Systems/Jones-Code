@@ -12,6 +12,7 @@ import {
 } from "@t3tools/shared/desktopBootstrapToken";
 import {
   jonesNativeBootstrapCredential,
+  jonesPreparationAccessToken,
   jonesPreparationText,
   prepareJonesNativeInstall,
   prepareJonesQuit,
@@ -100,37 +101,39 @@ it("names the refused step without returning response bodies", async () =>
     () => ({ status: 401, body: { error: "invalid_grant", detail: "private-detail" } }),
     async (listener, paths) => {
       await expect(
+        jonesPreparationAccessToken({ listener, bootstrapToken: "fixture-bootstrap" }),
+      ).rejects.toThrow(/^Native preparation authorization was refused \(HTTP 401\)\.$/);
+      await expect(
         prepareJonesNativeInstall({
           listener,
-          bootstrapToken: "fixture-bootstrap",
+          accessToken: "revoked-access",
           stagedHandle: "a".repeat(64),
           transactionId: "b".repeat(64),
           active,
         }),
-      ).rejects.toThrow(/^Native preparation authorization was refused \(HTTP 401\)\.$/);
-      expect(paths).toEqual(["/oauth/token"]);
+      ).rejects.toThrow(/^Native preparation was refused \(HTTP 401\)\.$/);
+      expect(paths).toEqual(["/oauth/token", "/api/jones-updates/prepare-native"]);
     },
   ));
 
 it("returns the backend state that explains a refused preparation", async () =>
   withBackend(
-    (path) => ({
+    () => ({
       status: 200,
-      body:
-        path === "/oauth/token"
-          ? { access_token: "fixture-access" }
-          : { phase: "blocked", message: "Native preparation was refused: fixture." },
+      body: { phase: "blocked", message: "Native preparation was refused: fixture." },
     }),
-    async (listener) => {
+    async (listener, paths) => {
       expect(
         await prepareJonesNativeInstall({
           listener,
-          bootstrapToken: "fixture-bootstrap",
+          accessToken: "fixture-access",
           stagedHandle: "a".repeat(64),
           transactionId: "b".repeat(64),
           active,
         }),
       ).toEqual({ phase: "blocked", message: "Native preparation was refused: fixture." });
+      // Minting a desktop session here would revoke the renderer's, and the app keeps running.
+      expect(paths).toEqual(["/api/jones-updates/prepare-native"]);
       expect(jonesPreparationText("line\nbreak\u0000")).toBe("line break");
     },
   ));
@@ -166,7 +169,7 @@ it("sends the durable attempt independently of the staged artifact to the native
       throw new Error("Missing fixture listener.");
     await prepareJonesNativeInstall({
       listener: `http://127.0.0.1:${address.port}`,
-      bootstrapToken: "fixture-bootstrap",
+      accessToken: "fixture-access",
       stagedHandle: "a".repeat(64),
       transactionId: "b".repeat(64),
       active: {
@@ -185,18 +188,15 @@ it("sends the durable attempt independently of the staged artifact to the native
         sourceTree: "d".repeat(40),
       },
     });
-    expect(requests.map((request) => request.path)).toEqual([
-      "/oauth/token",
-      "/api/jones-updates/prepare-native",
-    ]);
-    expect(JSON.parse(requests[1]!.body)).toEqual({
+    expect(requests.map((request) => request.path)).toEqual(["/api/jones-updates/prepare-native"]);
+    expect(JSON.parse(requests[0]!.body)).toEqual({
       stagedHandle: "a".repeat(64),
       transactionId: "b".repeat(64),
       environmentId: "fixture-environment",
       currentVersion: "1.0.0",
     });
-    expect(requests[1]!.authorization).toBe("Bearer fixture-access");
-    expect(socketTimeout.mock.calls.map(([ms]) => ms)).toEqual([30_000, 60_000]);
+    expect(requests[0]!.authorization).toBe("Bearer fixture-access");
+    expect(socketTimeout.mock.calls.map(([ms]) => ms)).toEqual([60_000]);
   } finally {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -205,7 +205,7 @@ it("sends the durable attempt independently of the staged artifact to the native
   }
 });
 
-it("authorizes quit preparation before sending an empty-body bearer request", async () => {
+it("authorizes a non-primary quit preparation before sending an empty-body bearer request", async () => {
   const requests: Array<{
     method: string | undefined;
     authorization: string | undefined;
@@ -220,7 +220,11 @@ it("authorizes quit preparation before sending an empty-body bearer request", as
       return { status: 200, body: { prepared: true, threadCount: 2, futureField: true } };
     },
     async (listener, paths) => {
-      expect(await prepareJonesQuit({ listener, bootstrapToken: "fixture-bootstrap" })).toEqual({
+      const accessToken = await jonesPreparationAccessToken({
+        listener,
+        bootstrapToken: "fixture-bootstrap",
+      });
+      expect(await prepareJonesQuit({ listener, accessToken })).toEqual({
         prepared: true,
         threadCount: 2,
       });
@@ -238,12 +242,9 @@ it("authorizes quit preparation before sending an empty-body bearer request", as
 
 it("treats an unrecognized quit response as not prepared", async () =>
   withBackend(
-    (path) => ({
-      status: 200,
-      body: path === "/oauth/token" ? { access_token: "fixture-access" } : { threadCount: -1 },
-    }),
+    () => ({ status: 200, body: { threadCount: -1 } }),
     async (listener) => {
-      expect(await prepareJonesQuit({ listener, bootstrapToken: "fixture-bootstrap" })).toEqual({
+      expect(await prepareJonesQuit({ listener, accessToken: "fixture-access" })).toEqual({
         prepared: false,
         threadCount: 0,
       });
@@ -259,7 +260,7 @@ it("refuses non-loopback and non-http listeners before sending a request", async
         listener.replace("http:", "https:"),
       ]) {
         await expect(
-          prepareJonesQuit({ listener: invalid, bootstrapToken: "fixture-bootstrap" }),
+          prepareJonesQuit({ listener: invalid, accessToken: "fixture-access" }),
         ).rejects.toThrow("Native preparation requires the exact loopback listener.");
       }
       expect(paths).toEqual([]);
@@ -271,7 +272,11 @@ it("rejects an inactive authorization socket using the requested inactivity time
     () => undefined,
     async (listener, paths) => {
       await expect(
-        prepareJonesQuit({ listener, bootstrapToken: "fixture-bootstrap", timeoutMs: 25 }),
+        jonesPreparationAccessToken({
+          listener,
+          bootstrapToken: "fixture-bootstrap",
+          timeoutMs: 25,
+        }),
       ).rejects.toThrow("Native preparation authorization transport failed (TIMEOUT).");
       expect(paths).toEqual(["/oauth/token"]);
     },
@@ -279,14 +284,11 @@ it("rejects an inactive authorization socket using the requested inactivity time
 
 it("applies the requested inactivity timeout to the quit request too", async () =>
   withBackend(
-    (path) =>
-      path === "/oauth/token"
-        ? { status: 200, body: { access_token: "fixture-access" } }
-        : undefined,
+    () => undefined,
     async (listener, paths) => {
       await expect(
-        prepareJonesQuit({ listener, bootstrapToken: "fixture-bootstrap", timeoutMs: 25 }),
+        prepareJonesQuit({ listener, accessToken: "fixture-access", timeoutMs: 25 }),
       ).rejects.toThrow("Native quit preparation transport failed (TIMEOUT).");
-      expect(paths).toEqual(["/oauth/token", "/api/jones-updates/prepare-quit"]);
+      expect(paths).toEqual(["/api/jones-updates/prepare-quit"]);
     },
   ));

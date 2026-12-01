@@ -873,9 +873,9 @@ jobs:
       - *test_receipt_cleanup
 
   # Picks the server shard weights once for the whole run, so every shard splits
-  # the same file list the same way. It reads the combined weights that the
-  # newest successful main push uploaded and otherwise keeps the checked-in map;
-  # it fails only when a manual run names a source that cannot be used.
+  # the same file list the same way. Cache-eligible PRs prefer the original
+  # main push completed by PR creation. Otherwise this uses the newest usable
+  # main weights, then the checked-in map. Manual pins still require their source.
   server_weights:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' }}
@@ -949,6 +949,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_SERVER_SHARDS: ${{ inputs.server_shards }}
           INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
+          PR_WEIGHTS_CREATED_AT: >-
+            ${{ github.repository == 'Jones-Systems/Jones-Code' &&
+                github.event_name == 'pull_request' &&
+                vars.JONES_SERVER_RESULT_CACHE == 'on' &&
+                needs.linux_changes.outputs.server_cache_eligible == 'true' &&
+                github.event.pull_request.created_at || '' }}
         run: node scripts/jones/server-shard-weights/select.ts
 
   # apps/server sets `fileParallelism: false`, so its test files run strictly
@@ -962,7 +968,9 @@ jobs:
     needs: [linux_changes, server_weights]
     if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.server_weights.result == 'success' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Shard 1 runs ~17 min on an idle main; under concurrent PR load it crosses 20 min while still
+    # progressing, so 20 cancelled healthy shards. A hung test is still bounded by vitest's own timeouts.
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -1147,9 +1155,13 @@ jobs:
                 (steps.result_restore.outputs.cache-matched-key != '' ||
                  steps.result_budget.outputs.allow_save == 'true') }}
           JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
+          # Private parent for the checkout-ownership SQLite and filesystem cases,
+          # which skip without it. Those cases reject scratch under /tmp.
+          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
           # The runner's trace writer can crash on surrogate pairs in test output
           # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
           # report and the timings files are written directly by the test run.
@@ -1291,8 +1303,12 @@ jobs:
 
       - name: Run server test tasks serially
         timeout-minutes: 20
+        env:
+          # Same private parent as the fresh shard, so every case can be compared.
+          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
         run: |
           set -o pipefail
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
           node scripts/jones/ci/server-result-cache.mjs "$JONES_RESULT_CACHE_PHASE" 2>&1 | python3 -u -c '
           import sys
           sys.stdin.reconfigure(errors="backslashreplace")

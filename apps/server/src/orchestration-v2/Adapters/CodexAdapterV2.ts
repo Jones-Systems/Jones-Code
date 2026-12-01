@@ -2,6 +2,7 @@ import { codexContinuityContext } from "../../jones/goals/continuity/codexTransp
 import { RequiredNativeSession } from "../../jones/taskContinuation/requiredNativeSession.ts";
 import { pipe } from "effect/Function";
 import {
+  CodexInlineHistoryStart,
   HistoryNotApplied,
   PromptNotApplied,
   historyInjectionRejection,
@@ -13,7 +14,11 @@ import { GoalNotificationNotDelivered } from "../../jones/goals/GoalNotification
 import * as CodexFailoverEvidence from "../../jones/codexFailover/CodexFailoverEvidence.ts";
 import { makeCodexFailoverNativeEvidence } from "../../jones/codexFailover/CodexFailoverNativeEvidence.ts";
 import * as ControlAdmission from "../../jones/orchestration/ControlAdmission.ts";
-import { CurrentStartedTurnContinuation } from "../../jones/provider/StartAdmission.ts";
+import {
+  CurrentRevalidation,
+  CurrentStartedTurnContinuation,
+  UnappliedEnsureThread,
+} from "../../jones/provider/StartAdmission.ts";
 import { boundedSteer, verifyCodexProcessExit } from "../../jones/orchestration/LateSteer.ts";
 import {
   rootStartWaitMs,
@@ -21,10 +26,15 @@ import {
   STOP_REQUEST_BUDGET_MS,
 } from "../../jones/provider/stopBudgets.ts";
 import {
+  CODEX_LOCAL_THREAD_STORE_OVERRIDE,
   codexProducerOwnershipIsExclusive,
   makeCodexProducerRetirement,
   makeCodexThreadRetirements,
 } from "../../jones/provider/codex/CodexRetirement.ts";
+import {
+  CanCaptureWriterRetirement,
+  type WriterRetirementRuntime,
+} from "../../jones/providerRetirement/accountTransferRetirement.ts";
 import {
   makeCodexHandoffCompaction,
   HandoffCompactionError,
@@ -32,6 +42,13 @@ import {
 import { controlCodexGoal } from "../../jones/goals/CodexGoalControl.ts";
 import { makeCodexRecovery } from "../../jones/goals/continuity/CodexRecovery.ts";
 import { ServerEnvironmentIdentity } from "../../environment/ServerEnvironment.ts";
+import {
+  AuthorManagedHandoff,
+  RetainManagedHandoffSource,
+  makeManagedSourceHandoffs,
+  type ManagedHandoffAccess,
+  type ManagedHandoffRuntime,
+} from "../../jones/provider/codex/ManagedSourceHandoffs.ts";
 import { GoalContinuityError } from "@t3tools/contracts";
 import { retainScopedCommand } from "../../jones/processPlacement/scopedCommand.ts";
 import * as CodexCapturedLifetime from "../../jones/provider/codex/CodexCapturedLifetime.ts";
@@ -40,8 +57,13 @@ import type { PhysicalProcessLease } from "@t3tools/provider-core/server/jones/r
 import * as PhysicalProcess from "../../jones/runtime/PhysicalProcessEvidence.ts";
 import {
   CODEX_START_ACK_TIMEOUT_MS,
+  CodexPendingStartStop,
+  CodexQueuedStartStop,
+  codexStartReplyObservationOptions,
   makeCodexLateStartRecovery,
   type CodexStartDispatch,
+  type CodexStartRejectionProof,
+  type CodexStartTerminal,
 } from "../../jones/provider/codex/CodexLateStartRecovery.ts";
 import { makeCodexPendingStartNotifications } from "../../jones/provider/codex/CodexPendingStartNotifications.ts";
 import {
@@ -53,7 +75,11 @@ import * as BackgroundLiveness from "../../jones/provider/observations/ProviderS
 import type * as RuntimeObservation from "../../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import { readCodexGoalState, unknownProviderGoal } from "../../provider/providerGoal.ts";
-import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
+import {
+  revertCodexThread,
+  revertCodexThreadAfterTurn,
+  revertCodexThreadFromKnownTurns,
+} from "../../provider/CodexThreadRevert.ts";
 import * as ProcessAttribution from "../../jones/resourceTelemetry/ProcessAttribution.ts";
 import {
   codexCapacityRetryPolicy,
@@ -85,6 +111,7 @@ import {
   codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
   isNativeCodexAutoRoute,
+  resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
 import {
   codexRateLimitsToUpdate,
@@ -100,10 +127,12 @@ import {
   defaultInstanceIdForDriver,
   isOrchestrationV2WorkActive,
   type OrchestrationV2GoalCommand,
+  mcpServerVariableRecord,
   OrchestrationV2ProviderGoal,
   parseGoalCommand,
   ProviderDriverKind,
   ProviderMcpSignInError,
+  ProviderRuntimeBinding,
   ProviderSetupError,
   type ServerProviderCompatibilityAdvisory,
   type ServerProviderModel,
@@ -111,6 +140,7 @@ import {
   ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -122,6 +152,8 @@ import {
 import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3tools/shared/model";
 import { codexModelFamily, normalizeModelSlug } from "@t3tools/shared/model";
 import { appendGeneratedImageEmbeds } from "@t3tools/shared/generatedImageMarkdown";
+import { parseSemver } from "@t3tools/shared/semver";
+import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
@@ -150,11 +182,13 @@ import type {
   ProviderThreadId,
   ProviderTurnId,
   ProviderInstanceId,
+  ResolvedMcpServer,
   RuntimeMode,
 } from "@t3tools/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import { CodexRoutedAccountUsageLimit } from "../../jones/accountRouting/codexEvidence.ts";
+import { withRequestAdmission } from "effect-codex-app-server/protocol";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import type * as CodexRpc from "effect-codex-app-server/rpc";
 import * as CodexSchema from "effect-codex-app-server/schema";
@@ -202,7 +236,7 @@ import {
   shouldPersistProviderEvent,
 } from "../../provider/EventNdjsonLogger.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { codexAppServerArgs, resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
+import { resolveCodexLaunchArgs } from "../../provider/codexLaunchArgs.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -220,6 +254,7 @@ import {
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import { isExpectedCodexBackgroundTermination } from "../../jones/provider/codex/CodexBackgroundCompletion.ts";
+import { codexUndecodableLifecycleOptions } from "../../jones/provider/codex/CodexUndecodableLifecycle.ts";
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -239,7 +274,6 @@ import {
   ProviderAdapterTurnStartError,
   type ProviderAdapterV2Event,
   type ProviderAdapterV2RuntimePolicy,
-  type ProviderAdapterV2SessionRuntime,
   type ProviderAdapterV2InterruptInput,
   type ProviderAdapterV2TurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -265,6 +299,12 @@ type CodexFileChangeKinds = Readonly<
   Record<string, CodexSchema.V2ItemStartedNotification__PatchChangeKind>
 >;
 
+// Always quoted, so whitespace in a path stays inside its token.
+function quotedPatchPath(path: string): string {
+  const quoted = quoteGitPatchPath(path);
+  return quoted.startsWith('"') ? quoted : `"${quoted}"`;
+}
+
 // Diff parsers split at Git headers once one exists, so each file of a multi-file patch needs its own.
 function codexMultiFilePatch(
   changes: ReadonlyArray<CodexSchema.V2ItemCompletedNotification__FileUpdateChange>,
@@ -273,12 +313,12 @@ function codexMultiFilePatch(
     .map(({ path, kind, diff }) => {
       const oldPath = path;
       const newPath = (kind.type === "update" && kind.move_path) || path;
-      const git = `diff --git ${JSON.stringify(`a/${oldPath}`)} ${JSON.stringify(`b/${newPath}`)}\n`;
+      const git = `diff --git ${quotedPatchPath(`a/${oldPath}`)} ${quotedPatchPath(`b/${newPath}`)}\n`;
       if (kind.type === "update" && diff.startsWith("diff --git ")) return diff;
       if (kind.type === "update" && diff.startsWith("--- ")) return `${git}${diff}`;
       let hunks = diff;
-      // Codex records added and deleted files as their raw contents.
-      if (kind.type !== "update") {
+      // Codex records added and deleted files as their raw contents; Git gives an empty one no hunk.
+      if (kind.type !== "update" && diff.length > 0) {
         const lines = diff.split("\n");
         const hasFinalNewline = diff.endsWith("\n");
         if (hasFinalNewline) lines.pop();
@@ -286,8 +326,8 @@ function codexMultiFilePatch(
         const range = `1,${lines.length}`;
         hunks = `@@ -${added ? "0,0" : range} +${added ? range : "0,0"} @@\n${lines.map((line) => `${added ? "+" : "-"}${line}`).join("\n")}\n${hasFinalNewline ? "" : "\\ No newline at end of file\n"}`;
       }
-      const before = kind.type === "add" ? "/dev/null" : JSON.stringify(`a/${oldPath}`);
-      const after = kind.type === "delete" ? "/dev/null" : JSON.stringify(`b/${newPath}`);
+      const before = kind.type === "add" ? "/dev/null" : quotedPatchPath(`a/${oldPath}`);
+      const after = kind.type === "delete" ? "/dev/null" : quotedPatchPath(`b/${newPath}`);
       return `${git}--- ${before}\n+++ ${after}\n${hunks}`;
     })
     .map((section) => (section.endsWith("\n") ? section : `${section}\n`))
@@ -633,6 +673,13 @@ function mapCodexTurnStatus(
     case "inProgress":
       return "running";
   }
+}
+
+function completionProvesQueuedInput(turn: CodexSchema.V2TurnCompletedNotification["turn"]) {
+  return (
+    (turn.status === "completed" && turn.startedAt != null) ||
+    turn.items.some((item) => item.type === "userMessage")
+  );
 }
 
 function providerTurnStatusToTerminal(
@@ -1042,6 +1089,21 @@ function codexCyberAccess(
   return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
 }
 
+// Without an explicit effort Codex falls back to config.toml, which may name one the model rejects.
+function codexReasoningEffort(
+  models: ReadonlyArray<ServerProviderModel>,
+  modelSelection: ModelSelection,
+): string | undefined {
+  const descriptor = models
+    .find((candidate) => candidate.slug === modelSelection.model)
+    ?.capabilities?.optionDescriptors?.find((candidate) => candidate.id === "reasoningEffort");
+  return (
+    getModelSelectionStringOptionValue(modelSelection, "reasoningEffort") ??
+    (descriptor?.type === "select" ? descriptor.currentValue : undefined) ??
+    codexDefaultReasoningEffortOverride(modelSelection.model)
+  );
+}
+
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTurnStartParams")(
   function* (input: {
     readonly nativeThreadId: string;
@@ -1049,11 +1111,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly modelSelection: ModelSelection;
     readonly configuredReasoningEffort?: string;
+    readonly models?: ReadonlyArray<ServerProviderModel>;
     readonly hasT3Mcp?: boolean;
     readonly agentFeedback?: AgentFeedbackMode;
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
-    /** ChatGPT token sharing does not accept service tiers. */
+    readonly subscriptionSharing?: boolean;
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
     /** Set only for a model that offers Cyber Access; custom models never do. */
@@ -1083,11 +1146,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     const selectedEffort =
       getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort") ??
       input.configuredReasoningEffort ??
-      codexDefaultReasoningEffortOverride(input.modelSelection.model);
+      (input.models === undefined
+        ? undefined
+        : codexReasoningEffort(input.models, input.modelSelection));
     const effort =
       selectedEffort === undefined ? undefined : yield* decodeTurnReasoningEffort(selectedEffort);
+    // ChatGPT subscription sharing rejects service tiers.
     const serviceTier =
-      input.omitServiceTier === true
+      input.subscriptionSharing === true || input.omitServiceTier === true
         ? undefined
         : getCodexServiceTierOptionValue(input.modelSelection);
     // A chosen program goes as is, even one the model lacks, so Codex rejects it visibly.
@@ -1116,6 +1182,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
+              nativeSubagents: input.subscriptionSharing !== true,
             },
           )
         : {
@@ -1318,6 +1385,7 @@ function providerGoalFromCodex(goal: CodexThreadGoal): OrchestrationV2ProviderGo
 }
 
 const providerGoalsEqual = Schema.toEquivalence(Schema.NullOr(OrchestrationV2ProviderGoal));
+const providerRuntimeBindingsEqual = Schema.toEquivalence(ProviderRuntimeBinding);
 
 function describeCodexGoal(goal: OrchestrationV2ProviderGoal): string {
   return `Goal ${goal.status.replace("_", " ")}: ${goal.objective}`;
@@ -1332,10 +1400,10 @@ const providerTurnsForThread = (
 ): ReadonlyArray<OrchestrationV2ProviderTurn> =>
   providerTurns.filter((turn) => turn.providerThreadId === providerThread.id);
 
-const countTerminalTurnsAfterBoundary = (
+const terminalTurnsAfterBoundary = (
   providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   providerTurnId: ProviderTurnId,
-): number | null => {
+): ReadonlyArray<OrchestrationV2ProviderTurn> | null => {
   const boundaryTurn = providerTurns.find((turn) => turn.id === providerTurnId);
   if (boundaryTurn === undefined) {
     return null;
@@ -1343,7 +1411,7 @@ const countTerminalTurnsAfterBoundary = (
 
   return providerTurns.filter(
     (turn) => turn.ordinal > boundaryTurn.ordinal && isTerminalProviderTurn(turn),
-  ).length;
+  );
 };
 
 const resolveCodexForkRollbackTurnCount = Effect.fn("CodexAdapterV2.resolveForkRollbackTurnCount")(
@@ -1352,11 +1420,11 @@ const resolveCodexForkRollbackTurnCount = Effect.fn("CodexAdapterV2.resolveForkR
       return 0;
     }
 
-    const rollbackTurnCount = countTerminalTurnsAfterBoundary(
+    const rollbackTurns = terminalTurnsAfterBoundary(
       providerTurnsForThread(input.sourceProviderTurns, input.sourceProviderThread),
       input.providerTurnId,
     );
-    if (rollbackTurnCount === null) {
+    if (rollbackTurns === null) {
       return yield* new ProviderAdapter.ProviderAdapterForkThreadError({
         driver: CODEX_PROVIDER,
         providerThreadId: input.sourceProviderThread.id,
@@ -1364,7 +1432,7 @@ const resolveCodexForkRollbackTurnCount = Effect.fn("CodexAdapterV2.resolveForkR
       });
     }
 
-    return rollbackTurnCount;
+    return rollbackTurns.length;
   },
 );
 
@@ -1420,37 +1488,39 @@ const readCodexThreadHistoryMetadata = Effect.fn("CodexAdapterV2.readThreadHisto
   },
 );
 
-export const resolveCodexRollbackTurnCount = Effect.fn("CodexAdapterV2.resolveRollbackTurnCount")(
-  function* (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) {
-    const providerTurns = input.providerThreadTurns;
-    switch (input.target.type) {
-      case "thread_start":
-        return providerTurns.filter(isTerminalProviderTurn).length;
-      case "provider_turn": {
-        if (input.target.providerTurn.providerThreadId !== input.providerThread.id) {
-          return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-            driver: CODEX_PROVIDER,
-            providerThreadId: input.providerThread.id,
-            cause: `Cannot roll back Codex thread ${input.providerThread.id} to provider turn ${input.target.providerTurn.id}: target turn belongs to provider thread ${input.target.providerTurn.providerThreadId}.`,
-          });
-        }
-
-        const rollbackTurnCount = countTerminalTurnsAfterBoundary(
-          providerTurns,
-          input.target.providerTurn.id,
-        );
-        if (rollbackTurnCount === null) {
-          return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
-            driver: CODEX_PROVIDER,
-            providerThreadId: input.providerThread.id,
-            cause: `Cannot roll back Codex thread ${input.providerThread.id} to provider turn ${input.target.providerTurn.id}: target turn was not found in durable provider turn history.`,
-          });
-        }
-
-        return rollbackTurnCount;
+const resolveCodexRollbackTurns = Effect.fn("CodexAdapterV2.resolveRollbackTurns")(function* (
+  input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput,
+) {
+  const providerTurns = input.providerThreadTurns;
+  switch (input.target.type) {
+    case "thread_start":
+      return providerTurns.filter(isTerminalProviderTurn);
+    case "provider_turn": {
+      if (input.target.providerTurn.providerThreadId !== input.providerThread.id) {
+        return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
+          driver: CODEX_PROVIDER,
+          providerThreadId: input.providerThread.id,
+          cause: `Cannot roll back Codex thread ${input.providerThread.id} to provider turn ${input.target.providerTurn.id}: target turn belongs to provider thread ${input.target.providerTurn.providerThreadId}.`,
+        });
       }
+
+      const rollbackTurns = terminalTurnsAfterBoundary(providerTurns, input.target.providerTurn.id);
+      if (rollbackTurns === null) {
+        return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
+          driver: CODEX_PROVIDER,
+          providerThreadId: input.providerThread.id,
+          cause: `Cannot roll back Codex thread ${input.providerThread.id} to provider turn ${input.target.providerTurn.id}: target turn was not found in durable provider turn history.`,
+        });
+      }
+
+      return rollbackTurns;
     }
-  },
+  }
+});
+
+export const resolveCodexRollbackTurnCount = Effect.fn("CodexAdapterV2.resolveRollbackTurnCount")(
+  (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+    resolveCodexRollbackTurns(input).pipe(Effect.map((turns) => turns.length)),
 );
 
 function parseCodexRetryProgress(
@@ -1577,13 +1647,29 @@ function failureResetAt(
   );
 }
 
+interface QueuedCodexRootStop {
+  readonly producer: CodexRuntimeProducer;
+  readonly closed: Deferred.Deferred<void>;
+  readonly wasStopped: Effect.Effect<boolean>;
+  readonly authorized: Deferred.Deferred<void>;
+  delivery: "pending" | "requesting" | "dispatched" | "acknowledged";
+}
+
 interface ActiveCodexTurnContext {
+  sourceHandoffTerminal?: (completed: boolean) => void;
   promptPending?: boolean;
+  queuedRootStop?: QueuedCodexRootStop;
+  queuedInlineDelivery?: {
+    readonly producer: CodexRuntimeProducer;
+    readonly record: Effect.Effect<void>;
+  };
   hookStopReason?: string;
   appliedServiceTier?: string;
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
+  /** Auto-review rationale by the command it denied; the declined item arrives after it. */
+  autoReviewDenials?: Map<string, string>;
   recoveredProviderRetries?: number;
   latestProviderFailure?: {
     readonly nativeMessage: string;
@@ -1805,6 +1891,7 @@ export interface CodexAppServerClientFactoryShape {
     readonly settings: CodexSettings;
     readonly environment: NodeJS.ProcessEnv;
     readonly onTermination?: CodexClient.CodexAppServerClientOptions["onTermination"];
+    readonly observeDecodedReply?: (reply: unknown) => void;
     readonly captureProcessExit?: (
       readback: Effect.Effect<void, CodexErrors.CodexAppServerError>,
     ) => void;
@@ -1868,6 +1955,7 @@ export function codexThreadRuntimeParams(input: {
   readonly modelSelection?: ModelSelection;
   readonly includeServiceTier?: boolean;
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  readonly reasoningEffort?: string | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1886,12 +1974,16 @@ export function codexThreadRuntimeParams(input: {
           tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
+  const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     ...(serviceTier === undefined ? {} : { serviceTier }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(input.reasoningEffort === undefined
+        ? {}
+        : { model_reasoning_effort: input.reasoningEffort }),
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
       ...(input.threadId === null
         ? {}
@@ -1908,7 +2000,9 @@ export function codexThreadRuntimeParams(input: {
       ...(t3Server === undefined
         ? {}
         : {
-            // Override only T3's servers so launch-argument MCP servers survive.
+            // Override only T3's servers so launch-argument MCP servers survive;
+            // the user's servers go in the same way, one key each.
+            ...codexUserMcpServers(tools.servers),
             [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
               ...t3Server,
               disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
@@ -1921,8 +2015,38 @@ export function codexThreadRuntimeParams(input: {
               omit_tools_from: ["code_mode", "deferred"],
             },
           }),
+      // Thread config is Codex's session-flags layer, which its skill rules
+      // read alongside the user's config.toml; a later name rule wins.
+      ...(tools.disabledSkills.length === 0
+        ? {}
+        : {
+            skills: {
+              config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
+            },
+          }),
     },
   };
+}
+
+/** The user's MCP servers as `mcp_servers.<name>` keys, which leave other servers alone. */
+function codexUserMcpServers(
+  servers: ReadonlyArray<ResolvedMcpServer>,
+): Record<string, Schema.Json> {
+  return Object.fromEntries(
+    servers.map((server) => [
+      `mcp_servers.${server.name}`,
+      server.transport.type === "stdio"
+        ? {
+            command: server.transport.command,
+            args: [...server.transport.args],
+            env: mcpServerVariableRecord(server.transport.env),
+          }
+        : {
+            url: server.transport.url,
+            http_headers: mcpServerVariableRecord(server.transport.headers),
+          },
+    ]),
+  );
 }
 
 const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
@@ -2146,8 +2270,22 @@ function redactCodexProtocolValue(value: unknown): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key) ? "[REDACTED]" : redactCodexProtocolValue(nested),
+      isSensitiveCodexProtocolKey(key)
+        ? "[REDACTED]"
+        : isVariableMap(key, nested)
+          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
+          : redactCodexProtocolValue(nested),
     ]),
+  );
+}
+
+// Any value in an MCP server's env or headers may be a secret, whatever its name.
+function isVariableMap(key: string, value: unknown): value is Record<string, unknown> {
+  return (
+    (key === "env" || key === "http_headers") &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
   );
 }
 
@@ -2212,11 +2350,19 @@ export const layerAppServerClientFactory: Layer.Layer<
           ...codexAppServerEnvironment(input.environment),
           ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
         };
+        const binaryPath = input.settings.binaryPath || "codex";
+        const args = yield* resolveCodexAppServerArgs({
+          binaryPath,
+          launchArgs: resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
+          cwd: yield* HostProcess.WorkingDirectory,
+          environment,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
         const command = yield* makeCodexAppServerSpawnCommand({
-          command: input.settings.binaryPath || "codex",
-          args: codexAppServerArgs(
-            resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-          ),
+          command: binaryPath,
+          args:
+            input.settings.setupMode === "managed"
+              ? [...args, "-c", CODEX_LOCAL_THREAD_STORE_OVERRIDE]
+              : args,
           env: environment,
           threadId: input.threadId,
         }).pipe(Effect.provideService(AgentScope, agentScope));
@@ -2273,17 +2419,10 @@ export const layerAppServerClientFactory: Layer.Layer<
           nativeEventLogger,
           providerSessionId: input.providerSessionId,
         });
-        const clientOptions: CodexClient.CodexAppServerClientOptions =
-          protocolLogger === undefined
-            ? {}
-            : {
-                logIncoming: true,
-                logOutgoing: true,
-                logger: protocolLogger,
-              };
         const context = yield* Layer.build(
           CodexClient.layerChildProcess(handle, {
-            ...clientOptions,
+            ...codexUndecodableLifecycleOptions,
+            ...codexStartReplyObservationOptions(input.observeDecodedReply, protocolLogger),
             ...(input.onTermination === undefined ? {} : { onTermination: input.onTermination }),
           }),
         );
@@ -2316,7 +2455,7 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
   { instanceId, environment, enabled, config }: ProviderAdapterDriverCreateInput<CodexSettings>,
   hooks: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models"
+    "onUsageLimits" | "resolveRuntime" | "compatibility" | "models" | "managedHandoffAccess"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2380,6 +2519,7 @@ export interface CodexAdapterV2Options {
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
+  readonly managedHandoffAccess?: ManagedHandoffAccess;
   readonly compatibility?: (
     version: string,
   ) => Effect.Effect<ServerProviderCompatibilityAdvisory | undefined>;
@@ -2415,7 +2555,6 @@ interface CodexRuntimeProducer {
   readonly resolvedRuntime: CodexEffectiveRuntime | undefined;
   readonly bindings: Map<string, OrchestrationV2ProviderThread>;
   readonly unloadedThreads: Set<string>;
-  readonly threadClosings: Map<string, Deferred.Deferred<void>>;
   readonly pendingReroutes: Map<string, ReadonlyArray<string>>;
   readonly termination: Deferred.Deferred<
     CodexErrors.CodexAppServerError | CodexAppServerUnresponsiveError
@@ -2430,6 +2569,11 @@ interface CodexRuntimeProducer {
 
 class CodexProducerContext extends Context.Reference<CodexRuntimeProducer | undefined>(
   "t3/CodexAdapterV2/ProducerContext",
+  { defaultValue: () => undefined },
+) {}
+
+class CodexStartReplayDispatch extends Context.Reference<CodexStartDispatch | undefined>(
+  "t3/CodexAdapterV2/StartReplayDispatch",
   { defaultValue: () => undefined },
 ) {}
 
@@ -2490,6 +2634,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const random = yield* SecureRandom.SecureRandom;
   const continuationRequests = adapterOptions.continuationRequests;
+  // Codex restarts a thread's MCP servers on each resume, and an idle thread or app-server
+  // is released after minutes, so a server that keeps failing would repeat its notice.
+  const shownMcpStartupFailures = new Map<string, Map<string, string>>();
 
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
@@ -2507,6 +2654,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     openSession: Effect.fn("CodexAdapterV2.openSession")(
       function* (input) {
         const scope = yield* Scope.Scope;
+        const sourceHandoffs = makeManagedSourceHandoffs(
+          adapterOptions.managedHandoffAccess,
+          adapterOptions.managedHandoffAccess !== undefined && Option.isSome(continuityEnvironment)
+            ? yield* continuityEnvironment.value.getEnvironmentId
+            : undefined,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(sourceHandoffs.clear));
         const runtimeUseLifetime = yield* Effect.serviceOption(RuntimeUseLifetime);
         const assertRuntimeUseActive = Option.isSome(runtimeUseLifetime)
           ? runtimeUseLifetime.value.assertActive.pipe(
@@ -2534,7 +2688,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
           );
         const producers = new Map<string, CodexRuntimeProducer>();
-        const threadRetirements = makeCodexThreadRetirements<CodexRuntimeProducer>();
         let exclusiveStop: { generation: string; publish: Effect.Effect<void> } | undefined;
         const finishExclusiveStop = (generation: string) =>
           Effect.uninterruptible(
@@ -2546,6 +2699,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }),
           );
         const startup = makeCodexStartup(adapterOptions.startupBudgetMs, controlAdmission);
+        const handoffCompaction = makeCodexHandoffCompaction();
+        const lateStarts =
+          makeCodexLateStartRecovery<NonNullable<CodexTurnStartParams["additionalContext"]>>(
+            handoffCompaction,
+          );
+        const threadRetirements = makeCodexThreadRetirements<CodexRuntimeProducer>();
         const admissionTarget = (
           threadId: string | null,
           nativeThreadId: string | null,
@@ -2663,6 +2822,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     environment: resolvedRuntime?.environment ?? adapterOptions.environment,
                     onTermination: (error) =>
                       Deferred.succeed(termination, error).pipe(Effect.asVoid),
+                    observeDecodedReply: (frame) => lateStarts.observeFrame(generation, frame),
                     captureProcessExit: retirement.captureProcessExit,
                     runtimeGeneration: generation,
                     ...(useProducer === undefined
@@ -2706,7 +2866,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     resolvedRuntime,
                     bindings: new Map<string, OrchestrationV2ProviderThread>(),
                     unloadedThreads: new Set<string>(),
-                    threadClosings: new Map<string, Deferred.Deferred<void>>(),
                     pendingReroutes: new Map<string, ReadonlyArray<string>>(),
                     active: true,
                   } satisfies CodexRuntimeProducer;
@@ -2754,24 +2913,92 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           makeCodexPendingStartNotifications<
             Effect.Effect<void, CodexErrors.CodexAppServerError>
           >();
+        const requestThreadResume = (
+          producer: CodexRuntimeProducer,
+          threadId: string,
+          params: Record<string, unknown>,
+        ) =>
+          Effect.suspend(() =>
+            threadRetirements.owns(producer, threadId)
+              ? CodexErrors.CodexAppServerRequestError.invalidRequest(
+                  "This Codex conversation is committed to writer transfer.",
+                )
+              : threadRetirements.trackReload(
+                  producer,
+                  threadId,
+                  producer.client.raw.request("thread/resume", { threadId, ...params }),
+                ),
+          );
+        const queuedRootStops = new Map<ActiveCodexTurnContext, QueuedCodexRootStop>();
+        const observedNativeTerminals = new WeakSet<ActiveCodexTurnContext>();
+        const nativeStopsEnqueued = new WeakSet<ActiveCodexTurnContext>();
+        const settleQueuedRootStop = (turn: ActiveCodexTurnContext) => {
+          const stop = queuedRootStops.get(turn);
+          if (stop === undefined) return;
+          queuedRootStops.delete(turn);
+          Deferred.doneUnsafe(stop.closed, Effect.void);
+        };
+        const findQueuedRootStopTurn = (
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+          nativeTurnId: string,
+        ) => {
+          const context = Ref.getUnsafe(activeTurns).get(nativeTurnId);
+          if (
+            context?.providerThread.nativeThreadRef?.nativeId === nativeThreadId &&
+            queuedRootStops.get(context)?.producer === producer
+          )
+            return context;
+          // Local lineage cleanup may remove the root before native input or its terminal arrives.
+          for (const [turn, stop] of queuedRootStops) {
+            if (
+              stop.producer === producer &&
+              turn.nativeTurnId === nativeTurnId &&
+              turn.providerThread.nativeThreadRef?.nativeId === nativeThreadId
+            )
+              return turn;
+          }
+          return undefined;
+        };
         const handleServerNotification: CodexRuntimeProducer["client"]["handleServerNotification"] =
           (method, handler) => {
             const install = (producer: CodexRuntimeProducer) =>
               producer.client.handleServerNotification(method, (payload) =>
                 Effect.gen(function* () {
-                  // Closure evidence belongs to the captured producer, even while it retires.
+                  // Unload evidence belongs to the captured producer, even while it retires.
                   if (
-                    method === "thread/closed" &&
+                    (method === "thread/closed" || method === "thread/archived") &&
                     typeof payload === "object" &&
                     payload !== null
                   ) {
                     const nativeId = Reflect.get(payload, "threadId");
                     if (typeof nativeId === "string") {
-                      producer.unloadedThreads.add(nativeId);
-                      yield* threadRetirements.observeClosed(producer, nativeId);
-                      const closing = producer.threadClosings.get(nativeId);
-                      producer.threadClosings.delete(nativeId);
-                      if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
+                      if (method === "thread/archived")
+                        return yield* threadRetirements.observeArchived(producer, nativeId);
+                      const observed = yield* threadRetirements.observeClosed(
+                        producer,
+                        nativeId,
+                        (owned) =>
+                          Effect.gen(function* () {
+                            producer.unloadedThreads.add(nativeId);
+                            // Release exact native ownership before a detach or transfer waiter wakes.
+                            if (!owned) return;
+                            lateStarts.retireThread({
+                              runtimeGeneration: producer.generation,
+                              nativeThreadId: nativeId,
+                            });
+                            for (const [turn, stop] of queuedRootStops) {
+                              if (
+                                stop.producer === producer &&
+                                turn.providerThread.nativeThreadRef?.nativeId === nativeId
+                              ) {
+                                yield* forgetClosedQueuedRoot(turn, stop);
+                                settleQueuedRootStop(turn);
+                              }
+                            }
+                          }),
+                      );
+                      if (!observed) return;
                     }
                   }
                   return yield* producer.active && producer === currentProducer
@@ -2914,18 +3141,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           )
             return yield* new CodexAppServerRetiredError();
         });
-        const additionalContextByThread = yield* Ref.make(
-          new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
-        );
         const threadsAwaitingContextRestore = yield* Ref.make(new Set<string>());
-        // Codex drops client developer messages during compaction but only
+        let compactionKeepsAdditionalContext = false;
+        // Older Codex drops client developer messages during compaction but only
         // resends additionalContext when it changes.
         const injectAdditionalContext = Effect.fn("CodexAdapterV2.injectAdditionalContext")(
-          function* (threadId: string, targetClient: CodexRuntimeProducer["client"] = client) {
-            const context = (yield* Ref.get(additionalContextByThread)).get(threadId);
+          function* (
+            threadId: string,
+            targetClient: CodexRuntimeProducer["client"] = client,
+            canEnqueue?: () => boolean,
+          ) {
+            const context = lateStarts.acceptedContext(threadId);
             if (!context) return;
             yield* requestAdmission("thread/inject_items", { threadId });
-            yield* targetClient.request("thread/inject_items", {
+            const request = targetClient.request("thread/inject_items", {
               threadId,
               items: Object.entries(context).map(([key, entry]) =>
                 entry.kind === "untrusted"
@@ -2946,6 +3175,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     },
               ),
             });
+            yield* canEnqueue === undefined
+              ? request
+              : withRequestAdmission(request, { canEnqueue });
           },
         );
         const restoreAdditionalContext = Effect.fn("CodexAdapterV2.restoreAdditionalContext")(
@@ -3021,6 +3253,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               );
             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
+            const parsedVersion = version ? parseSemver(version) : null;
+            if (parsedVersion)
+              compactionKeepsAdditionalContext =
+                parsedVersion.major > 0 || parsedVersion.minor >= 171;
             const advisory =
               version && adapterOptions.compatibility
                 ? yield* adapterOptions.compatibility(version)
@@ -3158,11 +3394,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           acknowledgedContext?: ActiveCodexTurnContext;
           startDispatched: boolean;
           /**
-           * Jones: turn/start reached Codex. Capacity bookkeeping may clear
-           * startDispatched after a definitive foreign reply; this never clears.
+           * Jones: turn/start was handed to the original producer. Clearing
+           * startDispatched after a definitive reply preserves this fact.
            */
           startSent: boolean;
           lateStartDispatch?: CodexStartDispatch | undefined;
+          reconcileLateInline?: Effect.Effect<void> | undefined;
+          forwardPendingStartStop?: Effect.Effect<boolean> | undefined;
           pendingStartCancelled?: Deferred.Deferred<void> | undefined;
           terminalEmitted: boolean;
         };
@@ -3202,10 +3440,212 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const capacityRetryFacts = makeCodexCapacityRetryFacts<ActiveCodexTurnContext>();
         let capacityScopeClosed = false;
         let nativeStartUnknown = false;
-        const lateStarts = makeCodexLateStartRecovery();
-        const handoffCompaction = makeCodexHandoffCompaction();
         const hasUnknownNativeStart = () =>
           nativeStartUnknown || lateStarts.blocked || handoffCompaction.blocked;
+        const ownsNativeBinding = (
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+          providerThreadId: string,
+        ) =>
+          !capacityScopeClosed &&
+          producer.active &&
+          producer === currentProducer &&
+          !Deferred.isDoneUnsafe(producer.termination) &&
+          producer.bindings.get(nativeThreadId)?.id === providerThreadId &&
+          !threadRetirements.owns(producer, nativeThreadId);
+        const requestRootInterrupt = Effect.fn("CodexAdapterV2.requestRootInterrupt")(function* (
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+          nativeTurnId: string,
+          admission: { readonly canEnqueue: () => boolean; readonly onEnqueued: () => void },
+        ) {
+          const enqueued = yield* Deferred.make<void>();
+          yield* withRequestAdmission(
+            producer.client.request("turn/interrupt", {
+              threadId: nativeThreadId,
+              turnId: nativeTurnId,
+            }),
+            {
+              canEnqueue: admission.canEnqueue,
+              onEnqueued: () => {
+                admission.onEnqueued();
+                Deferred.doneUnsafe(enqueued, Effect.void);
+              },
+            },
+          ).pipe(
+            Effect.raceFirst(
+              Deferred.await(enqueued).pipe(
+                // Protocol logging can suspend before queue admission.
+                Effect.andThen(Effect.sleep(STOP_REQUEST_BUDGET_MS)),
+                Effect.andThen(
+                  new CodexInterruptAcknowledgementTimeout({ nativeThreadId, nativeTurnId }),
+                ),
+              ),
+            ),
+          );
+        });
+        const sendQueuedRootStop = (
+          turn: ActiveCodexTurnContext,
+          stop: QueuedCodexRootStop,
+          nativeThreadId: string,
+        ) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const producer = stop.producer;
+              const ownsStop = () =>
+                queuedRootStops.get(turn) === stop &&
+                !observedNativeTerminals.has(turn) &&
+                ownsNativeBinding(producer, nativeThreadId, turn.providerThread.id) &&
+                !producer.unloadedThreads.has(nativeThreadId) &&
+                Ref.getUnsafe(activeTurns).get(turn.nativeTurnId) === turn;
+              if (stop.delivery !== "pending" || !ownsStop()) return;
+              // Both callers compete before allocating an RPC ID. Transport admission still
+              // rechecks the exact binding at enqueue.
+              stop.delivery = "requesting";
+              const params = { threadId: nativeThreadId, turnId: turn.nativeTurnId };
+              // A caller can time out while the outgoing logger is still running. The
+              // producer owns the reserved send until enqueue or exact turn closure.
+              const request = yield* requestAdmission("turn/interrupt", params, producer).pipe(
+                Effect.andThen(
+                  requestRootInterrupt(producer, nativeThreadId, turn.nativeTurnId, {
+                    canEnqueue: ownsStop,
+                    onEnqueued: () => {
+                      stop.delivery = "dispatched";
+                      nativeStopsEnqueued.add(turn);
+                    },
+                  }),
+                ),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    stop.delivery = "acknowledged";
+                  }),
+                ),
+                Effect.raceFirst(Deferred.await(stop.closed)),
+                Effect.catch((cause) =>
+                  stop.delivery === "requesting" && !ownsStop() ? Effect.void : Effect.fail(cause),
+                ),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (stop.delivery === "requesting") stop.delivery = "pending";
+                  }),
+                ),
+                Effect.interruptible,
+                Effect.forkIn(producer.scope, { startImmediately: true }),
+              );
+              yield* restore(Fiber.join(request));
+            }),
+          );
+        const retainRootStop = Effect.fn("CodexAdapterV2.retainRootStop")(function* (
+          turn: ActiveCodexTurnContext,
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+          observation?: {
+            readonly awaitStop: Effect.Effect<boolean>;
+            readonly wasStopped: Effect.Effect<boolean>;
+          },
+        ) {
+          if (
+            observedNativeTerminals.has(turn) ||
+            Ref.getUnsafe(activeTurns).get(turn.nativeTurnId) !== turn ||
+            turn.providerThread.runtimeIdentity?.runtimeGeneration !== producer.generation ||
+            !ownsNativeBinding(producer, nativeThreadId, turn.providerThread.id) ||
+            producer.unloadedThreads.has(nativeThreadId)
+          )
+            return;
+          const existing = turn.queuedRootStop;
+          if (existing !== undefined) {
+            if (observation === undefined) Deferred.doneUnsafe(existing.authorized, Effect.void);
+            return existing;
+          }
+          const closed = Deferred.makeUnsafe<void>();
+          const authorized = Deferred.makeUnsafe<void>();
+          if (observation === undefined) Deferred.doneUnsafe(authorized, Effect.void);
+          const stop: QueuedCodexRootStop = {
+            producer,
+            closed,
+            authorized,
+            wasStopped: observation?.wasStopped ?? Effect.succeed(true),
+            delivery: "pending",
+          };
+          turn.queuedRootStop = stop;
+          queuedRootStops.set(turn, stop);
+          const ready = turn.nativeStartReady;
+          yield* Effect.gen(function* () {
+            if (ready !== undefined) {
+              const confirmation = Deferred.await(authorized);
+              const awaitAuthorization =
+                observation === undefined
+                  ? confirmation
+                  : Effect.raceFirst(
+                      confirmation,
+                      observation.awaitStop.pipe(
+                        Effect.flatMap((stopped) =>
+                          stopped
+                            ? Deferred.succeed(authorized, undefined).pipe(Effect.asVoid)
+                            : Effect.never,
+                        ),
+                      ),
+                    );
+              yield* awaitAuthorization.pipe(
+                Effect.andThen(Deferred.await(ready)),
+                Effect.andThen(
+                  sendQueuedRootStop(turn, stop, nativeThreadId).pipe(
+                    Effect.timeout(STOP_REQUEST_BUDGET_MS),
+                  ),
+                ),
+                Effect.raceFirst(Deferred.await(closed)),
+                Effect.catch((cause) =>
+                  queuedRootStops.get(turn) === stop
+                    ? Effect.logWarning("Codex could not confirm a deferred queued Stop.", {
+                        cause,
+                      })
+                    : Effect.void,
+                ),
+              );
+            }
+            yield* Deferred.await(closed);
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (queuedRootStops.get(turn) === stop) settleQueuedRootStop(turn);
+              }),
+            ),
+            Effect.interruptible,
+            Effect.forkIn(producer.scope, { startImmediately: true }),
+          );
+          return stop;
+        }, Effect.uninterruptible);
+        const confirmQueuedInlineDelivery = (
+          turn: ActiveCodexTurnContext,
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+        ) => {
+          const delivery = turn.queuedInlineDelivery;
+          if (
+            delivery === undefined ||
+            delivery.producer !== producer ||
+            turn.providerThread.nativeThreadRef?.nativeId !== nativeThreadId ||
+            !ownsNativeBinding(producer, nativeThreadId, turn.providerThread.id) ||
+            producer.unloadedThreads.has(nativeThreadId)
+          )
+            return Effect.void;
+          delete turn.queuedInlineDelivery;
+          return delivery.record.pipe(
+            Effect.forkIn(producer.scope, { startImmediately: true }),
+            Effect.asVoid,
+          );
+        };
+        const hasQueuedRootStop = (producer: CodexRuntimeProducer, nativeThreadId?: string) => {
+          for (const [turn, stop] of queuedRootStops) {
+            if (
+              stop.producer === producer &&
+              (nativeThreadId === undefined ||
+                turn.providerThread.nativeThreadRef?.nativeId === nativeThreadId)
+            )
+              return true;
+          }
+          return false;
+        };
         type CapacitySignalWithoutBinding<T> = T extends { readonly binding: unknown }
           ? Omit<T, "binding">
           : never;
@@ -3234,7 +3674,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           request.input.attemptId === request.state.binding.attemptId &&
           request.state.binding.runtimeGeneration === currentProducer.generation;
 
+        // Even a definitive rejection cannot make an issued retry eligible for adoption.
+        const canAdoptUnsentCapacityStart = (request: CapacityRequest) =>
+          !request.startSent &&
+          request.state.phase === "awaiting_start" &&
+          currentCapacityBinding(request);
+
         const releaseCapacityRequest = (request: CapacityRequest) => {
+          if (!request.startSent && request.lateStartDispatch !== undefined)
+            lateStarts.release(request.lateStartDispatch);
           // A terminal replay can release capacity while buffered background
           // output remains. Its start caller still owns that drain; failures
           // and retired producers must discard it immediately.
@@ -3257,6 +3705,36 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
           }
         };
+        const forgetClosedQueuedRoot = Effect.fn("CodexAdapterV2.forgetClosedQueuedRoot")(
+          function* (turn: ActiveCodexTurnContext, stop: QueuedCodexRootStop) {
+            // Closure can reach the reader before the observer sees a committed Stop.
+            if (!Deferred.isDoneUnsafe(stop.authorized) && !(yield* stop.wasStopped)) return;
+            yield* turnTerminalizationPermit.withPermits(1)(
+              Effect.gen(function* () {
+                if (
+                  queuedRootStops.get(turn) !== stop ||
+                  turn.nativeStartReady === undefined ||
+                  Deferred.isDoneUnsafe(turn.nativeStartReady)
+                )
+                  return;
+                // Closure ends the stopped root's live ownership without proving input delivery.
+                const removed = yield* Ref.modify(activeTurns, (active) => {
+                  if (active.get(turn.nativeTurnId) !== turn) return [false, active];
+                  const remaining = new Map(active);
+                  remaining.delete(turn.nativeTurnId);
+                  return [true, remaining];
+                });
+                if (!removed) return;
+                delete turn.queuedInlineDelivery;
+                const request = capacityByTurn.get(turn.nativeTurnId);
+                if (request?.acknowledgedContext === turn) releaseCapacityRequest(request);
+                const waiter = (yield* Ref.get(turnWaiters)).get(turn.nativeTurnId);
+                if (waiter !== undefined) yield* Deferred.succeed(waiter, undefined);
+                yield* Deferred.succeed(turn.nativeStartReady, undefined);
+              }),
+            );
+          },
+        );
         // Upstream's capacity continuation, sent through the start owner that
         // started the failed turn: same binding and settings, without the prompt.
         const makeCapacityContinuationRequest = (
@@ -3287,6 +3765,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           payload: unknown,
           replay: Effect.Effect<void, CodexErrors.CodexAppServerError>,
         ): Effect.fn.Return<void, CodexErrors.CodexAppServerError> {
+          lateStarts.observeTurnActivity(producer.generation, payload, method);
+          if (producer.active && producer === currentProducer && method === "turn/started") {
+            const started = payload as CodexSchema.V2TurnStartedNotification;
+            lateStarts.recordNativeStart(
+              { runtimeGeneration: producer.generation, nativeThreadId: started.threadId },
+              started.turn.id,
+            );
+          }
+          if (
+            producer.active &&
+            producer === currentProducer &&
+            (method === "item/started" || method === "item/completed")
+          ) {
+            const notification = payload as
+              | CodexSchema.V2ItemStartedNotification
+              | CodexSchema.V2ItemCompletedNotification;
+            if (notification.item.type === "userMessage") {
+              lateStarts.observeUserInput(
+                { runtimeGeneration: producer.generation, nativeThreadId: notification.threadId },
+                notification.turnId,
+              );
+              const stoppedTurn = findQueuedRootStopTurn(
+                producer,
+                notification.threadId,
+                notification.turnId,
+              );
+              if (stoppedTurn !== undefined)
+                yield* confirmQueuedInlineDelivery(stoppedTurn, producer, notification.threadId);
+            }
+          }
+          let observedTerminal = false;
           if (method === "turn/completed") {
             // The client has decoded this method's payload. Reconciliation facts
             // must survive overflow or cancellation of the replayable effects.
@@ -3299,16 +3808,49 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (
               producer.active &&
               producer === currentProducer &&
-              !handoffCompaction.owns(binding) &&
+              !handoffCompaction.ownsTurn(binding, completion.turn.id) &&
               (status === "completed" || status === "failed" || status === "interrupted")
-            )
-              lateStarts.complete(binding, completion.turn.id);
+            ) {
+              observedTerminal = true;
+              const registeredTurn = Ref.getUnsafe(activeTurns).get(completion.turn.id);
+              if (
+                registeredTurn?.providerThread.nativeThreadRef?.nativeId === completion.threadId &&
+                registeredTurn.providerThread.runtimeIdentity?.runtimeGeneration ===
+                  producer.generation
+              ) {
+                // The reader can observe the terminal before persistence releases the active turn.
+                observedNativeTerminals.add(registeredTurn);
+              }
+              const stoppedTurn = findQueuedRootStopTurn(
+                producer,
+                completion.threadId,
+                completion.turn.id,
+              );
+              lateStarts.complete(binding, completion.turn.id, () => ({
+                nativeTurnId: completion.turn.id,
+                status,
+                startedAt:
+                  completion.turn.startedAt === null
+                    ? null
+                    : codexTimestamp(completion.turn.startedAt),
+                completedAt: codexTimestamp(completion.turn.completedAt),
+                ...(completion.turn.items.some((item) => item.type === "userMessage")
+                  ? { inputObserved: true }
+                  : {}),
+              }));
+              if (stoppedTurn !== undefined) {
+                settleQueuedRootStop(stoppedTurn);
+                if (completionProvesQueuedInput(completion.turn))
+                  yield* confirmQueuedInlineDelivery(stoppedTurn, producer, completion.threadId);
+              }
+            }
           }
           const captured = pendingStartNotifications.capture(
             producer.generation,
             method === "hook/completed" ? "item/completed" : method,
             payload,
             replay,
+            observedTerminal,
           );
           if (captured === undefined) return yield* replay;
           if (captured.status === "overflow") {
@@ -3346,6 +3888,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const pendingRuntimeRequests = yield* Ref.make(
           new Map<string, PendingCodexRuntimeRequest>(),
         );
+        // Codex keeps a loaded thread's config overrides across an in-place thread/resume, and
+        // fails every turn once one names a stdio MCP server the config no longer defines.
+        const pinnedStdioMcpServers = new WeakMap<
+          CodexRuntimeProducer,
+          Map<string, ReadonlySet<string>>
+        >();
+        const pinStdioMcpServers = (
+          producer: CodexRuntimeProducer,
+          nativeThreadId: string,
+          names: ReadonlyArray<string>,
+        ) => {
+          const pinned = pinnedStdioMcpServers.get(producer) ?? new Map();
+          pinned.set(nativeThreadId, new Set([...(pinned.get(nativeThreadId) ?? []), ...names]));
+          pinnedStdioMcpServers.set(producer, pinned);
+        };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
         const sessionApprovals = new Map<
           string,
@@ -3437,7 +3994,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             >;
             readonly saved: Map<string, string>;
             pending: boolean;
-            answer?: { readonly id: string; readonly text: string };
+            answer?: { readonly id: string; readonly text: string; readonly interrupted?: boolean };
           }
         >();
         const imageTurn = (nativeTurnId: string) => {
@@ -3487,11 +4044,46 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           sleepingCapacityRetries.delete(nativeThreadId);
           return sleeping;
         };
-        const goalActivations = new Map<string, { stopped: boolean }>();
-        // Held runs must not complete while Stop resolves its target.
-        const goalStops = new Map<string, number>();
+        const goalActivations = new Map<
+          string,
+          { readonly input: ProviderAdapterV2TurnInput; stopped: boolean }
+        >();
+        // Retained Stops can hold native Goal work only for their captured attempt.
+        const goalStops = new Map<string, Set<() => boolean>>();
+        const holdGoalStop = (nativeThreadId: string, ownsStop?: () => boolean) => {
+          const stops = goalStops.get(nativeThreadId) ?? new Set();
+          const isCurrent = () => ownsStop?.() !== false;
+          stops.add(isCurrent);
+          goalStops.set(nativeThreadId, stops);
+          return () => {
+            stops.delete(isCurrent);
+            if (stops.size === 0) goalStops.delete(nativeThreadId);
+          };
+        };
+        const hasGoalStop = (nativeThreadId: string) =>
+          goalStops
+            .get(nativeThreadId)
+            ?.values()
+            .some((isCurrent) => isCurrent()) ?? false;
         // Goals paused because a delegated task will wake the thread; the next ordinary turn resumes them.
         const goalsPausedForWake = new Set<string>();
+        const recordNativeGoal = (
+          nativeThreadId: string,
+          goal: OrchestrationV2ProviderGoal | null,
+          previous = rootProviderThreads.get(nativeThreadId)?.goal,
+        ) => {
+          if (goal?.status !== "paused") {
+            goalsPausedForWake.delete(nativeThreadId);
+          } else if (
+            !goalsByNativeThread.has(nativeThreadId) &&
+            previous?.status === "paused" &&
+            previous.resumeOnWake === true &&
+            previous.objective === goal.objective
+          ) {
+            goalsPausedForWake.add(nativeThreadId);
+          }
+          goalsByNativeThread.set(nativeThreadId, goal);
+        };
         const latestRunTurnId = (providerTurnId: ProviderTurnId) =>
           continuedRuns.get(providerTurnId)?.at(-1)?.providerTurnId ?? providerTurnId;
         const isContinuedRunDescendant = (
@@ -3571,6 +4163,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             scope: producer.scope,
             revalidate,
             inject: Effect.fn("CodexAdapterV2.inject")(function* (text, permit) {
+              const notSent = {
+                outcome: "not_sent",
+                proof: {
+                  type: "dispatch_precluded",
+                  revocationRef: permit.dispatchAttemptId,
+                },
+              } as const;
               const admission = yield* revalidate.pipe(
                 Effect.andThen(
                   requireRoutedCodexUsage(
@@ -3592,39 +4191,50 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               // The consumed executor returns before calling the client. Its
               // original attempt ID identifies this proof of precluded dispatch.
-              if (admission._tag === "Failure")
-                return {
-                  outcome: "not_sent" as const,
-                  proof: {
-                    type: "dispatch_precluded" as const,
-                    revocationRef: permit.dispatchAttemptId,
-                  },
-                };
-              return yield* producer.client
-                .request("thread/inject_items", {
+              if (admission._tag === "Failure") return notSent;
+              let enqueued = false;
+              return yield* withRequestAdmission(
+                producer.client.request("thread/inject_items", {
                   threadId: nativeThreadId,
                   items: [
                     { type: "message", role: "user", content: [{ type: "input_text", text }] },
                   ],
-                })
-                .pipe(
-                  Effect.as({ outcome: "acknowledged" as const }),
-                  Effect.catchTags({
-                    // JSON-RPC method-not-found proves the server rejected this
-                    // unsupported method before history could be mutated.
-                    CodexAppServerRequestError: (error) =>
-                      error.code === -32601
-                        ? Effect.succeed({
-                            outcome: "not_sent" as const,
-                            proof: {
-                              type: "protocol_no_effect" as const,
-                              rpcRequestId: permit.rpcRequestId,
-                              responseRef: `codex:method_not_found:${permit.rpcRequestId}`,
-                            },
-                          })
-                        : Effect.fail(error),
+                }),
+                {
+                  canEnqueue: () =>
+                    ownsNativeBinding(producer, nativeThreadId, binding.providerThreadId) &&
+                    !lateStarts.blocksStart(binding) &&
+                    (!handoffCompaction.blocked ||
+                      (!nativeStartUnknown &&
+                        !lateStarts.blocked &&
+                        handoffCompaction.canRestore({
+                          ...binding,
+                          runId: turnInput.runId,
+                          attemptId: turnInput.attemptId,
+                        }))),
+                  onEnqueued: () => {
+                    enqueued = true;
+                  },
+                },
+              ).pipe(
+                Effect.as({ outcome: "acknowledged" as const }),
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    // Method-not-found proves the issued operation was rejected.
+                    if (error._tag === "CodexAppServerRequestError" && error.code === -32601)
+                      return {
+                        outcome: "not_sent" as const,
+                        proof: {
+                          type: "protocol_no_effect" as const,
+                          rpcRequestId: permit.rpcRequestId,
+                          responseRef: `codex:method_not_found:${permit.rpcRequestId}`,
+                        },
+                      };
+                    if (!enqueued) return notSent;
+                    return yield* error;
                   }),
-                );
+                ),
+              );
             }),
             stop: Effect.fn("CodexAdapterV2.stopContinuity")(
               function* (nativeTurnId: string | undefined) {
@@ -3667,10 +4277,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const captured = continuityByThread.get(nativeThreadId);
             if (captured?.producer !== producer) return;
             const maintenance = { runtimeGeneration: producer.generation, nativeThreadId };
-            if (handoffCompaction.owns(maintenance)) {
-              if (handoffCompaction.nativeTurnId(maintenance) !== nativeTurnId)
-                return yield* new GoalContinuityError({ reason: "binding_mismatch" });
-            } else {
+            if (!handoffCompaction.ownsItem(maintenance, nativeTurnId, itemId)) {
               const context =
                 (yield* Ref.get(activeTurns)).get(nativeTurnId) ??
                 (yield* Ref.get(settledTurns)).get(nativeTurnId) ??
@@ -4147,7 +4754,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ) {
             return;
           }
-          const goal = goalsByNativeThread.get(nativeThreadId) ?? null;
+          const nativeGoal = goalsByNativeThread.get(nativeThreadId) ?? null;
+          const goal =
+            nativeGoal?.status === "paused" && goalsPausedForWake.has(nativeThreadId)
+              ? { ...nativeGoal, resumeOnWake: true as const }
+              : nativeGoal;
           if (providerGoalsEqual(providerThread.goal ?? null, goal)) return;
           const updated = { ...providerThread, goal, updatedAt: yield* DateTime.now };
           rootProviderThreads.set(nativeThreadId, updated);
@@ -4174,7 +4785,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const failures = mcpStartupFailures.get(nativeThreadId);
             if (failures === undefined) return;
             mcpStartupFailures.delete(nativeThreadId);
+            const shown = shownMcpStartupFailures.get(nativeThreadId) ?? new Map<string, string>();
+            shownMcpStartupFailures.set(nativeThreadId, shown);
             for (const [name, failure] of failures) {
+              if (shown.get(name) === failure.message) continue;
+              shown.set(name, failure.message);
               const nativeItemId = `mcp-startup-failed:${context.providerTurnId}:${name}`;
               const { ordinal, startedAt } = yield* resolveItemPosition(context, nativeItemId);
               yield* emitProviderEvent({
@@ -4245,11 +4860,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly nativeTurnId: string;
           readonly startedAt: DateTime.Utc;
           readonly waitForNativeStart?: boolean;
+          readonly hasObservedNativeTerminal?: () => boolean;
+          readonly acknowledgeSourceHandoff?: (
+            turn: ActiveCodexTurnContext,
+          ) => (completed: boolean) => void;
+          readonly prepareQueuedRoot?: (turn: ActiveCodexTurnContext) => Effect.Effect<void>;
         }) {
           const existing = (yield* Ref.get(activeTurns)).get(input.nativeTurnId);
           if (existing !== undefined) {
             return existing;
           }
+          const replayDispatch = yield* CodexStartReplayDispatch;
           const openingNativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
           if (openingNativeThreadId != null && startingMcpServers.delete(openingNativeThreadId)) {
             yield* reportStartupPhase();
@@ -4307,11 +4928,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           });
           beginTurnTokenUsage(context);
           endSessionApprovalsOnModeChange(context);
+          if (input.acknowledgeSourceHandoff !== undefined)
+            context.sourceHandoffTerminal = input.acknowledgeSourceHandoff(context);
           yield* Ref.update(activeTurns, (current) => {
+            // Transfer terminal evidence before exposing the new context to Stop.
+            if (
+              input.hasObservedNativeTerminal?.() ||
+              (replayDispatch !== undefined &&
+                replayDispatch.nativeThreadId === nativeThreadId &&
+                replayDispatch.runtimeGeneration ===
+                  context.providerThread.runtimeIdentity?.runtimeGeneration &&
+                pendingStartNotifications.hasObservedTerminal(replayDispatch, input.nativeTurnId))
+            ) {
+              observedNativeTerminals.add(context);
+            }
             const updated = new Map(current);
             updated.set(input.nativeTurnId, context);
             return updated;
           });
+          yield* input.prepareQueuedRoot?.(context) ?? Effect.void;
           if (continuation !== undefined && nativeThreadId != null) {
             capacityContinuations.delete(nativeThreadId);
           }
@@ -4452,31 +5087,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return updated;
           });
 
+        const hasRetainedBackgroundWorkNow = (nativeTurnId: string) => {
+          const commands = Ref.getUnsafe(runningCommandItemsByTurn).get(nativeTurnId);
+          const images = imageTurns.get(nativeTurnId);
+          const tools = Ref.getUnsafe(runningDynamicToolsByTurn).get(nativeTurnId);
+          return (
+            (commands?.size ?? 0) > 0 ||
+            Ref.getUnsafe(pendingMcpAppCaptures).has(nativeTurnId) ||
+            (images !== undefined && (images.running.size > 0 || images.saved.size > 0)) ||
+            (tools !== undefined && Array.from(tools.values()).some(isPersistentCodexDynamicTool))
+          );
+        };
         const turnHasRetainedBackgroundWork =
           /* Provider events include streaming deltas; avoid a span for each update. */
-          Effect.fnUntraced(function* (nativeTurnId: string) {
-            const commands = (yield* Ref.get(runningCommandItemsByTurn)).get(nativeTurnId);
-            if (commands !== undefined && commands.size > 0) {
-              return true;
-            }
-            if ((yield* Ref.get(pendingMcpAppCaptures)).has(nativeTurnId)) {
-              return true;
-            }
-            const images = imageTurns.get(nativeTurnId);
-            if (images !== undefined && (images.running.size > 0 || images.saved.size > 0)) {
-              return true;
-            }
-            const tools = (yield* Ref.get(runningDynamicToolsByTurn)).get(nativeTurnId);
-            if (tools === undefined) {
-              return false;
-            }
-            for (const item of tools.values()) {
-              if (isPersistentCodexDynamicTool(item)) {
-                return true;
-              }
-            }
-            return false;
-          });
+          (nativeTurnId: string) => Effect.sync(() => hasRetainedBackgroundWorkNow(nativeTurnId));
+
+        const sourceHandoffIsIdle = () =>
+          Ref.getUnsafe(activeTurns).size === 0 &&
+          Array.from(Ref.getUnsafe(settledTurns).keys()).every(
+            (nativeTurnId) => !hasRetainedBackgroundWorkNow(nativeTurnId),
+          );
 
         const releaseSettledTurnIfIdle =
           /* Provider events include streaming deltas; avoid a span for each update. */
@@ -5396,12 +6026,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   Effect.filterOrElse(
                     (response) => !(response === null),
                     (_response) =>
-                      client.raw
-                        .request("thread/resume", {
-                          threadId: input.nativeThreadId,
-                          excludeTurns: true,
-                        })
-                        .pipe(Effect.flatMap(decodeCodexChildModel)),
+                      requestAdmission(
+                        "thread/resume",
+                        { threadId: input.nativeThreadId },
+                        metadataProducer,
+                      ).pipe(
+                        Effect.andThen(
+                          requestThreadResume(metadataProducer, input.nativeThreadId, {
+                            excludeTurns: true,
+                          }),
+                        ),
+                        Effect.flatMap(decodeCodexChildModel),
+                      ),
                   ),
                   Effect.timeout("5 seconds"),
                   Effect.flatMap((response) =>
@@ -5566,7 +6202,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             );
             return {
               type: "image" as const,
-              url: `data:${attachment.mimeType};base64,${Buffer.from(bytes).toString("base64")}`,
+              url: `data:${imageMimeTypeFromBytes(bytes) ?? attachment.mimeType};base64,${Buffer.from(bytes).toString("base64")}`,
             } satisfies CodexSchema.V2TurnStartParams__UserInput;
           },
         );
@@ -5610,7 +6246,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // Reasoning and assistant-text coalescers build these artifacts on every streamed update.
         const buildAgentMessageArtifacts = Effect.fnUntraced(function* (
           context: ActiveCodexTurnContext,
-          item: { readonly id: string; readonly text: string },
+          item: { readonly id: string; readonly text: string; readonly interrupted?: boolean },
           completed: boolean,
         ) {
           const updatedAt = yield* DateTime.now;
@@ -5635,7 +6271,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             parentNodeId: context.itemParentNodeId,
             rootNodeId: context.rootNodeId,
             kind: "assistant_message",
-            status: completed ? "completed" : "running",
+            status: item.interrupted ? "interrupted" : completed ? "completed" : "running",
             countsForRun: false,
             providerThreadId: context.providerThread.id,
             providerTurnId: context.providerTurnId,
@@ -5669,7 +6305,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeItemRef: codexNativeItemRef(item.id),
             parentItemId: null,
             ordinal,
-            status: completed ? "completed" : "running",
+            status: item.interrupted ? "interrupted" : completed ? "completed" : "running",
             title: null,
             startedAt,
             completedAt,
@@ -5808,9 +6444,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   return;
                 }
               }
+              const message = {
+                id: update.itemId,
+                text: update.text,
+                interrupted:
+                  update.completed &&
+                  (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(update.turnId),
+              };
               const artifacts = yield* buildAgentMessageArtifacts(
                 context,
-                { id: update.itemId, text: update.text },
+                message,
                 update.completed,
               );
               yield* emitProviderEvent({
@@ -5831,7 +6474,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnItem: artifacts.turnItem,
               });
               if (finalAnswerItem && update.completed) {
-                imageTurn(update.turnId).answer = { id: update.itemId, text: update.text };
+                imageTurn(update.turnId).answer = message;
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
                   const updated = new Map(current);
                   const texts = new Set(updated.get(update.turnId) ?? []);
@@ -5938,6 +6581,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             startedAt,
             completedAt,
           };
+          const declined = item.status === "declined";
+          const autoReviewDenial = declined ? context.autoReviewDenials?.get(item.id) : undefined;
+          if (declined) context.autoReviewDenials?.delete(item.id);
+          const output =
+            autoReviewDenial !== undefined && !item.aggregatedOutput
+              ? autoReviewDenial
+              : item.aggregatedOutput;
           const turnItem: OrchestrationV2TurnItem = {
             id: turnItemId,
             threadId: context.projectionThreadId,
@@ -5953,11 +6603,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             startedAt,
             completedAt,
             updatedAt,
+            ...(declined ? { toolNonExecutionKind: "declined" } : {}),
             type: "command_execution",
             input: item.command,
-            ...(item.aggregatedOutput === null || item.aggregatedOutput === undefined
-              ? {}
-              : { output: item.aggregatedOutput }),
+            ...(output === null || output === undefined ? {} : { output }),
             ...(item.exitCode === null || item.exitCode === undefined
               ? {}
               : { exitCode: item.exitCode }),
@@ -6026,6 +6675,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               startedAt,
               completedAt,
               updatedAt,
+              ...(item.status === "declined" ? { toolNonExecutionKind: "declined" } : {}),
               type: "file_change",
               fileName: firstChange.path,
               diffStr:
@@ -6350,9 +7000,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly status: OrchestrationV2PlanArtifact["status"];
           readonly markdown: string;
           readonly completed?: boolean;
+          readonly interrupted?: boolean;
         }) {
           const updatedAt = yield* DateTime.now;
-          const completedAt = input.completed === true ? updatedAt : null;
+          const ended = input.completed === true || input.interrupted === true;
+          const lifecycle =
+            input.interrupted === true ? "interrupted" : ended ? "completed" : "running";
+          const completedAt = ended ? updatedAt : null;
           const planId = yield* resolvePlanId(input.context, input.nativeItemId);
           const nodeId = idAllocator.derive.nodeFromProviderItem({
             driver: CODEX_PROVIDER,
@@ -6382,7 +7036,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             parentNodeId: input.context.itemParentNodeId,
             rootNodeId: input.context.rootNodeId,
             kind: "plan",
-            status: input.completed === true ? "completed" : "running",
+            status: lifecycle,
             countsForRun: false,
             providerThreadId: input.context.providerThread.id,
             providerTurnId: input.context.providerTurnId,
@@ -6402,7 +7056,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeItemRef: codexNativeItemRef(input.nativeItemId),
             parentItemId: null,
             ordinal,
-            status: input.completed === true ? "completed" : "running",
+            status: lifecycle,
             title: null,
             startedAt,
             completedAt,
@@ -6410,7 +7064,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             type: "proposed_plan",
             planId,
             markdown: input.markdown,
-            streaming: input.completed !== true,
+            streaming: !ended,
           };
           return { node, plan, turnItem };
         });
@@ -6432,6 +7086,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: "active",
                 markdown: update.text,
                 completed: update.completed && !interrupted,
+                interrupted: update.completed && interrupted,
               });
               yield* emitProviderEvent({
                 type: "node.updated",
@@ -6885,10 +7540,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
             const maintenanceBinding = {
-              runtimeGeneration: currentProducer.generation,
+              runtimeGeneration: ((yield* CodexProducerContext) ?? currentProducer).generation,
               nativeThreadId: payload.threadId,
             };
-            if (handoffCompaction.owns(maintenanceBinding)) {
+            if (handoffCompaction.ownsTurn(maintenanceBinding, payload.turnId)) {
               yield* handoffCompaction.usage(maintenanceBinding, payload.turnId, {
                 usedTokens: payload.tokenUsage.last.totalTokens,
                 ...(payload.tokenUsage.modelContextWindow == null
@@ -7009,6 +7664,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             } else {
               failures.delete(payload.name);
               if (failures.size === 0) mcpStartupFailures.delete(payload.threadId);
+              if (payload.status === "ready") {
+                shownMcpStartupFailures.get(payload.threadId)?.delete(payload.name);
+              }
               return;
             }
             const context = yield* findActiveTurnByNativeThreadId(payload.threadId);
@@ -7101,12 +7759,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeGeneration: producer.generation,
               nativeThreadId: payload.threadId,
             };
-            if (handoffCompaction.owns(binding)) {
-              yield* handoffCompaction.started(binding, payload.turn.id);
-              return;
-            }
+            if (handoffCompaction.ownsTurn(binding, payload.turn.id)) return;
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
             if (context !== undefined) {
+              if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
               if (context.nativeStartReady !== undefined) {
                 yield* Deferred.succeed(context.nativeStartReady, undefined);
               }
@@ -7118,8 +7774,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const sleepingRetry = sleepingCapacityRetries.get(payload.threadId);
             const admittedRetry =
               request?.continuationOf !== undefined &&
-              request.state.phase === "awaiting_start" &&
-              !request.startDispatched &&
+              canAdoptUnsentCapacityStart(request) &&
               capacityContinuations.get(payload.threadId)?.context === request.continuationOf
                 ? request
                 : undefined;
@@ -7128,11 +7783,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               (sleepingRetry !== undefined || admittedRetry !== undefined) &&
               currentCapacityBinding(request) &&
               goalsByNativeThread.get(payload.threadId)?.status === "active" &&
-              !goalStops.has(payload.threadId)
+              !hasGoalStop(payload.threadId)
             ) {
               const continuity = yield* bindContinuity(request.input, producer);
               let successor = admittedRetry;
-              if (sleepingRetry !== undefined) {
+              if (
+                sleepingRetry !== undefined &&
+                sleepingCapacityRetries.get(payload.threadId) === sleepingRetry &&
+                currentCapacityBinding(request)
+              ) {
                 const failed = sleepingRetry.terminal.context;
                 sleepingCapacityRetries.delete(payload.threadId);
                 if (
@@ -7147,7 +7806,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   successor = makeCapacityContinuationRequest(request, failed);
                 }
               }
-              if (successor !== undefined) {
+              if (successor !== undefined && canAdoptUnsentCapacityStart(successor)) {
                 reduceCapacity(successor, {
                   type: "startAcknowledged",
                   retryOrdinal: successor.state.retryOrdinal,
@@ -7214,7 +7873,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 goalHold.capacityContinuation.runtimeGeneration === currentProducer.generation) &&
               !capacityScopeClosed &&
               !hasUnknownNativeStart() &&
-              !goalStops.has(payload.threadId)
+              !hasGoalStop(payload.threadId)
             ) {
               const continuity = yield* bindContinuity(goalHold.context.input, producer);
               goalHolds.delete(payload.threadId);
@@ -7275,7 +7934,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (
               rootProviderThreads.has(payload.threadId) &&
               (goalsByNativeThread.get(payload.threadId)?.status === "active" ||
-                goalStops.has(payload.threadId))
+                hasGoalStop(payload.threadId))
             ) {
               yield* Effect.logWarning("orchestration-v2.codex-goal-turn-without-run", {
                 nativeThreadId: payload.threadId,
@@ -7317,15 +7976,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("thread/goal/updated", (payload) =>
           Effect.gen(function* () {
-            goalsByNativeThread.set(payload.threadId, providerGoalFromCodex(payload.goal));
+            recordNativeGoal(payload.threadId, providerGoalFromCodex(payload.goal));
             yield* emitGoalUpdate(payload.threadId);
             if (payload.goal.status !== "active") yield* releaseGoalHold(payload.threadId);
           }).pipe(turnTerminalizationPermit.withPermits(1)),
         );
         yield* client.handleServerNotification("thread/goal/cleared", (payload) =>
           Effect.gen(function* () {
-            goalsPausedForWake.delete(payload.threadId);
-            goalsByNativeThread.set(payload.threadId, null);
+            recordNativeGoal(payload.threadId, null);
             yield* emitGoalUpdate(payload.threadId);
             yield* releaseGoalHold(payload.threadId);
           }).pipe(turnTerminalizationPermit.withPermits(1)),
@@ -7415,7 +8073,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               const itemOrdinal =
                 previous?.itemOrdinal ??
-                (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
+                (yield* resolveItemOrdinal(context, codexFailureItemKey(context)));
               const state: ActiveCodexProviderRetry = {
                 id: previous === undefined ? codexFailureItemId(context) : previous.id,
                 ...(previous?.context === undefined ? {} : { context: previous.context }),
@@ -7504,10 +8162,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           });
         });
 
+        yield* client.handleServerNotification("thread/archived", () => Effect.void);
+
         // Unloading an idle thread kills its terminals without completing
         // their command items, while the shared provider session stays alive.
         yield* client.handleServerNotification("thread/closed", (payload) =>
           Effect.gen(function* () {
+            const producer = (yield* CodexProducerContext) ?? currentProducer;
+            pinnedStdioMcpServers.get(producer)?.delete(payload.threadId);
             const completedAt = yield* DateTime.now;
             for (const context of (yield* Ref.get(settledTurns)).values()) {
               if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) continue;
@@ -7533,6 +8195,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
+        yield* client.handleServerNotification("item/autoApprovalReview/completed", (payload) =>
+          Effect.gen(function* () {
+            const rationale = trimText(payload.review.rationale);
+            if (payload.review.status !== "denied" || !payload.targetItemId || !rationale) return;
+            const resolved = yield* resolveItemEventContext(payload.turnId);
+            if (resolved === undefined) return;
+            (resolved.context.autoReviewDenials ??= new Map()).set(
+              payload.targetItemId,
+              `Auto-review denied this command: ${rationale}`,
+            );
+          }),
+        );
+
         yield* client.handleServerNotification("item/started", (payload) =>
           Effect.gen(function* () {
             const producer = (yield* CodexProducerContext) ?? currentProducer;
@@ -7546,10 +8221,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 false,
               );
             if (
-              handoffCompaction.owns({
-                runtimeGeneration: producer.generation,
-                nativeThreadId: payload.threadId,
-              })
+              payload.item.type === "contextCompaction" &&
+              handoffCompaction.ownsItem(
+                { runtimeGeneration: producer.generation, nativeThreadId: payload.threadId },
+                payload.turnId,
+                payload.item.id,
+              )
             )
               return;
             const context = yield* awaitActiveTurn(payload.turnId);
@@ -7568,7 +8245,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
               context.promptPending = false;
+              yield* confirmQueuedInlineDelivery(context, producer, payload.threadId);
               yield* emitSubagentUserMessage(
                 context,
                 payload.item,
@@ -7724,11 +8403,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload.turnId,
                 payload.item.id,
                 "completed",
-                !handoffCompaction.owns(binding),
+                !handoffCompaction.ownsItem(binding, payload.turnId, payload.item.id),
               );
-            if (handoffCompaction.owns(binding)) {
-              if (payload.item.type === "contextCompaction")
-                yield* handoffCompaction.compacted(binding, payload.turnId);
+            if (
+              payload.item.type === "contextCompaction" &&
+              handoffCompaction.ownsItem(binding, payload.turnId, payload.item.id)
+            ) {
+              yield* handoffCompaction.compacted(binding, payload.turnId);
               return;
             }
             if (payload.item.type === "contextCompaction")
@@ -7772,7 +8453,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "userMessage") {
+              if (context.providerThread.nativeThreadRef?.nativeId !== payload.threadId) return;
               context.promptPending = false;
+              yield* confirmQueuedInlineDelivery(context, producer, payload.threadId);
               if (yield* emitSubagentUserMessage(context, payload.item)) {
                 return;
               }
@@ -8920,7 +9603,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const hasActiveDescendants = Array.from((yield* Ref.get(activeTurns)).values()).some(
               (candidate) => isContinuedRunDescendant(candidate, input.context),
             );
-            if (request !== undefined) releaseCapacityRequest(request);
+            const nativeThreadId = input.context.providerThread.nativeThreadRef?.nativeId;
+            const holdsForGoal =
+              input.goalHoldTurn !== undefined &&
+              event.status === "completed" &&
+              nativeThreadId != null;
+            if (request !== undefined && !holdsForGoal) releaseCapacityRequest(request);
             // Native subagents run on their own threads, so a failed root leaves
             // them working. Holding the root until they finish would keep the
             // run open with no turn to steer. Stop and producer termination settle
@@ -8941,16 +9629,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return;
             }
-            const nativeThreadId = input.context.providerThread.nativeThreadRef?.nativeId;
-            if (
-              input.goalHoldTurn !== undefined &&
-              event.status === "completed" &&
-              nativeThreadId != null
-            ) {
+            if (holdsForGoal) {
               const hasPendingWake = (yield* mcpSessions.read(input.context.input.threadId))
                 ?.hasPendingWake;
               // Decided under the permit before the hold exists, so no continuation can adopt it first.
               const waitsForWake = hasPendingWake === undefined ? false : yield* hasPendingWake;
+              const next = yield* Deferred.make<ActiveCodexTurnContext | undefined>();
+              // Goal Stop checks custody at enqueue, outside the permit. Transfer it without a gap.
               goalHolds.set(nativeThreadId, {
                 context: input.context,
                 ...(request === undefined
@@ -8963,8 +9648,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 event,
                 completedTurn: input.goalHoldTurn,
-                next: yield* Deferred.make<ActiveCodexTurnContext | undefined>(),
+                next,
               });
+              if (request !== undefined) releaseCapacityRequest(request);
               // App-owned background work will deliver its own wake when it has news.
               const producer = (yield* CodexProducerContext) ?? currentProducer;
               const claimed = waitsForWake
@@ -9014,20 +9700,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             producer !== currentProducer ||
             !producer.active ||
             hold?.event !== expected ||
-            goalStops.has(nativeThreadId) ||
+            hasGoalStop(nativeThreadId) ||
             goalsByNativeThread.get(nativeThreadId)?.status !== "active"
           ) {
             return undefined;
           }
           goalHolds.delete(nativeThreadId);
           // Keeps a turn Codex starts before settlement an orphan once the goal reads paused.
-          goalStops.set(nativeThreadId, (goalStops.get(nativeThreadId) ?? 0) + 1);
-          return hold;
+          return { hold, releaseStop: holdGoalStop(nativeThreadId) };
         };
 
         const pauseClaimedGoal = Effect.fnUntraced(function* (
           nativeThreadId: string,
-          hold: CodexGoalHold,
+          { hold, releaseStop }: NonNullable<ReturnType<typeof claimGoalHold>>,
           waitsForWake: boolean,
         ) {
           if (!waitsForWake) {
@@ -9053,13 +9738,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.ensuring(
                 turnTerminalizationPermit.withPermits(1)(settleGoalHold(hold, "completed")),
               ),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  const stops = (goalStops.get(nativeThreadId) ?? 1) - 1;
-                  if (stops > 0) goalStops.set(nativeThreadId, stops);
-                  else goalStops.delete(nativeThreadId);
-                }),
-              ),
+              Effect.ensuring(Effect.sync(releaseStop)),
             );
         });
 
@@ -9073,6 +9752,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             threadId: hold.context.projectionThreadId,
             providerTurn: hold.completedTurn,
+            evidenceKind: hold.event.evidenceKind,
           });
           yield* emitRootTerminal(hold.context, { ...hold.event, status });
           yield* Deferred.succeed(hold.next, undefined);
@@ -9091,7 +9771,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           expected?: CodexRootTerminalEvent,
         ) {
           const hold = goalHolds.get(nativeThreadId);
-          if (hold === undefined || goalStops.has(nativeThreadId)) return;
+          if (hold === undefined || hasGoalStop(nativeThreadId)) return;
           if (expected !== undefined && hold.event !== expected) return;
           // A queued release must leave a dead producer's hold for termination to fail.
           if (!(yield* canEmitFor((yield* CodexProducerContext) ?? currentProducer))) return;
@@ -9140,6 +9820,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const message = {
               id: finalAnswer?.id ?? `generated-image-message:${firstImageItemId}`,
               text,
+              interrupted: finalAnswer?.interrupted === true,
             };
             state.answer = message;
             const artifacts = yield* buildAgentMessageArtifacts(context, message, true);
@@ -9177,6 +9858,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           };
           readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure";
           readonly failureErrorInfo?: CodexErrorInfo;
+          readonly nativeTerminal?: true;
         }) =>
           // Capacity continuation already holds the permit across finalization and restart.
           (input.continueRun ? Function.identity : turnTerminalizationPermit.withPermits(1))(
@@ -9270,6 +9952,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 nativeThreadId != null &&
                 (goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
                   (activation !== undefined && !activation.stopped));
+              input.context.sourceHandoffTerminal?.(
+                input.nativeTerminal === true &&
+                  input.status === "completed" &&
+                  !input.continueRun &&
+                  !holdsForGoal,
+              );
               const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
@@ -9304,6 +9992,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   driver: CODEX_PROVIDER,
                   threadId: input.context.projectionThreadId,
                   providerTurn: completedTurn,
+                  ...(input.nativeTerminal === true
+                    ? { evidenceKind: "provider_result" as const }
+                    : {}),
                 });
               }
               if (input.context.subagent !== null) {
@@ -9756,7 +10447,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         if (
                           !scheduled ||
                           (yield* Ref.get(activeTurns)).get(terminal.nativeTurnId) !== context ||
-                          goalStops.has(nativeThreadId) ||
+                          hasGoalStop(nativeThreadId) ||
                           (yield* Ref.get(interruptingNativeTurns)).has(terminal.nativeTurnId)
                         )
                           return false;
@@ -9824,10 +10515,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const handleNativeCompletion = Effect.fn("CodexAdapterV2.handleNativeCompletion")(
           function* (payload: CodexSchema.V2TurnCompletedNotification): Effect.fn.Return<void> {
             const binding = {
-              runtimeGeneration: currentProducer.generation,
+              runtimeGeneration: ((yield* CodexProducerContext) ?? currentProducer).generation,
               nativeThreadId: payload.threadId,
             };
-            if (handoffCompaction.owns(binding)) {
+            if (handoffCompaction.ownsTurn(binding, payload.turn.id)) {
               yield* handoffCompaction.completed(
                 binding,
                 payload.turn.id,
@@ -9860,19 +10551,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               next.delete(payload.threadId);
               return [true, next] as const;
             });
-            if (compacted)
+            if (compacted && !compactionKeepsAdditionalContext)
               // Fork requests off the notification reader so it can read their responses.
               yield* restoreAdditionalContext(
                 payload.threadId,
                 ((yield* CodexProducerContext) ?? currentProducer).client,
               ).pipe(Effect.forkIn(scope, { startImmediately: true }));
             const context = (yield* Ref.get(activeTurns)).get(payload.turn.id);
-            if (context === undefined) {
+            if (context?.providerThread.nativeThreadRef?.nativeId !== payload.threadId) {
               return;
             }
+            const producer = (yield* CodexProducerContext) ?? currentProducer;
             const nativeStatus = mapCodexTurnStatus(payload.turn.status);
+            if (completionProvesQueuedInput(payload.turn)) {
+              yield* confirmQueuedInlineDelivery(context, producer, payload.threadId);
+            }
             const status =
               nativeStatus === "completed" &&
+              nativeStopsEnqueued.has(context) &&
               (yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id)
                 ? "interrupted"
                 : nativeStatus;
@@ -9885,6 +10581,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               context,
               nativeTurnId: payload.turn.id,
               status,
+              ...(context.providerThread.nativeThreadRef?.nativeId === payload.threadId
+                ? { nativeTerminal: true as const }
+                : {}),
               completedAt: codexTimestamp(payload.turn.completedAt),
               ...(promptDropped ? { promptDropped: true as const } : {}),
               ...(payload.turn.error?.message === undefined
@@ -9905,8 +10604,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // upstream's capacity continuation, the failed turn it continued ends here.
         const finishUnknownCapacityStart = Effect.fn("CodexAdapterV2.finishUnknownCapacityStart")(
           function* (request: CapacityRequest, status: "failed" | "interrupted" = "failed") {
-            if (request.lateStartDispatch === undefined) nativeStartUnknown = true;
-            else lateStarts.markUnknown(request.lateStartDispatch);
+            if (request.startDispatched) {
+              if (request.lateStartDispatch === undefined) nativeStartUnknown = true;
+              else lateStarts.markUnknown(request.lateStartDispatch);
+            }
+            yield* request.forwardPendingStartStop ?? Effect.void;
+            const reconcileInline = request.reconcileLateInline;
+            request.reconcileLateInline = undefined;
+            yield* reconcileInline ?? Effect.void;
             reduceCapacity(request, {
               type: "startUnknown",
               retryOrdinal: request.state.retryOrdinal,
@@ -10061,12 +10766,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }
               : {}),
           };
-          if (continuityContext !== undefined)
-            yield* Ref.update(additionalContextByThread, (current) => {
-              const next = new Map(current);
-              next.set(request.params.threadId, params.additionalContext!);
-              return next;
-            });
+          const inlineHistory = retryOrdinal === 0 ? yield* CodexInlineHistoryStart : undefined;
+          const stoppedByApp = retryOrdinal === 0 ? yield* CodexPendingStartStop : undefined;
+          const promptedInline =
+            inlineHistory !== undefined &&
+            (request.input.inlineContextLength ?? 0) > 0 &&
+            params.input.some((item) => item.type === "text");
+          const terminalReceipt =
+            promptedInline && inlineHistory.hasPendingHandoffs
+              ? yield* Deferred.make<CodexStartTerminal | null>()
+              : undefined;
+          const startOrTerminal = yield* Deferred.make<void>();
+          const startCancelled = yield* Deferred.make<void>();
           if (continuity !== undefined && !(yield* continuity.checkContinuation))
             return yield* new GoalContinuityError({ reason: "recovery_required" });
           if (!currentCapacityBinding(request))
@@ -10094,55 +10805,271 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             request.state.retryOrdinal !== retryOrdinal
           )
             return;
-          request.startDispatched = true;
-          request.startSent = true;
+          const binding = request.state.binding;
+          if (
+            hasUnknownNativeStart() ||
+            lateStarts.blocksStart(binding) ||
+            hasQueuedRootStop(producer, binding.nativeThreadId)
+          )
+            return yield* toProtocolError(
+              "The original Codex start no longer has safe native admission.",
+            );
+          const currentGeneration = () =>
+            ownsNativeBinding(producer, binding.nativeThreadId, binding.providerThreadId)
+              ? producer.generation
+              : undefined;
           // Completion can retire the old context while the start is in flight.
           // Keep its ownership across the reply, as in upstream's start path.
           const previousTurns = new Map([
-            ...(yield* Ref.get(settledTurns)),
-            ...(yield* Ref.get(activeTurns)),
+            ...Ref.getUnsafe(settledTurns),
+            ...Ref.getUnsafe(activeTurns),
           ]);
-          const dispatch = lateStarts.begin(request.state.binding, [
-            ...request.state.retiredNativeTurnIds,
-            ...(yield* Ref.get(activeTurns)).keys(),
-            ...(yield* Ref.get(settledTurns)).keys(),
-          ]);
-          request.lateStartDispatch = dispatch;
-          pendingStartNotifications.begin(dispatch);
-          // Keep the original RPC waiter in its producer's scope after the caller
-          // times out. A replacement producer cannot acknowledge this dispatch.
-          const startCancelled = yield* Deferred.make<void>();
+          const replyTurnOwner = (turnId: string) =>
+            previousTurns.get(turnId) ??
+            Ref.getUnsafe(activeTurns).get(turnId) ??
+            Ref.getUnsafe(settledTurns).get(turnId);
+          const inlineBinding = promptedInline
+            ? runtimeBinding(request.input.providerThread, producer.generation)
+            : undefined;
+          const isAwaitingStart = () =>
+            request.state.phase === "awaiting_start" && request.state.retryOrdinal === retryOrdinal;
+          const onEnqueued = () => {
+            sourceHandoffs.forget(binding.nativeThreadId);
+            lateStarts.consumeReleasedStart(binding);
+            inlineHistory?.tryDispatch();
+            request.startDispatched = true;
+            request.startSent = true;
+            const dispatch = lateStarts.begin(
+              binding,
+              [...request.state.retiredNativeTurnIds, ...previousTurns.keys()],
+              terminalReceipt === undefined
+                ? undefined
+                : (terminal) => Deferred.doneUnsafe(terminalReceipt, Effect.succeed(terminal)),
+            );
+            request.lateStartDispatch = dispatch;
+            pendingStartNotifications.begin(dispatch);
+            if (stoppedByApp !== undefined) {
+              const stopClosed = Deferred.makeUnsafe<void>();
+              dispatch.onStartOrTerminal = () => {
+                if (dispatch.acknowledgedTurnCompleted)
+                  Deferred.doneUnsafe(stopClosed, Effect.void);
+                Deferred.doneUnsafe(startOrTerminal, Effect.void);
+              };
+              dispatch.onRetired = () => Deferred.doneUnsafe(stopClosed, Effect.void);
+              const ownsStop = () =>
+                lateStarts.ownsDispatch(dispatch) && currentGeneration() !== undefined;
+              let stopScheduled = false;
+              let stopEnqueued = false;
+              request.forwardPendingStartStop = Effect.gen(function* () {
+                // The app worker can become idle before the original ACK names a turn.
+                if (!ownsStop() || !(yield* stoppedByApp) || !ownsStop()) return false;
+                lateStarts.markUnknown(dispatch, { retainForStop: true });
+                const turnId = dispatch.nativeTurnId;
+                if (turnId === undefined) return true;
+                const canEnqueue = () =>
+                  !stopEnqueued &&
+                  !dispatch.overflow &&
+                  !dispatch.conflictingTurnActivity &&
+                  (dispatch.observedTurnId === undefined || dispatch.observedTurnId === turnId) &&
+                  !dispatch.acknowledgedTurnCompleted &&
+                  ownsStop() &&
+                  replyTurnOwner(turnId) === undefined;
+                if (!stopScheduled && canEnqueue()) {
+                  stopScheduled = true;
+                  // A queued ACK names the original turn but Codex cannot
+                  // interrupt it until it starts. The producer owns the wait.
+                  yield* Effect.gen(function* () {
+                    yield* Deferred.await(startOrTerminal);
+                    if (!canEnqueue()) return;
+                    yield* requestRootInterrupt(producer, binding.nativeThreadId, turnId, {
+                      canEnqueue,
+                      onEnqueued: () => {
+                        stopEnqueued = true;
+                      },
+                    }).pipe(
+                      Effect.raceFirst(Deferred.await(stopClosed)),
+                      Effect.catch((cause) =>
+                        cause._tag === "CodexInterruptAcknowledgementTimeout"
+                          ? Effect.logWarning("Codex did not acknowledge Stop for a late start.")
+                          : stopEnqueued
+                            ? Effect.logWarning(
+                                "Codex could not interrupt an acknowledged late start.",
+                              )
+                            : Effect.void,
+                      ),
+                    );
+                  }).pipe(
+                    Effect.interruptible,
+                    Effect.forkIn(producer.scope, { startImmediately: true }),
+                  );
+                }
+                return true;
+              });
+            }
+            if (
+              inlineHistory === undefined ||
+              inlineBinding === undefined ||
+              terminalReceipt === undefined
+            )
+              return;
+            const closeStopOnRetirement = dispatch.onRetired;
+            dispatch.onRetired = () => {
+              closeStopOnRetirement?.();
+              Deferred.doneUnsafe(terminalReceipt, Effect.succeed(null));
+            };
+            request.reconcileLateInline = inlineHistory
+              .reconcileLate(
+                terminalReceipt,
+                inlineBinding,
+                request.input,
+                (terminal) =>
+                  currentGeneration() !== undefined &&
+                  lateStarts.ownsLateTerminal(dispatch, terminal),
+                (terminal) => lateStarts.releaseLateTerminal(dispatch, terminal),
+              )
+              .pipe(
+                Effect.interruptible,
+                Effect.forkIn(producer.scope, { startImmediately: true }),
+                Effect.asVoid,
+              );
+          };
+          const unverifiedRejection = () =>
+            toProtocolError("Codex did not confirm that it rejected the turn start");
+          const reconcileRejection = Effect.fnUntraced(function* (
+            error: CodexErrors.CodexAppServerError,
+            proof: CodexStartRejectionProof,
+          ) {
+            // A wire rejection can be contradicted while SQLite commits. Keep the
+            // existing pending event and live hold until there is independent proof.
+            if (inlineHistory?.hasPendingHandoffs)
+              return yield* toProtocolError("Codex inline history delivery remains uncertain.");
+            // With no pending history marker this only releases the live dispatch. Later
+            // activity can constrain later dispatches without undoing a stored write.
+            if (!proof.release()) return yield* unverifiedRejection();
+            request.startDispatched = false;
+            return yield* error;
+          });
+          // Keep the original RPC waiter in its producer's scope so it can
+          // reconcile an exact reply after the caller's deadline.
           request.pendingStartCancelled = startCancelled;
-          const pendingStart = yield* producer.client
-            .request("turn/start", retryOrdinal === 0 ? params : { ...params, input: [] })
-            .pipe(
-              Effect.tap((started) =>
-                Effect.sync(() => {
-                  if (producer.active && producer === currentProducer)
-                    lateStarts.acknowledge(dispatch, producer.generation, started.turn.id);
+          let sendClosed = false;
+          const pendingStart = yield* Effect.suspend(() => {
+            if (!isAwaitingStart()) return Effect.undefined;
+            return withRequestAdmission(
+              producer.client.request(
+                "turn/start",
+                retryOrdinal === 0 ? params : { ...params, input: [] },
+              ),
+              {
+                canEnqueue: () =>
+                  !sendClosed &&
+                  !Deferred.isDoneUnsafe(startCancelled) &&
+                  isAwaitingStart() &&
+                  currentGeneration() !== undefined &&
+                  currentCapacityBinding(request) &&
+                  !hasUnknownNativeStart() &&
+                  !lateStarts.blocksStart(binding) &&
+                  !hasQueuedRootStop(producer, binding.nativeThreadId) &&
+                  (inlineHistory?.canDispatch() ?? true),
+                onEnqueued,
+              },
+            ).pipe(
+              Effect.flatMap((started) =>
+                Effect.gen(function* () {
+                  const generation = currentGeneration();
+                  const dispatch = request.lateStartDispatch;
+                  if (
+                    dispatch !== undefined &&
+                    generation !== undefined &&
+                    replyTurnOwner(started.turn.id) === undefined
+                  ) {
+                    lateStarts.acknowledge(
+                      dispatch,
+                      generation,
+                      started.turn.id,
+                      params.additionalContext,
+                      promptedInline
+                        ? () => inlineHistory.markAcknowledged(started.turn.startedAt === null)
+                        : undefined,
+                    );
+                    if (
+                      dispatch.nativeTurnId === started.turn.id &&
+                      (started.turn.startedAt !== null ||
+                        dispatch.startedTurnIds.has(started.turn.id) ||
+                        dispatch.acknowledgedTurnCompleted)
+                    )
+                      dispatch.onStartOrTerminal?.();
+                    // The ordinary ACK must bind before subsequent native frames can
+                    // complete the turn or close the producer. The cancelled caller
+                    // checks Stop in finishUnknownCapacityStart when it already has
+                    // an ACK. Check here if the caller has already relinquished it.
+                    if (
+                      dispatch.unknown &&
+                      (yield* request.forwardPendingStartStop ?? Effect.succeed(false))
+                    ) {
+                      return { kind: "stopped" as const };
+                    }
+                  }
+                  return { kind: "acknowledged" as const, started };
                 }),
               ),
-              Effect.forkIn(producer.scope, { startImmediately: true }),
+              Effect.catch(
+                Effect.fnUntraced(function* (error) {
+                  const dispatch = request.lateStartDispatch;
+                  if (dispatch === undefined) {
+                    // A native Goal successor can adopt an unsent capacity retry.
+                    if (request.state.phase === "running" && !request.startSent) return undefined;
+                    return yield* error;
+                  }
+                  const rejection = lateStarts.reject(dispatch, currentGeneration, error);
+                  // Never expose an ambiguous response as proof of prompt non-application.
+                  if (rejection.kind === "unverified") return yield* unverifiedRejection();
+                  if (rejection.kind === "not_applied") {
+                    if (rejection.canReconcileLate)
+                      return yield* reconcileRejection(error, rejection);
+                    return { kind: "rejected" as const, error, proof: rejection };
+                  }
+                  return yield* error;
+                }),
+              ),
             );
-          // Stop ends only this caller's wait; the producer retains the original RPC
-          // so its exact acknowledgement and completion can reconcile the unknown effect.
-          const started = yield* Fiber.join(pendingStart).pipe(
+          }).pipe(Effect.forkIn(producer.scope, { startImmediately: true }));
+          // Stop ends the caller's wait and leaves reconciliation to the producer.
+          const reply = yield* Fiber.join(pendingStart).pipe(
             Effect.raceFirst(
               Deferred.await(startCancelled).pipe(
                 Effect.andThen(
-                  toProtocolError(
-                    "Codex start was cancelled before acknowledgement; its native outcome remains unknown.",
+                  Effect.suspend(() =>
+                    toProtocolError(
+                      request.startSent
+                        ? "Codex start was cancelled before acknowledgement; its native outcome remains unknown."
+                        : "Codex start was cancelled before it reached the outgoing queue.",
+                    ),
                   ),
                 ),
               ),
             ),
             Effect.timeout(CODEX_START_ACK_TIMEOUT_MS),
+            Effect.onError(() =>
+              Effect.suspend(() => {
+                if (request.startSent) return Effect.void;
+                sendClosed = true;
+                return Fiber.interrupt(pendingStart);
+              }),
+            ),
           );
-          const previousTurn =
-            previousTurns.get(started.turn.id) ??
-            (yield* Ref.get(activeTurns)).get(started.turn.id) ??
-            (yield* Ref.get(settledTurns)).get(started.turn.id);
+          if (reply === undefined) return;
+          if (reply.kind === "stopped")
+            return yield* toProtocolError(
+              "Codex acknowledged the start after the application run was stopped.",
+            );
+          if (reply.kind === "rejected") return yield* reconcileRejection(reply.error, reply.proof);
+          const dispatch = request.lateStartDispatch;
+          if (dispatch === undefined) return yield* unverifiedRejection();
+          const started = reply.started;
+          const previousTurn = replyTurnOwner(started.turn.id);
           if (
+            currentGeneration() !== undefined &&
             previousTurn !== undefined &&
             (previousTurn.input.attemptId !== request.input.attemptId ||
               previousTurn.input.runId !== request.input.runId)
@@ -10160,8 +11087,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (
             request.state.phase !== "awaiting_start" ||
             request.state.retryOrdinal !== retryOrdinal ||
+            currentGeneration() === undefined ||
             !currentCapacityBinding(request) ||
             hasUnknownNativeStart() ||
+            dispatch.nativeTurnId !== started.turn.id ||
             request.state.retiredNativeTurnIds.includes(started.turn.id) ||
             (retryOrdinal > 0 &&
               ((yield* Ref.get(activeTurns)).has(started.turn.id) ||
@@ -10193,12 +11122,64 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (earlyCompletion !== undefined) yield* handleNativeCompletion(earlyCompletion);
             }),
           );
+          const queuedStartStop =
+            retryOrdinal === 0 && started.turn.startedAt === null
+              ? yield* CodexQueuedStartStop
+              : undefined;
+          const acknowledgeSourceHandoff =
+            !dispatch.unknown && retryOrdinal === 0 && params.input.length > 0
+              ? yield* sourceHandoffs.send(
+                  {
+                    instanceId: adapterOptions.instanceId,
+                    sessionId: input.providerSessionId,
+                    generation: producer.generation,
+                    threadId: request.input.threadId,
+                    providerThreadId: request.input.providerThread.id,
+                    nativeThreadId: binding.nativeThreadId,
+                    runId: request.input.runId,
+                    attemptId: request.input.attemptId,
+                    rootNodeId: request.input.rootNodeId,
+                  },
+                  producer.resolvedRuntime?.managedHandoffProfileKey,
+                  params.model,
+                  () =>
+                    currentGeneration() !== undefined &&
+                    !producer.unloadedThreads.has(binding.nativeThreadId),
+                  () =>
+                    !hasUnknownNativeStart() &&
+                    !startup.isUncertain(producer) &&
+                    capacityByThread.size === 0 &&
+                    sourceHandoffIsIdle(),
+                )
+              : undefined;
           const context = yield* registerRootTurn({
             turnInput: request.input,
             hasPrompt: retryOrdinal === 0 && params.input.length > 0,
+            ...(acknowledgeSourceHandoff === undefined ? {} : { acknowledgeSourceHandoff }),
             nativeTurnId: started.turn.id,
             startedAt: codexTimestamp(started.turn.startedAt),
             waitForNativeStart: started.turn.startedAt === null,
+            hasObservedNativeTerminal: () => dispatch.acknowledgedTurnCompleted === true,
+            ...(retryOrdinal !== 0 || started.turn.startedAt !== null
+              ? {}
+              : {
+                  prepareQueuedRoot: Effect.fnUntraced(function* (turn: ActiveCodexTurnContext) {
+                    if (promptedInline)
+                      turn.queuedInlineDelivery = {
+                        producer,
+                        record: inlineHistory.recordQueuedDelivery,
+                      };
+                    // Install the shared Stop receipt before publishing the active turn.
+                    if (queuedStartStop !== undefined && turn.nativeStartReady !== undefined) {
+                      yield* retainRootStop(
+                        turn,
+                        producer,
+                        binding.nativeThreadId,
+                        queuedStartStop(turn.providerTurnId),
+                      );
+                    }
+                  }),
+                }),
           });
           // A replay overflow or cancellation after this ACK must still close the registered root.
           request.acknowledgedContext ??= context;
@@ -10228,11 +11209,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             producer === currentProducer &&
             !dispatch.unknown &&
             (currentCapacityBinding(request) || request.terminalEmitted);
-          while (canReplayPendingStart()) {
-            const replay = pendingStartNotifications.take(dispatch);
-            if (replay === undefined) break;
-            yield* replay;
-          }
+          yield* Effect.gen(function* () {
+            while (canReplayPendingStart()) {
+              const replay = pendingStartNotifications.take(dispatch);
+              if (replay === undefined) break;
+              yield* replay;
+            }
+          }).pipe(Effect.provideService(CodexStartReplayDispatch, dispatch));
           pendingStartNotifications.clear(dispatch);
           if (!canReplayPendingStart())
             return yield* toProtocolError(
@@ -10254,6 +11237,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const pauseActiveGoal = Effect.fn("CodexAdapterV2.pauseActiveGoal")(function* (
           providerThread: OrchestrationV2ProviderThread,
           targetProducer?: CodexRuntimeProducer,
+          ownsStop?: () => boolean,
         ) {
           const producer = targetProducer ?? (yield* CodexProducerContext) ?? currentProducer;
           const nativeThreadId = yield* getNativeThreadId(providerThread);
@@ -10269,6 +11253,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           // Goal control is best effort, but only a matching native acknowledgement
           // proves a persisted pause. An unknown write must never be replayed.
           const result = yield* Effect.gen(function* () {
+            if (ownsStop?.() === false) return "inactive";
             if (!current()) return "context_changed";
             const trackedGoal = goalsByNativeThread.get(nativeThreadId);
             const response = goalsByNativeThread.has(nativeThreadId)
@@ -10280,6 +11265,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   .pipe(
                     Effect.flatMap(Schema.decodeUnknownEffect(CodexSchema.V2ThreadGoalGetResponse)),
                   );
+            if (ownsStop?.() === false) return "inactive";
             if (!current()) return "context_changed";
             if (response.goal === null) return "inactive";
             if (response.goal === undefined) return "missing_goal";
@@ -10289,17 +11275,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               threadId: nativeThreadId,
               status: "paused",
             });
+            if (ownsStop?.() === false) return "inactive";
             if (!current()) return "context_changed";
-            const acknowledgement = goalsByNativeThread.has(nativeThreadId)
-              ? yield* producer.client.request("thread/goal/set", {
+            const pause = goalsByNativeThread.has(nativeThreadId)
+              ? producer.client.request("thread/goal/set", {
                   threadId: nativeThreadId,
                   status: "paused",
                 })
-              : yield* producer.client.raw
+              : producer.client.raw
                   .request("thread/goal/set", { threadId: nativeThreadId, status: "paused" })
                   .pipe(
                     Effect.flatMap(Schema.decodeUnknownEffect(CodexSchema.V2ThreadGoalSetResponse)),
                   );
+            const acknowledgement = yield* ownsStop === undefined
+              ? pause
+              : withRequestAdmission(pause, { canEnqueue: () => current() && ownsStop() });
+            if (ownsStop?.() === false) return "inactive";
             if (!current()) return "context_changed";
             return acknowledgement.goal.threadId === nativeThreadId &&
               acknowledgement.goal.status === "paused"
@@ -10309,11 +11300,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.timeout("1 second"),
             Effect.catch((cause) =>
               Effect.succeed(
-                cause._tag === "TimeoutError"
-                  ? "timeout"
-                  : cause._tag === "CodexAppServerRequestError" && cause.code === -32601
-                    ? "unsupported"
-                    : "goal_rpc_or_decode_error",
+                ownsStop?.() === false
+                  ? "inactive"
+                  : cause._tag === "TimeoutError"
+                    ? "timeout"
+                    : cause._tag === "CodexAppServerRequestError" && cause.code === -32601
+                      ? "unsupported"
+                      : "goal_rpc_or_decode_error",
               ),
             ),
             Effect.exit,
@@ -10386,6 +11379,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return yield* toProtocolError(
                   "Codex has an unconfirmed or closed native session and cannot send another turn.",
                 );
+              const issuer = currentProducer;
+              if (!appThreadByNativeThread.has(threadId)) {
+                appThreadByNativeThread.set(threadId, turnInput.threadId);
+                yield* reportStartupPhase();
+              }
               const previous = capacityByThread.get(threadId);
               if (
                 previous !== undefined &&
@@ -10413,9 +11411,64 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const models =
                 adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
               const config = yield* readCodexConfig(turnInput.runtimePolicy.cwd);
+              const pinned = pinnedStdioMcpServers.get(issuer)?.get(threadId);
+              const stdioServers =
+                config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers);
+              if (
+                pinned !== undefined &&
+                stdioServers !== undefined &&
+                [...pinned].some((server) => !stdioServers.includes(server))
+              ) {
+                const stillOwns = () =>
+                  issuer === currentProducer &&
+                  issuer.active &&
+                  ownsNativeBinding(issuer, threadId, turnInput.providerThread.id);
+                yield* turnInput.revalidateStartAdmission ?? Effect.void;
+                if (
+                  !stillOwns() ||
+                  turnInput.nativeCreationGuard !== undefined ||
+                  (yield* findActiveTurnByNativeThreadId(threadId)) !== undefined ||
+                  (yield* (
+                    runtime.hasPendingBackgroundWorkForThread?.(turnInput.providerThread) ??
+                    Effect.succeed(false)
+                  ))
+                )
+                  return yield* toProtocolError(
+                    "Codex cannot reload the captured MCP settings while native work is unresolved.",
+                  );
+                yield* runtime.unloadThread!({
+                  providerThread: turnInput.providerThread,
+                  awaitClosed: true,
+                });
+                yield* turnInput.revalidateStartAdmission ?? Effect.void;
+                if (!stillOwns() || threadRetirements.owns(issuer, threadId))
+                  return yield* toProtocolError(
+                    "The captured Codex thread changed before reloading its MCP settings.",
+                  );
+                const resumed = yield* resumeNativeThread(threadId, stdioServers, {
+                  excludeTurns: true,
+                  ...codexThreadRuntimeParams({
+                    threadId: turnInput.threadId,
+                    mcpSession,
+                    stdioMcpServers: stdioServers,
+                  }),
+                }).pipe(Effect.provideService(CodexProducerContext, issuer));
+                if (!stillOwns() || resumed.thread.id !== threadId)
+                  return yield* toProtocolError(
+                    "Codex did not reload the captured native conversation.",
+                  );
+                issuer.unloadedThreads.delete(threadId);
+              }
               const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
+              const ownsModelSelection =
+                turnInput.modelSelection.instanceId === adapterOptions.instanceId;
               const turnStartParams = yield* buildCodexTurnStartParams({
-                cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
+                ...(ownsModelSelection
+                  ? {
+                      models,
+                      cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
+                    }
+                  : {}),
                 ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
                 nativeThreadId: threadId,
                 codexInput,
@@ -10430,20 +11483,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   : { agentFeedback: turnInput.agentFeedback }),
                 browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
                 deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
-                omitServiceTier: adapterOptions.resolveRuntime !== undefined,
+                subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
                 ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               });
               yield* Ref.update(pendingRootTurns, (current) => {
                 const updated = new Map(current);
                 updated.set(threadId, { turnInput, hasPrompt: codexInput.length > 0 });
                 return updated;
-              });
-              yield* Ref.update(additionalContextByThread, (current) => {
-                const next = new Map(current);
-                if (turnStartParams.additionalContext)
-                  next.set(threadId, turnStartParams.additionalContext);
-                else next.delete(threadId);
-                return next;
               });
               request = makeCapacityRequest(
                 turnInput,
@@ -10613,17 +11659,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         /** Resolve Stop after pausing; Codex can settle or continue to a newer turn while pause is in flight. */
         const resolveGoalStopTarget = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2InterruptInput,
+          ownsStop?: () => boolean,
         ) {
+          const exactTurn = {
+            turnInput,
+            goalTurns: [] as ReadonlyArray<ActiveCodexTurnContext>,
+            goalPauseIssue: undefined,
+            settledGoalHold: false,
+          };
           const goalThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
-          if (goalThreadId == null || turnInput.preserveGoal === true) {
-            return {
-              turnInput,
-              goalTurns: [] as ReadonlyArray<ActiveCodexTurnContext>,
-              goalPauseIssue: undefined,
-            };
+          if (goalThreadId == null || turnInput.preserveGoal === true || ownsStop?.() === false) {
+            return exactTurn;
           }
           goalsPausedForWake.delete(goalThreadId);
-          goalStops.set(goalThreadId, (goalStops.get(goalThreadId) ?? 0) + 1);
+          const releaseStop = holdGoalStop(goalThreadId, ownsStop);
           return yield* Effect.gen(function* () {
             // The run can settle while the pause is in flight, which drops its record.
             const requestedTurnId = latestRunTurnId(turnInput.providerTurnId);
@@ -10635,16 +11684,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
               ...(heldBefore?.providerTurnId === requestedTurnId ? [heldBefore] : []),
             ];
+            if (ownsStop?.() === false) return exactTurn;
             const activation = goalActivations.get(goalThreadId);
             if (activation !== undefined) activation.stopped = true;
-            const goalPauseIssue = yield* pauseActiveGoal(turnInput.providerThread);
-            if (goalPauseIssue === undefined) {
-              const goal = goalsByNativeThread.get(goalThreadId);
-              if (goal?.status === "active")
-                goalsByNativeThread.set(goalThreadId, { ...goal, status: "paused" });
-            }
+            const goalPauseIssue = yield* pauseActiveGoal(
+              turnInput.providerThread,
+              undefined,
+              ownsStop,
+            );
             return yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {
+                if (ownsStop?.() === false) return exactTurn;
+                if (goalPauseIssue === undefined) {
+                  const goal = goalsByNativeThread.get(goalThreadId);
+                  if (goal?.status === "active")
+                    goalsByNativeThread.set(goalThreadId, { ...goal, status: "paused" });
+                }
                 const providerTurnId = latestRunTurnId(turnInput.providerTurnId);
                 const hold = goalHolds.get(goalThreadId);
                 const held = hold !== undefined && hold.context.providerTurnId === providerTurnId;
@@ -10656,39 +11711,43 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ]),
                 );
                 if (!held || !(yield* canEmitFor((yield* CodexProducerContext) ?? currentProducer)))
-                  return { turnInput: { ...turnInput, providerTurnId }, goalTurns, goalPauseIssue };
+                  return {
+                    ...exactTurn,
+                    turnInput: { ...turnInput, providerTurnId },
+                    goalTurns,
+                    goalPauseIssue,
+                  };
+                if (ownsStop?.() === false) return exactTurn;
                 goalHolds.delete(goalThreadId);
                 yield* settleGoalHold(hold, "interrupted");
                 return {
-                  turnInput: { ...turnInput, providerTurnId, requestRuntimeRestart: true },
+                  turnInput: {
+                    ...turnInput,
+                    providerTurnId,
+                    ...(ownsStop === undefined ? { requestRuntimeRestart: true } : {}),
+                  },
                   goalTurns,
                   goalPauseIssue,
+                  settledGoalHold: true,
                 };
               }),
             );
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                const stops = (goalStops.get(goalThreadId) ?? 1) - 1;
-                if (stops > 0) goalStops.set(goalThreadId, stops);
-                else goalStops.delete(goalThreadId);
-              }),
-            ),
-          );
+          }).pipe(Effect.ensuring(Effect.sync(releaseStop)));
         });
 
         // Codex refuses to resume a session archived elsewhere until it is unarchived, and
         // one it is still unloading after thread/unsubscribe until it emits thread/closed.
         const resumeNativeThread = Effect.fn("CodexAdapterV2.resumeNativeThread")(function* (
           threadId: string,
+          stdioMcpServers: ReadonlyArray<string>,
           params: Record<string, unknown>,
         ) {
           const producer = (yield* CodexProducerContext) ?? currentProducer;
           const resume = startup.observe(
             producer,
-            producer.client.raw
-              .request("thread/resume", { threadId, ...params })
-              .pipe(Effect.flatMap(decodeCodexResumeMetadata)),
+            requestThreadResume(producer, threadId, params).pipe(
+              Effect.flatMap(decodeCodexResumeMetadata),
+            ),
             "binding",
             "thread/resume",
           );
@@ -10708,16 +11767,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     .pipe(Effect.andThen(resume));
                 }
                 if (/\bthread \S+ is closing\b/i.test(cause.errorMessage)) {
-                  const closing = producer.threadClosings.get(threadId);
-                  return (
-                    closing === undefined
-                      ? Effect.void
-                      : Deferred.await(closing).pipe(Effect.timeoutOption("10 seconds"))
-                  ).pipe(Effect.andThen(resume));
+                  return threadRetirements
+                    .awaitIdleClose(producer, threadId)
+                    .pipe(Effect.timeoutOption("10 seconds"), Effect.andThen(resume));
                 }
                 return Effect.fail(cause);
               },
             }),
+            Effect.tap((response) =>
+              Effect.sync(() => {
+                if (response.thread.id === threadId)
+                  pinStdioMcpServers(producer, threadId, stdioMcpServers);
+              }),
+            ),
           );
         });
 
@@ -10734,14 +11796,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           threadId: string,
           codexInput: ReturnType<typeof toCodexInput>,
         ) {
-          goalsPausedForWake.delete(threadId);
+          const pausedForWake = goalsPausedForWake.delete(threadId);
           // Hold fast first turns until activation.
-          const activation = { stopped: false };
+          const activation = { input: turnInput, stopped: false };
           goalActivations.set(threadId, activation);
           yield* Effect.gen(function* () {
-            yield* applyThreadName(threadId, turnInput.appThread.title);
-            yield* startNativeTurn(turnInput, yield* codexInput);
+            yield* Effect.gen(function* () {
+              yield* applyThreadName(threadId, turnInput.appThread.title);
+              yield* startNativeTurn(turnInput, yield* codexInput);
+            }).pipe(
+              // A wake turn that never started leaves the goal waiting for the next wake.
+              Effect.onError(() =>
+                Effect.sync(() => {
+                  if (
+                    pausedForWake &&
+                    !activation.stopped &&
+                    goalsByNativeThread.get(threadId)?.status === "paused"
+                  ) {
+                    goalsPausedForWake.add(threadId);
+                  }
+                }),
+              ),
+            );
             if (activation.stopped) return;
+            // A blocked update can land while the first turn starts; do not force active.
+            if (goalsByNativeThread.get(threadId)?.status === "blocked") return;
             const { goal } = yield* client.request("thread/goal/set", {
               threadId,
               status: "active",
@@ -10792,7 +11871,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ),
               );
             const current = yield* readGoal;
-            goalsByNativeThread.set(threadId, current);
+            recordNativeGoal(threadId, current);
             if (command.type === "show") {
               return yield* completeGoalCommandTurn(
                 turnInput,
@@ -10898,7 +11977,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 readStdioMcpServers(undefined),
               ]).pipe(
                 Effect.flatMap(([mcpSession, stdioMcpServers]) =>
-                  resumeNativeThread(threadId, {
+                  resumeNativeThread(threadId, stdioMcpServers, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
                       threadId: providerThread.appThreadId,
@@ -11026,6 +12105,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           backgroundTasksEndWithProcess: true,
           // Idle release can beat delayed subagent resumes: Codex reports them completed between turns with no resume-expected signal.
           hasPendingBackgroundWork: Effect.gen(function* () {
+            if (
+              currentProducer.active &&
+              (lateStarts.hasPendingStop(currentProducer.generation) ||
+                hasQueuedRootStop(currentProducer))
+            )
+              return true;
             if (Array.from(capacityByThread.values()).some(capacityWorkPending)) return true;
             for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
               if (items.size > 0) {
@@ -11163,7 +12248,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
           // Untraced: the run's event stream calls this once per provider event.
           hasPendingBackgroundWorkForThread: Effect.fnUntraced(function* (providerThread) {
-            const request = capacityByThread.get(providerThread.nativeThreadRef?.nativeId ?? "");
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            const producer = currentProducer;
+            if (
+              nativeThreadId != null &&
+              ownsNativeBinding(producer, nativeThreadId, providerThread.id) &&
+              (lateStarts.hasPendingStop(producer.generation, nativeThreadId) ||
+                hasQueuedRootStop(producer, nativeThreadId))
+            )
+              return true;
+            const request = capacityByThread.get(nativeThreadId ?? "");
             if (
               request !== undefined &&
               request.input.providerThread.id === providerThread.id &&
@@ -11198,16 +12292,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               yield* guard;
               yield* ensureInitialized;
+              const revalidate = ((yield* CurrentRevalidation) ?? Effect.void).pipe(
+                Effect.mapError((cause) => new UnappliedEnsureThread(threadInput.threadId, cause)),
+              );
+              yield* revalidate;
               yield* readRoutedCodexAccount(
                 producer.client,
                 threadInput.runtimePolicy,
                 codexProducerEnvironment(producer),
+              ).pipe(
+                Effect.mapError((cause) => new UnappliedEnsureThread(threadInput.threadId, cause)),
               );
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy.cwd);
               const mcpSession = yield* mcpSessions.read(threadInput.threadId);
+              const models =
+                adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
               yield* guard;
               yield* rejectIfRetired;
               yield* admitThread(producer, threadInput.threadId);
+              yield* revalidate;
               const response = yield* startup.observe(
                 producer,
                 client.request("thread/start", {
@@ -11218,14 +12321,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     modelSelection: threadInput.modelSelection,
                     includeServiceTier: adapterOptions.resolveRuntime === undefined,
                     runtimePolicy: threadInput.runtimePolicy,
+                    reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                   }),
-                  ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                    ? { threadSource: "subagent" }
-                    : {}),
+                  threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                    ? "subagent"
+                    : "user",
                 }),
                 "binding",
                 "thread/start",
               );
+              pinStdioMcpServers(producer, response.thread.id, stdioMcpServers);
               const native = providerThreadFromCodexThread({
                 appThreadId: threadInput.threadId,
                 idAllocator,
@@ -11298,12 +12403,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       () => producer.active && producer === currentProducer,
                     )
                   : undefined;
-              const resume = resumeNativeThread(nativeThreadId, {
+              const revalidate = (yield* CurrentRevalidation) ?? Effect.void;
+              yield* revalidate;
+              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
+              const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
-                  stdioMcpServers: yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd),
+                  stdioMcpServers,
                   includeServiceTier: adapterOptions.resolveRuntime === undefined,
                   ...(threadInput.modelSelection === undefined
                     ? {}
@@ -11314,6 +12422,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               });
               const response = yield* ensureInitialized.pipe(
+                Effect.andThen(revalidate),
                 Effect.andThen(
                   readRoutedCodexAccount(
                     producer.client,
@@ -11321,6 +12430,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     codexProducerEnvironment(producer),
                   ),
                 ),
+                Effect.andThen(revalidate),
                 Effect.andThen(
                   appThreadId === null
                     ? resume
@@ -11430,7 +12540,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ),
           injectHistory: Effect.fn("CodexAdapterV2.injectHistory")(
             function* (
-              input: Parameters<NonNullable<ProviderAdapterV2SessionRuntime["injectHistory"]>>[0],
+              input: Parameters<
+                NonNullable<ProviderAdapter.ProviderAdapterV2SessionRuntime["injectHistory"]>
+              >[0],
             ) {
               const prepared = yield* Effect.gen(function* () {
                 if (hasUnknownNativeStart())
@@ -11451,25 +12563,44 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
                 yield* input.revalidateStartAdmission ?? Effect.void;
                 yield* requestAdmission("thread/inject_items", { threadId }, producer);
-                return { producer, threadId, items };
+                const canEnqueue = () =>
+                  ownsNativeBinding(producer, threadId, input.providerThread.id) &&
+                  !hasUnknownNativeStart() &&
+                  !lateStarts.blocksStart({
+                    runtimeGeneration: producer.generation,
+                    nativeThreadId: threadId,
+                  });
+                if (!canEnqueue())
+                  return yield* toProtocolError(
+                    "Codex history injection no longer has safe native admission.",
+                  );
+                return { producer, threadId, items, canEnqueue };
               }).pipe(Effect.mapError((cause) => new HistoryNotApplied({ cause })));
-              return yield* prepared.producer.client
-                .request("thread/inject_items", {
+              let enqueued = false;
+              return yield* withRequestAdmission(
+                prepared.producer.client.request("thread/inject_items", {
                   threadId: prepared.threadId,
                   items: prepared.items,
-                })
-                .pipe(
-                  Effect.as(true),
-                  Effect.catchTags({
-                    CodexAppServerRequestError: (error) => {
-                      const outcome = historyInjectionRejection(error);
-                      if (outcome === "unsupported") return Effect.succeed(false);
-                      return Effect.fail(
-                        outcome === "not_applied" ? new HistoryNotApplied({ cause: error }) : error,
-                      );
-                    },
-                  }),
-                );
+                }),
+                {
+                  canEnqueue: prepared.canEnqueue,
+                  onEnqueued: () => {
+                    enqueued = true;
+                  },
+                },
+              ).pipe(
+                Effect.mapError((cause) => (enqueued ? cause : new HistoryNotApplied({ cause }))),
+                Effect.as(true),
+                Effect.catchTags({
+                  CodexAppServerRequestError: (error) => {
+                    const outcome = historyInjectionRejection(error);
+                    if (outcome === "unsupported") return Effect.succeed(false);
+                    return Effect.fail(
+                      outcome === "not_applied" ? new HistoryNotApplied({ cause: error }) : error,
+                    );
+                  },
+                }),
+              );
             },
             Effect.mapError(
               (cause) =>
@@ -11489,6 +12620,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
             return Effect.gen(function* () {
               yield* rejectIfRetired;
+              const projectedGoal = turnInput.providerThread.goal;
+              if (
+                !continuation &&
+                nativeThreadId != null &&
+                projectedGoal?.status === "paused" &&
+                projectedGoal.resumeOnWake === true &&
+                !goalsByNativeThread.has(nativeThreadId)
+              ) {
+                const observed = yield* client
+                  .request("thread/goal/get", { threadId: nativeThreadId })
+                  .pipe(Effect.timeoutOption(STOP_REQUEST_BUDGET_MS));
+                if (Option.isNone(observed))
+                  return yield* toProtocolError(
+                    "Codex could not verify the native goal before prompt delivery.",
+                  );
+                const { goal } = observed.value;
+                recordNativeGoal(
+                  nativeThreadId,
+                  goal == null ? null : providerGoalFromCodex(goal),
+                  projectedGoal,
+                );
+              }
               if (
                 !continuation &&
                 nativeThreadId != null &&
@@ -11521,7 +12674,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
-              return yield* boundedSteer({
+              yield* boundedSteer({
                 instanceId: adapterOptions.instanceId,
                 target: providerThreadTarget(turnInput.providerThread, turnInput.threadId),
                 prepare: Effect.gen(function* () {
@@ -11562,7 +12715,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   const producer = currentProducer;
                   const codexInput = yield* toCodexInput(turnInput);
                   // Steer has no additionalContext field, so send changed notes as quoted input.
-                  const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
+                  const sentContext = lateStarts.acceptedContext(threadId);
                   const unsentNotes = (turnInput.appContext ?? []).filter(
                     (entry) => sentContext?.[entry.key]?.value !== entry.text,
                   );
@@ -11612,42 +12765,44 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       nativeTurnId: activeTurn.nativeTurnId,
                     },
                     producerScope: producer.scope,
-                    send: Effect.suspend(() =>
-                      currentTarget()
-                        ? producer.client
-                            .request("turn/steer", {
-                              expectedTurnId: capturedTurn.nativeTurnId,
-                              input: steerInput,
-                              threadId,
-                            })
-                            .pipe(
-                              Effect.tap(() =>
-                                unsentNotes.length === 0
-                                  ? Effect.void
-                                  : Ref.update(additionalContextByThread, (current) =>
-                                      currentTarget()
-                                        ? new Map(current).set(threadId, {
-                                            ...current.get(threadId),
-                                            ...Object.fromEntries(
-                                              unsentNotes.map((entry) => [
-                                                entry.key,
-                                                { kind: "untrusted" as const, value: entry.text },
-                                              ]),
-                                            ),
-                                          })
-                                        : current,
-                                    ),
-                              ),
-                            )
-                        : Effect.fail(
-                            CodexErrors.CodexAppServerRequestError.invalidRequest(
-                              "Codex steer target changed before dispatch.",
-                            ),
+                    send: Effect.suspend(() => {
+                      if (!currentTarget())
+                        return Effect.fail(
+                          CodexErrors.CodexAppServerRequestError.invalidRequest(
+                            "Codex steer target changed before dispatch.",
                           ),
-                    ),
+                        );
+                      const acceptContext =
+                        unsentNotes.length === 0
+                          ? undefined
+                          : lateStarts.prepareContextUpdate(threadId, (current) => ({
+                              ...current,
+                              ...Object.fromEntries(
+                                unsentNotes.map((entry) => [
+                                  entry.key,
+                                  { kind: "untrusted" as const, value: entry.text },
+                                ]),
+                              ),
+                            }));
+                      return producer.client
+                        .request("turn/steer", {
+                          expectedTurnId: capturedTurn.nativeTurnId,
+                          input: steerInput,
+                          threadId,
+                        })
+                        .pipe(
+                          Effect.tap(({ turnId }) =>
+                            Effect.sync(() => {
+                              if (turnId === capturedTurn.nativeTurnId && currentTarget())
+                                acceptContext?.();
+                            }),
+                          ),
+                        );
+                    }),
                   };
                 }),
               }).pipe(Effect.provideService(ControlAdmission.ControlAdmission, controlAdmission));
+              if (turnInput.onNativeSteerOutcome !== undefined) return "provider_accepted" as const;
             },
             (effect, turnInput) =>
               effect.pipe(
@@ -11681,22 +12836,69 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           // shut the native thread (and its MCP servers) down once it is idle.
           unloadThread: Effect.fn("CodexAdapterV2.unloadThread")(
             function* (unloadInput) {
-              const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
+              const thread = unloadInput.providerThread;
+              const nativeThreadId = yield* getNativeThreadId(thread);
               const producer = currentProducer;
+              const generation = thread.runtimeIdentity?.runtimeGeneration;
+              if (generation !== undefined && generation !== producer.generation) {
+                if (unloadInput.awaitClosed === true)
+                  return yield* toProtocolError(
+                    "The captured Codex generation changed before handoff.",
+                  );
+                return;
+              }
+              const binding =
+                generation === producer.generation &&
+                producer.bindings.get(nativeThreadId)?.id === thread.id
+                  ? runtimeBinding(thread, producer.generation)
+                  : undefined;
+              if (unloadInput.awaitClosed === true && binding === undefined)
+                return yield* toProtocolError(
+                  "Codex handoff cannot prove the current native binding.",
+                );
               sessionApprovals.delete(nativeThreadId);
               const request = capacityByThread.get(nativeThreadId);
               if (request !== undefined) yield* cancelCapacityRequest(request, "closed");
               // Archive also unloads, inline and without thread/closed; resumeNativeThread
               // unarchives it on the next turn.
-              if (unloadInput.archive === true) {
-                yield* producer.client.request("thread/archive", { threadId: nativeThreadId });
-              } else {
-                // A resume may already wait on the pending entry; replacing it would strand that wait.
-                if (!producer.threadClosings.has(nativeThreadId)) {
-                  producer.threadClosings.set(nativeThreadId, yield* Deferred.make<void>());
-                }
-                yield* producer.client.request("thread/unsubscribe", { threadId: nativeThreadId });
+              const unloaded = yield* unloadInput.archive === true
+                ? threadRetirements.trackIdleArchive(
+                    producer,
+                    nativeThreadId,
+                    producer.resolvedRuntime?.config.setupMode === "managed" ? binding : undefined,
+                    producer.client.request("thread/archive", { threadId: nativeThreadId }),
+                  )
+                : threadRetirements.trackIdleUnsubscribe(
+                    producer,
+                    nativeThreadId,
+                    binding,
+                    producer.client
+                      .request("thread/unsubscribe", { threadId: nativeThreadId })
+                      .pipe(
+                        Effect.tap(({ status }) => {
+                          if (status !== "notLoaded" || unloadInput.awaitClosed !== true)
+                            return Effect.void;
+                          return threadRetirements.observeClosed(producer, nativeThreadId);
+                        }),
+                      ),
+                  );
+              if (
+                unloadInput.awaitClosed === true &&
+                binding !== undefined &&
+                unloadInput.archive !== true
+              ) {
+                const closed = yield* threadRetirements
+                  .confirmIdleClose(producer, binding)
+                  .pipe(Effect.timeoutOption(STOP_REQUEST_BUDGET_MS));
+                if (!Option.contains(closed, true))
+                  return yield* toProtocolError(
+                    "Codex did not confirm the captured thread closed.",
+                  );
+                pinnedStdioMcpServers.get(producer)?.delete(nativeThreadId);
               }
+              if (!unloaded) return;
+              producer.unloadedThreads.add(nativeThreadId);
+              sourceHandoffs.forget(nativeThreadId);
               // No turn/completed arrives for an unloaded thread, so a Stop Codex never
               // confirmed would otherwise keep its turn open for the life of the session.
               const interrupting = yield* Ref.get(interruptingNativeTurns);
@@ -11714,7 +12916,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   completedAt,
                 });
               }
-              producer.unloadedThreads.add(nativeThreadId);
             },
             (effect, unloadInput) =>
               effect.pipe(
@@ -11740,18 +12941,102 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   "Codex Stop does not match the current session and native binding.",
                 );
               let capacityInterruptContext: ActiveCodexTurnContext | undefined;
-              const recovery = capacityByThread.get(
-                requestedInput.providerThread.nativeThreadRef?.nativeId ?? "",
-              );
+              const nativeThreadId = requestedInput.providerThread.nativeThreadRef?.nativeId;
+              const retainedStop = requestedInput.retainStopAfterCallerTimeout === true;
+              const producer = (yield* CodexProducerContext) ?? currentProducer;
+              const capturedGeneration =
+                requestedInput.providerThread.runtimeIdentity?.runtimeGeneration;
+              if (
+                retainedStop &&
+                capturedGeneration !== undefined &&
+                capturedGeneration !== producer.generation
+              )
+                return yield* toProtocolError("Codex Stop belongs to an earlier producer.");
+              const matchesRetainedBinding = (context: ActiveCodexTurnContext) =>
+                context.subagent === null &&
+                context.providerThread.id === requestedInput.providerThread.id &&
+                context.providerThread.nativeThreadRef?.nativeId === nativeThreadId &&
+                context.providerThread.runtimeIdentity?.runtimeGeneration === producer.generation;
+              const matchesRequestedTurn = (context: ActiveCodexTurnContext | undefined) =>
+                context !== undefined &&
+                context.providerTurnId === requestedInput.providerTurnId &&
+                matchesRetainedBinding(context);
+              const heldGoalContext = () => goalHolds.get(nativeThreadId ?? "")?.context;
+              // Goal adoption registers the successor and publishes its lineage under this permit.
+              const requestedTurn = retainedStop
+                ? yield* turnTerminalizationPermit.withPermits(1)(
+                    Effect.sync(() => {
+                      const held = heldGoalContext();
+                      return (
+                        continuedRuns
+                          .get(requestedInput.providerTurnId)
+                          ?.find(matchesRequestedTurn) ??
+                        Array.from(Ref.getUnsafe(activeTurns).values()).find(
+                          matchesRequestedTurn,
+                        ) ??
+                        (matchesRequestedTurn(held) ? held : undefined)
+                      );
+                    }),
+                  )
+                : undefined;
+              const matchesAttempt = (
+                left: ProviderAdapter.ProviderAdapterV2TurnInput,
+                right: ProviderAdapter.ProviderAdapterV2TurnInput,
+              ) => left.runId === right.runId && left.attemptId === right.attemptId;
+              const ownsRetainedTurn = (
+                context: ActiveCodexTurnContext | undefined,
+              ): context is ActiveCodexTurnContext =>
+                context !== undefined &&
+                matchesRetainedBinding(context) &&
+                (context.providerTurnId === requestedInput.providerTurnId ||
+                  (requestedTurn !== undefined &&
+                    matchesAttempt(requestedTurn.input, context.input)));
+              const ownsRetainedCapacity = (request: CapacityRequest) =>
+                currentCapacityBinding(request) &&
+                request.state.binding.runtimeGeneration === producer.generation &&
+                request.input.providerThread.id === requestedInput.providerThread.id &&
+                (ownsRetainedTurn(request.acknowledgedContext) ||
+                  ownsRetainedTurn(request.continuationOf) ||
+                  (requestedTurn !== undefined &&
+                    matchesAttempt(requestedTurn.input, request.input)));
+              const recovery = capacityByThread.get(nativeThreadId ?? "");
               const ownsRecovery =
                 recovery !== undefined &&
-                recovery.input.providerThread.id === requestedInput.providerThread.id;
-              // Jones: Stop withdraws a scheduled capacity retry before resolving its target.
+                recovery.input.providerThread.id === requestedInput.providerThread.id &&
+                (!retainedStop || ownsRetainedCapacity(recovery));
+              // A retained Stop follows the captured attempt through native Goal turns,
+              // including the interval after completion when there is only a Goal hold.
+              const ownsGoalStop = retainedStop
+                ? () => {
+                    if (
+                      nativeThreadId == null ||
+                      !ownsNativeBinding(
+                        producer,
+                        nativeThreadId,
+                        requestedInput.providerThread.id,
+                      ) ||
+                      producer.unloadedThreads.has(nativeThreadId)
+                    )
+                      return false;
+                    const current = capacityByThread.get(nativeThreadId);
+                    const activation = goalActivations.get(nativeThreadId);
+                    const matchesActivation = (owner: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+                      activation === undefined || matchesAttempt(activation.input, owner);
+                    if (current !== undefined)
+                      return (
+                        current.state.phase !== "terminal" &&
+                        ownsRetainedCapacity(current) &&
+                        matchesActivation(current.input)
+                      );
+                    const held = heldGoalContext();
+                    return ownsRetainedTurn(held) && matchesActivation(held.input);
+                  }
+                : undefined;
               const stoppedRetry = ownsRecovery
                 ? withdrawSleepingCapacityRetry(recovery)
                 : undefined;
-              const { turnInput, goalTurns, goalPauseIssue } =
-                yield* resolveGoalStopTarget(requestedInput);
+              const { turnInput, goalTurns, goalPauseIssue, settledGoalHold } =
+                yield* resolveGoalStopTarget(requestedInput, ownsGoalStop);
               if (goalPauseIssue === "context_changed")
                 return yield* toProtocolError(
                   "Codex Stop does not match the current session and native binding.",
@@ -11806,7 +13091,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               const activeTurn =
                 activeTurnContexts.find(
-                  (candidate) => candidate.providerTurnId === turnInput.providerTurnId,
+                  (candidate) =>
+                    candidate.providerTurnId === turnInput.providerTurnId &&
+                    (!retainedStop || ownsRetainedTurn(candidate)),
                 ) ??
                 capacityInterruptContext ??
                 (turnInput.requestRuntimeRestart === true
@@ -11845,7 +13132,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   );
                 // Stop on a settled turn this process retains nothing for
                 // (released, restarted, or every command already reported).
-                if (turnInput.requestRuntimeRestart === true) return;
+                if (turnInput.requestRuntimeRestart === true || settledGoalHold) return;
                 return yield* toProtocolError(
                   `Provider turn ${turnInput.providerTurnId} is not active and cannot be interrupted.`,
                 );
@@ -11887,6 +13174,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
               let rootInterruptAcknowledged =
                 activeTurn === undefined || !registeredActiveTurns.has(activeTurn.nativeTurnId);
+              const requestTrackedInterrupt = (context: ActiveCodexTurnContext, threadId: string) =>
+                withRequestAdmission(
+                  client.request("turn/interrupt", { threadId, turnId: context.nativeTurnId }),
+                  {
+                    canEnqueue: () => true,
+                    onEnqueued: () => {
+                      // Stop bookkeeping starts before dispatch. Only a request enqueued
+                      // before native completion can affect terminal attribution.
+                      if (!observedNativeTerminals.has(context)) nativeStopsEnqueued.add(context);
+                    },
+                  },
+                );
               const cleanupInterruptState = Effect.gen(function* () {
                 yield* Ref.update(turnWaiters, (current) => {
                   const updated = new Map(current);
@@ -11944,25 +13243,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       newlyDiscovered,
                       (context) =>
                         Effect.flatMap(getNativeThreadId(context.providerThread), (threadId) =>
-                          client
-                            .request("turn/interrupt", {
-                              threadId,
-                              turnId: context.nativeTurnId,
-                            })
-                            .pipe(
-                              Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
-                              Effect.tap((result) =>
-                                Option.isNone(result)
-                                  ? Effect.logWarning(
-                                      "orchestration-v2.codex-child-interrupt-timeout",
-                                      {
-                                        nativeTurnId: context.nativeTurnId,
-                                      },
-                                    )
-                                  : Effect.void,
-                              ),
-                              Effect.asVoid,
+                          requestTrackedInterrupt(context, threadId).pipe(
+                            Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
+                            Effect.tap((result) =>
+                              Option.isNone(result)
+                                ? Effect.logWarning(
+                                    "orchestration-v2.codex-child-interrupt-timeout",
+                                    {
+                                      nativeTurnId: context.nativeTurnId,
+                                    },
+                                  )
+                                : Effect.void,
                             ),
+                            Effect.asVoid,
+                          ),
                         ).pipe(
                           Effect.catch((cause) =>
                             Effect.logWarning(
@@ -12019,25 +13313,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   activeLineage,
                   (context) =>
                     Effect.flatMap(getNativeThreadId(context.providerThread), (threadId) =>
-                      client
-                        .request("turn/interrupt", {
-                          threadId,
-                          turnId: context.nativeTurnId,
-                        })
-                        .pipe(
-                          Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
-                          Effect.tap((result) =>
-                            Option.isNone(result)
-                              ? Effect.logWarning(
-                                  "orchestration-v2.codex-child-interrupt-timeout",
-                                  {
-                                    nativeTurnId: context.nativeTurnId,
-                                  },
-                                )
-                              : Effect.void,
-                          ),
-                          Effect.asVoid,
+                      requestTrackedInterrupt(context, threadId).pipe(
+                        Effect.timeoutOption(STOP_REQUEST_BUDGET_MS),
+                        Effect.tap((result) =>
+                          Option.isNone(result)
+                            ? Effect.logWarning("orchestration-v2.codex-child-interrupt-timeout", {
+                                nativeTurnId: context.nativeTurnId,
+                              })
+                            : Effect.void,
                         ),
+                        Effect.asVoid,
+                      ),
                     ),
                   { concurrency: 8, discard: true },
                 ).pipe(Effect.timeoutOption(STOP_CHILD_BUDGET_MS));
@@ -12209,10 +13495,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         );
                     }
                     if ((yield* Ref.get(activeTurns)).get(context.nativeTurnId) !== context) return;
-                    yield* client.request("turn/interrupt", {
-                      threadId: yield* getNativeThreadId(context.providerThread),
-                      turnId: context.nativeTurnId,
-                    });
+                    yield* requestTrackedInterrupt(
+                      context,
+                      yield* getNativeThreadId(context.providerThread),
+                    );
                   },
                 );
                 let childInterruptFailure:
@@ -12255,6 +13541,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   !pendingCapacityRetries.has(activeTurn) &&
                   (yield* Ref.get(activeTurns)).get(activeTurn.nativeTurnId) === activeTurn
                 ) {
+                  const nativeThreadId = yield* getNativeThreadId(activeTurn.providerThread);
+                  const committedQueuedStop =
+                    activeTurn.nativeStartReady !== undefined &&
+                    requestedInput.committedQueuedStopAttemptId === activeTurn.input.attemptId &&
+                    matchesRequestedTurn(activeTurn) &&
+                    (capturedGeneration === undefined ||
+                      capturedGeneration === producer.generation);
+                  // A late acknowledgement can name the predecessor of the active Goal turn.
+                  const retainRootRequest =
+                    committedQueuedStop || (retainedStop && ownsRetainedTurn(activeTurn));
+                  if (retainRootRequest)
+                    yield* retainRootStop(activeTurn, producer, nativeThreadId);
                   if (activeTurn.nativeStartReady !== undefined) {
                     const startWaitMs = rootStartWaitMs(
                       (yield* Clock.currentTimeMillis) - stopStartedAt,
@@ -12262,43 +13560,63 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     const ready = yield* Deferred.await(activeTurn.nativeStartReady).pipe(
                       Effect.timeoutOption(startWaitMs),
                     );
-                    if (Option.isNone(ready))
+                    if (Option.isNone(ready)) {
+                      const stop = activeTurn.queuedRootStop;
+                      if (
+                        stop !== undefined &&
+                        Deferred.isDoneUnsafe(stop.authorized) &&
+                        (yield* deferToActiveRoots)
+                      )
+                        return true;
                       return yield* toProtocolError(
                         `Codex did not start the queued turn within ${Math.ceil(startWaitMs / 1000)} seconds; Stop could not be delivered.`,
                       );
+                    }
                   }
                   if ((yield* Ref.get(activeTurns)).get(activeTurn.nativeTurnId) === activeTurn) {
-                    const nativeThreadId = yield* getNativeThreadId(activeTurn.providerThread);
-                    yield* client
-                      .request("turn/interrupt", {
-                        threadId: nativeThreadId,
-                        turnId: activeTurn.nativeTurnId,
-                      })
-                      .pipe(
-                        Effect.timeoutOrElse({
-                          duration: STOP_REQUEST_BUDGET_MS,
-                          orElse: () =>
-                            Effect.suspend(() => {
-                              rootAcknowledgementUnknown = true;
-                              return Effect.fail(
-                                new CodexInterruptAcknowledgementTimeout({
-                                  nativeThreadId,
-                                  nativeTurnId: activeTurn.nativeTurnId,
-                                }),
-                              );
-                            }),
-                        }),
-                        Effect.tapError((cause) =>
-                          emitInterruptWarning(
-                            activeTurn,
-                            "codex_stop_acknowledgement_unknown",
-                            "Turn may still be running",
-                            cause.message,
-                          ),
-                        ),
+                    // Another Stop may have retained the request while this caller waited.
+                    const stop = activeTurn.queuedRootStop;
+                    // Leave an already-ended root to its in-progress terminal settlement.
+                    const terminalObserved = observedNativeTerminals.has(activeTurn);
+                    if (!terminalObserved && stop === undefined && retainRootRequest)
+                      return yield* toProtocolError(
+                        "Codex Stop no longer matches its native turn binding.",
                       );
+                    yield* (
+                      terminalObserved
+                        ? Effect.void
+                        : stop === undefined
+                          ? requestTrackedInterrupt(activeTurn, nativeThreadId)
+                          : sendQueuedRootStop(activeTurn, stop, nativeThreadId)
+                    ).pipe(
+                      Effect.timeoutOrElse({
+                        duration: STOP_REQUEST_BUDGET_MS,
+                        orElse: () =>
+                          Effect.suspend(() => {
+                            rootAcknowledgementUnknown = true;
+                            return Effect.fail(
+                              new CodexInterruptAcknowledgementTimeout({
+                                nativeThreadId,
+                                nativeTurnId: activeTurn.nativeTurnId,
+                              }),
+                            );
+                          }),
+                      }),
+                      Effect.tapError((cause) => {
+                        if (cause._tag === "CodexInterruptAcknowledgementTimeout")
+                          rootAcknowledgementUnknown = true;
+                        return emitInterruptWarning(
+                          activeTurn,
+                          "codex_stop_acknowledgement_unknown",
+                          "Turn may still be running",
+                          cause.message,
+                        );
+                      }),
+                    );
+                    rootInterruptAcknowledged =
+                      !terminalObserved && (stop === undefined || stop.delivery === "acknowledged");
+                    rootAcknowledgementUnknown ||= !rootInterruptAcknowledged;
                   }
-                  rootInterruptAcknowledged = true;
                 }
                 if (childInterruptFailure !== undefined) return yield* childInterruptFailure;
                 const [, completed] = yield* Effect.all(
@@ -12351,18 +13669,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.acquireUseRelease(
                 Effect.sync(() => {
                   const nativeThreadId = requestedInput.providerThread.nativeThreadRef?.nativeId;
-                  if (nativeThreadId != null)
-                    goalStops.set(nativeThreadId, (goalStops.get(nativeThreadId) ?? 0) + 1);
-                  return nativeThreadId;
+                  return nativeThreadId == null || requestedInput.retainStopAfterCallerTimeout
+                    ? undefined
+                    : holdGoalStop(nativeThreadId);
                 }),
                 () => effect,
-                (nativeThreadId) =>
-                  Effect.sync(() => {
-                    if (nativeThreadId == null) return;
-                    const stops = (goalStops.get(nativeThreadId) ?? 1) - 1;
-                    if (stops > 0) goalStops.set(nativeThreadId, stops);
-                    else goalStops.delete(nativeThreadId);
-                  }),
+                (releaseStop) =>
+                  releaseStop === undefined ? Effect.void : Effect.sync(releaseStop),
               ).pipe(
                 Effect.mapError((cause) =>
                   cause._tag === "ProviderAdapterInterruptTimeoutError"
@@ -12677,7 +13990,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           rollbackThread: Effect.fn("CodexAdapterV2.rollbackThread")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);
-              const numTurns = yield* resolveCodexRollbackTurnCount(threadInput);
+              const rollbackTurns = yield* resolveCodexRollbackTurns(threadInput);
+              const numTurns = rollbackTurns.length;
               const nativeConversationHeadRef =
                 threadInput.target.type === "provider_turn"
                   ? threadInput.target.providerTurn.nativeTurnRef
@@ -12692,6 +14006,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   messages: [],
                   runtimeRequests: [],
                 };
+              }
+              const keptNativeTurnId = nativeConversationHeadRef?.nativeId ?? null;
+              const nativeTurnIds = rollbackTurns.flatMap(
+                (turn) => turn.nativeTurnRef?.nativeId ?? [],
+              );
+              if (keptNativeTurnId === null && nativeTurnIds.length === 0) {
+                return yield* new ProviderAdapter.ProviderAdapterRollbackThreadError({
+                  driver: CODEX_PROVIDER,
+                  providerThreadId: threadInput.providerThread.id,
+                  cause: `Cannot roll back Codex thread ${threadId}: no recorded native turn IDs are available for the turns being removed.`,
+                });
               }
               const { historyMode, loaded } = yield* ensureInitialized.pipe(
                 Effect.andThen(readCodexThreadHistoryMetadata(client.raw, threadId)),
@@ -12729,12 +14054,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     currentProducer,
                     threadInput.providerThread.appThreadId ?? input.threadId,
                   );
-                const resumed = yield* resumeNativeThread(threadId, {
+                const stdioMcpServers = yield* readStdioMcpServers(undefined);
+                const resumed = yield* resumeNativeThread(threadId, stdioMcpServers, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
-                    stdioMcpServers: yield* readStdioMcpServers(undefined),
+                    stdioMcpServers,
                   }),
                 });
                 if (resumed.thread.id !== threadId) {
@@ -12755,7 +14081,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 );
               }
               const response = yield* ensureInitialized.pipe(
-                Effect.andThen(revertCodexThread(client, threadId, numTurns)),
+                Effect.andThen(
+                  keptNativeTurnId === null
+                    ? revertCodexThreadFromKnownTurns(client, threadId, nativeTurnIds)
+                    : revertCodexThreadAfterTurn(client, threadId, keptNativeTurnId, numTurns),
+                ),
               );
               turnTokenUsageByThread.delete(threadId);
               return {
@@ -12833,6 +14163,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               yield* admitThread(issuer, threadInput.targetThreadId);
               yield* ensureInitialized;
+              const revalidate = (yield* CurrentRevalidation) ?? Effect.void;
+              yield* revalidate;
               const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
               const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
               yield* readRoutedCodexAccount(
@@ -12850,6 +14182,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (sourceBinding !== undefined && issuer.bindings.get(threadId) !== sourceBinding)
               )
                 return yield* toProtocolError("Codex fork issuer changed before dispatch.");
+              yield* revalidate;
               const fork = startup.observe(
                 issuer,
                 issuer.client.request("thread/fork", {
@@ -12899,6 +14232,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (response.thread.forkedFromId != null && response.thread.forkedFromId !== threadId)
               )
                 return yield* toProtocolError("Codex fork returned an unconfirmed target.");
+              pinStdioMcpServers(issuer, response.thread.id, stdioMcpServers);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 // Only raw requests outlive this caller, on the captured issuer.
@@ -13025,6 +14359,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               "Codex has an unconfirmed native effect; another prompt is not safe.",
             );
           const nativeId = yield* getNativeThreadId(turnInput.providerThread);
+          if (
+            lateStarts.blocksStart({
+              runtimeGeneration: currentProducer.generation,
+              nativeThreadId: nativeId,
+            })
+          )
+            return yield* toProtocolError(
+              "Codex reported work after rejecting a start on this native thread.",
+            );
           yield* recoverPublication(turnInput.threadId, nativeId);
           const pending = pendingForkBindings.get(nativeId);
           if (pending !== undefined) {
@@ -13095,6 +14438,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   "The native fork's runtime revision changed before its first prompt.",
                 );
               if (
+                lateStarts.blocksStart({
+                  runtimeGeneration: currentProducer.generation,
+                  nativeThreadId: nativeId,
+                }) ||
                 (pendingRootPublications.get(currentProducer)?.size ?? 0) > 0 ||
                 (yield* Ref.get(activeTurns)).size > 0 ||
                 (yield* Ref.get(pendingRootTurns)).size > 0 ||
@@ -13255,6 +14602,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                           driver: CODEX_PROVIDER,
                           threadId: hold.context.projectionThreadId,
                           providerTurn: { ...hold.completedTurn, status: "failed", completedAt },
+                          evidenceKind: "local_failure",
                         });
                         yield* emitOrDeferRootTerminal({
                           context: hold.context,
@@ -13384,7 +14732,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               capacityByThread.size > 0 ||
               goalHolds.size > 0 ||
               goalActivations.size > 0 ||
-              goalStops.size > 0 ||
+              goalStops.keys().some(hasGoalStop) ||
               providerThread.goal?.status === "active" ||
               [...goalsByNativeThread.values()].some((goal) => goal?.status === "active") ||
               [...continuityByThread.values()].some((entry) => entry.recovery.held) ||
@@ -13402,8 +14750,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           string,
           Map<ProviderThreadId, ProviderAdapter.CapturedRuntimeStop>
         >();
-        const guardedRuntime: ProviderAdapterV2SessionRuntime = {
+        const guardedRuntime: ManagedHandoffRuntime & WriterRetirementRuntime = {
           ...runtime,
+          get providerSession() {
+            return runtime.providerSession;
+          },
+          [AuthorManagedHandoff]: sourceHandoffs.author,
+          [RetainManagedHandoffSource]: sourceHandoffs.retains,
+          [CanCaptureWriterRetirement]: (binding) => {
+            const producer = currentProducer;
+            const bound = producer.bindings.get(binding.nativeThreadId);
+            const captured =
+              bound === undefined ? undefined : runtimeBinding(bound, producer.generation);
+            return (
+              producer.active &&
+              captured !== undefined &&
+              providerRuntimeBindingsEqual(binding, captured) &&
+              threadRetirements.canCaptureWriterRetirement(
+                producer,
+                binding,
+                !producer.unloadedThreads.has(binding.nativeThreadId),
+              )
+            );
+          },
           resumeTurn: (value) => guardedRuntime.startTurn(ProviderAdapter.resumeTurnInput(value)),
           reconcileBindingPublication: Effect.fn("CodexAdapterV2.reconcileBindingPublication")(
             function* (value) {
@@ -13779,7 +15148,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         return yield* toProtocolError(
                           "Codex start has no confirmed current producer binding.",
                         );
-                      dispatchInput = { ...dispatchInput, providerThread: bound };
+                      // The persisted wake marker is a hint to verify native goal state.
+                      // The current producer still owns the binding used for the turn.
+                      const projectedGoal = dispatchInput.providerThread.goal;
+                      dispatchInput = {
+                        ...dispatchInput,
+                        providerThread:
+                          projectedGoal === undefined ? bound : { ...bound, goal: projectedGoal },
+                      };
                       yield* startup.complete;
                       yield* withProducer(runtime.startTurn(dispatchInput));
                     }),
@@ -13814,34 +15190,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   );
                   const nativeThreadId = yield* getNativeThreadId(value.providerThread);
                   const producer = currentProducer;
+                  const binding = { runtimeGeneration: producer.generation, nativeThreadId };
+                  const canMaintain = () =>
+                    ownsNativeBinding(producer, nativeThreadId, value.providerThread.id) &&
+                    !nativeStartUnknown &&
+                    !lateStarts.blocked &&
+                    !lateStarts.blocksStart(binding) &&
+                    Ref.getUnsafe(activeTurns).size === 0 &&
+                    Ref.getUnsafe(pendingRootTurns).size === 0 &&
+                    !goalHolds.has(nativeThreadId) &&
+                    !goalActivations.has(nativeThreadId) &&
+                    !hasGoalStop(nativeThreadId) &&
+                    goalsByNativeThread.get(nativeThreadId)?.status !== "active" &&
+                    value.providerThread.goal?.status !== "active" &&
+                    !capacityByThread.has(nativeThreadId) &&
+                    Ref.getUnsafe(runningCommandItemsByTurn).size === 0 &&
+                    Ref.getUnsafe(runningDynamicToolsByTurn).size === 0;
                   if (
-                    hasUnknownNativeStart() ||
-                    capacityScopeClosed ||
-                    !producer.active ||
-                    producer.bindings.get(nativeThreadId)?.id !== value.providerThread.id ||
+                    handoffCompaction.blocked ||
                     value.providerThread.runtimeIdentity?.runtimeGeneration !==
                       producer.generation ||
-                    (yield* Ref.get(activeTurns)).size > 0 ||
-                    (yield* Ref.get(pendingRootTurns)).size > 0 ||
-                    goalHolds.has(nativeThreadId) ||
-                    goalActivations.has(nativeThreadId) ||
-                    goalStops.has(nativeThreadId) ||
-                    goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
-                    value.providerThread.goal?.status === "active" ||
-                    capacityByThread.has(nativeThreadId) ||
-                    (yield* Ref.get(runningCommandItemsByTurn)).size > 0 ||
-                    (yield* Ref.get(runningDynamicToolsByTurn)).size > 0
+                    !canMaintain()
                   )
                     return yield* new HandoffCompactionError({ reason: "ineligible" });
                   const continuity = yield* bindContinuity(value, producer);
                   if (continuity !== undefined) yield* continuity.turnStartContext;
-                  const binding = { runtimeGeneration: producer.generation, nativeThreadId };
                   const request = yield* handoffCompaction.begin({
                     ...binding,
                     runId: value.runId,
                     attemptId: value.attemptId,
                   });
-                  return { producer, binding, request, continuity };
+                  return { producer, binding, request, continuity, canMaintain };
                 }),
               );
               // Stop must acquire lifecyclePermit even while compact/start has not acknowledged.
@@ -13864,11 +15243,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   { threadId: prepared.binding.nativeThreadId },
                   prepared.producer,
                 ).pipe(
-                  Effect.andThen(prepared.request.beginDispatch),
                   Effect.andThen(
-                    prepared.producer.client.request("thread/compact/start", {
-                      threadId: prepared.binding.nativeThreadId,
-                    }),
+                    withRequestAdmission(
+                      prepared.producer.client.request("thread/compact/start", {
+                        threadId: prepared.binding.nativeThreadId,
+                      }),
+                      {
+                        canEnqueue: () => prepared.request.canDispatch() && prepared.canMaintain(),
+                        onEnqueued: prepared.request.markDispatched,
+                      },
+                    ),
                   ),
                   Effect.andThen(prepared.request.acknowledge),
                   Effect.onError(() => prepared.request.cancel),
@@ -13882,7 +15266,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   codexProducerEnvironment(prepared.producer),
                 );
                 yield* value.revalidateStartAdmission ?? Effect.void;
-                if (!prepared.producer.active || currentProducer !== prepared.producer)
+                if (!prepared.canMaintain())
                   return yield* new HandoffCompactionError({ reason: "cancelled" });
                 // Observe restoration on this producer even after the caller times out
                 // or cancels. Only its acknowledgement settles this separate effect.
@@ -13893,7 +15277,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         injectAdditionalContext(
                           prepared.binding.nativeThreadId,
                           prepared.producer.client,
+                          () => prepared.request.canRestore() && prepared.canMaintain(),
                         ).pipe(
+                          Effect.provideService(CodexProducerContext, prepared.producer),
                           Effect.andThen(prepared.continuity?.recoverCompleted ?? Effect.void),
                         ),
                       ).pipe(
@@ -13905,11 +15291,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ),
                 );
                 yield* Fiber.join(restoration).pipe(Effect.timeout("10 seconds"));
-                if (!prepared.producer.active || currentProducer !== prepared.producer)
+                if (!prepared.canMaintain())
                   return yield* new HandoffCompactionError({ reason: "cancelled" });
                 yield* prepared.request.assertActive;
                 yield* value.revalidateStartAdmission ?? Effect.void;
-                yield* prepared.request.release;
+                const released = yield* prepared.request.release(prepared.canMaintain);
+                if (!released) return yield* new HandoffCompactionError({ reason: "cancelled" });
                 return usage;
               }).pipe(
                 Effect.raceFirst(prepared.request.wait.pipe(Effect.andThen(Effect.never))),
@@ -13948,7 +15335,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimeGeneration: currentProducer.generation,
               nativeThreadId: value.providerThread.nativeThreadRef?.nativeId ?? "",
             };
-            if (handoffCompaction.owns(binding)) {
+            // A retained Stop is for an acknowledged prompt. Handoff maintenance
+            // precedes prompt submission and is owned by the ordinary Stop path.
+            if (value.retainStopAfterCallerTimeout !== true && handoffCompaction.owns(binding)) {
               const turnId = handoffCompaction.nativeTurnId(binding);
               yield* handoffCompaction.cancel("cancelled");
               if (turnId !== undefined)
@@ -13967,11 +15356,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ? toProtocolError("Codex has an unconfirmed native effect; rollback is not safe.")
                   : assertControlAdmission(providerThreadTarget(value.providerThread)).pipe(
                       Effect.andThen(assertThreadNotRetiring(value.providerThread)),
-                      Effect.andThen(withProducer(runtime.rollbackThread(value))),
+                      Effect.andThen(() => {
+                        const nativeId = value.providerThread.nativeThreadRef?.nativeId;
+                        if (nativeId != null) sourceHandoffs.forget(nativeId);
+                        return withProducer(runtime.rollbackThread(value));
+                      }),
                     ),
               ),
             ),
-        } satisfies ProviderAdapterV2SessionRuntime;
+        };
         return guardedRuntime;
       },
       (effect, input) =>

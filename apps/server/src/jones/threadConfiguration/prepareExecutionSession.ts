@@ -102,7 +102,6 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
     const generation = writer.runtimeIdentity?.runtimeGeneration;
     const expected = generation === undefined ? undefined : runtimeBinding(writer, generation);
     if (
-      expected === undefined ||
       writer.nativeThreadRef?.driver !== writer.driver ||
       sessions.captureThreadRetirement === undefined
     )
@@ -110,8 +109,41 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
         runId,
         cause: "The original writer has no exact captured retirement binding.",
       });
-    const proof = yield* sessions.captureThreadRetirement(expected);
-    if (proof === null || !Schema.toEquivalence(ProviderRuntimeBinding)(proof.binding, expected))
+    const proof = expected === undefined ? null : yield* sessions.captureThreadRetirement(expected);
+    if (proof === null) {
+      // A writer whose runtime already ended retained no receipt: its session was released, or an
+      // earlier server process bound it. Only the manager's proof that this process holds no
+      // such writer admits the replacement; an unknown writer stays refused.
+      const absent =
+        writer.appThreadId !== null &&
+        writer.providerSessionId !== null &&
+        (yield* (
+          sessions.proveThreadWriterAbsent?.({
+            threadId: writer.appThreadId,
+            providerSessionId: writer.providerSessionId,
+            runtimeGeneration: generation,
+          }) ?? Effect.succeed(false)
+        ));
+      if (!absent)
+        return yield* new ExecutionSessionRevalidationError({
+          runId,
+          cause:
+            expected === undefined
+              ? "The original writer has no exact captured retirement binding."
+              : "Detachment did not retain the original writer retirement.",
+        });
+      yield* Effect.logInfo("jones.prepareExecutionSession.original-writer-absent", {
+        runId,
+        providerThreadId: writer.id,
+        providerSessionId: writer.providerSessionId,
+        recordedGeneration: generation !== undefined,
+      });
+      return;
+    }
+    if (
+      expected === undefined ||
+      !Schema.toEquivalence(ProviderRuntimeBinding)(proof.binding, expected)
+    )
       return yield* new ExecutionSessionRevalidationError({
         runId,
         cause: "Detachment did not retain the original writer retirement.",
@@ -242,10 +274,17 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     deadline,
     revalidateReplacement,
   );
-  // A new conversation can reserve a shared session ID previously used by the
-  // same app thread. That reservation does not identify the retired writer.
+  // Immediate admission marks the first run's reservation active before the provider opens it.
+  const activeReservation =
+    provider.status === "active" &&
+    provider.id === run.providerThreadId &&
+    provider.appThreadId === run.threadId &&
+    provider.firstRunOrdinal === run.ordinal &&
+    provider.nativeConversationHeadRef === null &&
+    run.startedAt === null;
+  // A reservation can name a pooled session that still fences a previous conversation.
   const unboundDestination =
-    provider.status === "not_loaded" &&
+    (provider.status === "not_loaded" || activeReservation) &&
     provider.nativeThreadRef === null &&
     provider.runtimeIdentity?.runtimeGeneration === undefined;
   const retiredSession =
@@ -350,17 +389,24 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     });
   }
   if (events.length === 0) return provider;
+  const replacingFreshReservation = activeReservation && unboundDestination && retiredSession;
   const result = yield* sink.writeIfRunCurrent({
     threadId: run.threadId,
     runId: run.id,
     activeAttemptId: run.activeAttemptId,
     expectedStatus: "starting",
+    ...(replacingFreshReservation ? { expectedProviderThreadId: provider.id } : {}),
     ...((stoppedRuntime && generation === undefined) ||
     (provider.providerSessionId !== replacement.providerSessionId && provider.id !== undefined)
       ? {
           runtimeIdentityBoundary: {
             expectedGeneration: generation ?? null,
-            expectedActiveProviderThreadId: projection.thread.activeProviderThreadId ?? provider.id,
+            ...(replacingFreshReservation
+              ? {}
+              : {
+                  expectedActiveProviderThreadId:
+                    projection.thread.activeProviderThreadId ?? provider.id,
+                }),
             expectedProviderThreadIdentity: {
               id: provider.id,
               appThreadId: provider.appThreadId,

@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import mcpLaunchMigration from "../persistence/Migrations/112_JonesClientLaunchRequests.ts";
-import migration from "../persistence/Migrations/169_JonesAutoAccountBindings.ts";
+import migration from "../persistence/Migrations/176_JonesAutoAccountBindings.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";

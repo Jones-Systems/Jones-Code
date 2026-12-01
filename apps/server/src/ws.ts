@@ -19,7 +19,7 @@ import * as ShellMaterialization from "./jones/orchestration/shellMaterializatio
 import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
 import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts";
 import { makeCompactVisitCompatibility } from "./jones/compactThreadVisits/compatibility.ts";
-import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
+import { AgentToolsListError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -33,11 +33,13 @@ import {
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import { listAgentTools } from "./mcp/resolveAgentTools.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
+import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -94,6 +96,7 @@ import {
   CLIENT_CAPABILITIES_QUERY_PARAM,
   HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
+  THREAD_MOVE_EVENTS_CAPABILITY,
   ORCHESTRATION_PROTOCOL_VERSION,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
@@ -119,6 +122,7 @@ import {
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
   type ServerConfig as ClientServerConfig,
+  type ServerConfigIssue,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
@@ -206,6 +210,9 @@ import {
 } from "./orchestration-v2/threadHistoryPaging.ts";
 import {
   isPublicStoredOrchestrationEvent,
+  legacyThreadMoveItem,
+  legacyThreadMoveProjection,
+  legacyThreadMoveStreamItem,
   makeLiveBodyDeduper,
   projectDomainEventForWire,
   projectThreadProjectionForWire,
@@ -855,6 +862,7 @@ function readSettingsClient(url: URL) {
   return {
     secretReferences: capabilities.includes(SETTINGS_SECRET_REFERENCES_CAPABILITY),
     httpUsageLimitSources: capabilities.includes(HTTP_USAGE_LIMIT_SOURCES_CAPABILITY),
+    threadMoveEvents: capabilities.includes(THREAD_MOVE_EVENTS_CAPABILITY),
   };
 }
 
@@ -970,13 +978,23 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
     readonly acceptCompactThreadVisits?: boolean;
+    readonly acceptThreadMoveEvents?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
     const visits = makeCompactVisitCompatibility(input.acceptCompactThreadVisits === true);
     // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
-    const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) =>
-      dedupeBodies ? Stream.suspend(() => Stream.map(stream, makeLiveBodyDeduper())) : stream;
+    const projectThreadStream = <E, R>(
+      stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>,
+    ) => {
+      const compatible =
+        input.acceptThreadMoveEvents === true
+          ? stream
+          : Stream.map(stream, legacyThreadMoveStreamItem);
+      return dedupeBodies
+        ? Stream.suspend(() => Stream.map(compatible, makeLiveBodyDeduper()))
+        : compatible;
+    };
     const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
 
     yield* Effect.annotateCurrentSpan({
@@ -1103,7 +1121,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       return rpcInitialItems([snapshotItem]).pipe(
         Stream.concat(completionMarker),
         Stream.concat(eventStreamFrom(snapshotSequence)),
-        withLiveDedupe,
+        projectThreadStream,
       );
     });
 
@@ -1213,7 +1231,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       return rpcInitialItems(replay).pipe(
         Stream.concat(completionMarker),
         Stream.concat(eventStreamFrom(highWater)),
-        withLiveDedupe,
+        projectThreadStream,
       );
     }
 
@@ -1511,7 +1529,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       ) {
         return yield* fromSnapshot;
       }
-      const replay = toShellStream(Stream.fromIterable(replayed));
+      const replay = toShellStream(Stream.fromIterable(replayed.map(toShellApplicationEvent)));
       return composeShellStreamWithEnrichment({
         initial: initialEnrichmentItems({
           snapshot: loaded.snapshot,
@@ -1563,11 +1581,18 @@ export const layerWsRpc = (
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
-  settingsClient: ServerSettings.SettingsClient,
+  settingsClient: ServerSettings.SettingsClient & { readonly threadMoveEvents?: boolean },
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const supportsThreadMove = settingsClient.threadMoveEvents === true;
+      const projectThreadForClient = (
+        projection: Parameters<typeof projectThreadProjectionForWire>[0],
+      ) => {
+        const wire = projectThreadProjectionForWire(projection);
+        return supportsThreadMove ? wire : legacyThreadMoveProjection(wire);
+      };
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -1718,6 +1743,7 @@ export const layerWsRpc = (
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
       const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+      const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -2003,6 +2029,12 @@ export const layerWsRpc = (
           ),
         );
 
+      // Jones: settings.json problems join the keybindings issues clients already receive.
+      const settingsFileIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
+        serverSettings.issues ?? Effect.succeed([]);
+      // Jones: while settings.json is unreadable, the snapshot carries the last settings and the issue.
+      const settingsForClients = serverSettings.getSettingsForClients ?? serverSettings.getSettings;
+
       const loadServerConfig = Effect.fn("ws.loadServerConfig")(function* (options: {
         readonly usageLimitsCommand: boolean;
         readonly workspaceSnapshotsOnDemand: boolean;
@@ -2023,7 +2055,7 @@ export const layerWsRpc = (
             )
           : commandProviders;
         const settings = ServerSettings.redactServerSettingsForClient(
-          yield* serverSettings.getSettings,
+          yield* settingsForClients,
           settingsClient,
         );
         const environment = yield* serverEnvironment.getDescriptor;
@@ -2051,7 +2083,7 @@ export const layerWsRpc = (
           hostname: yield* HostProcess.Hostname,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
-          issues: keybindingsConfig.issues,
+          issues: [...keybindingsConfig.issues, ...(yield* settingsFileIssues)],
           providers,
           ...discovery,
           observability: {
@@ -2329,6 +2361,11 @@ export const layerWsRpc = (
           nativeChildWork.getNativeChildWork(input),
         [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input) =>
           threadManagement.getTurnItem(input).pipe(
+            Effect.map((result) =>
+              supportsThreadMove || result.item === null
+                ? result
+                : { item: legacyThreadMoveItem(result.item) },
+            ),
             Effect.mapError(
               (cause) =>
                 new OrchestrationV2GetThreadProjectionError({
@@ -2441,7 +2478,7 @@ export const layerWsRpc = (
                   Effect.map(
                     (snapshot) =>
                       buildBoundedThreadProjection({
-                        projection: projectThreadProjectionForWire(snapshot.projection),
+                        projection: projectThreadForClient(snapshot.projection),
                         snapshotSequence: snapshot.snapshotSequence,
                       }).projection,
                   ),
@@ -2467,64 +2504,68 @@ export const layerWsRpc = (
                 .enqueueCommand(
                   resolveLaunchAutoAccount(input, threadLaunch, request).pipe(
                     Effect.provide(autoLaunchContext),
-                    Effect.tap(() =>
-                      threadLaunch.checkWorktreeBase({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        workspaceStrategy: input.workspaceStrategy,
-                      }),
-                    ),
                     Effect.flatMap(({ modelSelection, binding, workspace }) =>
-                      withAccountLaunchBinding(
-                        ThreadMessageIntake.launchThread({
-                          commandId: input.commandId,
-                          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                          ...(input.reuseExistingThread === undefined
-                            ? {}
-                            : { reuseExistingThread: input.reuseExistingThread }),
-                          projectId: input.projectId,
-                          title: input.title,
-                          ...(input.generateTitle === undefined
-                            ? {}
-                            : { generateTitle: input.generateTitle }),
-                          modelSelection,
-                          runtimeMode: input.runtimeMode,
-                          interactionMode: input.interactionMode,
-                          workspaceStrategy:
-                            input.workspaceStrategy.type === "existing_worktree" &&
-                            workspace?.worktreePath != null
-                              ? { ...input.workspaceStrategy, worktreePath: workspace.worktreePath }
-                              : input.workspaceStrategy,
-                          ...(input.workspaceStrategy.type === "worktree" &&
-                          input.workspaceStrategy.baseFreshness === "fetch-now" &&
-                          currentSession.scopes.includes(AuthSourceControlWriteScope)
-                            ? { syncPrimaryOnFreshFetch: true as const }
-                            : {}),
-                          ...(input.initialMessage === undefined
-                            ? {}
-                            : {
-                                initialMessage: {
-                                  ...(input.initialMessage.messageId === undefined
-                                    ? {}
-                                    : { messageId: input.initialMessage.messageId }),
-                                  text: input.initialMessage.text,
-                                  attachments: input.initialMessage.attachments,
-                                  ...(input.initialMessage.context === undefined
-                                    ? {}
-                                    : { context: input.initialMessage.context }),
-                                },
-                              }),
-                          createdBy: "user",
-                          creationSource: input.creationSource ?? "web",
-                        }),
-                        input.commandId,
-                        binding,
-                      ).pipe(
-                        Effect.provideService(
-                          AutoLaunchIntent,
-                          request === undefined
-                            ? undefined
-                            : { request, ...(workspace === undefined ? {} : { workspace }) },
+                      threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
+                        Effect.tap((workspaceStrategy) =>
+                          threadLaunch.checkWorktreeBase({
+                            commandId: input.commandId,
+                            projectId: input.projectId,
+                            workspaceStrategy,
+                          }),
+                        ),
+                        Effect.flatMap((workspaceStrategy) =>
+                          withAccountLaunchBinding(
+                            ThreadMessageIntake.launchThread({
+                              commandId: input.commandId,
+                              ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                              ...(input.reuseExistingThread === undefined
+                                ? {}
+                                : { reuseExistingThread: input.reuseExistingThread }),
+                              projectId: input.projectId,
+                              title: input.title,
+                              ...(input.generateTitle === undefined
+                                ? {}
+                                : { generateTitle: input.generateTitle }),
+                              modelSelection,
+                              runtimeMode: input.runtimeMode,
+                              interactionMode: input.interactionMode,
+                              workspaceStrategy:
+                                workspaceStrategy.type === "existing_worktree" &&
+                                workspace?.worktreePath != null
+                                  ? { ...workspaceStrategy, worktreePath: workspace.worktreePath }
+                                  : workspaceStrategy,
+                              ...(workspaceStrategy.type === "worktree" &&
+                              workspaceStrategy.baseFreshness === "fetch-now" &&
+                              currentSession.scopes.includes(AuthSourceControlWriteScope)
+                                ? { syncPrimaryOnFreshFetch: true as const }
+                                : {}),
+                              ...(input.initialMessage === undefined
+                                ? {}
+                                : {
+                                    initialMessage: {
+                                      ...(input.initialMessage.messageId === undefined
+                                        ? {}
+                                        : { messageId: input.initialMessage.messageId }),
+                                      text: input.initialMessage.text,
+                                      attachments: input.initialMessage.attachments,
+                                      ...(input.initialMessage.context === undefined
+                                        ? {}
+                                        : { context: input.initialMessage.context }),
+                                    },
+                                  }),
+                              createdBy: "user",
+                              creationSource: input.creationSource ?? "web",
+                            }),
+                            input.commandId,
+                            binding,
+                          ).pipe(
+                            Effect.provideService(
+                              AutoLaunchIntent,
+                              request === undefined
+                                ? undefined
+                                : { request, ...(workspace === undefined ? {} : { workspace }) },
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -2552,7 +2593,7 @@ export const layerWsRpc = (
                   ),
                   Effect.map((result) => ({
                     ...result,
-                    projection: projectThreadProjectionForWire(result.projection),
+                    projection: projectThreadForClient(result.projection),
                   })),
                   Effect.catchTags({
                     AttachmentClaimError: (cause) =>
@@ -2652,7 +2693,12 @@ export const layerWsRpc = (
           Stream.unwrap(
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadViewers.view(input.threadId)),
-              Effect.andThen(subscribeOrchestrationV2Thread(input)),
+              Effect.andThen(
+                subscribeOrchestrationV2Thread({
+                  ...input,
+                  acceptThreadMoveEvents: supportsThreadMove,
+                }),
+              ),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
@@ -2861,6 +2907,16 @@ export const layerWsRpc = (
           Effect.fnUntraced(function* (input) {
             if (input.modelCatalogOnly === true) {
               yield* providerRegistry.refreshModelCatalog;
+              return { providers: [] };
+            }
+            if (input.limitsOnly === true) {
+              yield* Effect.all(
+                [
+                  input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
+                  providerRegistry.refreshUsageLimits(input.instanceId),
+                ],
+                { concurrency: "unbounded", discard: true },
+              );
               return { providers: [] };
             }
             if (input.refreshModels) {
@@ -3098,14 +3154,33 @@ export const layerWsRpc = (
           peerLinks.names.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
         [WS_METHODS.peerLinksUnlink]: ({ environmentId }) => peerLinks.unlink(environmentId),
-        [WS_METHODS.peerLinksSubscribeThread]: (input) => peerThreadRelay.subscribe(input),
+        [WS_METHODS.peerLinksSubscribeThread]: (input) =>
+          supportsThreadMove
+            ? peerThreadRelay.subscribe(input)
+            : peerThreadRelay.subscribe(input).pipe(Stream.map(legacyThreadMoveStreamItem)),
         [WS_METHODS.peerLinksThreadHistoryPage]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(peerThreadRelay.historyPage(input)),
+            Effect.map((page) =>
+              supportsThreadMove
+                ? page
+                : {
+                    ...page,
+                    items: page.items.map((row) => ({
+                      ...row,
+                      item: legacyThreadMoveItem(row.item),
+                    })),
+                  },
+            ),
           ),
         [WS_METHODS.peerLinksThreadItem]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(peerThreadRelay.item(input)),
+            Effect.map((result) =>
+              supportsThreadMove || result.item === null
+                ? result
+                : { item: legacyThreadMoveItem(result.item) },
+            ),
           ),
         [WS_METHODS.peerLinksPairClient]: (input) =>
           peerClientPairing.request(input, currentSession),
@@ -3114,6 +3189,63 @@ export const layerWsRpc = (
         [WS_METHODS.peerLinksAnswerRequest]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(peerLinkRequests.answer(input)),
+          ),
+        [WS_METHODS.toolsList]: Effect.fnUntraced(function* (input) {
+          const thread =
+            input.threadId === undefined
+              ? undefined
+              : (yield* threadManagement.getThreadRecords(input.threadId, []).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AgentToolsListError({
+                        message: `Couldn't read thread ${input.threadId}.`,
+                        cause,
+                      }),
+                  ),
+                )).thread;
+          const projectId = thread?.projectId ?? input.projectId ?? null;
+          // Some providers (Claude) scan skills per folder: the thread's worktree or project root.
+          const cwd =
+            thread?.worktreePath ??
+            (projectId === null
+              ? undefined
+              : Option.getOrUndefined(
+                  Option.map(
+                    yield* projectService
+                      .getById(projectId)
+                      .pipe(Effect.orElseSucceed(() => Option.none())),
+                    (project) => project.workspaceRoot,
+                  ),
+                ));
+          return listAgentTools({
+            settings: ServerSettings.redactServerSettingsForClient(
+              yield* serverSettings.getSettings,
+              settingsClient,
+            ),
+            projectId,
+            overrides: thread?.toolOverrides,
+            providers: yield* providerRegistry.getProviders,
+            cwd,
+          });
+        }),
+        [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
+            Effect.andThen(threadHandoff.options(threadId)),
+            Effect.map((options) => ({ options })),
+          ),
+        [WS_METHODS.threadHandoffStart]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(threadHandoff.start(input)),
+          ),
+        [WS_METHODS.threadHandoffAdopt]: ({ threadId }) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
+            Effect.andThen(threadHandoff.adopt(threadId)),
+            Effect.as({}),
+          ),
+        [WS_METHODS.threadHandoffCancel]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(threadHandoff.cancel(input)),
+            Effect.as({}),
           ),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
@@ -3759,6 +3891,8 @@ export const layerWsRpc = (
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
         [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
         [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+        [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
+          threadViewers.watchPreviewTheme(threadId, theme),
         [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),
         [WS_METHODS.deviceTestHost]: (input) => deviceService.testHost(input),
         [WS_METHODS.deviceEasAccount]: (input) => deviceService.easAccount(input),
@@ -3927,15 +4061,29 @@ export const layerWsRpc = (
                       })),
                     )
                   : Stream.empty;
+              const hostPressureUpdates =
+                input.hostPressure === true
+                  ? hostResources.pressure.pipe(
+                      Stream.map((payload) => ({
+                        version: 1 as const,
+                        type: "hostPressureUpdated" as const,
+                        payload,
+                      })),
+                    )
+                  : Stream.empty;
               const settingsUpdates = settingsChanges.pipe(
                 Stream.map((settings) =>
                   ServerSettings.redactServerSettingsForClient(settings, settingsClient),
                 ),
-                Stream.map((settings) => ({
-                  version: 1 as const,
-                  type: "settingsUpdated" as const,
-                  payload: { settings },
-                })),
+                Stream.mapEffect((settings) =>
+                  settingsFileIssues.pipe(
+                    Effect.map((settingsIssues) => ({
+                      version: 1 as const,
+                      type: "settingsUpdated" as const,
+                      payload: { settings, settingsIssues },
+                    })),
+                  ),
+                ),
               );
 
               const liveUpdates = Stream.merge(
@@ -3944,7 +4092,10 @@ export const layerWsRpc = (
                   providerStatuses,
                   Stream.merge(
                     settingsUpdates,
-                    Stream.merge(environmentThemeUpdates, usageLimitSourceUpdates),
+                    Stream.merge(
+                      environmentThemeUpdates,
+                      Stream.merge(usageLimitSourceUpdates, hostPressureUpdates),
+                    ),
                   ),
                 ),
               );
@@ -4089,6 +4240,7 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+    const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const workstreamFleet = yield* WorkstreamFleetWorker;
     const sql = yield* SqlClient.SqlClient;
     // Server-lifetime instances: every socket shares one shell cache and queue compatibility owner.
@@ -4221,6 +4373,7 @@ export const layer = Layer.unwrap(
               Layer.provide([
                 Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),
                 Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
+                Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
               ]),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

@@ -29,12 +29,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import {
-  AgentScope,
-  AgentScopeThreadId,
-  RAISE_OOM_SCORE_LINE,
-  type AgentScopeCommand,
-} from "@t3tools/shared/AgentScope";
+import { AgentScope, AgentScopeThreadId, RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
@@ -1440,6 +1435,18 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const logRequest = (event: AcpSessionRequestLogEvent) =>
     options.requestLogger ? options.requestLogger(event) : Effect.void;
 
+  const sessionActivationError =
+    (method: "session/load" | "session/resume") => (cause: EffectAcpErrors.AcpError) =>
+      cause._tag === "AcpTransportError" && cause.method === undefined
+        ? new EffectAcpErrors.AcpTransportError({
+            operation: cause.operation,
+            method,
+            detail: cause.detail,
+            ...(cause.pid === undefined ? {} : { pid: cause.pid }),
+            cause: cause.cause,
+          })
+        : cause;
+
   const runLoggedSessionWrite = <A>(
     method: string,
     payload: unknown,
@@ -1561,7 +1568,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
         });
-  const scopedSpawnCommand: AgentScopeCommand & { readonly shell: boolean } =
+  const scopedSpawnCommand =
     scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };
   // Finalizers run in reverse order: reap detached work after terminating the agent.
   const scopeUnit = scopedLaunch?.unit;
@@ -1569,7 +1576,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     scopeUnit === undefined ? Effect.void : yield* Effect.cached(agentScope.stop(scopeUnit));
   yield* Scope.addFinalizer(runtimeScope, stopScope);
 
-  const stopAgentScope = scopedSpawnCommand.stop?.pipe(
+  const stopAgentScope = scopedLaunch?.stop?.pipe(
     Effect.mapError(
       (cause) =>
         new AcpProcessGroupTerminationError({
@@ -2434,14 +2441,18 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   ): ReadonlyArray<EffectAcpSchema.McpServer> => {
     const mcpCapabilities = initializeResult.agentCapabilities?.mcpCapabilities;
     const acpServers = activationOptions?.acpMcpServers ?? options.acpMcpServers ?? [];
-    if (mcpCapabilities?.acp === true && acpServers.length > 0) {
-      return acpServers;
-    }
     const httpServers = activationOptions?.httpMcpServers ?? options.httpMcpServers ?? [];
-    if (mcpCapabilities?.http === true && httpServers.length > 0) {
-      return httpServers;
-    }
-    return activationOptions?.mcpServers ?? options.mcpServers ?? [];
+    const selected =
+      mcpCapabilities?.acp === true && acpServers.length > 0
+        ? acpServers
+        : mcpCapabilities?.http === true && httpServers.length > 0
+          ? httpServers
+          : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
+    // Stdio is the only transport every agent must accept; an agent that
+    // does not advertise http rejects the whole session over one entry.
+    return mcpCapabilities?.http === true
+      ? selected
+      : selected.filter((server) => !("type" in server) || server.type !== "http");
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
@@ -2802,7 +2813,9 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             ...sessionSetupFields(started.initializeResult),
             mcpServers: sessionMcpServers(started.initializeResult, activationOptions),
           } satisfies EffectAcpSchema.LoadSessionRequest;
-          return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult);
+          return runLoadSessionWithReplayIdle(requestPayload, started.initializeResult).pipe(
+            Effect.mapError(sessionActivationError("session/load")),
+          );
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
         Effect.tap((started) => followLateSessionLoad(started)),
@@ -2821,7 +2834,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             "session/resume",
             requestPayload,
             acp.agent.resumeSession(requestPayload),
-          );
+          ).pipe(Effect.mapError(sessionActivationError("session/resume")));
         }),
         Effect.flatMap((response) => adoptSession(sessionId, response)),
       ),

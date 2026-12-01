@@ -610,6 +610,33 @@ export const makeMemoryLayer = (
       };
       const service: ProjectionStoreV2Shape = {
         legacyRecords,
+        hasProviderThread: (_threadId, providerThreadId) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) =>
+              [...state.projections.values()].some((projection) =>
+                projection.providerThreads.some((provider) => provider.id === providerThreadId),
+              ),
+            ),
+          ),
+        listLiveNestedThreads: (threadId) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              const member = state.projections.get(threadId)?.thread;
+              if (member === undefined) return [];
+              return [...state.projections.values()]
+                .flatMap(({ thread }) => {
+                  const { parentThreadId, relationshipToParent, rootThreadId, sideChat } =
+                    thread.lineage;
+                  return thread.deletedAt === null &&
+                    rootThreadId === member.lineage.rootThreadId &&
+                    parentThreadId !== null &&
+                    (relationshipToParent === "subagent" || sideChat === true)
+                    ? [{ threadId: thread.id, parentThreadId }]
+                    : [];
+                })
+                .sort((left, right) => left.threadId.localeCompare(right.threadId));
+            }),
+          ),
         listActiveThreads: (projectId) =>
           Ref.get(replayState).pipe(
             Effect.map((state) =>
@@ -735,6 +762,7 @@ export const makeMemoryLayer = (
                     pinnedAt: thread.pinnedAt ?? null,
                     pinOrderKey: thread.pinOrderKey ?? null,
                     snoozedUntil: thread.snoozedUntil ?? null,
+                    handoff: thread.handoff,
                     hasRemoteTasks: projection.subagents.some(
                       (task) =>
                         task.origin === "app_owned" &&
@@ -1458,6 +1486,12 @@ export const makeMemoryLayer = (
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             const selected = {
               ...projection,
+              checkpoints:
+                filter?.checkpointIds === undefined
+                  ? projection.checkpoints
+                  : projection.checkpoints.filter((checkpoint) =>
+                      filter.checkpointIds!.includes(checkpoint.id),
+                    ),
               messages: projection.messages.filter(
                 (row) =>
                   (filter?.messageRunIds === undefined ||

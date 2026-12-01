@@ -236,6 +236,18 @@ describe("configured queue metadata service", () => {
       }),
     ),
   );
+  it.effect("reports a later exporter version as invalid_artifact, never passing it through", () =>
+    fixture((path, config) =>
+      Effect.gen(function* () {
+        // A correctly digested v5 artifact: only clients that opt in may receive a new version.
+        const value = artifact({ schema: "codex.t3-work-queue-metadata/v5" });
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(path, JSON.stringify(value), { mode: 0o600 }),
+        );
+        expect(yield* read(config)).toEqual({ status: "unavailable", reason: "invalid_artifact" });
+      }),
+    ),
+  );
   it.effect("returns explicit unconfigured and invalid configuration outcomes", () =>
     Effect.gen(function* () {
       expect(yield* read(workQueueMetadataConfig({}))).toEqual({

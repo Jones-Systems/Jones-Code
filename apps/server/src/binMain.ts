@@ -17,9 +17,11 @@ export async function runCliCommand() {
     await runServerComputeWorkerCommand(process.argv.slice(3));
     return;
   }
-  // Install the socket guard before importing code that can open outbound connections.
-  const { ignoreMacosTypeOfServiceEinval } = await import("./outboundHttp.ts");
+  // Install both socket guards before importing code that can open outbound connections.
+  const { extendConnectionAttemptTimeout, ignoreMacosTypeOfServiceEinval } =
+    await import("./outboundHttp.ts");
   ignoreMacosTypeOfServiceEinval();
+  extendConnectionAttemptTimeout();
   if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {

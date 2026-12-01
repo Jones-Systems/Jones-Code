@@ -20,7 +20,7 @@ export const linkedMessagePolicy: NonNullable<
   incomingAcceptance: true,
 };
 
-const capabilities = Tool.make("orchestrator_capabilities", {
+export const capabilities = Tool.make("orchestrator_capabilities", {
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,
@@ -31,9 +31,16 @@ export const supported = (
   forwarding: Pick<PeerForwarding["Service"], "call">,
   scope: McpThreadInvocationScope,
   environmentId: EnvironmentId,
+  expectedGeneration?: string,
 ) =>
   forwarding
-    .call(scope, capabilities, environmentId, {})
+    .call(
+      scope,
+      capabilities,
+      environmentId,
+      {},
+      expectedGeneration === undefined ? undefined : { expectedGeneration },
+    )
     .pipe(Effect.map((result) => result.features.remoteTaskObservationVersion === version));
 
 export const unsupported = () =>

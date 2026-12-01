@@ -12,14 +12,17 @@ import {
   ProjectId,
   OrchestratorMcpFailure,
   ProviderInstanceId,
+  type RemoteTaskSendProof,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -31,8 +34,10 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import { acceptingSendReceipts } from "../jones/remoteDelegation/RemoteDelegation.testkit.ts";
+import { SendCommit } from "../jones/orchestration/RemoteSendReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -68,6 +73,7 @@ const boxRun = RunId.make("run:box-auto");
 /** What B's thread service was asked to do. */
 interface Seen {
   readonly sends: ReadonlyArray<ThreadManagement.ThreadManagementSendInput>;
+  readonly sendProofs: ReadonlyArray<RemoteTaskSendProof>;
   readonly waits: ReadonlyArray<ThreadManagement.ThreadManagementWaitInput>;
   readonly reads: ReadonlyArray<ProjectionTimelinePageOptions>;
   readonly launches: ReadonlyArray<ThreadLaunch.ThreadLaunchInput>;
@@ -78,6 +84,7 @@ interface Seen {
 }
 const nothingSeen: Seen = {
   sends: [],
+  sendProofs: [],
   waits: [],
   reads: [],
   launches: [],
@@ -154,12 +161,26 @@ const boxThreadsWith = (
       Effect.gen(function* () {
         const shell = yield* shellOf(input.threadId);
         if (shell === null) return yield* Effect.die(`The box has no thread ${input.threadId}`);
+        const capture = yield* SendCommit;
+        const threadCreatedAt = capture?.expectedThreadCreatedAt;
         return yield* receipts.accept(
           shell.createdAt,
           { runId: boxRun, status: "running", delivery: "started" },
-          Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] })).pipe(
-            Effect.as({ run: run("running"), delivery: "started" } as never),
-          ),
+          Ref.update(seen, (current) => ({
+            ...current,
+            sends: [...current.sends, input],
+            sendProofs:
+              capture === undefined || threadCreatedAt === undefined
+                ? current.sendProofs
+                : [
+                    ...current.sendProofs,
+                    {
+                      clientRequestId: capture.clientRequestId,
+                      requestDigest: capture.requestDigest,
+                      threadCreatedAt,
+                    },
+                  ],
+          })).pipe(Effect.as({ run: run("running"), delivery: "started" } as never)),
         );
       }),
     dispatch: (command) =>
@@ -196,7 +217,14 @@ const boxThreadsWith = (
       })),
     waitForThread: (input) =>
       Ref.update(seen, (current) => ({ ...current, waits: [...current.waits, input] })).pipe(
-        Effect.as({ threadId: input.threadId, run: run("completed"), timedOut: false }),
+        Effect.as({
+          threadId: input.threadId,
+          run: run("completed"),
+          timedOut: false,
+          ...(input.delegatedResultForRunId === undefined
+            ? {}
+            : { blockingQuestions: { resumeToken: "[]", requests: [] } }),
+        }),
       ),
   });
 };
@@ -324,6 +352,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
       )
       .pipe(
         Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+        Layer.provide(Layer.mock(ThreadImportService.ThreadImportService)({})),
         Layer.provide(boxLaunches(seen)),
         Layer.provide(
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -451,6 +480,10 @@ const makeLaptop = Effect.gen(function* () {
           followUp: (_scope, _environmentId, _request, sent) => Effect.succeed(sent),
         }),
         Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+        Layer.merge(
+          Layer.mock(ThreadImportService.ThreadImportService)({}),
+          HandoffTestkit.layerUnused,
+        ),
       ),
     ),
     Layer.fresh,
@@ -577,6 +610,51 @@ it.effect("an agent here works on a linked environment's threads within its own 
         `thread.stop ${boxThread}`,
         `delegated-tasks.stop ${boxThread}`,
       ]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("authenticates the origin of a forwarded wait for an accepted SEND", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const receiver = yield* serveBox(seen, linkSession);
+      const sender = yield* makeLaptop;
+      yield* linkTo(sender.links, receiver, "auto");
+      const { sessionId } = (yield* receiver.linkedSessions)[0]!;
+      yield* Ref.set(linkSession, sessionId);
+
+      const caller = "thread:laptop-full";
+      const sent = yield* sender.call(caller, "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "Continue the task.",
+        clientRequestId: "original-send",
+        expectedThreadCreatedAt: DateTime.formatIso(liveThreadShell(boxThread).createdAt),
+      });
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const { sendProofs } = yield* Ref.get(seen);
+      expect(sendProofs).toHaveLength(1);
+      const proof = sendProofs[0]!;
+      const wait = (remoteTaskSend: RemoteTaskSendProof) =>
+        sender.call(caller, "t3_thread_wait", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          remoteTaskSend,
+        });
+      const waited = yield* wait(proof);
+      expect(waited.isError, JSON.stringify(waited.content)).toBe(false);
+      expect((yield* Ref.get(seen)).waits.at(-1)?.delegatedResultForSend).toEqual({
+        messageId: (sent.structuredContent as { messageId: string }).messageId,
+        origin: { sessionId, environmentId: laptop.environmentId, threadId: caller },
+      });
+      const wrongDigest = proof.requestDigest === "0".repeat(64) ? "f" : "0";
+      const refused = yield* wait({ ...proof, requestDigest: wrongDigest.repeat(64) });
+      expect(failureOf(refused)).toMatchObject({ code: "request_conflict" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1030,6 +1108,124 @@ it.effect(
     );
   },
 );
+
+it.effect("keeps an older peer's linked task wait independent of unrelated work", () => {
+  const version = "t3.remote-task-named-settlement/v1";
+  const sendVersion = "jones.remote-task-send-settlement/v1";
+  let advertised: string | undefined;
+  let advertisedSend: string | undefined;
+  const requests: Array<Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]> = [];
+  const scope: McpInvocationContext.McpInvocationScope = {
+    environmentId: laptop.environmentId,
+    requestNamespace: "source-session",
+    issuedAt: 1,
+    capabilities: new Set(["orchestration"]),
+    client: undefined,
+    thread: {
+      threadId: ThreadId.make("thread:source"),
+      providerSessionId: "source-session",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+    },
+  };
+  const continuation = RunId.make("run:box-continued");
+  return Effect.gen(function* () {
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    for (advertised of [undefined, "t3.remote-task-named-settlement/v2", version]) {
+      const waited = yield* forwarding.waitForThread(
+        scope,
+        box.environmentId,
+        {
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          observeBlockingQuestions: true,
+        },
+        { namedSettlementOnly: true },
+      );
+      expect(waited).toMatchObject({ runId: continuation, status: "completed", timedOut: false });
+      expect(requests.at(-2)?.tool).toBe("orchestrator_capabilities");
+      expect(requests.at(-1)?.arguments).toMatchObject({
+        threadId: boxThread,
+        runId: boxRun,
+        observeBlockingQuestions: true,
+      });
+      expect(requests.at(-1)?.arguments.untilDelegatedWorkSettled).toBe(
+        advertised === version ? true : undefined,
+      );
+    }
+    advertised = version;
+    const remoteTaskSend = {
+      clientRequestId: "restart-send",
+      requestDigest: "d".repeat(64),
+      threadCreatedAt: "2026-01-01T12:00:00.000Z",
+    };
+    const waitForRestart = () =>
+      forwarding.waitForThread(
+        scope,
+        box.environmentId,
+        {
+          threadId: boxThread,
+          runId: boxRun,
+          childProgressForRunId: boxRun,
+          untilDelegatedWorkSettled: true,
+          remoteTaskSend,
+        },
+        { namedSettlementOnly: true, expectedGeneration: "peer-generation" },
+      );
+    const previousRequests = requests.length;
+    const refused = yield* waitForRestart().pipe(Effect.flip);
+    expect(refused.code).toBe("orchestration_error");
+    expect(requests.slice(previousRequests).map(({ tool }) => tool)).toEqual([
+      "orchestrator_capabilities",
+    ]);
+    advertisedSend = sendVersion;
+    yield* waitForRestart();
+    expect(requests.at(-1)).toMatchObject({
+      tool: "t3_thread_wait",
+      expectedGeneration: "peer-generation",
+      arguments: { runId: boxRun, untilDelegatedWorkSettled: true, remoteTaskSend },
+    });
+  }).pipe(
+    Effect.provide(
+      PeerForwarding.layer.pipe(
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(false) })),
+        Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) =>
+              Effect.sync(() => {
+                requests.push(input);
+                if (input.tool === "orchestrator_capabilities")
+                  return {
+                    ...legacyCapabilities,
+                    features: {
+                      ...legacyCapabilities.features,
+                      remoteTaskNamedSettlementVersion: advertised,
+                      remoteTaskSendSettlementVersion: advertisedSend,
+                    },
+                  } as never;
+                return {
+                  threadId: boxThread,
+                  runId: continuation,
+                  status: "completed",
+                  // The legacy receiver waits for a newer run that is still blocked on approval.
+                  timedOut:
+                    advertised !== version && input.arguments.untilDelegatedWorkSettled === true,
+                } as never;
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it.effect("refuses a launch there above the link's access, naming the link", () =>
   Effect.scoped(

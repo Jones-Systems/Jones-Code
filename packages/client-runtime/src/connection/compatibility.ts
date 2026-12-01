@@ -11,6 +11,9 @@ import {
 
 import { ConnectionBlockedError } from "./model.ts";
 
+// Kept local so the renderer can opt in above the original import contracts.
+export const THREAD_MOVE_EVENTS_CAPABILITY = "threadMoveEvents";
+
 export function orchestrationProtocolCompatibilityError(
   descriptor: ExecutionEnvironmentDescriptor,
 ): ConnectionBlockedError | null {
@@ -53,7 +56,11 @@ export function appendOrchestrationProtocol(socketUrl: string): string {
   url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
   url.searchParams.set(
     CLIENT_CAPABILITIES_QUERY_PARAM,
-    [SETTINGS_SECRET_REFERENCES_CAPABILITY, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY].join(","),
+    [
+      SETTINGS_SECRET_REFERENCES_CAPABILITY,
+      HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
+      THREAD_MOVE_EVENTS_CAPABILITY,
+    ].join(","),
   );
   return url.toString();
 }

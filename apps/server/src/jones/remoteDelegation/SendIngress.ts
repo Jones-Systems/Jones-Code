@@ -20,6 +20,7 @@ import {
   type SendPreparationPorts,
 } from "./SendPreparation.ts";
 import { canonicalJson } from "./shared.ts";
+import type { ReceiptLookup, ReceiptOutcome } from "../orchestration/RemoteSendReceiptStore.ts";
 const encodeSendInput = Schema.encodeUnknownEffect(OrchestratorMcpThreadSendInput);
 const decodeLookupInput = Schema.decodeEffect(OrchestratorMcpThreadSendReceiptLookupInput);
 const decodeLookupResult = Schema.decodeEffect(OrchestratorMcpThreadSendReceiptLookupResult);
@@ -38,9 +39,6 @@ export interface SendCapture {
   readonly freshContext?: boolean;
   readonly link?: string;
 }
-type ReceiptOutcome =
-  | { readonly outcome: "accepted"; readonly sent: OrchestratorMcpThreadSendResult }
-  | { readonly outcome: "unknown"; readonly sent: null };
 export interface SendIngressPorts {
   readonly remoteSendReceipts?: NonNullable<SendPreparationPorts["remoteSendReceipts"]> & {
     readonly available?: Effect.Effect<boolean, RemoteSendReceiptError>;
@@ -49,7 +47,7 @@ export interface SendIngressPorts {
       operation: Effect.Effect<A, E, R>,
     ) => Effect.Effect<OrchestratorMcpThreadSendResult, E | RemoteSendReceiptError, R>;
     readonly lookup: (
-      input: ReceiptLookupInput & { readonly originNamespace: string },
+      input: ReceiptLookup,
     ) => Effect.Effect<ReceiptOutcome, RemoteSendReceiptError>;
   };
 }
@@ -145,7 +143,12 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
     ) {
       yield* decodeLookupInput(input).pipe(Effect.mapError(failed));
       const originNamespace = namespace(scope);
-      if (originNamespace === undefined || owner.remoteSendReceipts === undefined)
+      const linkSessionId = scope.client?.sessionId;
+      if (
+        originNamespace === undefined ||
+        linkSessionId === undefined ||
+        owner.remoteSendReceipts === undefined
+      )
         return yield* unavailable();
       if (input.clientRequestId.length === 0 || !/^[0-9a-f]{64}$/.test(input.requestDigest))
         return yield* new OrchestratorMcpFailure({
@@ -153,7 +156,7 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
           message: "Exact command key and SHA-256 digest are required.",
         });
       const receipt = yield* owner.remoteSendReceipts
-        .lookup({ ...input, originNamespace })
+        .lookup({ ...input, originNamespace, linkSessionId })
         .pipe(Effect.mapError(failed));
       return yield* decodeLookupResult({
         version: receiptVersion,

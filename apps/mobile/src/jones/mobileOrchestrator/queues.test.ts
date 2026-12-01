@@ -9,7 +9,7 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeRawThreadShell } from "../../test-fixtures";
-import { orchestratorOptionsKey, orchestratorRequest } from "./draft";
+import { orchestratorOptionsKey, orchestratorRequest, recoverOrchestratorDraft } from "./draft";
 import {
   adjacentOrchestratorThread,
   FINISHED_WINDOW_MS,
@@ -58,9 +58,10 @@ describe("mobile Orchestrator queues", () => {
     const descendant = { ...thread("parent", 400), pendingSubagentRequest: "approval" as const };
     const working = thread("working", 100, { status: "running", activeRunId: RunId.make("next") });
     const settled = thread("settled", 100, { settledOverride: "settled", settledAt: at(0) });
+    const previouslySettled = thread("previously-settled", 100, { settledAt: at(0) });
     const archived = thread("archived", 100, { archivedAt: at(0) });
     const result = orchestratorQueues(
-      [working, descendant, archived, question, approval, settled],
+      [working, descendant, archived, question, approval, settled, previouslySettled],
       now,
       () => false,
     );
@@ -83,7 +84,10 @@ describe("mobile Orchestrator queues", () => {
 
   it("includes routing instructions and preserves dictated punctuation and line breaks", () => {
     const text = "Check the open request.\nThen let me know where it went.";
-    expect(orchestratorRequest(text)).toContain("Workstream");
-    expect(orchestratorRequest(text).endsWith(`\n\n${text}`)).toBe(true);
+    const request = orchestratorRequest(text, "command-routing-1");
+    expect(request).toContain("Workstream");
+    expect(request).toContain("command-routing-1");
+    expect(recoverOrchestratorDraft(request)).toBe(text);
+    expect(recoverOrchestratorDraft(text)).toBe(text);
   });
 });

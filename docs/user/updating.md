@@ -80,12 +80,18 @@ check the original download or install outcome in **Recovery history**.
 Installation still needs your review.
 After closing the queue, use **Check setup status** on the original row for a
 late confirmation. If offered, **Fence original setup** lets the host confirm
-what happened or prevent that exact pending setup from applying. For a download
-or install request with an expired reservation and no receipt, **Fence original
+what happened or prevent that exact pending setup from applying. A host that
+supports historical setup recovery can do this after its enrollment changes,
+including when Automatic Updates is turned off. This keeps the current
+enrollment and setup in place. If the host remembers only the old setup ID, its
+outcome stays unconfirmed.
+
+For a download or install request with an expired reservation and no receipt, **Fence original
 request** asks the reachable host to prevent it from starting or return its
 existing receipt. You can fence the original request after enrollment changes
-when the same host is reachable and you still have permission. Fleet setup
-requests still require their original enrollment for this recovery.
+when the same host is reachable and you still have permission. If a device
+has more than one unresolved attempt, select the one you want to check, stop,
+or fence.
 
 If the host reports that enrollment changed before it accepted the download
 or install, check the original attempt in **Recovery history**. Once it is
@@ -207,6 +213,33 @@ A stop request can remain pending. Use a new lowercase UUIDv4 as the stop ID
 and reuse it if the reply is lost. Re-read the receipt to see whether the
 worker has stopped.
 
+Inspection can prove cleanup for a hold left by the same Jones Code build
+that is running, or by some earlier builds. An older build can report
+`unproved` for a hold it created, and that hold also blocks the download
+that would fix it.
+
+In that case, use a newer build's maintenance command without installing it.
+On a Mac, download the newer qualified desktop disk image yourself and check
+its signature. Copy `Jones Code.app` out of the image into a private folder.
+Then run the copied app as the account that owns the held state. Write the
+recovery request as a mode `0600` JSON file owned by that account. It names
+the home, job, worker and retained mount, plus the expected hash of each file.
+If the command cannot prove the request, it reports `held` and leaves the
+hold in place.
+
+```sh
+app="/private/path/Jones Code.app"
+exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __jones-reconcile-preparation inspect --request "$request"
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __jones-reconcile-preparation apply --request "$request" --expect-proof "$proof_sha256"
+```
+
+Apply only the `proofSha256` that `inspect` reported as `eligible`. Then
+retry the download from the running server. The copied app releases only the
+preparation hold. It does not install or activate the newer build.
+
 To end the rollout from the Laptop, use the plan ID, Laptop environment ID and
 revision from plan status. The desktop applies the same checks as **Stop
 scheduling this plan** and keeps unresolved attempts in history.
@@ -214,6 +247,10 @@ scheduling this plan** and keeps unresolved attempts in history.
 ```sh
 t3 jones updates plan cancel "$plan_id" --environment-id "$laptop_id" --revision "$revision" --confirm --json
 ```
+
+Older desktops may have saved that a plan is closed without recording the
+revision that cancelled it. In that case the command shows the closed plan and
+reports that cancellation from the requested revision is unconfirmed.
 
 Use `--base-dir` when the server or desktop uses a custom state directory.
 After a timeout or lost connection, read the attempt or plan again before
@@ -315,20 +352,34 @@ follows its update channel and may offer a different source. Match laptop stays
 visible with an explanation when it cannot run, and disappears once the matching
 source is installed or downloaded. Older hosts may need an update before they
 can replace a download. If replacement is interrupted, check the host's current
-status and explicitly download again if the earlier download is gone.
+status to see which verified download it retained.
 Offline, unsupported, or newer servers show why the action is unavailable; the
 notice does not substitute the latest build.
 
 For an enrolled host, **Refresh** in its automatic update status checks what
 that host last recorded. When the laptop can publish a newer verified report,
-Refresh sends it and reads back the result. A retained manual-review directive
-keeps its own source and review requirement.
+Refresh sends it and reads back the result. A delayed report cannot overwrite a
+newer confirmed report once the laptop and host use report revisions. A
+retained manual-review directive keeps its own source and review requirement.
+
+An enrolled service downloads the qualified package for the last eligible
+laptop report it saved. It installs when the host has been quiet for at least
+30 minutes and a restart can preserve the work on that host. The host checks
+the report and enrollment again before handing the restart to its launcher.
+After an interruption, it uses the original launcher operation to confirm
+whether the install started.
+
+Turning **Auto-update** off stops the laptop from sending updates first. **Turning off**
+means the host has yet to confirm and can still act on its previous report. Jones Code retries
+the shutoff when it can reach the same enrollment. An installation the host already accepted
+can finish.
 
 When a download is retained, **Check** in Connections or **Check for builds** on
 mobile can show a separate **Alternative**. **Replace download** asks you to
-confirm that exact pair, then retires the old download before downloading the
-alternative. Checking never replaces the retained download, and **Install**
-remains separate. If the offer changes or expires, check again before replacing.
+confirm that exact pair. On an updated host, the old download stays selected
+until the replacement package passes verification. Checking keeps the retained
+download, and **Install** remains separate. If the offer changes or expires,
+check again before replacing.
 
 ## Update a connected server
 
@@ -428,7 +479,7 @@ use a separate home directory when a separate server is intended.
 
 ## Update providers
 
-Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions and model catalogs refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to fetch model catalog updates.)
+Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
 
 ## Mobile updates
 
@@ -449,9 +500,8 @@ advertised update capabilities, and permission to operate it. They do not instal
 a phone binary.
 Provider update checks and restart continuation preferences are in
 **Settings → Maintenance**. If provider update checks are disabled, enable them
-there before refreshing to find newer versions. The same setting controls whether
-T3 Code downloads model catalog updates, so with it off new models may not appear
-until you enable it and refresh provider status.
+there before refreshing to find newer versions. In Jones Code this setting does
+not download model catalog updates; the catalog comes with the installed build.
 
 Phone binaries remain managed by the App Store or Google Play. The mobile app
 can also download updates in the background and apply them when you next leave the app.

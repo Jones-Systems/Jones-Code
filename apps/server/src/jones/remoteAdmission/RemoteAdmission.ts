@@ -104,7 +104,10 @@ export class RemoteAdmission extends Context.Service<
     readonly access: ReturnType<typeof makeReceiverAccess>;
     readonly review: ReturnType<typeof makeReviewProjection>;
     readonly request: (
-      input: RemoteAdmissionRequest & { readonly accessBinding?: AccessBinding },
+      input: RemoteAdmissionRequest & {
+        readonly accessBinding?: AccessBinding;
+        readonly checkRegistration?: () => Effect.Effect<void, AdmissionError | SqlError>;
+      },
     ) => Effect.Effect<RemoteAdmissionRecord, AdmissionError>;
     readonly get: (id: string) => Effect.Effect<RemoteAdmissionRecord | null, AdmissionError>;
     readonly listPending: () => Effect.Effect<ReadonlyArray<RemoteAdmissionRecord>, AdmissionError>;
@@ -307,6 +310,7 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
           const inserted = yield* database(
             sql.withTransaction(
               Effect.gen(function* () {
+                if (input.checkRegistration !== undefined) yield* input.checkRegistration();
                 const existing = yield* sql<Row>`SELECT * FROM jones_remote_admissions
         WHERE client_id = ${decoded.envelope.identity.clientId} AND idempotency_key = ${decoded.idempotencyKey}`;
                 if (existing[0]) {

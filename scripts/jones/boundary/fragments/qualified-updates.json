@@ -21,11 +21,14 @@
     "apps/desktop/src/jones/updates/jonesNativeStartup.test.ts",
     "apps/desktop/src/jones/updates/jonesNativeStartup.ts",
     "apps/desktop/src/jones/updates/jonesNativePreparation.ts",
+    "apps/desktop/src/jones/updates/previewUpdateTarget.test.ts",
+    "apps/desktop/src/jones/updates/previewUpdateTarget.ts",
     "apps/desktop/src/jones/updates/preloadInstall.test.ts",
     "apps/mobile/src/jones/updates/JonesUpdateControls.tsx",
     "apps/mobile/src/jones/updates/jonesUpdates.ts",
     "apps/server/src/jones/cloud/launcherCapability.test.ts",
     "apps/server/src/jones/cloud/launcherCapability.ts",
+    "apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts",
     "apps/server/src/jones/cloud/qualifiedArchive.test.ts",
     "apps/server/src/jones/cloud/qualifiedArchive.ts",
     "apps/server/src/jones/cloud/qualifiedBackup.test.ts",
@@ -35,6 +38,7 @@
     "apps/server/src/jones/cloud/qualifiedLauncher.test.ts",
     "apps/server/src/jones/cloud/qualifiedRuntime.test.ts",
     "apps/server/src/jones/cloud/qualifiedRuntime.ts",
+    "apps/server/src/jones/cloud/stageStorage.ts",
     "apps/server/src/jones/cloud/qualifiedStartup.test.ts",
     "apps/server/src/jones/cloud/qualifiedStartup.ts",
     "apps/server/src/jones/updates/JonesUpdater.test.ts",
@@ -312,6 +316,10 @@
       "to": "apps/desktop/src/jones/updates/jonesNativePreparation.ts"
     },
     {
+      "from": "apps/desktop/src/updates/DesktopUpdates.ts",
+      "to": "apps/desktop/src/jones/updates/previewUpdateTarget.ts"
+    },
+    {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/jonesUpdates.ts"
     },
@@ -334,6 +342,10 @@
     {
       "from": "apps/server/src/cloud/bootService.ts",
       "to": "apps/server/src/jones/cloud/qualifiedRuntime.ts"
+    },
+    {
+      "from": "apps/server/src/cloud/selfUpdate.test.ts",
+      "to": "apps/server/src/jones/cloud/stageStorage.ts"
     },
     {
       "from": "apps/server/src/cloud/selfUpdate.ts",
@@ -390,6 +402,10 @@
     {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/qualifiedStartup.ts"
+    },
+    {
+      "from": "apps/server/src/serviceLauncher.ts",
+      "to": "apps/server/src/jones/updates/stagedSelection.ts"
     },
     {
       "from": "apps/web/src/components/ServerUpdateAction.tsx",

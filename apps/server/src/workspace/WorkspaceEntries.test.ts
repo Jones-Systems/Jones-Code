@@ -5,12 +5,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { FileFinder } from "@ff-labs/fff-node";
 import { it, afterEach, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LayerMap from "effect/LayerMap";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import { FilesystemBrowseResult } from "@t3tools/contracts";
 import * as RcMap from "effect/RcMap";
+import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -38,6 +41,8 @@ const layerTest = Layer.empty.pipe(
   ),
   Layer.provideMerge(NodeServices.layer),
 );
+
+const encodeFilesystemBrowseResult = Schema.encodeEffect(FilesystemBrowseResult);
 
 const makeTempDir = Effect.fn(function* (opts?: { prefix?: string; git?: boolean }) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -202,28 +207,23 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           const indexes = yield* LayerMap.make(lookup, {
             idleTimeToLive: WorkspaceSearchIndex.WORKSPACE_INDEX_IDLE_TTL,
           });
-          let priming = true;
           const entries = yield* WorkspaceEntries.make.pipe(
             Effect.provideService(WorkspaceSearchIndex.WorkspaceSearchIndexMap, {
               ...indexes,
-              get: (key) =>
-                !priming && failure === "create" && key === failedKey
-                  ? Layer.effect(
-                      WorkspaceSearchIndex.WorkspaceSearchIndex,
-                      Effect.fail(
-                        new WorkspaceSearchIndex.WorkspaceSearchIndexCreateFailed({
-                          cwd,
-                          reason: "test acquisition failure",
-                        }),
-                      ),
+              contextEffectOption: (key) =>
+                failure === "create" && key === failedKey
+                  ? Effect.fail(
+                      new WorkspaceSearchIndex.WorkspaceSearchIndexCreateFailed({
+                        cwd,
+                        reason: "test acquisition failure",
+                      }),
                     )
-                  : indexes.get(key),
+                  : indexes.contextEffectOption(key),
             }),
           );
 
           yield* primeIndex(entries, cwd, failingVariant);
           yield* primeIndex(entries, cwd, siblingVariant);
-          priming = false;
           yield* entries.refresh(cwd);
 
           expect(refreshed.toSorted()).toEqual(
@@ -320,11 +320,16 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         expect(root.entries.toSorted((a, b) => a.path.localeCompare(b.path))).toEqual([
           { path: "link.txt", kind: "file" },
           { path: "linkdir", kind: "directory" },
+          { path: "outside-link", kind: "directory" },
           { path: "real.txt", kind: "file" },
           { path: "realdir", kind: "directory" },
         ]);
         expect(yield* workspaceEntries.list({ cwd, directoryPath: "linkdir" })).toEqual({
           entries: [{ path: "linkdir/nested.txt", kind: "file" }],
+          truncated: false,
+        });
+        expect(yield* workspaceEntries.list({ cwd, directoryPath: "outside-link" })).toEqual({
+          entries: [{ path: "outside-link/outside.txt", kind: "file" }],
           truncated: false,
         });
       }),
@@ -491,29 +496,30 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
-    it.effect(
-      "rejects directory traversal, git internals, and symlinks outside the workspace",
-      () =>
-        Effect.gen(function* () {
-          const cwd = yield* makeTempDir();
-          const outside = yield* makeTempDir();
-          const fileSystem = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          yield* writeTextFile(cwd, ".git/HEAD");
-          const platform = yield* HostProcess.Platform;
-          if (platform !== "win32") yield* fileSystem.symlink(outside, path.join(cwd, "external"));
-          const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
-          for (const directoryPath of [
-            "../",
-            outside,
-            ".git",
-            "missing",
-            ...(platform !== "win32" ? ["external"] : []),
-          ]) {
-            const error = yield* workspaceEntries.list({ cwd, directoryPath }).pipe(Effect.flip);
-            expect(error._tag).toBe("WorkspaceEntriesReadDirectoryError");
-          }
-        }),
+    it.effect("rejects directory traversal and git internals", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir();
+        const outside = yield* makeTempDir();
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* writeTextFile(cwd, ".git/HEAD");
+        yield* writeTextFile(outside, "repo/.git/HEAD");
+        const platform = yield* HostProcess.Platform;
+        if (platform !== "win32") {
+          yield* fileSystem.symlink(path.join(outside, "repo/.git"), path.join(cwd, "external"));
+        }
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        for (const directoryPath of [
+          "../",
+          outside,
+          ".git",
+          "missing",
+          ...(platform !== "win32" ? ["external"] : []),
+        ]) {
+          const error = yield* workspaceEntries.list({ cwd, directoryPath }).pipe(Effect.flip);
+          expect(error._tag).toBe("WorkspaceEntriesReadDirectoryError");
+        }
+      }),
     );
 
     it.effect("includes images and other binary files in non-git workspace indexes", () =>
@@ -851,6 +857,17 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         for (const path of expected) {
           expect(partial.entries.map((entry) => entry.path)).not.toContain(path);
         }
+
+        // The composer sends `@./src/foo.py` as written; the index already drops the `./`.
+        const dotted = yield* searchWorkspaceEntries({
+          cwd,
+          query: "./src/foo.py",
+          limit: 25,
+          kind: "file",
+        });
+        expect(dotted.entries.toSorted((a, b) => (a.path < b.path ? -1 : 1))).toEqual(
+          expected.map((path) => ({ path, kind: "file" })),
+        );
       }),
     );
 
@@ -884,7 +901,8 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
 
         for (let run = 0; run < 3; run++) {
           yield* TestClock.adjust("6 minutes");
-          yield* workspaceEntries.refresh(cwd);
+          yield* workspaceEntries.refresh(cwd, "passive");
+          yield* workspaceEntries.refresh(cwd, "passive");
         }
 
         expect({ rescans, destroyed }).toEqual({ rescans: 2, destroyed: 1 });
@@ -1143,33 +1161,59 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       Effect.gen(function* () {
         const cwd = yield* makeTempDir({ prefix: "t3code-workspace-content-refresh-" });
         yield* writeTextFile(cwd, "src/notes.ts", "const needle = 1;\n");
-        let scansOutlastWait = false;
+        const waiting = Promise.withResolvers<void>();
+        const finishWait = Promise.withResolvers<void>();
         let finders = 0;
-        let rescans = 0;
+        let residentSearches = 0;
+        let passiveScans = 0;
+        const replacementGrep = vi.fn<FileFinder["grepAsync"]>(async () => {
+          throw new Error("the replacement is still scanning");
+        });
+        const replacement = {
+          destroy: vi.fn(),
+          grepAsync: replacementGrep,
+          waitForIndexReady: async () => {
+            waiting.resolve();
+            await finishWait.promise;
+            return { ok: true, value: false };
+          },
+          getScanProgressAsync: async () => ({
+            ok: true,
+            value: {
+              isScanning: true,
+              scannedFilesCount: 0,
+              isWatcherReady: false,
+              isWarmupComplete: false,
+            },
+          }),
+        } satisfies Pick<
+          FileFinder,
+          "destroy" | "grepAsync" | "waitForIndexReady" | "getScanProgressAsync"
+        >;
         const createFinder = FileFinder.create.bind(FileFinder);
         vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+          if (++finders > 1) return { ok: true, value: replacement as unknown as FileFinder };
           const created = createFinder(options);
-          if (created.ok) {
-            const finder = created.value;
-            finders += 1;
-            // The synchronous rescan and grep wait on fff's picker lock on the event loop.
-            finder.scanFiles = () => {
-              throw new Error("refresh must not rescan on the JS thread");
-            };
-            finder.grep = () => {
-              throw new Error("search must not grep on the JS thread");
-            };
-            const reindexAsync = finder.reindexAsync.bind(finder);
-            finder.reindexAsync = (root) => {
-              rescans += 1;
-              return reindexAsync(root);
-            };
-            const waitForIndexReady = finder.waitForIndexReady.bind(finder);
-            finder.waitForIndexReady = (timeoutMs) =>
-              scansOutlastWait
-                ? Promise.resolve({ ok: true, value: false })
-                : waitForIndexReady(timeoutMs);
-          }
+          if (!created.ok) return created;
+          const finder = created.value;
+          finder.scanFiles = () => {
+            throw new Error("refresh must not rescan on the JS thread");
+          };
+          finder.grep = () => {
+            throw new Error("search must not grep on the JS thread");
+          };
+          finder.reindexAsync = async () => {
+            throw new Error("refresh must not restart the resident finder");
+          };
+          finder.scanFilesAsync = async () => {
+            passiveScans += 1;
+            return { ok: true, value: undefined };
+          };
+          const grep = finder.grepAsync.bind(finder);
+          finder.grepAsync = (...args) => {
+            residentSearches += 1;
+            return grep(...args);
+          };
           return created;
         });
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -1181,16 +1225,35 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           wholeWord: false,
           useRegex: false,
         });
-        yield* searchNeedle;
 
-        scansOutlastWait = true;
-        yield* workspaceEntries.refresh(cwd);
+        const primed = yield* searchNeedle;
+        expect(primed.matches.map((match) => match.path)).toEqual(["src/notes.ts"]);
+        expect(residentSearches).toBeGreaterThan(0);
+        expect(finders).toBe(1);
+
+        const refresh = yield* workspaceEntries.refresh(cwd).pipe(Effect.forkChild);
+        yield* Effect.gen(function* () {
+          yield* Effect.raceFirst(
+            Effect.promise(() => waiting.promise),
+            Fiber.join(refresh).pipe(
+              Effect.andThen(
+                Effect.die(new Error("Refresh finished without waiting for its replacement")),
+              ),
+            ),
+          );
+          yield* workspaceEntries.refresh(cwd, "passive");
+        }).pipe(Effect.ensuring(Effect.sync(() => finishWait.resolve())));
+        yield* Fiber.join(refresh);
+        yield* TestClock.adjust("2 minutes");
+        yield* workspaceEntries.refresh(cwd, "passive");
+        const searchesBefore = residentSearches;
         const result = yield* searchNeedle;
 
         expect(result.matches.map((match) => match.path)).toEqual(["src/notes.ts"]);
-        // The second search ran on the rescanned live finder, not a rebuild.
-        expect({ finders, rescans }).toEqual({ finders: 1, rescans: 1 });
-      }),
+        expect(residentSearches).toBeGreaterThan(searchesBefore);
+        expect(replacementGrep).not.toHaveBeenCalled();
+        expect({ finders, passiveScans }).toEqual({ finders: 2, passiveScans: 0 });
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect("serves content search once a first scan that outlasted the wait finishes", () =>
@@ -1281,6 +1344,22 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
       }),
     );
 
+    it.effect("lists numbered folders in natural order", () =>
+      Effect.gen(function* () {
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-natural-" });
+        for (const name of ["app10", "app2", "app1"]) {
+          yield* writeTextFile(cwd, `${name}/README.md`, "");
+        }
+
+        const result = yield* workspaceEntries.browse({
+          partialPath: yield* appendSeparator(cwd),
+        });
+
+        expect(result.entries.map((entry) => entry.name)).toEqual(["app1", "app2", "app10"]);
+      }),
+    );
+
     it.effect("marks only a missing directory as missing when browsing fails", () =>
       Effect.gen(function* () {
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -1303,6 +1382,27 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           _tag: "WorkspaceEntriesReadDirectoryError",
           pathMissing: false,
         });
+      }),
+    );
+
+    it.effect("lists siblings of whitespace-only folders with exact names", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-browse-blank-" });
+        for (const name of [" ", "padded ", " lead", "normal"]) {
+          yield* writeTextFile(cwd, `${name}/README.md`, "");
+        }
+
+        const encoded = yield* encodeFilesystemBrowseResult(
+          yield* workspaceEntries.browse({ partialPath: yield* appendSeparator(cwd) }),
+        );
+
+        expect(encoded.entries).toEqual([
+          { name: " lead", fullPath: path.join(cwd, " lead") },
+          { name: "normal", fullPath: path.join(cwd, "normal") },
+        ]);
       }),
     );
 

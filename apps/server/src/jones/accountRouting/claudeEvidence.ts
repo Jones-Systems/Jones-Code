@@ -357,9 +357,6 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
       input.environment,
       input.cwd,
       input.catalog,
-      undefined,
-      undefined,
-      true,
     );
     if (draft.auth.status !== "authenticated" || draft.auth.endpoint) return undefined;
     const launchCaps = parseClaudeEffortCapSources({

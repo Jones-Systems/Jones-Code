@@ -13,6 +13,8 @@ const cancellations = new Set([
   "t3_workflow_stop",
   "t3_thread_interrupt",
   "t3_remote_admission_cancel",
+  "t3_delegated_launch_cancel",
+  "t3_delegated_task_stop",
   "t3_thread_launch_fence",
   "delete_scheduled_task",
 ]);

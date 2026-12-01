@@ -5,6 +5,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Predicate from "effect/Predicate";
 import {
   ProviderDriverKind,
@@ -398,7 +399,14 @@ interface ActivePiTurn {
   failure: ReturnType<typeof makeProviderFailure> | null;
   rejectedPromptFailure: ReturnType<typeof makeProviderFailure> | null;
   /** Steers Pi queued in send order; it reads them at a step boundary, after running tools return. */
-  readonly unreadSteers: Array<MessageId>;
+  readonly unreadSteers: Array<{
+    readonly messageId: MessageId;
+    readonly nativeOfferId: string;
+    readonly text: string | undefined;
+    readonly onNativeSteerOutcome:
+      | ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback
+      | undefined;
+  }>;
   stopTreeRefs?: PiTurnTreeRefs | null;
   /** The provider/model Pi reported on its latest assistant message. */
   reportedModel?: string;
@@ -450,6 +458,7 @@ interface PiPromptSend {
   readonly kind: "turn_start" | "steer";
   readonly record: PiRpcRecord;
   readonly messageId?: MessageId;
+  readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
 }
 
 interface PiThreadState {
@@ -2199,7 +2208,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
         yield* cancelPendingPrompts(completedAt);
         // Stop clears Pi's queue, so an unread steer was dropped; otherwise Pi read it before settling.
-        for (const messageId of turn.unreadSteers.splice(0)) {
+        for (const { messageId } of turn.unreadSteers.splice(0)) {
           yield* emitSteerStatus(turn, messageId, interrupted ? "cancelled" : "completed");
         }
         const treeRefs =
@@ -2452,7 +2461,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const readSteer = role === "user" ? turn?.unreadSteers.shift() : undefined;
             if (turn !== null && readSteer !== undefined) {
-              yield* emitSteerStatus(turn, readSteer, "completed");
+              if (
+                readSteer.text !== undefined &&
+                contentText(recordField(event["message"], "content")) === readSteer.text
+              ) {
+                yield* (
+                  readSteer.onNativeSteerOutcome?.("accepted", readSteer.nativeOfferId) ??
+                  Effect.void
+                );
+              }
+              yield* emitSteerStatus(turn, readSteer.messageId, "completed");
             }
             return;
           }
@@ -2796,13 +2814,32 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 (pending) => pending.providerTurnId === responseTurn.providerTurn.id,
               );
             if (event["success"] === true) {
+              const disposition = recordString(event["data"], "disposition");
               if (
                 pendingPrompt?.messageId !== undefined &&
                 responseTurn !== null &&
-                recordString(recordField(event, "data"), "disposition") === "queued"
+                disposition === "queued"
               ) {
-                responseTurn.unreadSteers.push(pendingPrompt.messageId);
+                responseTurn.unreadSteers.push({
+                  messageId: pendingPrompt.messageId,
+                  nativeOfferId: pendingPrompt.id,
+                  text: recordString(pendingPrompt.record, "message"),
+                  onNativeSteerOutcome:
+                    responseId === pendingPrompt.id
+                      ? pendingPrompt.onNativeSteerOutcome
+                      : undefined,
+                });
                 yield* emitSteerStatus(responseTurn, pendingPrompt.messageId, "pending");
+              }
+              if (
+                pendingPrompt !== undefined &&
+                responseId === pendingPrompt.id &&
+                responseTurn !== null &&
+                disposition === "started"
+              ) {
+                yield* (
+                  pendingPrompt.onNativeSteerOutcome?.("accepted", pendingPrompt.id) ?? Effect.void
+                );
               }
               // Consumed input may emit no agent_settled; probe idle behind preceding native events.
               if (
@@ -2825,6 +2862,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               yield* Effect.logWarning("Pi rejected a steer message.", {
                 errorLength: recordString(event, "error")?.length,
               });
+              if (pendingPrompt !== undefined && responseId === pendingPrompt.id)
+                yield* (
+                  pendingPrompt.onNativeSteerOutcome?.("refused", pendingPrompt.id) ?? Effect.void
+                );
               if (consumedInputIsIdleCandidate && responseTurn !== null)
                 yield* scheduleSettleProbe(responseTurn, responseTurn.settleWhenIdle);
               return;
@@ -3609,7 +3650,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             images.push({
               type: "image",
               data: Buffer.from(bytes).toString("base64"),
-              mimeType: attachment.mimeType,
+              mimeType: imageMimeTypeFromBytes(bytes) ?? attachment.mimeType,
             });
           }
         }
@@ -3913,9 +3954,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         ),
         steerTurn: Effect.fn("PiAdapter.steerTurn")(
           function* (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
+            const inactive = () =>
+              steerInput.onNativeSteerOutcome === undefined
+                ? protocolError(`Pi turn ${steerInput.providerTurnId} is not active`)
+                : new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver: PI_PROVIDER,
+                    providerThreadId: steerInput.providerThread.id,
+                    providerTurnId: steerInput.providerTurnId,
+                  });
             const turn = threadState?.activeTurn ?? null;
             if (turn === null || turn.providerTurn.id !== steerInput.providerTurnId) {
-              return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+              return yield* inactive();
             }
             const compactCommand = parsePiCompactCommand(steerInput.message.text);
             const payload =
@@ -3930,7 +3979,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             yield* sessionEventPermit.withPermits(1)(
               Effect.gen(function* () {
                 if (threadState?.activeTurn !== turn) {
-                  return yield* protocolError(`Pi turn ${steerInput.providerTurnId} is not active`);
+                  return yield* inactive();
                 }
                 if (compactCommand !== null) {
                   turn.manualCompactInFlight = true;
@@ -3944,6 +3993,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                     providerTurnId: turn.providerTurn.id,
                     kind: "steer",
                     messageId: steerInput.message.messageId,
+                    ...(steerInput.onNativeSteerOutcome === undefined
+                      ? {}
+                      : { onNativeSteerOutcome: steerInput.onNativeSteerOutcome }),
                     record: {
                       type: "prompt",
                       message: payload.message,
@@ -3955,17 +4007,20 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 turn.settleProbeGeneration += 1;
               }),
             );
+            if (steerInput.onNativeSteerOutcome !== undefined)
+              return "awaiting_native_delivery" as const;
           },
           (effect, steerInput) =>
             effect.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: PI_PROVIDER,
-                    providerThreadId: steerInput.providerThread.id,
-                    providerTurnId: steerInput.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                cause._tag === "ProviderAdapterSteerDeclinedError"
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver: PI_PROVIDER,
+                      providerThreadId: steerInput.providerThread.id,
+                      providerTurnId: steerInput.providerTurnId,
+                      cause,
+                    }),
               ),
             ),
         ),

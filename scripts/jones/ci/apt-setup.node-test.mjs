@@ -158,7 +158,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the GitHub AWS runner can fall back after an APT download deadline", async () => {
+NodeTest.test("GitHub AWS falls back after HTTP 503 and an APT deadline", async () => {
   const awsMirrors =
     "http://us-east-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n";
   const s = scenario({
@@ -170,7 +170,14 @@ NodeTest.test("the GitHub AWS runner can fall back after an APT download deadlin
       ),
     },
     intercept: (_argv, _settings, count) =>
-      count === 2 ? network({ stderr: "", timedOut: true }) : undefined,
+      count === 2
+        ? network({
+            code: null,
+            stderr:
+              "Err:2 http://us-east-2.ec2.archive.ubuntu.com/ubuntu noble/main amd64 libsecret-1-dev amd64\n  503  Service Unavailable [IP: 192.0.2.1 80]\n",
+            timedOut: true,
+          })
+        : undefined,
   });
   await setupApt(s.options);
 
@@ -264,6 +271,15 @@ NodeTest.test(
       validateSources(sourceFixture),
       sources.replace(/^URIs:.*$/gm, `URIs: ${candidate}`),
     );
+    for (const region of ["us-east-2", "us-west-2", "eu-central-1", "us-gov-west-1"]) {
+      NodeAssert.equal(
+        validateSources({
+          ...sourceFixture,
+          mirrors: mirrors.replace("azure.archive", `${region}.ec2.archive`),
+        }),
+        sources.replace(/^URIs:.*$/gm, `URIs: ${candidate}`),
+      );
+    }
     const withHeader = `# Image-owned Ubuntu configuration\n\n${sources}`;
     NodeAssert.equal(
       validateSources({ ...sourceFixture, sources: withHeader }),
@@ -280,6 +296,19 @@ NodeTest.test(
       { sources: sources.replaceAll("ubuntu-archive-keyring.gpg", "other.gpg") },
       { mirrors: mirrors.replace("priority:3", "priority:4") },
       { mirrors: mirrors.replace("azure.archive.ubuntu.com", "other.example") },
+      {
+        mirrors: mirrors.replace(
+          "azure.archive.ubuntu.com",
+          "us-west-2.ec2.archive.ubuntu.com.evil",
+        ),
+      },
+      { mirrors: mirrors.replace("azure.archive.ubuntu.com", "evil.ec2.archive.ubuntu.com") },
+      {
+        mirrors: mirrors.replace(
+          "http://azure.archive.ubuntu.com",
+          "https://azure.archive.ubuntu.com",
+        ),
+      },
       { sources: `${sources}Trusted: yes\n` },
       { sources: `${sources}Check-Valid-Until: no\n` },
       { sources: sources.replace("Components: main", "Snapshot: test\nComponents: main") },

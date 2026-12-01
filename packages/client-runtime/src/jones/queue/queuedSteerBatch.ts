@@ -7,7 +7,7 @@ import {
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import type { ThreadStructure } from "../../state/models.ts";
-import { deriveThreadQueueWorkflowState } from "../../state/threadWorkflows.ts";
+import { deriveThreadQueueWorkflowState, runStopRequested } from "../../state/threadWorkflows.ts";
 import type { PromoteQueuedBatchInput } from "./commands.ts";
 
 export type QueuedSteerBatchCapability = ExecutionEnvironmentCapabilities["queuedSteerBatch"];
@@ -90,7 +90,7 @@ export function deriveQueuedSteerBatch(input: {
               ? "There is no active provider turn to steer."
               : !supportsActiveBatch || !session || !["ready", "running"].includes(session.status)
                 ? "Batch steering requires an active Codex or Claude steering session."
-                : !workflow.canPromoteToSteer
+                : !workflow.canPromoteToSteer || runStopRequested(projection, active.id)
                   ? "There is no active provider turn to steer."
                   : active.rootNodeId === null ||
                       projection.thread.activeProviderThreadId !== providerThread?.id ||

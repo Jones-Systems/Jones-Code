@@ -10,6 +10,7 @@ import {
 import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRegistration";
 import { requestConnectOnboarding } from "./connectOnboarding";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
+import { reconcileOrchestratorDraftSubmissions } from "../../jones/mobileOrchestrator/draftSubmission";
 
 vi.mock("@clerk/expo", () => ({
   ClerkProvider: vi.fn(),
@@ -36,6 +37,12 @@ vi.mock("./cloud-drafts", () => ({ removeCloudEnvironments: {} }));
 vi.mock("./connectOnboarding", () => ({
   clearConnectOnboardingRequest: vi.fn(),
   requestConnectOnboarding: vi.fn(),
+}));
+vi.mock("../../jones/mobileOrchestrator/draftSubmission", () => ({
+  reconcileOrchestratorDraftSubmissions: vi.fn(async () => undefined),
+}));
+vi.mock("../../state/thread-outbox", () => ({
+  threadOutboxManager: { load: vi.fn(async () => true) },
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
   getComposerCloudAccountId: vi.fn(async () => null),
@@ -105,6 +112,10 @@ describe("cloudAccountService", () => {
       expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
     );
     expect(vi.mocked(restoreCloudComposerDrafts)).toHaveBeenCalledWith("account-1");
+    expect(reconcileOrchestratorDraftSubmissions).toHaveBeenCalledExactlyOnceWith(true);
+    expect(reconcileOrchestratorDraftSubmissions).toHaveBeenCalledAfter(
+      vi.mocked(restoreCloudComposerDrafts),
+    );
     // Clerk already had this account on its first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
   });

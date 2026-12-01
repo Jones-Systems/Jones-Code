@@ -501,7 +501,14 @@ it.effect(
           [166, "TaskFolderTeardown"],
           [167, "WorkflowAgentJournal"],
           [168, "PersonalWorkstreamFleet"],
-          [169, "AutoAccountBindings"],
+          [169, "PreparedStartCheckouts"],
+          [170, "DiscardedSteerBatches"],
+          [171, "WakeSteerOutcomes"],
+          [172, "DelegatedLaunchFences"],
+          [173, "TaskOwnedStops"],
+          [174, "TaskStopAttempts"],
+          [175, "ProjectRootRecovery"],
+          [176, "AutoAccountBindings"],
         ],
       );
       assert.deepStrictEqual(
@@ -752,7 +759,14 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [166, "TaskFolderTeardown"],
       [167, "WorkflowAgentJournal"],
       [168, "PersonalWorkstreamFleet"],
-      [169, "AutoAccountBindings"],
+      [169, "PreparedStartCheckouts"],
+      [170, "DiscardedSteerBatches"],
+      [171, "WakeSteerOutcomes"],
+      [172, "DelegatedLaunchFences"],
+      [173, "TaskOwnedStops"],
+      [174, "TaskStopAttempts"],
+      [175, "ProjectRootRecovery"],
+      [176, "AutoAccountBindings"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

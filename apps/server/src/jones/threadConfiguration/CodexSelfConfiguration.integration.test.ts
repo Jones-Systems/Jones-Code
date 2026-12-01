@@ -78,19 +78,29 @@ it.live(
           (entry: { type: string; frame?: { method?: string } }) =>
             entry.type === "expect_outbound" && entry.frame?.method === "turn/start",
         );
+        const approvalPolicy = {
+          granular: {
+            mcp_elicitations: true,
+            request_permissions: false,
+            rules: false,
+            sandbox_approval: false,
+            skill_approval: false,
+          },
+        };
+        first.frame.params.approvalPolicy = approvalPolicy;
         first.frame.params.additionalContext = buildCodexAdditionalContext(
           { model: initial.model },
-          { browser: true, device: false },
+          { browser: true, device: false, nativeSubagents: true },
         );
         first.frame.params.collaborationMode = {
           mode: "default",
           settings: {
             model: initial.model,
-            developer_instructions: "<ignored>",
           },
         };
         second.frame.params = {
           ...second.frame.params,
+          approvalPolicy,
           model: selection.model,
           effort: "high",
           serviceTier: "priority",
@@ -99,13 +109,12 @@ it.live(
             settings: {
               model: selection.model,
               reasoning_effort: "high",
-              developer_instructions: "<ignored>",
             },
           },
         };
         second.frame.params.additionalContext = buildCodexAdditionalContext(
           { model: selection.model, reasoningEffort: "high" },
-          { browser: true, device: false },
+          { browser: true, device: false, nativeSubagents: true },
         );
         const threadStart = raw.entries.find(
           (entry: { type: string; label?: string }) =>

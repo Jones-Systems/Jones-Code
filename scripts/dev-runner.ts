@@ -21,8 +21,10 @@ import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess } from "effect/process";
 
 import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-memory-limit.ts";
+import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
+import { applyVoiceQueueEnvPolicy } from "./jones/dev-runner/voiceQueueEnv.ts";
 
 Object.assign(process.env, loadRepoEnv());
 
@@ -100,7 +102,7 @@ type DevMode = keyof typeof MODE_ARGS;
 type PortAvailabilityCheck<R = never> = (
   port: number,
   role?: "server" | "web",
-) => Effect.Effect<boolean, never, R>;
+) => Effect.Effect<boolean, NetService.NetListenError, R>;
 
 const DEV_RUNNER_MODES = Object.keys(MODE_ARGS) as Array<DevMode>;
 
@@ -294,6 +296,8 @@ interface CreateDevRunnerEnvInput {
   readonly serverOffset: number;
   readonly webOffset: number;
   readonly t3Home: string | undefined;
+  /** True only when `t3Home` came from `--home-dir`, not a worktree default or ambient T3CODE_HOME. */
+  readonly t3HomeFromFlag?: boolean | undefined;
   readonly browser: boolean | undefined;
   readonly autoBootstrapProjectFromCwd: boolean | undefined;
   readonly logWebSocketEvents: boolean | undefined;
@@ -308,6 +312,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   serverOffset,
   webOffset,
   t3Home,
+  t3HomeFromFlag,
   browser,
   autoBootstrapProjectFromCwd,
   logWebSocketEvents,
@@ -338,6 +343,14 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   } else {
     delete output.T3CODE_HOME;
   }
+
+  // Live voice-review and work-queue variables must not reach a dev server; only a fixture
+  // rooted in a non-live home named by --home-dir passes. Names are logged, never values.
+  const voiceQueueLogLine = applyVoiceQueueEnvPolicy(
+    output,
+    t3HomeFromFlag === true ? output.T3CODE_HOME : undefined,
+  );
+  if (voiceQueueLogLine !== undefined) yield* Effect.logInfo(voiceQueueLogLine);
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
   // Dev-runner servers are never launcher-managed (serviceLauncherClient.ts resolveStartup).
@@ -434,11 +447,11 @@ function portPairForOffset(offset: number): {
 }
 
 export const checkPortAvailabilityOnHosts = Effect.fn("dev-runner.checkPortAvailabilityOnHosts")(
-  function* <R>(
+  function* <E, R>(
     port: number,
     hosts: ReadonlyArray<string>,
-    canListenOnHost: (port: number, host: string) => Effect.Effect<boolean, never, R>,
-  ): Effect.fn.Return<boolean, never, R> {
+    canListenOnHost: (port: number, host: string) => Effect.Effect<boolean, E, R>,
+  ): Effect.fn.Return<boolean, E, R> {
     for (const host of hosts) {
       if (!(yield* canListenOnHost(port, host))) {
         return false;
@@ -457,6 +470,25 @@ export function devPortProbeHosts(configuredHost: string | undefined): ReadonlyA
   return [...DEV_PORT_PROBE_HOSTS, host];
 }
 
+// Windows reserves port ranges (Hyper-V, WSL, Docker), so one port can be denied while binding
+// still works.
+const probePortSkippingReserved = (
+  net: NetService.NetServiceShape,
+  port: number,
+  host: string,
+): Effect.Effect<boolean, NetService.NetListenError> =>
+  net.probeListenOnHost(port, host).pipe(
+    Effect.catchTags({
+      NetListenError: (error) =>
+        error.code === "EACCES" || error.code === "EPERM"
+          ? net.probeListenOnHost(0, host).pipe(
+              Effect.as(false),
+              Effect.mapError(() => error),
+            )
+          : Effect.fail(error),
+    }),
+  );
+
 const makeDefaultCheckPortAvailability =
   (configuredHost: string | undefined): PortAvailabilityCheck<NetService.NetService> =>
   (port, role) =>
@@ -464,7 +496,7 @@ const makeDefaultCheckPortAvailability =
       const net = yield* NetService.NetService;
       const hosts = role === "web" ? DEV_PORT_PROBE_HOSTS : devPortProbeHosts(configuredHost);
       return yield* checkPortAvailabilityOnHosts(port, hosts, (candidatePort, host) =>
-        net.canListenOnHost(candidatePort, host),
+        probePortSkippingReserved(net, candidatePort, host),
       );
     });
 
@@ -484,7 +516,11 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
   requireServerPort,
   requireWebPort,
   checkPortAvailability,
-}: FindFirstAvailableOffsetInput<R>): Effect.fn.Return<number, DevRunnerPortExhaustedError, R> {
+}: FindFirstAvailableOffsetInput<R>): Effect.fn.Return<
+  number,
+  DevRunnerPortExhaustedError | NetService.NetListenError,
+  R
+> {
   const checkPort = (checkPortAvailability ??
     defaultCheckPortAvailability) as PortAvailabilityCheck<R>;
 
@@ -505,7 +541,7 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
       continue;
     }
 
-    const checks: Array<Effect.Effect<boolean, never, R>> = [];
+    const checks: Array<Effect.Effect<boolean, NetService.NetListenError, R>> = [];
     if (requireServerPort) {
       checks.push(checkPort(serverPort, "server"));
     }
@@ -551,7 +587,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.fn.Return<
   { readonly serverOffset: number; readonly webOffset: number },
-  DevRunnerPortExhaustedError,
+  DevRunnerPortExhaustedError | NetService.NetListenError,
   R
 > {
   const checkPort = (checkPortAvailability ??
@@ -796,6 +832,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     serverOffset,
     webOffset,
     t3Home: resolvedT3Home,
+    t3HomeFromFlag: (input.t3Home?.trim() || undefined) !== undefined,
     browser: input.browser,
     autoBootstrapProjectFromCwd: input.autoBootstrapProjectFromCwd,
     logWebSocketEvents: input.logWebSocketEvents,
@@ -819,6 +856,15 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   // surprising side effect from a command documented as inert.
   if (input.dryRun) {
     return;
+  }
+
+  // Same state directory as the server's deriveServerPaths, so `dev:web` (no server) skips it.
+  if (input.mode !== "dev:web") {
+    const path = yield* Path.Path;
+    yield* acquireDevRunnerLock(
+      env.T3CODE_HOME ? path.join(env.T3CODE_HOME, "userdata") : path.join(baseDir, "dev"),
+      `pid ${String(process.pid)}, ${input.mode}, server port ${String(env.T3CODE_PORT)}, web port ${String(env.PORT)}`,
+    );
   }
 
   const sharedWebPort = BASE_WEB_PORT + webOffset;

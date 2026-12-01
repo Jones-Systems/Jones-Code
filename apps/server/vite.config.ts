@@ -126,7 +126,7 @@ export default mergeConfig(
           ? { serverComputeWorker: "src/jones/serverCompute/worker.ts" }
           : packExecutable
             ? ["src/binMain.ts"]
-            : ["src/bin.ts", "src/claude-history-worker.ts", "src/process-launcher.ts"],
+            : ["src/bin.ts", "src/claude-history-worker.ts"],
       outDir: packBootstrap
         ? "dist-exe"
         : packCompute

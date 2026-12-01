@@ -10,6 +10,7 @@ import {
   readCurrentJonesBuildStartedAt,
   type JonesUpdaterHost,
   type JonesInstallBeforeDispatchRefusal,
+  type JonesInstallLauncherRejection,
 } from "./JonesUpdater.ts";
 import { AutomaticActivationWithdrawn } from "./followerPolicy.ts";
 
@@ -473,6 +474,7 @@ describe("caller-bound exact-source replacement", () => {
     expectedInstalledSource: "a".repeat(40),
   };
   function replacement(overrides: Partial<JonesUpdaterHost> = {}) {
+    const { prepare, retireStaged = async () => {}, ...host } = overrides;
     return fixture({
       initialState: {
         ...fixture().updater.snapshot(),
@@ -489,8 +491,30 @@ describe("caller-bound exact-source replacement", () => {
           install: true,
         },
       },
-      retireStaged: async () => {},
-      ...overrides,
+      retireStaged,
+      ...host,
+      prepare: async (selected, options) => {
+        const staged = await (prepare?.(selected, options) ??
+          Promise.resolve({
+            stagedHandle:
+              selected.source === candidate.source ? replace.stagedHandle : "replacement-handle",
+            version: selected.version,
+            payloadSha256: "e".repeat(64),
+          }));
+        return {
+          ...staged,
+          publishSelection: async (replacement) => {
+            if (replacement === undefined) return;
+            await replacement.beforeRetirement();
+            try {
+              await retireStaged(replacement.retirement);
+            } catch (cause) {
+              replacement.onUnconfirmed();
+              throw cause;
+            }
+          },
+        };
+      },
     });
   }
   async function staged(overrides: Partial<JonesUpdaterHost> = {}) {
@@ -535,7 +559,7 @@ describe("caller-bound exact-source replacement", () => {
     expect(f.updater.snapshot().alternativeCandidate).toBeUndefined();
     await f.updater.stageExact(target, selected);
     expect(retireStaged).toHaveBeenCalledTimes(1);
-    expect(f.effects).toEqual(["stage", "stage"]);
+    expect(f.updater.snapshot().stagedHandle).toBe("replacement-handle");
   });
 
   it("reports a downgrade without retiring the previous selection", async () => {
@@ -553,7 +577,6 @@ describe("caller-bound exact-source replacement", () => {
       provenance: { sourceSha: candidate.source },
     });
     expect(retireStaged).not.toHaveBeenCalled();
-    expect(f.effects).toEqual(["stage"]);
   });
 
   it("invalidates offers on failed or inapplicable discovery, policy and installed-source changes", async () => {
@@ -592,7 +615,6 @@ describe("caller-bound exact-source replacement", () => {
     expect(f.updater.snapshot().alternativeCandidate).toBeUndefined();
     expect((await f.updater.check()).alternativeCandidate).toBeUndefined();
     expect(f.updater.snapshot().provenance).toEqual(retained);
-    expect(f.effects).toEqual(["stage"]);
   });
 
   it("refuses changed, expired and restart-retained offers before retirement", async () => {
@@ -669,7 +691,7 @@ describe("caller-bound exact-source replacement", () => {
     return { promise, release };
   }
 
-  it("retires the exact old binding before staging the checked target, without Install", async () => {
+  it("prepares the checked target before retiring the exact old binding, without Install", async () => {
     const calls: unknown[] = [];
     const states: JonesUpdateState[] = [];
     const f = await staged({
@@ -701,6 +723,7 @@ describe("caller-bound exact-source replacement", () => {
     });
     expect(calls).toEqual([
       candidate.source,
+      target,
       {
         operationId: original.operationId,
         environmentId: original.environmentId,
@@ -709,12 +732,14 @@ describe("caller-bound exact-source replacement", () => {
         stagedHandle: original.stagedHandle,
         targetSource: original.sourceSha,
       },
-      target,
     ]);
     for (const state of states
       .filter((s) => ["downloading", "verifying"].includes(s.phase))
       .slice(-2))
-      expect(state.provenance?.sourceSha).toBe(target);
+      expect(state).toMatchObject({
+        stagedHandle: original.stagedHandle,
+        provenance: { sourceSha: original.sourceSha },
+      });
     const again = await f.updater.stageExact(target, original);
     expect(again.phase).toBe("staged");
     expect(calls).toHaveLength(3);
@@ -745,7 +770,6 @@ describe("caller-bound exact-source replacement", () => {
       "unavailable",
     );
     expect(retireStaged).not.toHaveBeenCalled();
-    expect(f.effects).toEqual(["stage"]);
   });
 
   it("checks target availability before retirement and retains the old selection on refusal", async () => {
@@ -773,14 +797,14 @@ describe("caller-bound exact-source replacement", () => {
         throw new Error("Native acceptance is unknown.");
       },
     });
-    expect((await denied.updater.stageExact(target, replace)).message).toBe(
+    expect((await denied.updater.stageExact(target, replace)).message).toContain(
       "Native acceptance is unknown.",
     );
     expect(denied.updater.snapshot()).toMatchObject({
-      phase: "staged",
-      stagedHandle: replace.stagedHandle,
+      phase: "blocked",
+      capability: { download: false, install: false },
     });
-    expect(denied.effects).toEqual(["stage"]);
+    expect(denied.updater.snapshot().stagedHandle).toBeUndefined();
   });
 
   it("refuses empty-slot replacement after restart and allows fresh plain exact download", async () => {
@@ -792,7 +816,7 @@ describe("caller-bound exact-source replacement", () => {
     expect(restarted.effects).toEqual([]);
     restarted.newer();
     expect((await restarted.updater.stageExact(target)).phase).toBe("staged");
-    expect(restarted.effects).toEqual(["stage"]);
+    expect(restarted.updater.snapshot().provenance?.sourceSha).toBe(target);
   });
 
   it("rechecks the installed source before native retirement", async () => {
@@ -815,29 +839,19 @@ describe("caller-bound exact-source replacement", () => {
     f.updater.setPolicy({ role: "follower", leaderSource: target, leaderTree: candidate.tree });
     // The target check reads the installed source before retirement does.
     let reads = 0;
-    const snapshot = f.updater.snapshot();
-    const updater = new JonesUpdater(
-      {
-        initialState: snapshot,
-        platform: "linux",
-        architecture: "x64",
-        installedSource: async () => {
-          if (++reads === 2) {
-            entered.release();
-            await hold.promise;
-          }
-          return "a".repeat(40);
-        },
-        retireStaged,
-        prepare: async () => {
-          throw new Error("A changed follower must not prepare");
-        },
-        install: async () => {
-          throw new Error("Replacement must not install");
-        },
+    const checked = replacement({
+      initialState: f.updater.snapshot(),
+      installedSource: async () => {
+        if (++reads === 2) {
+          entered.release();
+          await hold.promise;
+        }
+        return replace.expectedInstalledSource;
       },
-      { check: async () => ({ state: "available", candidate: { ...candidate, source: target } }) },
-    );
+      retireStaged,
+    });
+    checked.newer();
+    const updater = checked.updater;
     const replacing = updater.stageExact(target, replace);
     await entered.promise;
     updater.setPolicy({ role: "follower", leaderSource: target, leaderTree: "d".repeat(40) });
@@ -847,8 +861,41 @@ describe("caller-bound exact-source replacement", () => {
     expect(retireStaged).not.toHaveBeenCalled();
   });
 
+  it("keeps A selected when C supersedes B before native retirement", async () => {
+    const entered = gate();
+    const finish = gate();
+    const retireStaged = vi.fn(async () => {});
+    const f = await staged({
+      retireStaged,
+      prepare: async (selected) => {
+        if (selected.source === target) {
+          entered.release();
+          await finish.promise;
+        }
+        return {
+          stagedHandle: selected.source === target ? "replacement-handle" : replace.stagedHandle,
+          version: selected.version,
+          payloadSha256: "e".repeat(64),
+        };
+      },
+    });
+    f.updater.setPolicy({ role: "follower", leaderSource: target, leaderTree: candidate.tree });
+    const preparing = f.updater.stageExact(target, replace);
+    await entered.promise;
+    const sourceC = "d".repeat(40);
+    f.updater.setPolicy({ role: "follower", leaderSource: sourceC, leaderTree: candidate.tree });
+    finish.release();
+    expect(await preparing).toMatchObject({
+      phase: "blocked",
+      stagedHandle: replace.stagedHandle,
+      provenance: { sourceSha: candidate.source },
+      policy: { leaderSource: sourceC },
+    });
+    expect(retireStaged).not.toHaveBeenCalled();
+  });
+
   it.each(["source", "tree"])(
-    "rechecks follower %s after retirement and refuses competing requests",
+    "settles B after retirement when the follower changes %s and gates Install",
     async (changed) => {
       const hold = gate();
       const entered = gate();
@@ -869,38 +916,86 @@ describe("caller-bound exact-source replacement", () => {
         leaderTree: changed === "tree" ? "e".repeat(40) : candidate.tree,
       });
       hold.release();
-      expect((await replacing).message).toContain("was retired");
-      expect(f.updater.snapshot().stagedHandle).toBeUndefined();
+      expect(await replacing).toMatchObject({
+        phase: "staged",
+        stagedHandle: "replacement-handle",
+        provenance: { sourceSha: target },
+      });
+      expect(
+        await f.updater.install({
+          environmentId: replace.environmentId,
+          currentVersion: replace.currentVersion,
+          stagedHandle: "replacement-handle",
+        }),
+      ).toMatchObject({ phase: "blocked" });
+      expect(f.updater.admissionHeld()).toBe(false);
       expect(retireStaged).toHaveBeenCalledTimes(1);
-      expect(f.effects).toEqual(["stage"]);
     },
   );
 
-  it("explains preparation failure after retirement and requires fresh explicit recovery", async () => {
-    let fail = false;
-    const f = await staged({
-      prepare: async () => {
-        if (fail) throw new Error("Download failed.");
+  it.each(["Actions archive returned 404", "Digest mismatch", "Verification failed"])(
+    "keeps A selected when preparation of B rejects with %s",
+    async (failure) => {
+      const retireStaged = vi.fn(async () => {});
+      const prepared = vi.fn(async (selected: JonesActionsCandidate) => {
+        if (selected.source === target) throw new Error(failure);
         return {
           stagedHandle: replace.stagedHandle,
-          version: candidate.version,
+          version: selected.version,
+          payloadSha256: "e".repeat(64),
+          migrationPlan: { pendingUpstream: [42], pendingJones: [7] },
+        };
+      });
+      const f = await staged({ prepare: prepared, retireStaged });
+      const original = f.updater.snapshot();
+      expect(await f.updater.stageExact(target, replace)).toMatchObject({
+        phase: "blocked",
+        message: expect.stringContaining(failure),
+      });
+      expect(prepared.mock.calls.map(([selected]) => selected.source)).toEqual([
+        candidate.source,
+        target,
+      ]);
+      expect(retireStaged).not.toHaveBeenCalled();
+      expect(f.updater.snapshot()).toMatchObject({
+        phase: "staged",
+        stagedHandle: original.stagedHandle,
+        provenance: original.provenance,
+        migrationPlan: original.migrationPlan,
+      });
+    },
+  );
+
+  it("keeps A selected when cancellation interrupts preparation of B", async () => {
+    const entered = gate();
+    const finish = gate();
+    const controller = new AbortController();
+    const retireStaged = vi.fn(async () => {});
+    const f = await staged({
+      retireStaged,
+      prepare: async (selected) => {
+        if (selected.source === target) {
+          entered.release();
+          await finish.promise;
+        }
+        return {
+          stagedHandle: selected.source === target ? "replacement-handle" : replace.stagedHandle,
+          version: selected.version,
           payloadSha256: "e".repeat(64),
         };
       },
     });
-    fail = true;
-    expect(await f.updater.stageExact(target, replace)).toMatchObject({ phase: "blocked" });
-    expect(f.updater.snapshot().message).toContain("was retired");
-    expect(f.updater.snapshot().message).toContain("Download failed");
-    expect(f.updater.snapshot().stagedHandle).toBeUndefined();
-    expect((await f.updater.stageExact(target, replace)).message).toContain("without replacement");
-    const restarted = replacement({ initialState: f.updater.snapshot() });
-    expect((await restarted.updater.stageExact(target, replace)).message).toContain(
-      "without replacement",
-    );
-    expect(restarted.effects).toEqual([]);
-    fail = false;
-    expect((await f.updater.stageExact(target)).phase).toBe("staged");
+    const preparing = f.updater.stageExact(target, replace, undefined, controller.signal);
+    await entered.promise;
+    controller.abort(new Error("Preparation was cancelled."));
+    finish.release();
+    expect((await preparing).message).toContain("Preparation was cancelled.");
+    expect(f.updater.snapshot()).toMatchObject({
+      phase: "staged",
+      stagedHandle: replace.stagedHandle,
+      provenance: { sourceSha: candidate.source },
+    });
+    expect(retireStaged).not.toHaveBeenCalled();
   });
 });
 
@@ -1521,13 +1616,28 @@ describe("follower policy on the host updater", () => {
         if (!withdraw) return;
         withdraw = false;
         throw new Error("launcher not contacted", {
-          cause: new AutomaticActivationWithdrawn("Input arrived."),
+          cause: new AutomaticActivationWithdrawn({ reason: "Input arrived." }),
         });
       },
     });
     f.updater.setPolicy(following(leader));
     await f.updater.stageExact(leader);
-    const withdrawn = await f.updater.install({ ...install, origin: "fleet" });
+    const proof = vi.fn();
+    const withdrawn = await f.updater.install({
+      ...install,
+      origin: "fleet",
+      operationId: "11111111-1111-4111-8111-111111111111",
+      targetSource: leader,
+      expectedInstalledSource: candidate.installedSource,
+      onBeforeDispatchRefusal: proof,
+    });
+    expect(proof).toHaveBeenCalledExactlyOnceWith({
+      ...install,
+      kind: "before-dispatch",
+      operationId: "11111111-1111-4111-8111-111111111111",
+      targetSource: leader,
+      expectedInstalledSource: candidate.installedSource,
+    });
     expect(withdrawn).toMatchObject({ phase: "staged", stagedHandle: "fixed-handle" });
     expect(withdrawn.message).toContain("Input arrived.");
     expect(withdrawn.outcome).toBeUndefined();
@@ -1565,6 +1675,60 @@ it("blocks new work while an earlier job's exit is unproved and releases only th
   expect((await f.updater.check()).phase).toBe("available");
 });
 
+it("names the admission hold when Check, Download or Install is refused", async () => {
+  const published = vi.fn();
+  const f = fixture({ stateChanged: published });
+  await f.updater.check();
+  const staged = await f.updater.download({
+    artifactId: candidate.artifactId,
+    sourceSha: candidate.source,
+  });
+  const installInput = {
+    environmentId: EnvironmentId.make("fixture"),
+    currentVersion: "0.0.0-preview.20261002.1",
+    stagedHandle: staged.stagedHandle!,
+  };
+  const before = f.updater.snapshot();
+  published.mockClear();
+
+  // Holds set at startup or by reconciliation publish nothing, so the response must carry the reason.
+  f.updater.setHeldJobs(["ledger-unreadable"]);
+  const refusals = [
+    await f.updater.check(),
+    await f.updater.download({ artifactId: candidate.artifactId, sourceSha: candidate.source }),
+    await f.updater.install(installInput),
+  ];
+  for (const refusal of refusals) {
+    expect(refusal.phase).toBe("blocked");
+    expect(refusal.message).toContain("update ledger could not be read");
+    expect(refusal.revision).toBe(before.revision);
+  }
+  expect(f.updater.snapshot()).toEqual(before);
+  expect(published).not.toHaveBeenCalled();
+  expect(f.effects).toEqual(["stage"]);
+
+  f.updater.releaseHeldJob("ledger-unreadable");
+  f.updater.setHeldJobs(["earlier-job"]);
+  expect((await f.updater.install(installInput)).message).toContain(
+    "earlier update operation to be reconciled",
+  );
+  f.updater.releaseHeldJob("earlier-job");
+
+  // A reserved check admission is transient and named as such, without touching the state.
+  const reservation = f.updater.reserveCheckAdmission();
+  const reserved = await f.updater.install(installInput);
+  expect(reserved.phase).toBe("blocked");
+  expect(reserved.message).toBe("Another update operation is starting. Try again in a moment.");
+  expect(f.updater.snapshot()).toEqual(before);
+  expect(published).not.toHaveBeenCalled();
+  reservation.release();
+  expect(f.effects).toEqual(["stage"]);
+
+  // With every hold gone the same request installs.
+  expect((await f.updater.install(installInput)).phase).toBe("installing");
+  expect(f.effects).toEqual(["stage", "install"]);
+});
+
 it("reports a typed exact refusal only before invoking the install adapter", async () => {
   const native = vi.fn(async () => {
     throw new Error("Synthetic lost native reply after possible dispatch.");
@@ -1599,6 +1763,73 @@ it("reports a typed exact refusal only before invoking the install adapter", asy
   expect((await f.updater.install(request)).phase).toBe("blocked");
   expect(native).toHaveBeenCalledOnce();
   expect(proof).not.toHaveBeenCalled();
+});
+
+it("passes correlated launcher refusal to the caller independently of pre-dispatch refusal", async () => {
+  const report = vi.fn<(proof: JonesInstallLauncherRejection) => void>();
+  const beforeDispatch = vi.fn<(proof: JonesInstallBeforeDispatchRefusal) => void>();
+  const request = {
+    operationId: "11111111-1111-4111-8111-111111111111",
+    stagedHandle: "fixed-handle",
+    environmentId: EnvironmentId.make("fixture"),
+    currentVersion: "0.0.0-preview.20261002.1",
+    expectedInstalledSource: candidate.installedSource,
+    targetSource: candidate.source,
+  };
+  const proof = { ...request, kind: "launcher-rejected" as const, reason: "Native refusal." };
+  const f = fixture({
+    install: async (input) => {
+      input.onLauncherRejection?.(proof);
+      throw new Error(proof.reason);
+    },
+  });
+  await f.updater.stageExact(candidate.source);
+  expect(
+    (
+      await f.updater.install({
+        ...request,
+        onLauncherRejection: report,
+        onBeforeDispatchRefusal: beforeDispatch,
+      })
+    ).message,
+  ).toContain(proof.reason);
+  expect(report).toHaveBeenCalledExactlyOnceWith(proof);
+  expect(beforeDispatch).not.toHaveBeenCalled();
+});
+
+it("respects cancellation before the first pointer and publishes only the retry's plan", async () => {
+  const first = new AbortController();
+  const firstPublish = vi.fn(async () => {});
+  const retryPublish = vi.fn(async () => {});
+  const prepare = vi
+    .fn<JonesUpdaterHost["prepare"]>()
+    .mockImplementationOnce(async () => {
+      first.abort(new Error("Preparation canceled before selection"));
+      return {
+        stagedHandle: "first-handle",
+        version: candidate.version,
+        payloadSha256: "e".repeat(64),
+        migrationPlan: { pendingUpstream: [15], pendingJones: [] },
+        publishSelection: firstPublish,
+      };
+    })
+    .mockResolvedValueOnce({
+      stagedHandle: "retry-handle",
+      version: candidate.version,
+      payloadSha256: "e".repeat(64),
+      migrationPlan: { pendingUpstream: [20], pendingJones: [5] },
+      publishSelection: retryPublish,
+    });
+  const f = fixture({ prepare });
+  await f.updater.stageExact(candidate.source, undefined, undefined, first.signal);
+  expect(firstPublish).not.toHaveBeenCalled();
+  expect(f.updater.snapshot().stagedHandle).toBeUndefined();
+  expect(await f.updater.stageExact(candidate.source)).toMatchObject({
+    phase: "staged",
+    stagedHandle: "retry-handle",
+    migrationPlan: { pendingUpstream: [20], pendingJones: [5] },
+  });
+  expect(retryPublish).toHaveBeenCalledOnce();
 });
 
 it("emits the exact bound refusal when its host proves preparation stopped before dispatch", async () => {

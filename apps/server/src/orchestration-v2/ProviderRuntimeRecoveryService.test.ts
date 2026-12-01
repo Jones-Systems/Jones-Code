@@ -46,11 +46,19 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
         status: "pending",
         responseCapability: { type: "not_resumable", reason: "old process" },
       },
+      {
+        id: RuntimeRequestId.make("request_orphaned_question"),
+        nodeId: NodeId.make("node_old_question"),
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+      },
     ],
     providerSessions: [],
     providerThreads: [],
     runs: [],
     nodes: [],
+    turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
   const layer = ProviderRuntimeRecovery.layer.pipe(
     Layer.provide(ServerSettings.layerTest()),
@@ -79,23 +87,31 @@ it.effect("expires orphaned runtime requests before command readiness", () => {
     const command = committedInput;
     assert.isNotNull(command);
     if (command === null) return;
-    assert.equal(command?.events[0]?.type, "runtime-request.updated");
-    if (command?.events[0]?.type === "runtime-request.updated") {
-      assert.equal(command.events[0].payload.status, "expired");
-      assert.equal(command.events[0].payload.responseCapability.type, "not_resumable");
-    }
+    assert.deepEqual(
+      command.events.flatMap((event) =>
+        event.type === "runtime-request.updated"
+          ? [[event.payload.id, event.payload.status, event.payload.responseCapability.type]]
+          : [],
+      ),
+      [
+        ["request_orphaned", "expired", "not_resumable"],
+        ["request_orphaned_question", "expired", "not_resumable"],
+      ],
+    );
   }).pipe(Effect.provide(layer));
 });
 
 it.effect("preserves async questions across startup and shutdown", () => {
   const threadId = ThreadId.make("async-recovery-thread");
   const nodeId = NodeId.make("async-recovery-node");
+  const requestId = RuntimeRequestId.make("async-recovery-request");
   const projection = {
     thread: { id: threadId },
     runtimeRequests: [
       {
-        id: RuntimeRequestId.make("async-recovery-request"),
+        id: requestId,
         nodeId,
+        kind: "user_input",
         status: "pending",
         responseCapability: { type: "message" },
       },
@@ -104,7 +120,7 @@ it.effect("preserves async questions across startup and shutdown", () => {
     providerThreads: [],
     runs: [],
     nodes: [],
-    turnItems: [],
+    turnItems: [{ type: "user_input_request", requestId, nodeId, status: "waiting" }],
   } as unknown as OrchestrationV2ThreadProjection;
   const commitCommand = vi.fn(() => Effect.die("an async question needs no process-loss write"));
   const layer = ProviderRuntimeRecovery.layer.pipe(
@@ -583,6 +599,9 @@ it.effect.each([
   const attemptId = RunAttemptId.make("attempt_queued_restart");
   const steeredAttemptId = RunAttemptId.make("attempt_queued_restart_steered");
   const rootNodeId = NodeId.make("node_queued_restart");
+  const pendingRequestId = RuntimeRequestId.make("pending-recovery-request");
+  const pendingRequestNodeId =
+    scenario === "starting-own-request" ? rootNodeId : NodeId.make("other-run-request");
   let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | null =
     null;
   const written: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
@@ -611,9 +630,8 @@ it.effect.each([
     runtimeRequests: scenario.endsWith("request")
       ? [
           {
-            id: RuntimeRequestId.make("pending-recovery-request"),
-            nodeId:
-              scenario === "starting-own-request" ? rootNodeId : NodeId.make("other-run-request"),
+            id: pendingRequestId,
+            nodeId: pendingRequestNodeId,
             kind: "user_input",
             status: "pending",
             responseCapability: { type: "message" },
@@ -711,7 +729,18 @@ it.effect.each([
               status: "completed",
             },
           ]
-        : [],
+        : scenario.endsWith("-request")
+          ? [
+              {
+                id: TurnItemId.make("pending-recovery-question"),
+                type: "user_input_request",
+                requestId: pendingRequestId,
+                runId: scenario === "starting-own-request" ? runId : RunId.make("earlier-run"),
+                nodeId: pendingRequestNodeId,
+                status: "waiting",
+              },
+            ]
+          : [],
   } as unknown as OrchestrationV2ThreadProjection;
   const layer = ProviderRuntimeRecovery.layer.pipe(
     Layer.provide(ServerSettings.layerTest()),
@@ -932,6 +961,7 @@ it.effect(
         "provider-session.apply-thread-title",
         "provider-turn.start",
         "provider-turn.interrupt",
+        "provider-turn.interrupt-owned",
         "provider-turn.steer",
         "provider-turn.steer-batch",
         "provider-turn.restart",
@@ -1114,11 +1144,13 @@ it.effect(
       providerThreads: [
         {
           id: idleProviderThreadId,
-          driver: ProviderDriverKind.make("claude"),
+          driver: ProviderDriverKind.make("cursor"),
 
           providerInstanceId: claudeInstanceId,
           status: "idle",
-          pendingBackgroundTasks: [{ taskId: "bg-settled", description: "sleep 30" }],
+          pendingBackgroundTasks: [
+            { taskId: "bg-settled", description: "sleep 30", runId: settledRunId },
+          ],
         },
         {
           id: activeProviderThreadId,
@@ -1264,6 +1296,12 @@ it.effect(
       const idleThreadEvent = providerThreadEvents.find(
         (event) =>
           event.type === "provider-thread.updated" && event.payload.id === idleProviderThreadId,
+      );
+      assert.deepEqual(
+        idleThreadEvent?.type === "provider-thread.updated"
+          ? idleThreadEvent.payload.unconfirmedBackgroundTasks
+          : undefined,
+        [{ taskId: "bg-settled", runId: settledRunId, attemptId: undefined }],
       );
       assert.equal(
         idleThreadEvent?.type === "provider-thread.updated" ? idleThreadEvent.payload.status : null,

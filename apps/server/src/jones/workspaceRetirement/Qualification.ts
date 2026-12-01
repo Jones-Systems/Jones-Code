@@ -459,8 +459,14 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     const own = registrations.find((row) => row.worktree === current.path);
     if (!own) reasons.add("identity_mismatch");
     if (own?.locked) reasons.add("locked");
-    if (input.projectRoots.some((root) => inside(NodePath.resolve(root), current.path)))
-      reasons.add("project_root");
+    // A registered project root is never retired, including through a symlinked spelling.
+    const projectRoots = await Promise.all(
+      input.projectRoots.map(async (root) => {
+        const resolved = NodePath.resolve(root);
+        return [resolved, await NodeFSP.realpath(resolved).catch(() => resolved)];
+      }),
+    );
+    if (projectRoots.flat().some((root) => inside(root, current.path))) reasons.add("project_root");
     stage = "head";
     result.head = (await g(["rev-parse", "HEAD"])).toString().trim();
     result.branch =
@@ -471,7 +477,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         })
       )
         .toString()
-        .trim() || null;
+        .replace(/\r?\n$/u, "") || null;
     stage = "tracked_status";
     const status = (
       await g([
@@ -558,8 +564,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     stage = "ref_containment";
     const containing = (await g(["for-each-ref", "--contains", result.head, "--format=%(refname)"]))
       .toString()
-      .trim()
-      .split("\n")
+      .split(/\r?\n/u)
       .filter(Boolean);
     // The executor creates these after final qualification. They preserve objects
     // but must not change this candidate's containment comparison during removal.

@@ -3,12 +3,19 @@ import "~/index.css";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import type * as Context from "effect/Context";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import type { PersonalWorkstreamsState } from "@t3tools/client-runtime/jones/workstreams/personal";
+import type {
+  PersonalThreadRef,
+  PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import * as Schema from "effect/Schema";
 import { AppRoot } from "~/AppRoot";
@@ -32,6 +39,7 @@ import {
 import { act, render } from "../../../test/render";
 import { ChatHeader } from "../../components/chat/ChatHeader";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 
 const showHeader = vi.hoisted(() => ({ value: false }));
 const initialActiveOrderKeys = new Map<string, string>();
@@ -109,6 +117,7 @@ async function withSidebar(
     writableFixture = false,
     idleAlphaFixture = false,
     activeOrderFixture = false,
+    persistAssignments = false,
   } = {},
 ) {
   const threadIds = [
@@ -197,10 +206,27 @@ async function withSidebar(
   const unexpectedMutation = vi.fn(async () => {
     throw new Error("Navigation must not mutate Workstreams");
   });
-  const assign = vi.fn(async () => ({ ok: true as const, value: undefined }));
+  const workstreamState = Atom.make(state);
+  const assign = vi.fn(async (thread: PersonalThreadRef, workstreamId: string | null) => {
+    if (persistAssignments) {
+      const current = appAtomRegistry.get(workstreamState);
+      const assignmentsByThreadKey = new Map(current.assignmentsByThreadKey);
+      const key = personalThreadKey(thread);
+      if (workstreamId === null) assignmentsByThreadKey.delete(key);
+      else
+        assignmentsByThreadKey.set(key, {
+          threadId: thread.id,
+          workstreamId,
+          revision: 1,
+          updatedAt: at,
+        });
+      appAtomRegistry.set(workstreamState, { ...current, assignmentsByThreadKey });
+    }
+    return { ok: true as const, value: undefined };
+  });
   showHeader.value = writableFixture;
   const controller: ReturnType<typeof usePersonalWorkstreams>["controller"] = {
-    state: Atom.make(state),
+    state: workstreamState,
     canAssign: () => writableFixture,
     create: unexpectedMutation,
     rename: unexpectedMutation,
@@ -717,3 +743,83 @@ it("keeps a hidden keyless sibling in order when moving a saved Workstream row t
     expect(rows().filter((id) => id.startsWith("a"))).toEqual(["a4", "a1", "a2", "a3"]);
   }, options);
 });
+
+it.each(["menu", "drag"] as const)(
+  "moves a Shift-selected range together through the %s and keeps other threads in place",
+  async (gesture) => {
+    using _selection = {
+      [Symbol.dispose]: () => useThreadSelectionStore.getState().clearSelection(),
+    };
+    await withSidebar(
+      async ({ assign }) => {
+        const keyOf = (id: string) =>
+          personalThreadKey({ environmentId: ENVIRONMENT_ID, id: ThreadId.make(id) });
+        const rowSelector = (id: string) => `[data-personal-thread=${CSS.escape(keyOf(id))}]`;
+        const thread = (id: string) =>
+          page.elementLocator(
+            document.querySelector(`${rowSelector(id)} [data-testid="sidebar-row-card"]`)!,
+          );
+        await userEvent.click(thread("u1"));
+        await userEvent.click(thread("u2"), { modifiers: ["Shift"] });
+        expect(useThreadSelectionStore.getState().selectedThreadKeys).toEqual(
+          new Set(
+            ["u1", "u2"].map((id) =>
+              scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(id))),
+            ),
+          ),
+        );
+        if (gesture === "menu") {
+          await userEvent.click(thread("u2"), { button: "right" });
+          await userEvent.click(
+            page.getByRole("menuitem", { name: "Assign threads (2)", exact: true }),
+          );
+          await userEvent.click(page.getByRole("menuitemradio", { name: "beta", exact: true }));
+        } else {
+          const source = thread("u2").element().closest("[data-personal-thread]")!;
+          const destination = page
+            .getByRole("button", { name: "Collapse beta", exact: true })
+            .element();
+          const pointer = (target: EventTarget, type: string, element: Element) => {
+            const { left, top, width, height } = element.getBoundingClientRect();
+            target.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                pointerId: 1,
+                isPrimary: true,
+                button: 0,
+                buttons: type === "pointerup" ? 0 : 1,
+                clientX: left + width / 2,
+                clientY: top + height / 2,
+              }),
+            );
+          };
+          await act(() => {
+            pointer(source, "pointerdown", source);
+            pointer(document, "pointermove", destination);
+          });
+          expect(destination.closest("[data-thread-drop-target]")).not.toBeNull();
+          expect(
+            document.querySelector("[data-thread-context-drag-preview]")?.textContent ?? "",
+          ).toContain("+1");
+          expect(assign).not.toHaveBeenCalled();
+          await act(() => pointer(document, "pointerup", destination));
+        }
+        const inGroup = (name: string, id: string) =>
+          page.getByRole("list", { name }).element().querySelector(rowSelector(id));
+        await vi.waitFor(() => {
+          for (const id of ["u1", "u2", "b1"]) expect(inGroup("beta threads", id)).not.toBeNull();
+        });
+        expect(inGroup("alpha threads", "a1")).not.toBeNull();
+        expect(assign.mock.calls.map(([moved, id]) => [moved.id, id])).toEqual(
+          expect.arrayContaining([
+            ["u1", "beta"],
+            ["u2", "beta"],
+          ]),
+        );
+        expect(assign).toHaveBeenCalledTimes(2);
+      },
+      { writableFixture: true, persistAssignments: true },
+    );
+  },
+);

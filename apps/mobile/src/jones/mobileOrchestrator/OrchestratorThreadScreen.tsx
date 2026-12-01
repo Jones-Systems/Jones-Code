@@ -1,5 +1,5 @@
 import { useAtomSet } from "@effect/atom-react";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useEffectEvent, useState } from "react";
@@ -8,6 +8,7 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 
 import { ThreadRouteScreen } from "../../features/threads/ThreadRouteScreen";
 import { InspectorContentScope } from "../../features/threads/thread-inspector-preview";
+import { scopedThreadKey } from "../../lib/scopedEntities";
 import { startOpeningEnvironmentThread } from "../../state/threads";
 import {
   adjacentOrchestratorThread,
@@ -38,13 +39,10 @@ export function OrchestratorThreadScreen(props: StaticScreenProps<OrchestratorTh
       EnvironmentId.make(ref.environmentId),
       ThreadId.make(ref.threadId),
     );
-    navigation.dispatch(
-      StackActions.replace("OrchestratorThread", {
-        ...ref,
-        queue: params.queue,
-        entryOrder: live,
-      } satisfies OrchestratorThreadParams),
-    );
+    navigation.setParams({
+      ...ref,
+      entryOrder: live,
+    } satisfies Partial<OrchestratorThreadParams>);
   };
 
   const onSwipe = useEffectEvent((translationX: number, translationY: number) => {
@@ -65,7 +63,12 @@ export function OrchestratorThreadScreen(props: StaticScreenProps<OrchestratorTh
   return (
     <GestureDetector gesture={swipe}>
       <View className="flex-1 bg-screen" collapsable={false}>
-        <InspectorContentScope>
+        <InspectorContentScope
+          key={scopedThreadKey(
+            EnvironmentId.make(params.environmentId),
+            ThreadId.make(params.threadId),
+          )}
+        >
           <ThreadRouteScreen
             route={props.route}
             inspectorPresentation={{

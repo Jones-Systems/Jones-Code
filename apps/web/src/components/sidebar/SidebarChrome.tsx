@@ -19,6 +19,7 @@ import { cn } from "../../lib/utils";
 import { ThreadStatusFilterPill } from "../../jones/threadStatusFilter/ThreadStatusFilterPill";
 import type { ThreadStatusCounts, ThreadStatusFilter } from "../../jones/threadStatusFilter/model";
 import { SidebarWorkModePill } from "../../jones/workMode/SidebarWorkModePill";
+import { SidebarRunningAgentsPill } from "../../jones/runningAgents/RunningAgentsPill";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -30,6 +31,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { SidebarFooter, SidebarTrigger } from "../ui/sidebar";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
+import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 export { JonesSidebarUtilityMenu as SidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { SidebarUpdateArchitectureWarning } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
@@ -94,6 +96,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             onHideWorking={onHideWorkingThreads}
           />
         ) : null}
+        <SidebarRunningAgentsPill />
         <SidebarWorkModePill />
         {pillLabel ? (
           <div className="flex h-7 shrink-0 items-center">
@@ -215,6 +218,7 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   return (
     <SidebarFooter>
+      <SidebarHostPressureWarning />
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
       <InstallStatusPanel />

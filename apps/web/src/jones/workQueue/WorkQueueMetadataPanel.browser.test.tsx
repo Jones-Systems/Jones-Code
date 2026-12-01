@@ -1,7 +1,11 @@
 import { act, fakeTimers, render as renderScreen, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { WorkQueueMetadata, WorkQueueMetadataResult } from "@t3tools/contracts";
-import { WorkQueueMetadataPanel, type WorkQueueMetadataLoader } from "./WorkQueueMetadataPanel";
+import {
+  QUEUE_RETRY_MS,
+  WorkQueueMetadataPanel,
+  type WorkQueueMetadataLoader,
+} from "./WorkQueueMetadataPanel";
 
 const TEST_NOW = Date.parse("2026-10-21T12:00:00Z");
 
@@ -179,14 +183,83 @@ describe("submitted work metadata", () => {
       expect(container.textContent).not.toContain("Nothing in the queue");
     },
   );
-  it("marks a cached sample stale when its validity expires without polling", async () => {
+  it("reads again when the sample expires while visible", async () => {
     await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     const load = vi.fn(async () => ready());
     await render(load);
     expect(container.textContent).toContain("Ready sample");
-    await act(() => vi.advanceTimersByTime(60_000));
-    expect(container.textContent).toContain("Stale sample");
+    await act(() => vi.advanceTimersByTimeAsync(59_999));
     expect(load).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Ready sample");
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+  it("does not read while hidden and reads on return", async () => {
+    await using _fixture = await setupFixture1();
+    using visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const load = vi.fn(async () => ready());
+    await render(load);
+    visibility.mockReturnValue("hidden");
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Stale sample");
+    visibility.mockReturnValue("visible");
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Ready sample");
+    // A current sample is not read again on return.
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it("does not loop on an already-stale sample", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const load = vi.fn<WorkQueueMetadataLoader>(async () => ({
+      status: "stale",
+      snapshot: sample(),
+      expires_at_ms: vi.getMockedSystemTime()!.getTime() - 1_000,
+    }));
+    await render(load);
+    expect(container.textContent).toContain("Stale sample");
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 1));
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 1));
+    expect(load).toHaveBeenCalledTimes(2);
+    // A failed or unavailable read waits the same fixed delay.
+    load.mockRejectedValue(new Error("offline"));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(3);
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS - 1));
+    expect(load).toHaveBeenCalledTimes(3);
+    load.mockResolvedValue({ status: "unconfigured", reason: "not_configured" });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(load).toHaveBeenCalledTimes(4);
+    // An unconfigured queue is not polled.
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 4));
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+  it("does not start an automatic read while one is in flight", async () => {
+    await using _fixture = await setupFixture1();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const slow = deferred<WorkQueueMetadataResult>();
+    const load = vi
+      .fn<WorkQueueMetadataLoader>()
+      .mockResolvedValueOnce(ready())
+      .mockReturnValueOnce(slow.promise);
+    await render(load);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain("Refreshing the queue sample");
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await act(() => vi.advanceTimersByTimeAsync(QUEUE_RETRY_MS * 2));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(() => slow.resolve(ready()));
+    expect(container.textContent).toContain("Ready sample");
   });
   it("clears old data, aborts the old environment read and ignores its late result", async () => {
     await using _fixture = await setupFixture1();
