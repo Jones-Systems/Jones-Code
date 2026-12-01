@@ -198,9 +198,10 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
   const changesGroup = currentGroup !== destinationId;
   if (changesGroup && !controller.canAssign(thread)) return false;
   const confirmUnpin = thread.pinnedAt == null ? undefined : input.unpin;
+  const guardsLane = neighbor !== null || confirmUnpin !== undefined;
 
   let assignments: OrderWrites = [];
-  const savedRoster = neighbor === null ? [] : input.savedOrder.readRoster();
+  const savedRoster = guardsLane ? input.savedOrder.readRoster() : [];
   let membersByKey: ReadonlyMap<string, EnvironmentThreadShell> | undefined;
   if (neighbor !== null) {
     if (
@@ -313,7 +314,7 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
         for (const lane of expected.get(shellKey(row))?.lanes ?? []) affected.add(lane);
       }
       const assertLaneUnchanged = () => {
-        if (neighbor === null) return;
+        if (!guardsLane) return;
         const saved = input.live.state();
         const now = new Date().toISOString();
         const visibility = input.live.visibility?.(saved, now);

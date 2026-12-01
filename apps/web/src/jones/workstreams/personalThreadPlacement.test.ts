@@ -758,6 +758,43 @@ describe("placePersonalThread", () => {
     expect(f.orderWrites).toEqual([]);
   });
 
+  it("keeps the thread pinned when a header drop's assignment reply trails a move to another lane", async () => {
+    const f = fixture(undefined, undefined, "moved");
+    const unpin = vi.fn(async () => {
+      f.unpin();
+      return true;
+    });
+    const input = f.input("a", null, false, { unpin });
+    const reply = Promise.withResolvers<void>();
+    const placement = placePersonalThread({
+      ...input,
+      controller: {
+        ...input.controller,
+        assign: async (thread, workstreamId) => {
+          const result = await input.controller.assign(thread, workstreamId);
+          await reply.promise;
+          return result;
+        },
+      },
+    });
+    expect(f.assignmentWrites).toEqual(["a"]);
+    f.reassign("moved", "b");
+    reply.resolve();
+
+    expect(await placement).toBe(false);
+    expect(unpin).not.toHaveBeenCalled();
+    expect(f.row("moved").pinnedAt).toBe(at);
+    expect(
+      input.live.state().assignmentsByThreadKey.get(personalThreadKey(input.thread)),
+    ).toMatchObject({ workstreamId: "b" });
+    expect(f.positionFailures).toEqual([
+      {
+        assignmentSaved: true,
+        cause: expect.objectContaining({ message: expect.stringContaining("changed elsewhere") }),
+      },
+    ]);
+  });
+
   it("assigns into an empty group without writing an order key", async () => {
     const f = fixture();
     expect(await placePersonalThread(f.input("empty", null))).toBe(true);

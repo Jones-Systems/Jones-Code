@@ -209,6 +209,7 @@ import {
   readEnvironmentSupportsGuardedActiveReorder,
   readThreadShell,
   readThreadShells,
+  readVisibleThreadShells,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
   useProjects,
@@ -729,8 +730,18 @@ function useSidebarThreads(input: {
     scopedProjectKeys === null
       ? scopedThreads
       : filterSidebarV2VisibleThreads(environmentThreads, null, delegatedUnderParent);
-  const readWorkstreamPlacementThreads = () =>
-    filterSidebarV2VisibleThreads(readThreadShells(), null, readDelegatedUnderParent());
+  const readWorkstreamPlacementThreads = () => {
+    const delegated = readDelegatedUnderParent();
+    const roster = filterSidebarV2VisibleThreads(readThreadShells(), null, delegated);
+    // A filter can hide a continuation while leaving its source row in the sidebar.
+    const scoped = filterSidebarV2VisibleThreads(
+      filterSidebarEnvironmentThreads(readVisibleThreadShells(), input.excludedEnvironmentIds),
+      scopedProjectKeys,
+      delegated,
+    );
+    const keys = new Set(roster.map(threadShellKey));
+    return [...roster, ...scoped.filter((thread) => !keys.has(threadShellKey(thread)))];
+  };
   return {
     ...partition,
     pinnedThreads,

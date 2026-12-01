@@ -25,7 +25,7 @@ import {
   useThreadContextDrop,
 } from "~/components/chat/threadContextDrag";
 import { environmentCatalog } from "~/connection/catalog";
-import { toastManager } from "~/components/ui/toast";
+import { ToastProvider, toastManager } from "~/components/ui/toast";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useThreadTitleDrag } from "~/jones/threadTitleDrag/threadTitleDrag";
 import { getRouter } from "~/router";
@@ -52,6 +52,7 @@ import {
 import { act, render } from "../../../test/render";
 import { DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS } from "../environmentFilters/model";
 import { sidebarEnvironmentFiltersAtom } from "../environmentFilters/state";
+import { showPersonalPositionWaiting } from "./personalNotifications";
 import { personalGroupCollapsedKey } from "./personalSidebarOrder";
 import { personalThreadExpandedKey, personalThreadLimitKey } from "./personalThreadWindow";
 
@@ -573,6 +574,63 @@ it("preserves Alpha's stationary order when the excluded environment is revealed
     );
   } finally {
     setMiniVisible(true);
+  }
+});
+
+it("places after A1 without reversing the source row of a continuation in an excluded environment", async () => {
+  const previousFilters = appAtomRegistry.get(sidebarEnvironmentFiltersAtom);
+  appAtomRegistry.set(sidebarEnvironmentFiltersAtom, {
+    ...DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS,
+    Mini: false,
+  });
+  try {
+    const continuation = makeThread("continued");
+    await withSidebar(
+      {
+        threads: [
+          makeThread("a1", { activeOrderKey: "m" }),
+          makeThread("a2", { activeOrderKey: "m" }),
+          makeThread("a3", { activeOrderKey: "m" }),
+          makeThread("source", {
+            activeOrderKey: "m",
+            handoff: {
+              state: "departed",
+              environmentId: secondEnvironment,
+              handoffId: "placement-handoff",
+              label: "Mini",
+              threadId: continuation.id,
+            },
+          }),
+        ],
+        secondaryThreads: [continuation],
+        assignments: { a1: "alpha", a2: "alpha", a3: "alpha", source: "alpha" },
+      },
+      async ({ finishDrop, replaySavedOrder, remount }) => {
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3", "source"]));
+        expect(rows(null)).not.toContain(continuation.id);
+        expect(await dropAt(row("a3"), row("a1"), true)).toBe(true);
+        expect(await finishDrop()).toBe(true);
+        await replaySavedOrder();
+        await remount();
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3", "a2", "source"]));
+      },
+    );
+  } finally {
+    appAtomRegistry.set(sidebarEnvironmentFiltersAtom, previousFilters);
+  }
+});
+
+it("shows a second placement waiting notice after the first expires", async () => {
+  await using _screen = await render(<ToastProvider timeout={1_000} />);
+  const notice = page.getByText("Still waiting to confirm the thread position", { exact: true });
+  try {
+    await act(showPersonalPositionWaiting);
+    await expect.element(notice).toBeVisible();
+    await expect.element(notice, { timeout: 5_000 }).not.toBeInTheDocument();
+    await act(showPersonalPositionWaiting);
+    await expect.element(notice, { timeout: 2_000 }).toBeVisible();
+  } finally {
+    await act(() => toastManager.close());
   }
 });
 

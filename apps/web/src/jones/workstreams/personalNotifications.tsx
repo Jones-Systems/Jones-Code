@@ -79,13 +79,13 @@ export function showPersonalPositionWaiting() {
   if (toasts.has(key)) return;
   toasts.set(
     key,
-    toastManager.add(
-      stackedThreadToast({
+    toastManager.add({
+      ...stackedThreadToast({
         type: "warning",
         title: m(msg("Still waiting to confirm the thread position")),
-        data: { onClose: () => toasts.delete(key) },
       }),
-    ),
+      onClose: () => toasts.delete(key),
+    }),
   );
 }
 export function showPersonalPositionRejected() {

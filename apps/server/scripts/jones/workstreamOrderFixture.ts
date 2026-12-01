@@ -376,7 +376,6 @@ async function serve(home: string) {
     });
     const signal = controller.signal;
     const earlyExit = exited.then((code) => {
-      controller.abort();
       throw new Error(`The fixture dev runner exited (${code ?? "signal"}).`);
     });
     const runtime = await Promise.race([waitForRuntime(home, signal), earlyExit]);
@@ -398,6 +397,7 @@ async function serve(home: string) {
     if (!(controller.signal.aborted && error instanceof Error && error.name === "AbortError"))
       throw error;
   } finally {
+    controller.abort();
     try {
       await stopFixtureRunner(child, exited);
       await NodeFSP.rm(home, { recursive: true });

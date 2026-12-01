@@ -241,6 +241,7 @@ export interface FakeThread {
   readonly activeOrderKey?: OrchestrationV2ThreadShell["activeOrderKey"];
   readonly snoozedUntil?: OrchestrationV2ThreadShell["snoozedUntil"];
   readonly lastSnoozeWakeAt?: OrchestrationV2ThreadShell["lastSnoozeWakeAt"];
+  readonly handoff?: OrchestrationV2ThreadShell["handoff"];
   readonly settled?: true;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
@@ -340,6 +341,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     ...(thread.activeOrderKey === undefined ? {} : { activeOrderKey: thread.activeOrderKey }),
     ...(thread.snoozedUntil === undefined ? {} : { snoozedUntil: thread.snoozedUntil }),
     ...(thread.lastSnoozeWakeAt === undefined ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
+    ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
     id: thread.id,
     projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,

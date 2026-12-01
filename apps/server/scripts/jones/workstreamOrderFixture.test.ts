@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off -- These CLI tests create and remove their own fixture-path scratch.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeUtil from "node:util";
 import { describe, expect, it } from "vite-plus/test";
 import {
   resolveWorkstreamFixtureHome,
@@ -85,6 +87,30 @@ describe("workstream order fixture", () => {
       await expect(resolveWorkstreamFixtureHome(root, "link/fixture")).rejects.toThrow("symlinked");
     } finally {
       await NodeFSP.rm(root, { recursive: true });
+    }
+  });
+
+  it("exits promptly and removes the fixture home when the dev runner cannot spawn", async () => {
+    const parent = NodePath.resolve(import.meta.dirname, "../../../../.t3");
+    await NodeFSP.mkdir(parent, { recursive: true });
+    const scratch = await NodeFSP.mkdtemp(NodePath.join(parent, "workstream-order-test-"));
+    const home = NodePath.join(scratch, "fixture");
+    try {
+      await expect(
+        NodeUtil.promisify(NodeChildProcess.execFile)(
+          process.execPath,
+          [
+            NodePath.join(import.meta.dirname, "workstreamOrderFixture.ts"),
+            "serve",
+            "--home-dir",
+            home,
+          ],
+          { env: { PATH: scratch }, timeout: 4_000 },
+        ),
+      ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("spawn vp ENOENT") });
+      await expect(NodeFSP.stat(home)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await NodeFSP.rm(scratch, { recursive: true });
     }
   });
 });
