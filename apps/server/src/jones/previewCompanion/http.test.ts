@@ -107,3 +107,56 @@ it.live("does not upgrade or connect when the native authenticator rejects missi
     expect(connects).toBe(0);
   }).pipe(Effect.scoped),
 );
+
+it.live.each([
+  {
+    subject: "mcp-client",
+    scopes: [AuthPreviewOperateScope, AuthOrchestrationReadScope],
+    expected: 403,
+  },
+  { subject: "human", scopes: [AuthPreviewOperateScope], expected: 403 },
+  {
+    subject: "human",
+    scopes: [AuthPreviewOperateScope, AuthOrchestrationReadScope],
+    expected: 400,
+  },
+])(
+  "refuses the uplink before connecting a host ($subject, $expected)",
+  ({ subject, scopes, expected }) =>
+    Effect.gen(function* () {
+      let connects = 0;
+      const services = yield* Layer.build(
+        HttpRouter.serve(
+          Ws.routeLayer.pipe(
+            Layer.provide(
+              Layer.mock(EnvironmentAuth.EnvironmentAuth, {
+                authenticateWebSocketUpgrade: () =>
+                  Effect.succeed({
+                    sessionId: AuthSessionId.make("test"),
+                    subject,
+                    method: "bearer-access-token",
+                    scopes: scopes as AuthEnvironmentScope[],
+                  }),
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(Registry.CompanionHostRegistry, {
+                connect: () =>
+                  Effect.sync(() => {
+                    connects++;
+                  }),
+              }),
+            ),
+          ),
+          { disableListenLog: true },
+        ).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
+      );
+      const origin = HttpServer.formatAddress(Context.get(services, HttpServer.HttpServer).address);
+      // A plain GET carries no Upgrade header, so an authorized request stops at 400.
+      const response = yield* HttpClient.get(`${origin}/api/jones/preview-companion/ws`).pipe(
+        Effect.provide(FetchHttpClient.layer),
+      );
+      expect(response.status).toBe(expected);
+      expect(connects).toBe(0);
+    }).pipe(Effect.scoped),
+);
