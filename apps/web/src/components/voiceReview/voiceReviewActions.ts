@@ -9,6 +9,8 @@ import type {
   ThreadRegistryAssociationPayload,
   ThreadRegistryMutationReceipt,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
+import { m } from "../../i18n/messages";
 
 export interface RegistryCorrectionTransport {
   correctAssociation(
@@ -100,10 +102,36 @@ export function voiceReviewError(error: unknown): string {
       return "Voice review is unavailable on this environment, or this prompt no longer exists.";
     case "VoiceReviewConflictError":
       return "This prompt changed. Your unsaved text is preserved; review its current state before acting again.";
+    case "VoiceReviewNotDispatchedError":
+      return m(
+        msg("This action was not sent, so nothing changed. Check the connection and try again."),
+      );
     default:
       return "The result is uncertain. Check the current prompt state before taking another action.";
   }
 }
+
+/** Describes a failed read, which changes nothing, so it never suggests an action may have applied. */
+export function voiceReviewReadError(
+  error: unknown,
+  fallback = m(msg("Pending prompts could not be refreshed. Showing the last read.")),
+): string {
+  switch (errorTag(error)) {
+    case "VoiceReviewNotConfiguredError":
+    case "VoiceReviewForbiddenError":
+    case "VoiceReviewNotFoundError":
+      return voiceReviewError(error);
+    default:
+      return fallback;
+  }
+}
+
+/**
+ * How long an unknown outcome stays unconfirmed while readback shows the same revision. It
+ * outlasts the client's 25 s mutation timeout and the server bridge's 10 s pre-read plus 10 s
+ * broker POST, so an unchanged revision after it means the attempt did not apply.
+ */
+export const UNCONFIRMED_SETTLE_MS = 30_000;
 
 export const VOICE_REVIEW_TEXT_LIMIT = 100_000;
 
@@ -148,6 +176,9 @@ export class VoiceReviewActions {
   private savedComposition: LegacySave | null = null;
   private unconfirmedSave: LegacySave | null = null;
   private unconfirmedRevision: number | null = null;
+  private unconfirmedSince: number | null = null;
+  /** Revision of a rejected attempt that left this session's edit lease in place. */
+  private conflictRevision: number | null = null;
   private listeners = new Set<() => void>();
 
   constructor(
@@ -236,6 +267,7 @@ export class VoiceReviewActions {
       this.reviewRequired = true;
       if (!this.uncertain) this.error = voiceReviewError({ _tag: "VoiceReviewConflictError" });
     }
+    if (draft.revision !== this.draft.revision) this.conflictRevision = null;
     this.draft = draft;
     this.observedAt = performance.now();
     this.notify();
@@ -358,23 +390,46 @@ export class VoiceReviewActions {
       this.draft = result.draft;
       this.observedAt = performance.now();
       this.editHandle = result.edit_handle;
+      this.conflictRevision = null;
       this.reviewRequired = false;
       this.error = null;
       return result;
     } catch (error) {
       const tag = errorTag(error);
+      // Nothing reached the server, so the draft, lease and local work are unchanged.
+      if (tag === "VoiceReviewNotDispatchedError") throw error;
       this.reviewRequired = tag === "VoiceReviewConflictError";
-      if (this.reviewRequired) this.editHandle = null;
+      if (this.reviewRequired) {
+        // A rejection does not end this session's lease; receive() drops it when readback moves.
+        // A second rejection at the same revision drops it too, so Pause is offered again.
+        if (this.conflictRevision === revision) {
+          this.editHandle = null;
+          this.conflictRevision = null;
+        } else {
+          this.conflictRevision = revision;
+        }
+      }
       if (
         !this.reviewRequired &&
         tag !== "VoiceReviewForbiddenError" &&
         tag !== "VoiceReviewNotConfiguredError" &&
         tag !== "VoiceReviewNotFoundError"
       ) {
-        this.unconfirmedRevision = revision;
+        this.markUnconfirmed(revision);
       }
       throw error;
     }
+  }
+
+  private markUnconfirmed(revision: number) {
+    this.unconfirmedRevision = revision;
+    this.unconfirmedSince = performance.now();
+  }
+
+  private clearUnconfirmed() {
+    this.unconfirmedSave = null;
+    this.unconfirmedRevision = null;
+    this.unconfirmedSince = null;
   }
 
   private async beginEdit() {
@@ -413,7 +468,7 @@ export class VoiceReviewActions {
     });
     if (draft.revision <= save.revision || draft.state !== "paused" || draft.text !== save.text) {
       this.unconfirmedSave = save;
-      this.unconfirmedRevision = save.revision;
+      this.markUnconfirmed(save.revision);
       throw new Error("Unmatched voice review save acknowledgement");
     }
     this.recordSave(save);
@@ -483,6 +538,7 @@ export class VoiceReviewActions {
       ...(composition.instructions ? { additional_instructions: composition.instructions } : {}),
       ...(this.editHandle === null ? {} : { edit_handle: this.editHandle }),
     };
+    let rejected = false;
     await this.perform(
       async () => {
         await this.commitMutation(
@@ -493,7 +549,10 @@ export class VoiceReviewActions {
             result.draft.revision > revision &&
             result.draft.state === "released" &&
             !!result.draft.command_id,
-        );
+        ).catch((error: unknown) => {
+          rejected = errorTag(error) === "VoiceReviewConflictError";
+          throw error;
+        });
         this.discardComposition();
       },
       (error) =>
@@ -501,6 +560,8 @@ export class VoiceReviewActions {
           ? "The prompt or its destination changed. Check the current state and available destinations before sending again."
           : voiceReviewError(error),
     );
+    // The rejection may come from a destination that is no longer available.
+    if (rejected) void this.checkSendOptions();
   }
 
   private async perform(run: () => Promise<void>, describeError = voiceReviewError) {
@@ -530,19 +591,40 @@ export class VoiceReviewActions {
     try {
       const observation = await this.transport.get(this.draft.id);
       if (!this.receive(observation)) return;
-      if (this.unconfirmedRevision !== null && observation.revision <= this.unconfirmedRevision)
+      if (this.unconfirmedRevision !== null && observation.revision <= this.unconfirmedRevision) {
+        // A missing timestamp never opens the window early.
+        const since = this.unconfirmedSince;
+        if (since === null || performance.now() - since < UNCONFIRMED_SETTLE_MS) {
+          this.error = m(
+            msg("Still unconfirmed. The prompt has not changed; check again shortly."),
+          );
+          return;
+        }
+        // Every request deadline has passed and no change was observed, so settle as not
+        // applied. This is not proof the attempt never ran; a retry stays revision-guarded.
+        // Local work and any lease stay; another attempt needs an explicit action.
+        this.clearUnconfirmed();
+        this.reviewRequired = false;
+        this.error = m(
+          msg(
+            "The last action did not take effect. Your text is preserved; review the prompt and try again.",
+          ),
+        );
         return;
+      }
       const save = this.unconfirmedSave;
       if (save && observation.revision > save.revision && observation.text === save.text) {
         this.recordSave(save);
         this.clearFields();
       }
-      this.unconfirmedSave = null;
-      this.unconfirmedRevision = null;
+      this.clearUnconfirmed();
       this.reviewRequired = false;
       this.error = null;
     } catch (error) {
-      this.error = voiceReviewError(error);
+      this.error = voiceReviewReadError(
+        error,
+        m(msg("The current state could not be read. Showing the last read; check again shortly.")),
+      );
     } finally {
       this.busy = false;
       this.notify();

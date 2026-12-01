@@ -136,7 +136,7 @@ export const VoiceReviewSendReviewedPayload = strictPayload({
   text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
   additional_instructions: Schema.optionalKey(VoiceReviewText),
   edit_handle: Schema.optionalKey(
-    Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
+    Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(4096)),
   ),
 });
 export type VoiceReviewSendReviewedPayload = typeof VoiceReviewSendReviewedPayload.Type;

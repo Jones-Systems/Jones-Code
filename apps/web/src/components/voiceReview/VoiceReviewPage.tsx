@@ -52,7 +52,7 @@ import {
   reviewedSendBlocker,
   VOICE_REVIEW_TEXT_LIMIT,
   VoiceReviewActions,
-  voiceReviewError,
+  voiceReviewReadError,
   type PendingReviewAction,
   type PendingSendOptions,
   type VoiceReviewTransport,
@@ -221,7 +221,7 @@ export function EnvironmentVoiceReview({
           setDrafts(pending.drafts);
           setError(null);
         } catch (cause) {
-          if (active) setError(voiceReviewError(cause));
+          if (active) setError(voiceReviewReadError(cause));
         }
       })().finally(() => {
         refreshing.current = false;
@@ -265,7 +265,8 @@ export function EnvironmentVoiceReview({
   }, [pendingCount, qualifier, onPendingCountChange]);
 
   const pendingIds = new Set(pending.map(({ id }) => id));
-  const items = pending.map(pendingPromptItem);
+  // Group by the controller's draft, which can be newer than this list sample.
+  const items = pending.map((draft) => pendingPromptItem(views.get(draft.id)?.draft ?? draft));
   for (const view of views.values()) {
     if (view.dirty && !pendingIds.has(view.draft.id)) items.push(pendingPromptItem(view.draft));
   }
