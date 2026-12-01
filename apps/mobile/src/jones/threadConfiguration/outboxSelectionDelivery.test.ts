@@ -32,28 +32,40 @@ const harness = vi.hoisted(() => ({
   >,
   removeOutboxMessage: vi.fn(async (_message: QueuedThreadMessage) => undefined),
   draftFile: (() => {
-    let document = "";
+    const files = new Map<string, string>();
     return {
-      setDocument(value: unknown) {
-        document = JSON.stringify(value);
+      reset() {
+        files.clear();
+        files.set("drafts.json", JSON.stringify({ schemaVersion: 1, drafts: {} }));
       },
       Directory: class {
         create() {}
       },
       File: class {
-        exists = true;
+        constructor(
+          _directory: unknown,
+          readonly name: string,
+        ) {}
+
+        get exists() {
+          return files.has(this.name);
+        }
         parentDirectory = null;
 
-        create() {}
+        create() {
+          files.set(this.name, "");
+        }
 
         moveSync() {}
 
         async text() {
+          const document = files.get(this.name);
+          if (document === undefined) throw new Error("Missing draft file");
           return document;
         }
 
         write(value: string) {
-          document = value;
+          files.set(this.name, value);
         }
       },
     };
@@ -204,7 +216,7 @@ const handled = (step: Effect.Effect<void, DeliveryRetry>) =>
 beforeEach(() => {
   appAtomRegistry.set(acknowledgedThreadMessagesAtom, []);
   appAtomRegistry.set(harness.threadState, { data: Option.none(), sequence: 0 });
-  harness.draftFile.setDocument({ schemaVersion: 1, drafts: {} });
+  harness.draftFile.reset();
 });
 
 afterEach(() => {
@@ -339,7 +351,14 @@ describe.each(["rejected", "delivered"] as const)("%s outbox selection recovery"
         try {
           yield* Effect.promise(() => harness.manager.enqueue(message));
           const recovery = yield* Effect.forkChild(recover(message), { startImmediately: true });
-          yield* Effect.promise(() => mergeCompleted.promise);
+          yield* Effect.raceFirst(
+            Effect.promise(() => mergeCompleted.promise),
+            Fiber.join(recovery).pipe(
+              Effect.flatMap((result) =>
+                Effect.die(new Error(`Recovery finished before merging the draft (${result})`)),
+              ),
+            ),
+          );
           if (interaction === "clear-content") {
             composerDrafts.clearComposerDraftContent(draftKey, { clearModelSelection: true });
           } else if (interaction === "clear-all") {

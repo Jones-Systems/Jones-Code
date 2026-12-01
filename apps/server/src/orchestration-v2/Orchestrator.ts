@@ -117,6 +117,16 @@ import { planQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import { queuedToolBoundaryTarget } from "./QueuedToolBoundary.ts";
 import { OwnerSelectionIngress } from "../jones/threadConfiguration/ownerIngress.ts";
 import {
+  AccountLaunchIntent,
+  AccountLaunchWorkspaceIntent,
+  AutoLaunchIntent,
+  isPhysicalLaunchWorkspaceCurrent,
+  isReservedAutoLaunchCommand,
+  matchesAutoLaunch,
+  type AccountLaunchAdmission,
+  type AutoLaunchCommit,
+} from "../jones/accountRouting/accountBinding.ts";
+import {
   isOwnerSelectionExplicit,
   isOwnerSelectionMessage,
   ownerSelectionCommit,
@@ -12327,6 +12337,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2ServerCommand, { readonly type: "delegated_task.request" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      accountWorkspace: AccountLaunchAdmission["workspace"],
     ) {
       const parentProjection = yield* projectionStore
         .getRunProviderRecords(command.parentThreadId, command.parentRunId, command.parentNodeId)
@@ -12373,6 +12384,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const childProjectId = command.projectId ?? parentProjection.thread.projectId;
       let workspaceStrategy = command.workspaceStrategy;
       const crossesProjects = childProjectId !== parentProjection.thread.projectId;
+      const workspaceChanged = () =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The Auto delegation workspace changed during admission.",
+        });
+      if (accountWorkspace !== undefined) {
+        if (workspaceStrategy === undefined) {
+          const parentPath = parentProjection.thread.worktreePath;
+          if (
+            parentPath !== accountWorkspace.parentWorktreePath ||
+            (parentPath !== null &&
+              (yield* fileSystem
+                .realPath(parentPath)
+                .pipe(Effect.orElseSucceed(() => undefined))) !== accountWorkspace.worktreePath)
+          )
+            return yield* workspaceChanged();
+          if (parentPath === null && Option.isSome(conversationPolicy)) {
+            const binding = yield* conversationPolicy.value
+              .lookup(command.parentThreadId)
+              .pipe(mapDispatchError(command));
+            if (binding !== null && binding.state !== "attached") return yield* workspaceChanged();
+          }
+        } else if (
+          workspaceStrategy.type !== "existing_worktree" ||
+          workspaceStrategy.worktreePath !== accountWorkspace.worktreePath
+        )
+          return yield* workspaceChanged();
+      }
       if (
         crossesProjects &&
         workspaceStrategy?.type !== "worktree" &&
@@ -12384,7 +12424,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Delegated task in project ${childProjectId} requires a new or existing worktree.`,
         });
       }
-      if (crossesProjects || workspaceStrategy?.type === "existing_worktree") {
+      if (
+        accountWorkspace !== undefined ||
+        crossesProjects ||
+        workspaceStrategy?.type === "existing_worktree"
+      ) {
         const childProject = yield* projects.get(childProjectId).pipe(mapDispatchError(command));
         if (Option.isNone(childProject) || childProject.value.deletedAt !== null) {
           return yield* new OrchestratorDispatchError({
@@ -12393,6 +12437,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Project ${childProjectId} is not available for a delegated task.`,
           });
         }
+        if (
+          accountWorkspace !== undefined &&
+          (childProject.value.workspaceRoot !== accountWorkspace.projectRoot ||
+            !(yield* isPhysicalLaunchWorkspaceCurrent(accountWorkspace)))
+        )
+          return yield* workspaceChanged();
         if (workspaceStrategy?.type === "existing_worktree") {
           if (Option.isNone(delegatedGit)) {
             return yield* new OrchestratorDispatchError({
@@ -12407,6 +12457,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             { id: childProjectId, workspaceRoot: childProject.value.workspaceRoot },
             workspaceStrategy.worktreePath,
           ).pipe(mapDispatchError(command));
+          if (accountWorkspace !== undefined && worktreePath !== accountWorkspace.worktreePath)
+            return yield* workspaceChanged();
           workspaceStrategy = { ...workspaceStrategy, worktreePath };
         }
       }
@@ -12457,7 +12509,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projectId: childProjectId,
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
-        ...(workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        ...(workspaceStrategy !== undefined
+          ? { branch: null, worktreePath: null }
+          : accountWorkspace === undefined
+            ? {}
+            : { worktreePath: accountWorkspace.worktreePath }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -20514,6 +20570,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: OrchestrationV2ServerCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
+    accountWorkspace: AccountLaunchAdmission["workspace"],
   ): Effect.fn.Return<
     {
       readonly legacyDeletionTarget?: string;
@@ -21345,7 +21402,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadMergeBack(command, events);
         break;
       case "delegated_task.request":
-        yield* dispatchDelegatedTaskRequest(command, events, effects);
+        yield* dispatchDelegatedTaskRequest(command, events, effects, accountWorkspace);
         break;
       case "delegated_task.remote.request":
         yield* dispatchRemoteDelegatedTaskRequest(command, events);
@@ -21665,6 +21722,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       idleWorktreeAdmission: yield* IdleWorktreeAdmission.LaunchIntent,
       linkedMessage: yield* IncomingLinkedMessage,
       ownerSelection: yield* OwnerSelectionIngress,
+      accountLaunchIntent: yield* AccountLaunchIntent,
+      accountLaunchWorkspaceIntent: yield* AccountLaunchWorkspaceIntent,
+      autoLaunchIntent: yield* AutoLaunchIntent,
       titleAssessment: yield* ThreadTitleAssessment,
     };
   });
@@ -21822,6 +21882,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     admission?: Effect.Success<typeof captureCommandAdmission>,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
     const captured = admission ?? (yield* captureCommandAdmission);
+    const accountLaunch =
+      captured.accountLaunchIntent?.commandId === command.commandId
+        ? captured.accountLaunchIntent
+        : undefined;
+    const accountLaunchWorkspace =
+      accountLaunch?.workspace ??
+      (captured.accountLaunchWorkspaceIntent?.commandId === command.commandId
+        ? captured.accountLaunchWorkspaceIntent.workspace
+        : undefined);
     const nativeCommand =
       nativeLineage === undefined
         ? undefined
@@ -21958,6 +22027,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (Option.isSome(existingReceipt)) {
       if (
+        nativeLineage === undefined &&
+        legacyPolicy === undefined &&
+        existingReceipt.value.commandType === "thread.create" &&
+        eventSink.readAutoLaunch !== undefined
+      ) {
+        const decision = yield* eventSink
+          .readAutoLaunch(command.commandId)
+          .pipe(mapDispatchError(command));
+        if (
+          decision !== undefined &&
+          (command.type !== "thread.create" ||
+            !matchesAutoLaunch(captured.autoLaunchIntent?.request, decision))
+        )
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The command belongs to a different Auto launch.",
+          });
+      }
+      if (
         (scopedStop !== undefined) !==
         (existingReceipt.value.commandType === TASK_OWNED_STOP_RECEIPT)
       )
@@ -21993,6 +22082,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(mapDispatchError(command));
       }
       return yield* replayCommandReceipt(command, existingReceipt.value);
+    }
+    const autoIntent = captured.autoLaunchIntent;
+    let autoLaunch: AutoLaunchCommit | undefined;
+    if (command.type === "thread.create" && autoIntent?.request.commandId === command.commandId) {
+      const { request, workspace } = autoIntent;
+      if (
+        nativeLineage !== undefined ||
+        legacyPolicy !== undefined ||
+        isReservedAutoLaunchCommand(command.commandId) ||
+        command.createdBy !== "user" ||
+        workspace === undefined ||
+        command.projectId !== request.projectId ||
+        (request.threadId !== undefined && request.threadId !== command.threadId) ||
+        command.worktreePath !== workspace.worktreePath ||
+        accountLaunch?.binding.instanceId !== command.modelSelection.instanceId
+      )
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The Auto launch does not match the command and account admission.",
+        });
+      autoLaunch = { request, workspace };
     }
     if (originalRemoteSend !== undefined)
       return yield* new OrchestratorDispatchError({
@@ -22136,9 +22247,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "message.dispatch"
         ? validateDispatchGuard(command).pipe(
             mapDispatchError(command),
-            Effect.andThen(dispatchOnce(command, sideChatIds)),
+            Effect.andThen(dispatchOnce(command, sideChatIds, accountLaunch?.workspace)),
           )
-        : dispatchOnce(command, sideChatIds)
+        : dispatchOnce(command, sideChatIds, accountLaunch?.workspace)
     ).pipe(
       Effect.flatMap((planned) =>
         Effect.gen(function* () {
@@ -22254,6 +22365,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const receipt = yield* eventSink
             .commitRejectedCommand({
               ...(guardRejection === undefined ? {} : { legacyGuardRejection: guardRejection }),
+              ...(accountLaunch?.binding === undefined
+                ? {}
+                : { autoAccountBinding: accountLaunch.binding }),
+              ...(autoLaunch === undefined ? {} : { autoLaunch }),
               commandId: command.commandId,
               threadId: commandThreadId(command),
               commandType: command.type,
@@ -22445,6 +22560,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           taskContinuation: captured.taskContinuation,
           idleWorktreeAdmission: captured.idleWorktreeAdmission,
           ownerSelection: ownerSelectionCommit(command, captured.ownerSelection, plan.events),
+          ...(accountLaunch?.binding === undefined
+            ? {}
+            : { autoAccountBinding: accountLaunch.binding }),
+          ...(accountLaunchWorkspace === undefined ? {} : { accountLaunchWorkspace }),
+          ...(autoLaunch === undefined ? {} : { autoLaunch }),
           commandId: command.commandId,
           threadId: commandThreadId(command),
           commandType: command.type,

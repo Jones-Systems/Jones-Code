@@ -273,6 +273,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 173, name: "TaskOwnedStops" },
           { id: 174, name: "TaskStopAttempts" },
           { id: 175, name: "ProjectRootRecovery" },
+          { id: 176, name: "AutoAccountBindings" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
