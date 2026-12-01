@@ -10,6 +10,7 @@ import * as LaunchPreparation from "../jones/ordinaryCheckout/LaunchPreparation.
 import * as LegacyBootstrapLaunch from "../jones/legacyBootstrap/LegacyBootstrapLaunch.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as AutoLaunchStrategy from "../jones/conversationWorkspace/LaunchStrategy.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
@@ -558,6 +559,25 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           .read(threadId)
           .pipe(Effect.mapError(mapError(input, "read-receipt", threadId)));
 
+  // Jones: a deleted project root is recreated before a worktree launch runs Git in it.
+  const ensureProjectRoot = (
+    project: {
+      readonly id: ProjectId;
+      readonly workspaceRoot: string;
+      readonly repositoryIdentity?:
+        | { readonly locator: { readonly remoteUrl: string } }
+        | null
+        | undefined;
+    },
+    key: string,
+  ) =>
+    ProjectRootRecovery.ensureProjectRoot({
+      projectId: project.id,
+      runId: `thread-launch:${key}`,
+      workspaceRoot: project.workspaceRoot,
+      repositoryRemoteUrl: project.repositoryIdentity?.locator.remoteUrl ?? null,
+    }).pipe(Effect.asVoid);
+
   const resolveLaunchProject = (input: ThreadLaunchInput) =>
     projects.getById(input.projectId).pipe(
       Effect.mapError(mapError(input, "resolve-project")),
@@ -664,6 +684,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     if (Option.isSome(receipt) && receipt.value.status === "accepted") return;
     const project = Option.getOrUndefined(projectOption);
     if (project === undefined) return;
+    yield* ensureProjectRoot(project, commandId ?? input.projectId);
     const cwd = project.workspaceRoot;
     const taskPlan = yield* taskFolders.plan({
       projectId: project.id,
@@ -773,6 +794,12 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     Effect.fn("ThreadLaunchService.resolveClientWorkspaceStrategy")(function* (input) {
       const strategy = input.workspaceStrategy;
       if (strategy.type !== "worktree" || (strategy.repositories ?? []).length > 0) return strategy;
+      // A missing root reads as "not a Git repository" and would silently downgrade to a root launch.
+      const rootProject = yield* projects.getById(input.projectId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (rootProject !== undefined) yield* ensureProjectRoot(rootProject, input.projectId);
       if (!(yield* isNonGitProject(input.projectId))) return strategy;
       const plan = yield* taskFolders
         .plan({ projectId: input.projectId })
@@ -2225,6 +2252,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         needsAdmission || (resumeAllocation && input.workspaceStrategy.type === "auto")
           ? yield* resolveLaunchProject(input)
           : null;
+      if (project !== null && input.workspaceStrategy.type === "worktree")
+        yield* ensureProjectRoot(project, input.commandId);
       if (input.reuseExistingThread === true && input.threadId === undefined) {
         return yield* mapError(
           input,
