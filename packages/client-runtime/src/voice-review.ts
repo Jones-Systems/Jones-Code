@@ -23,6 +23,16 @@ export interface VoiceReviewClientOptions {
   readonly remoteAuthorization?: Option.Option<RemoteEnvironmentAuthorization["Service"]>;
   readonly timeoutMs?: number;
 }
+/**
+ * Client-local failure for a Voice Review request that never left this client, such as a
+ * missing connection or a payload that fails local validation. Nothing reached the server, so
+ * the draft cannot have changed. It never crosses the wire and is not a contract error.
+ */
+export class VoiceReviewNotDispatchedError extends Schema.TaggedError<VoiceReviewNotDispatchedError>()(
+  "VoiceReviewNotDispatchedError",
+  {},
+) {}
+
 const isReviewError = Schema.is(VoiceReviewError);
 const isWrappedFetchError = Schema.is(
   Schema.TaggedStruct("RemoteEnvironmentAuthFetchError", {
@@ -175,7 +185,9 @@ export const sendReviewedVoiceDraft = Effect.fn("clientRuntime.voiceReview.sendR
     },
   ) {
     const params = { id: input.id };
-    const payload = yield* decodeSendReviewed(input.payload);
+    const payload = yield* decodeSendReviewed(input.payload).pipe(
+      Effect.mapError(() => new VoiceReviewNotDispatchedError({})),
+    );
     return yield* unwrapReviewError(
       executeAuthenticatedEnvironmentHttpRequest({
         ...input,

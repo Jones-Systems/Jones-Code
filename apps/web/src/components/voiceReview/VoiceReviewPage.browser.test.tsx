@@ -399,4 +399,64 @@ describe("Pending inline composition", () => {
     expect(voice.mutate).toHaveBeenCalledTimes(1);
     expect(screen.container.textContent).toContain("This prompt has ended");
   });
+
+  it("does not report another session's edit after this session's reviewed send is rejected", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.sendOptions.mockResolvedValue(options);
+    const editing = { ...draft, revision: draft.revision + 1, state: "editing" } as const;
+    voice.mutate.mockResolvedValueOnce({ draft: editing, edit_handle: "fixture-lease" });
+    voice.sendReviewed.mockRejectedValue({ _tag: "VoiceReviewConflictError" });
+    voice.get.mockResolvedValue(editing);
+    await using screen = await render(pending(), { router: false });
+    const textarea = screen.getByRole("textbox", { name: "Prompt text to Review fixture" });
+    await act(() => input(textarea.element() as HTMLTextAreaElement, "Local follow-up"));
+    const send = screen.getByRole("button", { name: "Send now", exact: true });
+    await act(() => (send.element() as HTMLButtonElement).click());
+    expect(voice.sendReviewed).toHaveBeenCalledOnce();
+    await expect.element(screen.getByText(/The prompt or its destination changed/)).toBeVisible();
+    const check = screen.getByRole("button", { name: "Check current state" });
+    await act(() => (check.element() as HTMLButtonElement).click());
+    expect(voice.get).toHaveBeenLastCalledWith(draft.id);
+    expect(screen.container.textContent).not.toContain("Check the current state before acting");
+    expect(screen.container.textContent).not.toContain("Another session holds the edit");
+    expect((textarea.element() as HTMLTextAreaElement).value).toBe("Local follow-up");
+  });
+
+  it("groups a paused prompt under Paused before the next list read", async () => {
+    using _fixture = setupVoiceFixture();
+    voice.mutate.mockResolvedValueOnce({
+      draft: { ...draft, revision: draft.revision + 1, state: "paused" },
+      edit_handle: null,
+    });
+    await using screen = await render(pending(), { router: false });
+    const group = (label: string) =>
+      screen.container.querySelector(`ul[aria-label="Pending prompts: ${label}"]`)?.textContent ??
+      "";
+    expect(group("Releasing")).toContain("Review fixture");
+    voice.list.mockReturnValue(new Promise(() => undefined));
+    const pause = screen.getByRole("button", { name: "Pause prompt to Review fixture" });
+    await act(() => (pause.element() as HTMLButtonElement).click());
+    expect(voice.mutate).toHaveBeenCalledExactlyOnceWith(draft.id, "pause", {
+      expected_revision: draft.revision,
+    });
+    // The narrow layout focuses the expanded row, which pins list order while focus stays there.
+    await act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await vi.waitFor(() => expect(group("Paused")).toContain("Review fixture"));
+    expect(group("Releasing")).not.toContain("Review fixture");
+    expect(group("Releasing")).toContain("Other fixture");
+  });
+
+  it("reports a failed list read as a stale list, not an uncertain action", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    await using screen = await render(pending(), { router: false });
+    expect(screen.container.textContent).toContain("Review fixture");
+    voice.list.mockRejectedValue(new Error("Pending read failed"));
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(screen.container.textContent).toContain(
+      "Pending prompts could not be refreshed. Showing the last read.",
+    );
+    expect(screen.container.textContent).not.toContain("The result is uncertain");
+    expect(screen.container.textContent).toContain("Review fixture");
+  });
 });
