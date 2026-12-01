@@ -736,6 +736,10 @@
       ]
     },
     {
+      "id": "voice-review-fixture",
+      "tests": ["apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"]
+    },
+    {
       "id": "work-queue-preview",
       "tests": ["apps/web/src/components/workQueue/WorkQueuePage.browser.test.tsx"],
       "scope": "Explicit sample preview components remain covered by WorkQueuePage.test.tsx. Ordinary Prompts navigation uses UnifiedQueuePage with genuine voice review and read-only durable queue metadata; integration coverage belongs to work-queue-metadata."

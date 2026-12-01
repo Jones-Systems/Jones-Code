@@ -861,11 +861,12 @@
         "packages/client-runtime/src/voice-review.test.ts",
         "apps/web/src/components/voiceReview/voiceReviewActions.test.ts",
         "apps/web/src/jones/workQueue/UnifiedQueuePage.browser.test.tsx",
-        "apps/server/src/provider/AgentContextBudget.test.ts"
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/scripts/jones/voiceReviewFixture/broker.test.ts"
       ],
       "commands": [
         "vp test run apps/web/src/reactCompilerCoverage.test.ts -t \"compiles apps/web/src/(components/voiceReview/(VoiceReviewPage|useVoiceReview|voiceReviewActions)|jones/workQueue/UnifiedQueuePage)\" --maxWorkers=1",
-        "vp test run apps/server/src/voiceReview/bridge.test.ts apps/server/src/voiceReview/composition.test.ts packages/contracts/src/voiceReview.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/voiceReview/http.test.ts apps/server/src/voiceReview/config.test.ts packages/client-runtime/src/voice-review.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/voiceReview/bridge.test.ts apps/server/src/voiceReview/composition.test.ts packages/contracts/src/voiceReview.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/voiceReview/http.test.ts apps/server/src/voiceReview/config.test.ts packages/client-runtime/src/voice-review.test.ts apps/server/scripts/jones/voiceReviewFixture/broker.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web test src/components/voiceReview/voiceReviewActions.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict",

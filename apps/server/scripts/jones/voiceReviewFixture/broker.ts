@@ -1,0 +1,689 @@
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off preferSchemaOverJson:off -- Dev-only loopback fixture: a native HTTP listener, per-run token file, owned scratch directory, ISO timestamps from epoch milliseconds, and a delay timer that the injected sleep replaces in tests.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import {
+  buildQueueArtifact,
+  fixtureQueueSource,
+  serializeQueueArtifact,
+  sha256Hex,
+  writeQueueArtifactFile,
+  FIXTURE_STALE_AGE_MS,
+  type FixtureQueueItem,
+  type QueueMode,
+} from "./queueArtifact.ts";
+
+export const FIXTURE_SOURCE_ID = "fixture-voice";
+export const FIXTURE_TEXT_PREFIX = "FIXTURE · ";
+const SENT_AFTER_MS = 30_000;
+const DAY_MS = 86_400_000;
+const MAX_BODY_BYTES = 1_048_576;
+const WORKSTREAMS = [
+  { id: "inferred:fx-alpha", name: `${FIXTURE_TEXT_PREFIX}Alpha workstream` },
+  { id: "inferred:fx-beta", name: `${FIXTURE_TEXT_PREFIX}Beta workstream` },
+] as const;
+
+export type FixtureProfile = "current" | "legacy" | "future";
+const PROFILES: readonly FixtureProfile[] = ["current", "legacy", "future"];
+const QUEUE_MODES: readonly QueueMode[] = ["fresh", "stale", "corrupt"];
+const MUTATIONS = ["pause", "play", "send-now", "delete"] as const;
+
+export class FixtureGuardError extends Error {
+  override readonly name = "FixtureGuardError";
+}
+
+const realOrResolved = (path: string): string => {
+  try {
+    return NodeFS.realpathSync(path);
+  } catch {
+    return NodePath.resolve(path);
+  }
+};
+
+/** Resolves the fixture home, refusing an unset home or the live `~/.t3` state directory. */
+export const resolveFixtureHome = (
+  home: string | undefined,
+  userHome: string = NodeOS.homedir(),
+): string => {
+  if (home === undefined || home.trim() === "")
+    throw new FixtureGuardError("Set T3CODE_HOME or pass --home; the fixture has no default home.");
+  let resolved: string;
+  try {
+    resolved = NodeFS.realpathSync(home);
+    if (!NodeFS.statSync(resolved).isDirectory()) throw new Error("not a directory");
+  } catch {
+    throw new FixtureGuardError("The fixture home must be an existing directory.");
+  }
+  if (resolved === realOrResolved(NodePath.join(userHome, ".t3")))
+    throw new FixtureGuardError("Refusing to run against ~/.t3; use a fresh task-owned home.");
+  return resolved;
+};
+
+type DraftState = "held" | "paused" | "blocked" | "released" | "deleted" | "expired";
+interface StoredDraft {
+  readonly id: string;
+  state: DraftState;
+  revision: number;
+  text: string | null;
+  readonly createdAt: number;
+  updatedAt: number;
+  dueAt: number | null;
+  pausedRemainingMs: number | null;
+  readonly expiresAt: number;
+  commandId: string | null;
+  commandStatus: string | null;
+  reason: string | null;
+  routingState: string | null;
+}
+interface StoredDelivery {
+  readonly id: string;
+  readonly queueRequestId: string | null;
+  readonly payloadSha256: string | null;
+  readonly payloadHash: string;
+  readonly threadId: string;
+}
+interface StoredCommand {
+  readonly id: string;
+  readonly deliveries: readonly StoredDelivery[];
+  readonly releasedAt: number;
+  sentAt: number | null;
+}
+
+interface Reply {
+  readonly status: number;
+  readonly body: unknown;
+}
+const reply = (status: number, body: unknown): Reply => ({ status, body });
+const notFound = () => reply(404, { detail: "Not Found" });
+const iso = (ms: number) => new Date(ms).toISOString();
+
+export interface VoiceReviewFixtureOptions {
+  /** Validated by `resolveFixtureHome`; the fixture writes only under `<home>/fixture/`. */
+  readonly home: string;
+  readonly environmentRef: string;
+  /** Loopback port; 0 picks a free one. There is deliberately no host option. */
+  readonly port?: number;
+  /** Injected wall clock for server time and queue sample time. */
+  readonly clock?: () => number;
+  /** Replaces the response-delay timer so tests never sleep. */
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** Periodic queue sample refresh; omit to refresh only after state changes. */
+  readonly queueRefreshMs?: number;
+  readonly userHome?: string;
+}
+
+export interface VoiceReviewFixture {
+  readonly url: string;
+  readonly port: number;
+  readonly token: string;
+  readonly tokenFile: string;
+  readonly queuePath: string;
+  readonly fixtureDir: string;
+  readonly environmentRef: string;
+  readonly refreshQueue: () => Promise<void>;
+  readonly close: () => Promise<void>;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const isInt = (value: unknown, min: number, max: number): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+
+export const startVoiceReviewFixture = async (
+  options: VoiceReviewFixtureOptions,
+): Promise<VoiceReviewFixture> => {
+  const home = resolveFixtureHome(options.home, options.userHome);
+  const baseNow = options.clock ?? Date.now;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const fixtureDir = NodePath.join(home, "fixture");
+  try {
+    await NodeFSP.mkdir(fixtureDir, { mode: 0o700 });
+  } catch {
+    throw new FixtureGuardError(
+      "<home>/fixture already exists: another fixture is running, or a previous run was killed. Stop it or remove that directory.",
+    );
+  }
+  const tokenFile = NodePath.join(fixtureDir, "reviewer-token");
+  const queuePath = NodePath.join(fixtureDir, "queue-metadata.json");
+  const token = NodeCrypto.randomBytes(32).toString("hex");
+  const removeFixtureDir = () => NodeFSP.rm(fixtureDir, { recursive: true, force: true });
+  let server: NodeHttp.Server | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  try {
+    await NodeFSP.writeFile(tokenFile, `${token}\n`, { mode: 0o600, flag: "wx" });
+
+    let profile: FixtureProfile = "current";
+    let delayMs = 0;
+    let queueMode: QueueMode = "fresh";
+    let offsetMs = 0;
+    const virtualNow = () => baseNow() + offsetMs;
+    const source = fixtureQueueSource(options.environmentRef);
+
+    const drafts = new Map<string, StoredDraft>();
+    const commands = new Map<string, StoredCommand>();
+    const start = virtualNow();
+    const payloadDigest = (draftId: string, deliveryId: string) =>
+      sha256Hex(`${FIXTURE_TEXT_PREFIX}payload ${draftId}/${deliveryId}`);
+    const seedDraft = (
+      id: string,
+      text: string,
+      patch: Partial<StoredDraft> & { readonly state: DraftState },
+    ) =>
+      drafts.set(id, {
+        id,
+        revision: 1,
+        text,
+        createdAt: start - 30_000,
+        updatedAt: start - 30_000,
+        dueAt: null,
+        pausedRemainingMs: null,
+        expiresAt: start + DAY_MS,
+        commandId: null,
+        commandStatus: null,
+        reason: null,
+        routingState: null,
+        ...patch,
+      });
+    const delivery = (draftId: string, n: number, linked: boolean): StoredDelivery => {
+      const id = `fx-delivery-${draftId.slice(3)}-${n}`;
+      return {
+        id,
+        queueRequestId: linked ? `fx-req-${draftId.slice(3)}-${n}` : null,
+        payloadSha256: linked ? payloadDigest(draftId, id) : null,
+        payloadHash: sha256Hex(`envelope ${id}`),
+        threadId: `fx-thread-${draftId.slice(3)}-${n}`,
+      };
+    };
+    seedDraft("fx-held", `${FIXTURE_TEXT_PREFIX}Held prompt: review me before it auto-releases.`, {
+      state: "held",
+      dueAt: start + 150_000,
+    });
+    seedDraft(
+      "fx-blocked",
+      `${FIXTURE_TEXT_PREFIX}Blocked prompt: needs a route before it can send.`,
+      {
+        state: "blocked",
+        reason: "route_required",
+        routingState: "owner_required",
+      },
+    );
+    const releasedPatch = (status: string, updated: number) => ({
+      state: "released" as const,
+      revision: 2,
+      updatedAt: updated,
+      commandStatus: status,
+    });
+    seedDraft(
+      "fx-sent",
+      `${FIXTURE_TEXT_PREFIX}Sent prompt: delivered and confirmed in the queue.`,
+      { ...releasedPatch("accepted", start - 20_000), commandId: "fx-sent" },
+    );
+    commands.set("fx-sent", {
+      id: "fx-sent",
+      deliveries: [delivery("fx-sent", 1, true)],
+      releasedAt: start - 20_000,
+      sentAt: start - 19_000,
+    });
+    seedDraft(
+      "fx-queued",
+      `${FIXTURE_TEXT_PREFIX}Released prompt: two destinations, one without a queue link.`,
+      { ...releasedPatch("queued", start - 10_000), commandId: "fx-queued" },
+    );
+    commands.set("fx-queued", {
+      id: "fx-queued",
+      deliveries: [delivery("fx-queued", 1, true), delivery("fx-queued", 2, false)],
+      releasedAt: start - 10_000,
+      sentAt: null,
+    });
+
+    const release = (draft: StoredDraft, at: number) => {
+      draft.state = "released";
+      draft.revision += 1;
+      draft.updatedAt = at;
+      draft.dueAt = null;
+      draft.pausedRemainingMs = null;
+      draft.reason = null;
+      draft.commandId = draft.id;
+      draft.commandStatus = "queued";
+      commands.set(draft.id, {
+        id: draft.id,
+        deliveries: [delivery(draft.id, 1, true)],
+        releasedAt: at,
+        sentAt: at + SENT_AFTER_MS,
+      });
+    };
+    // Time-driven transitions are applied lazily so the injected clock alone moves them.
+    const tick = () => {
+      const now = virtualNow();
+      let changed = false;
+      for (const draft of drafts.values()) {
+        if (draft.state === "held" && draft.dueAt !== null && draft.dueAt <= now) {
+          release(draft, now);
+          changed = true;
+        } else if (
+          (draft.state === "held" || draft.state === "paused" || draft.state === "blocked") &&
+          draft.expiresAt <= now
+        ) {
+          draft.state = "expired";
+          draft.revision += 1;
+          draft.updatedAt = now;
+          draft.text = null;
+          draft.dueAt = null;
+          changed = true;
+        }
+      }
+      return changed;
+    };
+
+    const present = (draft: StoredDraft) => {
+      const now = virtualNow();
+      const remaining =
+        draft.state === "held" && draft.dueAt !== null
+          ? Math.max(0, draft.dueAt - now)
+          : draft.state === "paused"
+            ? draft.pausedRemainingMs
+            : null;
+      const routing =
+        profile === "future" && draft.id === "fx-held"
+          ? "future_routing_state"
+          : draft.routingState;
+      return {
+        id: draft.id,
+        source_id: FIXTURE_SOURCE_ID,
+        state: draft.state,
+        revision: draft.revision,
+        text: draft.text,
+        transcript_provider: "fixture",
+        language: null,
+        edited: false,
+        created_at: iso(draft.createdAt),
+        updated_at: iso(draft.updatedAt),
+        due_at: draft.dueAt === null ? null : iso(draft.dueAt),
+        remaining_ms: remaining,
+        expires_at: iso(draft.expiresAt),
+        command_id: draft.commandId,
+        command_status: draft.commandStatus,
+        reason: draft.reason,
+        server_now: iso(now),
+        ...(routing === null ? {} : { routing_state: routing }),
+      };
+    };
+
+    const queueItems = (): FixtureQueueItem[] =>
+      [...commands.values()].flatMap((command) =>
+        command.deliveries.flatMap((entry) =>
+          entry.queueRequestId === null || entry.payloadSha256 === null
+            ? []
+            : [
+                {
+                  requestId: entry.queueRequestId,
+                  workstreamId: "fx-alpha",
+                  threadId: entry.threadId,
+                  payloadSha256: entry.payloadSha256,
+                  submittedAtMs: command.releasedAt,
+                  handoff:
+                    command.sentAt !== null && command.sentAt <= virtualNow()
+                      ? {
+                          commandId: `fx-native-cmd-${command.id.slice(3)}`,
+                          messageId: `fx-native-msg-${command.id.slice(3)}`,
+                          turnId: `fx-turn-${command.id.slice(3)}`,
+                        }
+                      : null,
+                },
+              ],
+        ),
+      );
+
+    let writing: Promise<void> = Promise.resolve();
+    const refreshQueue = () => {
+      writing = writing
+        .catch(() => undefined)
+        .then(() => {
+          const sampled = baseNow();
+          const artifact = buildQueueArtifact({
+            source,
+            observedAtMs: queueMode === "stale" ? sampled - FIXTURE_STALE_AGE_MS : sampled,
+            items: queueItems(),
+          });
+          return writeQueueArtifactFile(queuePath, serializeQueueArtifact(artifact, queueMode));
+        });
+      return writing;
+    };
+
+    const commandBody = (command: StoredCommand) => ({
+      id: command.id,
+      source_id: FIXTURE_SOURCE_ID,
+      deliveries: command.deliveries.map((entry) => ({
+        id: entry.id,
+        queue_request_id: entry.queueRequestId,
+        payload_hash: entry.payloadHash,
+        queue_payload_sha256: entry.payloadSha256,
+        destination: {
+          backend: "fixture",
+          instance: "fx-instance",
+          thread_id: entry.threadId,
+          project_id: null,
+        },
+      })),
+    });
+
+    const recentEntries = () => {
+      const entries = [...drafts.values()]
+        .filter((d) => d.state === "released" || d.state === "deleted" || d.state === "expired")
+        .sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1))
+        .map((draft) => {
+          const command = draft.commandId === null ? undefined : commands.get(draft.commandId);
+          const available = draft.state === "released";
+          const links =
+            profile === "legacy" || command === undefined
+              ? undefined
+              : {
+                  status: "ready",
+                  reason: null,
+                  deliveries: commandBody(command)
+                    .deliveries.filter((d) => d.queue_request_id !== null)
+                    .map((d) => ({
+                      delivery_id: d.id,
+                      queue_request_id: d.queue_request_id,
+                      payload_sha256: d.queue_payload_sha256,
+                      destination: d.destination,
+                    })),
+                  unlinked_delivery_count: command.deliveries.filter(
+                    (d) => d.queueRequestId === null,
+                  ).length,
+                };
+          return {
+            draft: present(draft),
+            ...(links === undefined ? {} : { queue_delivery_links: links }),
+            text: draft.text,
+            text_state: available ? "available" : draft.state,
+            text_origin: available ? "draft" : null,
+            original_source_text: draft.text,
+            command_id: draft.commandId,
+            workstream_refs: [],
+          };
+        });
+      if (profile !== "future") return entries;
+      const shaped: unknown[] = entries.map((entry, index) =>
+        index === 0
+          ? { ...entry, text_state: "future_text_state" }
+          : index === 1 && isRecord(entry.queue_delivery_links)
+            ? {
+                ...entry,
+                queue_delivery_links: { ...entry.queue_delivery_links, coverage_hint: "future" },
+              }
+            : entry,
+      );
+      shaped.push({ text: `${FIXTURE_TEXT_PREFIX}Malformed future entry without a draft.` });
+      return shaped;
+    };
+
+    const revisionOf = (body: unknown) =>
+      isRecord(body) && isInt(body.expected_revision, 1, Number.MAX_SAFE_INTEGER)
+        ? body.expected_revision
+        : null;
+
+    const mutate = (id: string, action: string, body: unknown): Reply => {
+      const draft = drafts.get(id);
+      if (draft === undefined) return reply(404, { detail: "prompt draft not found" });
+      const expected = revisionOf(body);
+      if (expected === null) return reply(422, { detail: "invalid body" });
+      if (draft.revision !== expected) return reply(409, { detail: "revision conflict" });
+      const now = virtualNow();
+      const open = draft.state === "held" || draft.state === "paused" || draft.state === "blocked";
+      if (action === "pause" && draft.state === "held" && draft.dueAt !== null) {
+        draft.pausedRemainingMs = Math.max(0, draft.dueAt - now);
+        draft.dueAt = null;
+        draft.state = "paused";
+      } else if (action === "play" && draft.state === "paused") {
+        draft.dueAt = now + (draft.pausedRemainingMs ?? 0);
+        draft.pausedRemainingMs = null;
+        draft.state = "held";
+      } else if (action === "send-now" && open) {
+        release(draft, now);
+        return reply(200, { draft: present(draft), edit_handle: null });
+      } else if (action === "delete" && open) {
+        draft.state = "deleted";
+        draft.text = null;
+        draft.dueAt = null;
+        draft.pausedRemainingMs = null;
+      } else return reply(409, { detail: "invalid transition" });
+      draft.revision += 1;
+      draft.updatedAt = now;
+      return reply(200, { draft: present(draft), edit_handle: null });
+    };
+
+    const sendReviewed = (id: string, body: unknown): Reply => {
+      const draft = drafts.get(id);
+      if (draft === undefined) return reply(404, { detail: "prompt draft not found" });
+      const expected = revisionOf(body);
+      if (expected === null) return reply(422, { detail: "invalid body" });
+      if (draft.revision !== expected) return reply(409, { detail: "revision conflict" });
+      if (draft.state !== "held" && draft.state !== "paused" && draft.state !== "blocked")
+        return reply(409, { detail: "invalid transition" });
+      release(draft, virtualNow());
+      return reply(200, { draft: present(draft), edit_handle: null });
+    };
+
+    const route = (method: string, url: URL, body: unknown): Reply => {
+      tick();
+      let segments: string[];
+      try {
+        segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+      } catch {
+        return notFound();
+      }
+      const [v1, area, kind, id, leaf] = segments;
+      if (v1 !== "v1") return notFound();
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      const bounded = Number.isSafeInteger(limit) && limit >= 1 ? Math.min(limit, 200) : 50;
+      if (method === "GET" && area === "prompt-review" && kind === "drafts" && id === undefined) {
+        const pending = url.searchParams.get("scope") !== "recent";
+        const wanted = (d: StoredDraft) =>
+          pending
+            ? d.state === "held" || d.state === "paused" || d.state === "blocked"
+            : d.state === "released" || d.state === "deleted" || d.state === "expired";
+        return reply(200, {
+          server_now: iso(virtualNow()),
+          drafts: [...drafts.values()].filter(wanted).slice(0, bounded).map(present),
+        });
+      }
+      if (area === "prompt-review" && kind === "drafts" && id !== undefined) {
+        const draft = drafts.get(id);
+        if (method === "GET" && leaf === undefined)
+          return draft === undefined
+            ? reply(404, { detail: "prompt draft not found" })
+            : reply(200, present(draft));
+        if (method === "GET" && leaf === "send-options")
+          return profile === "legacy"
+            ? notFound()
+            : draft === undefined
+              ? reply(404, { detail: "prompt draft not found" })
+              : reply(200, {
+                  schema: "voice.reviewed-send/v1",
+                  workstream_ids: WORKSTREAMS.map((w) => w.id),
+                  can_send_without_workstream: true,
+                });
+        if (method === "GET" && leaf === "diagnostics")
+          return draft === undefined
+            ? reply(404, { detail: "prompt draft not found" })
+            : reply(200, {
+                schema: "voice.routing-diagnostics/v1",
+                draft_id: draft.id,
+                source_id: FIXTURE_SOURCE_ID,
+                draft_revision: draft.revision,
+                routing_state: draft.routingState ?? "unclassified",
+                jobs: [],
+                unavailable: [],
+              });
+        if (method === "POST" && leaf === "send-reviewed") return sendReviewed(id, body);
+        if (method === "POST" && MUTATIONS.some((action) => action === leaf))
+          return mutate(id, leaf ?? "", body);
+      }
+      if (method === "GET" && area === "prompt-review" && kind === "recent")
+        return reply(200, {
+          schema: "voice.recent-prompts/v1",
+          server_now: iso(virtualNow()),
+          partial: false,
+          unavailable: [],
+          entries: recentEntries().slice(0, bounded),
+        });
+      if (method === "GET" && area === "commands" && kind !== undefined && id === undefined) {
+        const command = commands.get(kind);
+        return command === undefined
+          ? reply(404, { detail: "command not found" })
+          : reply(200, commandBody(command));
+      }
+      if (method === "GET" && area === "registry" && kind === "snapshot")
+        return reply(200, {
+          schema: "voice.registry-read/v1",
+          snapshot_revision: 1,
+          next_cursor: null,
+          partial: false,
+          unavailable: [],
+          threads: [],
+        });
+      if (method === "GET" && area === "registry" && kind === "workstreams")
+        return reply(200, {
+          schema: "voice.registry-read/v1",
+          snapshot_revision: 1,
+          workstreams: WORKSTREAMS.map((w) => ({
+            label_id: w.id,
+            name: w.name,
+            description: `${FIXTURE_TEXT_PREFIX}Synthetic workstream.`,
+            state: "active",
+            revision: 1,
+            origin: "owner",
+          })),
+        });
+      return notFound();
+    };
+
+    const control = (body: unknown): Reply => {
+      const known = ["advance_ms", "profile", "delay_ms", "queue"];
+      if (!isRecord(body) || Object.keys(body).some((key) => !known.includes(key)))
+        return reply(422, { detail: "invalid control body" });
+      const { advance_ms, profile: nextProfile, delay_ms, queue } = body;
+      if (
+        (advance_ms !== undefined && !isInt(advance_ms, 0, 7 * DAY_MS)) ||
+        (delay_ms !== undefined && !isInt(delay_ms, 0, 60_000)) ||
+        (nextProfile !== undefined && !PROFILES.some((p) => p === nextProfile)) ||
+        (queue !== undefined && !QUEUE_MODES.some((mode) => mode === queue))
+      )
+        return reply(422, { detail: "invalid control value" });
+      if (typeof advance_ms === "number") offsetMs += advance_ms;
+      if (delay_ms !== undefined) delayMs = delay_ms as number;
+      if (typeof nextProfile === "string") profile = nextProfile as FixtureProfile;
+      if (typeof queue === "string") queueMode = queue as QueueMode;
+      tick();
+      return reply(200, {
+        profile,
+        delay_ms: delayMs,
+        queue: queueMode,
+        offset_ms: offsetMs,
+        server_now: iso(virtualNow()),
+      });
+    };
+
+    const authorized = (header: string | undefined) => {
+      const expected = NodeCrypto.createHash("sha256").update(`Bearer ${token}`).digest();
+      const actual = NodeCrypto.createHash("sha256")
+        .update(header ?? "")
+        .digest();
+      return NodeCrypto.timingSafeEqual(expected, actual);
+    };
+    const readBody = async (request: NodeHttp.IncomingMessage): Promise<unknown> => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of request) {
+        size += (chunk as Buffer).byteLength;
+        if (size > MAX_BODY_BYTES) throw new RangeError("body too large");
+        chunks.push(chunk as Buffer);
+      }
+      return size === 0 ? undefined : JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    };
+    const serve = async (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
+      const send = ({ status, body }: Reply) => {
+        const payload = JSON.stringify(body);
+        response.writeHead(status, {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+        });
+        response.end(payload);
+      };
+      try {
+        // Every route, including control and unknown paths, requires the per-run token.
+        if (!authorized(request.headers.authorization))
+          return send(reply(401, { detail: "Not authenticated" }));
+        const method = request.method ?? "GET";
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
+        let body: unknown;
+        try {
+          body = method === "POST" ? await readBody(request) : undefined;
+        } catch (error) {
+          return send(
+            error instanceof RangeError
+              ? reply(413, { detail: "body too large" })
+              : reply(422, { detail: "invalid json" }),
+          );
+        }
+        if (method === "POST" && url.pathname === "/__fixture/control") {
+          const result = control(body);
+          await refreshQueue();
+          return send(result);
+        }
+        if (delayMs > 0) await sleep(delayMs);
+        const result = route(method, url, body);
+        if (method === "POST" && result.status === 200) await refreshQueue();
+        return send(result);
+      } catch {
+        return send(reply(500, { detail: "fixture error" }));
+      }
+    };
+
+    const listener = NodeHttp.createServer((request, response) => void serve(request, response));
+    server = listener;
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(options.port ?? 0, "127.0.0.1", () => resolve());
+    });
+    const address = listener.address();
+    if (address === null || typeof address === "string") throw new Error("fixture did not bind");
+    await refreshQueue();
+    if (options.queueRefreshMs !== undefined) {
+      timer = setInterval(() => void refreshQueue().catch(() => undefined), options.queueRefreshMs);
+    }
+
+    let closed: Promise<void> | undefined;
+    const close = () =>
+      (closed ??= (async () => {
+        if (timer !== undefined) clearInterval(timer);
+        await new Promise<void>((resolve) => {
+          listener.close(() => resolve());
+          listener.closeAllConnections();
+        });
+        await writing.catch(() => undefined);
+        await removeFixtureDir();
+      })());
+    return {
+      url: `http://127.0.0.1:${address.port}`,
+      port: address.port,
+      token,
+      tokenFile,
+      queuePath,
+      fixtureDir,
+      environmentRef: options.environmentRef,
+      refreshQueue,
+      close,
+    };
+  } catch (error) {
+    if (timer !== undefined) clearInterval(timer);
+    server?.close();
+    await removeFixtureDir();
+    throw error;
+  }
+};
