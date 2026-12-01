@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   comparativePredicates,
   comparisonDetail,
+  splitComparativePredicates,
   type ComparisonChurnWindow,
   type ComparisonWindow,
 } from "./qualificationComparison.ts";
@@ -102,6 +103,21 @@ describe("comparisonDetail", () => {
       loop: null,
       churnDuration: null,
       churnLatency: null,
+    });
+  });
+});
+
+describe("splitComparativePredicates", () => {
+  it("keeps a loop comparison failure out of the gating predicates", () => {
+    const predicates = comparativePredicates(
+      [window(1, 1, 14)],
+      [churn(9, 1_000, 100), churn(16, 2_000, 200)],
+      { writerP95Ms: 1, writerP99Ms: 1, loopP99Ms: 13, churn: baselineChurn },
+    );
+    assert.isFalse(predicates.loopComparison);
+    assert.deepEqual(splitComparativePredicates(predicates), {
+      gating: { writerTarget: true, writerP95Target: true, churnThroughput: true },
+      informational: { loopComparison: false },
     });
   });
 });

@@ -11,8 +11,8 @@ import { qualificationFixtureId } from "../../../apps/server/src/jones/serverPar
 export const calibrationGatingPredicates = ["writerTarget", "writerP95Target", "churnThroughput"];
 
 /**
- * Reported with its own pass rate but excluded from the calibration gate: with
- * zero margin against the baseline median it fails A/A by construction.
+ * Reported with its own pass rate but not gating, as in candidate qualification
+ * (owner decision). With zero margin against the baseline median it fails A/A by construction.
  */
 export const calibrationReportedPredicates = ["loopComparison"];
 

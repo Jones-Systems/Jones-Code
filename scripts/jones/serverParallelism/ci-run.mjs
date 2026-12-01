@@ -150,6 +150,9 @@ async function report(name, path) {
       path,
       outcome: value.outcome ?? "unknown",
       cleanupProved: value.cleanupProved ?? null,
+      ...(value.informationalPredicates
+        ? { informationalPredicates: value.informationalPredicates }
+        : {}),
     });
     predicates[name] =
       value.outcome === "passed" ? true : value.outcome === "failed" ? false : "unknown";

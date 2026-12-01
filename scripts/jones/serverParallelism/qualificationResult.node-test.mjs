@@ -231,3 +231,22 @@ NodeTest.test("full scope still requires every full-matrix predicate", () => {
     false,
   );
 });
+
+NodeTest.test("a loop comparison failure alone no longer fails qualification", () => {
+  NodeAssert.equal(requiredNativePredicates.includes("loopComparison"), false);
+  const gating = Object.fromEntries(requiredNativePredicates.map((name) => [name, true]));
+  // Shape written by qualify.mjs: the loop comparison sits beside the gate.
+  const report = { predicates: gating, informationalPredicates: { loopComparison: false } };
+  const native = qualificationDecision(report.predicates, requiredNativePredicates);
+  NodeAssert.equal(native.passed, true);
+  NodeAssert.equal(
+    sourceEvidence({ predicates: { ...scopedPassing, "native-source-laptop": native.passed } })
+      .passed,
+    true,
+  );
+  // Any other comparative failure still fails.
+  NodeAssert.deepEqual(
+    qualificationDecision({ ...gating, writerP95Target: false }, requiredNativePredicates).failed,
+    ["writerP95Target"],
+  );
+});

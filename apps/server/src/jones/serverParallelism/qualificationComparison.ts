@@ -45,7 +45,7 @@ const writerP99WithinLimit = (window: ComparisonWindow, baselineP99Ms: number) =
 const writerP95WithinLimit = (window: ComparisonWindow, baselineP95Ms: number) =>
   (window.writer.p95 ?? Infinity) <= comparisonLimits.writerP95Ratio * baselineP95Ms;
 
-// Zero margin against the baseline median: the acceptance form awaits an owner decision.
+// Zero margin against the baseline median. Informational only (see splitComparativePredicates).
 const loopWithinLimit = (window: ComparisonWindow, baselineLoopP99Ms: number) =>
   window.loop.p99 <= baselineLoopP99Ms;
 
@@ -92,6 +92,15 @@ export function comparativePredicates(
           })
         : "unknown",
   };
+}
+
+/**
+ * Owner decision (M Jones, 2026-12-01): the loop p99 comparison is computed and
+ * reported but no longer gates qualification. The others keep gating.
+ */
+export function splitComparativePredicates(predicates: ComparativePredicates) {
+  const { loopComparison, ...gating } = predicates;
+  return { gating, informational: { loopComparison } };
 }
 
 /** Per-window counts behind each predicate, so repeated calibration runs yield pass rates. */

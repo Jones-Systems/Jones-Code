@@ -492,8 +492,9 @@ cap; its uncapped windows remain in the report.
 
 Every profile runs a second unchanged baseline as an A/A calibration. It is
 scored as if it were the candidate and reported as ineligible evidence. Its
-writer and churn comparisons must pass for qualification. The loop comparison
-is reported with its per-window counts but does not gate the calibration.
+writer and churn comparisons must pass for qualification. By owner decision,
+the loop p99 comparison is informational: it is reported for the candidate and
+the calibration, with per-window counts, but gates neither.
 
 The advisory `Server parallel qualification` workflow defaults to bounded
 `source-evidence`: two unchanged baselines and one real source run for each

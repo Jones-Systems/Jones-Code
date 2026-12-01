@@ -66,7 +66,7 @@ import {
   percentiles,
   summarizeComputeObservations,
 } from "./combinedQualification.ts";
-import { comparativePredicates } from "./qualificationComparison.ts";
+import { comparativePredicates, splitComparativePredicates } from "./qualificationComparison.ts";
 import { makeWriterPacing } from "./writerPacing.ts";
 import { syncFixture } from "./fixtureSync.ts";
 import { observerDuty } from "./observerSymmetry.ts";
@@ -1042,13 +1042,14 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           window.loop.p99 <= 50 &&
           window.loop.max <= 100,
       );
-    const { writerTarget, writerP95Target, loopComparison, churnThroughput } =
+    const comparison = splitComparativePredicates(
       comparativePredicates(windowsResult, churnWindows, {
         writerP99Ms: options.baselineWriterP99Ms,
         writerP95Ms: options.baselineWriterP95Ms,
         loopP99Ms: options.baselineLoopP99Ms,
         churn: options.baselineChurn,
-      });
+      }),
+    );
     const lifecycleSamples = observations.flatMap((event) =>
       "counts" in event ? [event.counts] : [],
     );
@@ -1155,9 +1156,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         productiveOverlap: productiveOverlapSamples > 0,
         serializedNegativeControl,
         normalTargets,
-        writerTarget,
-        writerP95Target,
-        loopComparison,
+        ...comparison.gating,
         shutdownProved,
         lifecycleBounds,
         guardianResourcesObserved: observations.some((event) => event.phase === "resources")
@@ -1172,12 +1171,13 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           retentionComplete &&
           generationEvidenceComplete &&
           windowsResult.every((window) => !window.observationLimitReached),
-        // Resource ceilings and throughput regression need exact-host interpretation against baseline.
+        // Resource ceilings need exact-host interpretation.
         generationEvidenceComplete,
         aggregateResourceBudget: threadBudget.predicate,
         childRssWithinBudget,
-        churnThroughput,
       },
+      // Reported beside the gate; a failure here alone does not fail qualification.
+      informationalPredicates: comparison.informational,
       observations,
       computePhases: summarizeComputeObservations(observations),
       guardianRss: observations.filter((event) => event.phase === "resources"),

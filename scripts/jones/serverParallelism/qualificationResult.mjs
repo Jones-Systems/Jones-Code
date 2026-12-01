@@ -27,7 +27,6 @@ export const requiredNativePredicates = [
   "normalTargets",
   "writerTarget",
   "writerP95Target",
-  "loopComparison",
   "shutdownProved",
   "noSteadyChurn",
   "churnFailuresAbsent",
