@@ -1,5 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import { inspect } from "node:util";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthSessionId,
   CommandId,
@@ -31,7 +35,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { AuthSessionRepository, make as makeAuthSessions } from "../persistence/AuthSessions.ts";
-import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { layer as nativeRepositoryLayer } from "../persistence/Layers/NativeCreationRepository.ts";
 import { NativeCreationRepository, NativeCreationRepositoryError } from "../persistence/Services/NativeCreationRepository.ts";
@@ -103,8 +107,11 @@ const makeResidentStopAdapter = (opened: () => void, closed: () => void, interru
     };
   }),
 });
-const makeTestLayer = (adapter = makeAdapter(() => Effect.succeed(CodexProviderCapabilitiesV2))) => {
-  const repository = nativeRepositoryLayer.pipe(Layer.provide(SqlitePersistenceMemory));
+const makeTestLayer = (
+  adapter = makeAdapter(() => Effect.succeed(CodexProviderCapabilitiesV2)),
+  database: NonNullable<NonNullable<Parameters<typeof makeOrchestratorV2ReplayLayerWithRegistry>[2]>["databaseLayer"]> = SqlitePersistenceMemory,
+) => {
+  const repository = nativeRepositoryLayer.pipe(Layer.provide(database));
   const nativeAuthority = Layer.mock(NativeCreationAuthority)({
     authorize: () => Effect.die("Ordinary guards must not invoke native creation authority"),
     isAutomationEnrolled: () => Effect.die("Ordinary guards must not inspect native enrollment"),
@@ -112,17 +119,83 @@ const makeTestLayer = (adapter = makeAdapter(() => Effect.succeed(CodexProviderC
     authorizeExecution: () => Effect.die("Ordinary guards must not authorize native execution"),
   });
   return Layer.mergeAll(
-    SqlitePersistenceMemory,
+    database,
     repository,
     IdAllocator.layer,
-    ProjectStore.layer.pipe(Layer.provide(SqlitePersistenceMemory)),
+    ProjectStore.layer.pipe(Layer.provide(database)),
     makeOrchestratorV2ReplayLayerWithRegistry(
       { name: "guarded-dispatch" },
       ProviderAdapterRegistry.makeLayer([adapter]),
-      { databaseLayer: SqlitePersistenceMemory, runEffectWorker: false },
-    ).pipe(Layer.provide(Layer.mergeAll(SqlitePersistenceMemory, repository, nativeAuthority))),
+      { databaseLayer: database, runEffectWorker: false },
+    ).pipe(Layer.provide(Layer.mergeAll(database, repository, nativeAuthority))),
   );
 };
+
+for (const operation of ["acquireWorktreeOwnership", "acquireOrdinaryWorktreeOwnership"] as const) {
+  it.effect(`${operation} reserves the WAL writer before projected checkout reads`, () =>
+    Effect.scoped(Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(process.cwd(), ".lease-caller-wal-"))),
+        (path) => Effect.sync(() => NodeFS.rmSync(path, { recursive: true, force: true })),
+      );
+      const dbPath = NodePath.join(directory, "state.sqlite");
+      const database = makeSqlitePersistenceLive(dbPath).pipe(Layer.provide(NodeServices.layer));
+      yield* Effect.scoped(Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const projectId = ProjectId.make(`project:wal:${operation}`);
+        const threadId = ThreadId.make(`thread:wal:${operation}`);
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* projects.apply({ sequence: 0, eventId: EventId.make(`project:wal-created:${operation}`),
+          aggregateKind: "project", aggregateId: projectId, occurredAt: now, commandId: null,
+          causationEventId: null, correlationId: null, metadata: {}, type: "project.created",
+          payload: { projectId, title: "WAL ownership", workspaceRoot: directory,
+            defaultModelSelection: modelSelection, scripts: [], createdAt: now, updatedAt: now } });
+        yield* orchestrator.dispatch({ type: "thread.create", commandId: CommandId.make(`create:wal:${operation}`),
+          threadId, projectId, title: "WAL ownership", modelSelection, runtimeMode: "full-access",
+          interactionMode: "default", branch: null, worktreePath: null, createdBy: "user", creationSource: "web" });
+        yield* sql`CREATE TABLE ownership_wal_probe (value INTEGER NOT NULL)`;
+        yield* sql`INSERT INTO ownership_wal_probe VALUES (1)`;
+        const rival = yield* Effect.acquireRelease(Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath)),
+          (db) => Effect.sync(() => db.close()));
+        rival.exec("PRAGMA busy_timeout = 0");
+        assert.equal(rival.prepare("PRAGMA journal_mode").get()!.journal_mode, "wal");
+        let attempted = false;
+        let rivalError: unknown;
+        const original = sql.withTransaction;
+        const observed: typeof sql.withTransaction = (effect) => original(Effect.gen(function* () {
+          const [connection, depth] = yield* sql.transactionService;
+          return yield* effect.pipe(Effect.provideService(sql.transactionService, [{
+            ...connection,
+            execute: (...args: Parameters<typeof connection.execute>) => connection.execute(...args).pipe(
+              Effect.tap(() => Effect.sync(() => {
+                if (attempted || !args[0].includes("FROM orchestration_v2_projection_threads")) return;
+                attempted = true;
+                try { rival.exec("UPDATE ownership_wal_probe SET value = 2"); }
+                catch (error) { rivalError = error; }
+              })),
+            ),
+          }, depth]));
+        }));
+        yield* Effect.addFinalizer(() => Effect.sync(() => Object.defineProperty(sql, "withTransaction", { value: original })));
+        Object.defineProperty(sql, "withTransaction", { value: observed });
+        const result = yield* orchestrator[operation](threadId).pipe(Effect.result);
+        assert.equal(result._tag, "Success", JSON.stringify(result));
+        assert.isTrue(attempted);
+        assert.propertyVal(rivalError, "errcode", 5);
+        const leases = yield* orchestrator.listWorktreeOwnershipLeases;
+        assert.equal(leases.length, 1);
+        assert.equal(leases[0]!.ownerThreadId, threadId);
+        assert.equal(leases[0]!.resourcePath, NodeFS.realpathSync(directory));
+        assert.equal(rival.prepare("SELECT value FROM ownership_wal_probe").get()!.value, 1);
+        rival.exec("UPDATE ownership_wal_probe SET value = 2");
+        assert.equal(rival.prepare("SELECT value FROM ownership_wal_probe").get()!.value, 2);
+      })).pipe(Effect.provide(makeTestLayer(undefined, database)));
+      assert.deepEqual(NodeFS.readdirSync(directory).sort(), ["state.sqlite"]);
+    })),
+  );
+}
 
 const fixture = Effect.fn("Orchestrator.guardedDispatch.fixture")(function* (name: string) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -1,3 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off - the scoped WAL fixture owns both connections and its directory.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CheckpointScopeId, CommandId, EventId, OrchestrationV2Command, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -7,12 +13,13 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
-import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrdinaryCheckout from "./OrdinaryCheckoutOwnership.ts";
+import { makeLeaseCleanupLifecycle } from "./ThreadDeletion.ts";
 import { makeWorktreeOwnershipLeaseStore } from "./WorktreeOwnershipLease.ts";
 
 const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
@@ -80,6 +87,168 @@ const insertPathAdmission = Effect.fn("WorktreeOwnershipLease.test.insertPathAdm
   `;
 });
 
+it.effect("cleanupLeaseOwner reserves the WAL writer before rechecking the persisted cleanup basis", () =>
+  Effect.scoped(Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(
+      Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(process.cwd(), ".lease-cleanup-wal-"))),
+      (path) => Effect.sync(() => NodeFS.rmSync(path, { recursive: true, force: true })),
+    );
+    const dbPath = NodePath.join(directory, "state.sqlite");
+    const persistence = makeSqlitePersistenceLive(dbPath).pipe(Layer.provide(NodeServices.layer));
+    const fileStores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(Layer.provideMerge(persistence));
+    const fileLayer = Layer.mergeAll(EventSink.layer, EffectOutbox.layer).pipe(Layer.provideMerge(fileStores));
+    yield* Effect.scoped(Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* makeWorktreeOwnershipLeaseStore();
+      const threadId = ThreadId.make("wal-cleanup-owner");
+      const eventId = EventId.make("wal-cleanup-birth");
+      const sequence = yield* insertBirth({ threadId, eventId, fullApplicationIdentity: true });
+      const ownerBirth = { kind: "application_v2_thread_birth" as const, threadId, eventId, sequence };
+      const lease = Option.getOrThrow(yield* store.acquire({ resourcePath: "/workspace/wal-cleanup",
+        leaseId: "wal-cleanup-lease", ownerThreadId: threadId, ownerIncarnation: OrdinaryCheckout.ordinaryApplicationIncarnationV1(ownerBirth),
+        branch: null, nowMs: 1, expiresAtMs: 2 }));
+      const commandId = CommandId.make("wal-cleanup-delete");
+      const deletedEventId = EventId.make("wal-cleanup-deleted");
+      const timestamp = "2026-10-03T00:00:00.000Z";
+      const deletedPayload = JSON.stringify({ id: threadId, projectId: "project-lease-fixture", createdAt: "2026-10-03T00:00:00Z",
+        worktreePath: lease.resourcePath, branch: lease.branch });
+      const deleted = yield* sql<{ readonly sequence: number }>`INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind,
+          payload_json, metadata_json, application_event_version, command_id)
+        VALUES (${deletedEventId}, 'thread', ${threadId}, 1, 'thread.deleted', ${timestamp}, 'server',
+          ${deletedPayload}, '{}', 2, ${commandId}) RETURNING sequence`;
+      yield* sql`INSERT INTO orchestration_command_receipts
+        (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status, error)
+        VALUES (${commandId}, 'thread', ${threadId}, 'thread.delete', ${timestamp}, ${deleted[0]!.sequence}, 'accepted', NULL)`;
+      yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const effectId = "wal-cleanup-terminal";
+      yield* outbox.enqueue([{ id: effectId, commandId, threadId, request: { type: "terminal.cleanup" } }]);
+      const basis = yield* sink.prepareLeaseCleanupTaskBindings({ lease, terminalCapture: {
+        managerId: "wal-cleanup-fixture", threadId, ownerBirth, status: "captured", managedTargetsOnly: true, targets: [],
+      } });
+      const binding = basis.tasks[0]!;
+      assert.isDefined(binding);
+      yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded', completed_at = ${timestamp}
+        WHERE effect_id = ${effectId}`;
+      yield* sql`INSERT INTO orchestration_v2_lease_cleanup_task_outcomes
+        (effect_id, ordinal, outcome_json, correlation_json, recorded_at)
+        VALUES (${effectId}, 0, ${JSON.stringify({ taskId: effectId, result: "succeeded", effect: "absent" })},
+          ${JSON.stringify({ workerId: "wal-cleanup-fixture", expectedAttempt: 1, bindingSha256: binding.bindingSha256, evidence: {} })}, ${timestamp})`;
+      const ready = yield* sink.readLeaseCleanupStoreBasis(lease);
+      assert.isTrue(ready.inventoryComplete);
+      assert.equal(ready.ownerPresence, "absent");
+      yield* sql`CREATE TABLE ownership_wal_probe (value INTEGER NOT NULL)`;
+      yield* sql`INSERT INTO ownership_wal_probe VALUES (1)`;
+      const rival = yield* Effect.acquireRelease(Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath)),
+        (db) => Effect.sync(() => db.close()));
+      rival.exec("PRAGMA busy_timeout = 0");
+      assert.equal(rival.prepare("PRAGMA journal_mode").get()!.journal_mode, "wal");
+      let basisReads = 0;
+      let rivalError: unknown;
+      const original = sql.withTransaction;
+      const observed: typeof sql.withTransaction = (effect) => original(Effect.gen(function* () {
+        const [connection, depth] = yield* sql.transactionService;
+        return yield* effect.pipe(Effect.provideService(sql.transactionService, [{
+          ...connection,
+          execute: (...args: Parameters<typeof connection.execute>) => connection.execute(...args).pipe(
+            Effect.tap(() => Effect.sync(() => {
+              if (!args[0].includes('SELECT resource_path AS "resourcePath"')) return;
+              basisReads += 1;
+              if (basisReads !== 2) return;
+              try { rival.exec("UPDATE ownership_wal_probe SET value = 2"); }
+              catch (error) { rivalError = error; }
+            })),
+          ),
+        }, depth]));
+      }));
+      yield* Effect.addFinalizer(() => Effect.sync(() => Object.defineProperty(sql, "withTransaction", { value: original })));
+      Object.defineProperty(sql, "withTransaction", { value: observed });
+      const lifecycle = makeLeaseCleanupLifecycle({ sink, leases: store });
+      const result = yield* lifecycle.cleanupLeaseOwner(lease).pipe(Effect.result);
+      assert.equal(result._tag, "Success", JSON.stringify(result));
+      if (result._tag === "Success") assert.equal(result.success.status, "released");
+      assert.isAtLeast(basisReads, 2);
+      assert.propertyVal(rivalError, "errcode", 5);
+      assert.isTrue(Option.isNone(yield* store.getByResourcePath(lease.resourcePath)));
+      assert.equal(rival.prepare("SELECT value FROM ownership_wal_probe").get()!.value, 1);
+      rival.exec("UPDATE ownership_wal_probe SET value = 2");
+      assert.equal(rival.prepare("SELECT value FROM ownership_wal_probe").get()!.value, 2);
+    })).pipe(Effect.provide(fileLayer));
+    assert.deepEqual(NodeFS.readdirSync(directory).sort(), ["state.sqlite"]);
+  })),
+);
+
+for (const operation of ["acquire", "ensureOrdinaryOwnership"] as const) {
+  it.effect(`${operation} reserves the WAL writer before ownership reads`, () =>
+    Effect.scoped(Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(process.cwd(), ".lease-wal-"))),
+        (path) => Effect.sync(() => NodeFS.rmSync(path, { recursive: true, force: true })),
+      );
+      const dbPath = NodePath.join(directory, "state.sqlite");
+      const persistence = makeSqlitePersistenceLive(dbPath).pipe(Layer.provide(NodeServices.layer));
+      const fileStores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(Layer.provideMerge(persistence));
+      const fileLayer = Layer.mergeAll(EventSink.layer, EffectOutbox.layer).pipe(Layer.provideMerge(fileStores));
+      yield* Effect.scoped(Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* makeWorktreeOwnershipLeaseStore();
+        const ownerThreadId = ThreadId.make(`wal-owner:${operation}`);
+        yield* insertBirth({ threadId: ownerThreadId, eventId: `wal-birth:${operation}`, fullApplicationIdentity: true });
+        const ownerIncarnation = Option.getOrThrow(yield* store.getOrdinaryThreadIncarnation(ownerThreadId));
+        const retained = Option.getOrThrow(yield* store.acquire({
+          resourcePath: "/workspace/wal-retained", leaseId: "wal-retained", ownerThreadId,
+          ownerIncarnation, branch: null, nowMs: 1, expiresAtMs: 2,
+        }));
+        const rival = yield* Effect.acquireRelease(
+          Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath)),
+          (db) => Effect.sync(() => db.close()),
+        );
+        rival.exec("PRAGMA busy_timeout = 0");
+        assert.equal(rival.prepare("PRAGMA journal_mode").get()!.journal_mode, "wal");
+        let attempted = false;
+        let rivalError: unknown;
+        const input = { resourcePath: `/workspace/wal-${operation}`, leaseId: `wal-lease:${operation}`,
+          ownerThreadId, ownerIncarnation, branch: null, nowMs: 1_000, expiresAtMs: 2_000 };
+        const result = yield* sql.withTransaction(Effect.gen(function* () {
+          const [connection, depth] = yield* sql.transactionService;
+          const observedConnection = {
+            ...connection,
+            execute: (...args: Parameters<typeof connection.execute>) => connection.execute(...args).pipe(
+              Effect.tap(() => Effect.sync(() => {
+                const query = args[0];
+                const boundary = operation === "acquire"
+                  ? query.includes("SELECT * FROM orchestration_v2_worktree_path_admissions")
+                  : query.includes("SELECT event_id, sequence, payload_json FROM orchestration_events");
+                if (attempted || !boundary) return;
+                attempted = true;
+                try {
+                  rival.exec("UPDATE worktree_ownership_leases SET renewed_at_ms = renewed_at_ms + 1 WHERE resource_path = '/workspace/wal-retained'");
+                } catch (error) {
+                  rivalError = error;
+                }
+              })),
+            ),
+          };
+          return yield* store[operation](input).pipe(
+            Effect.provideService(sql.transactionService, [observedConnection, depth]),
+          );
+        })).pipe(Effect.result);
+        assert.equal(result._tag, "Success", JSON.stringify(result));
+        assert.isTrue(attempted);
+        assert.propertyVal(rivalError, "errcode", 5);
+        const acquired = Option.getOrThrow(yield* store.getByResourcePath(input.resourcePath));
+        assert.equal(acquired.leaseId, input.leaseId);
+        assert.deepEqual(Option.getOrThrow(yield* store.getByResourcePath(retained.resourcePath)), retained);
+        rival.exec("UPDATE worktree_ownership_leases SET renewed_at_ms = renewed_at_ms + 1 WHERE resource_path = '/workspace/wal-retained'");
+        assert.equal(Option.getOrThrow(yield* store.getByResourcePath(retained.resourcePath)).renewedAtMs, 2);
+      })).pipe(Effect.provide(fileLayer));
+      assert.deepEqual(NodeFS.readdirSync(directory).sort(), ["state.sqlite"]);
+    })),
+  );
+}
+
 const ordinaryOwnUseFixture = Effect.fn("WorktreeOwnershipLease.test.ordinaryOwnUseFixture")(function* (
   key: string,
   outboxUse = false,
@@ -145,6 +314,55 @@ const ordinaryOwnUseFixture = Effect.fn("WorktreeOwnershipLease.test.ordinaryOwn
 });
 
 it.layer(TestLayer)("WorktreeOwnershipLeaseStore", (it) => {
+  it.effect("writer reservation publishes nested callbacks after outer commit and discards rollback callbacks", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const calls: string[] = [];
+      yield* sink.withTransaction(Effect.gen(function* () {
+        yield* sink.onCommit(Effect.sync(() => { calls.push("outer"); }));
+        yield* sink.withTransaction(Effect.gen(function* () {
+          yield* sink.onCommit(Effect.sync(() => { calls.push("nested"); }));
+        }), { reserveWriter: true });
+        assert.deepEqual(calls, []);
+      }), { reserveWriter: true });
+      assert.deepEqual(calls, ["outer", "nested"]);
+      const result = yield* sink.withTransaction(Effect.gen(function* () {
+        yield* sink.withTransaction(sink.onCommit(Effect.sync(() => { calls.push("rolled-back"); })),
+          { reserveWriter: true });
+        return yield* Effect.fail("deliberate-publication-rollback");
+      }), { reserveWriter: true }).pipe(Effect.result);
+      assert.equal(result._tag, "Failure");
+      assert.deepEqual(calls, ["outer", "nested"]);
+      yield* sink.withTransaction(sink.onCommit(Effect.sync(() => { calls.push("default"); })));
+      assert.deepEqual(calls, ["outer", "nested", "default"]);
+    }),
+  );
+
+  it.effect("the writer reservation preserves lease rows and rolls back a nested failed mutation", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* makeWorktreeOwnershipLeaseStore();
+      const lease = Option.getOrThrow(yield* store.acquire({
+        resourcePath: "/workspace/writer-rollback", leaseId: "writer-rollback-original",
+        ownerThreadId: ThreadId.make("writer-rollback-owner"), ownerIncarnation: "writer-rollback-birth",
+        branch: "feature/rollback", nowMs: 1, expiresAtMs: 2,
+      }));
+      yield* sink.withDeletionWorktreeSqlMutation({ path: lease.resourcePath }, Effect.void);
+      assert.deepEqual(Option.getOrThrow(yield* store.getByResourcePath(lease.resourcePath)), lease);
+      yield* sql.withTransaction(Effect.gen(function* () {
+        const result = yield* sink.withDeletionWorktreeSqlMutation({ path: lease.resourcePath },
+          sql`UPDATE worktree_ownership_leases SET lease_id = 'rolled-back' WHERE resource_path = ${lease.resourcePath}`.pipe(
+            Effect.andThen(Effect.fail("deliberate-rollback")),
+          ),
+        ).pipe(Effect.result);
+        assert.equal(result._tag, "Failure");
+        assert.deepEqual(Option.getOrThrow(yield* store.getByResourcePath(lease.resourcePath)), lease);
+      }));
+      assert.deepEqual(Option.getOrThrow(yield* store.getByResourcePath(lease.resourcePath)), lease);
+    }),
+  );
+
   it.effect("an expired exact owner reservation renews before live entry while generic mutations remain fenced", () =>
     Effect.gen(function* () {
       const value = yield* ordinaryOwnUseFixture("expired-positive", false, true);
