@@ -459,7 +459,14 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     const own = registrations.find((row) => row.worktree === current.path);
     if (!own) reasons.add("identity_mismatch");
     if (own?.locked) reasons.add("locked");
-    if (input.projectRoots.some((root) => inside(NodePath.resolve(root), current.path)))
+    // A registered project root is never retired, including through a symlinked spelling.
+    const projectRoots = await Promise.all(
+      input.projectRoots.map(async (root) => {
+        const resolved = NodePath.resolve(root);
+        return [resolved, await NodeFSP.realpath(resolved).catch(() => resolved)];
+      }),
+    );
+    if (projectRoots.flat().some((root) => inside(root, current.path)))
       reasons.add("project_root");
     stage = "head";
     result.head = (await g(["rev-parse", "HEAD"])).toString().trim();
