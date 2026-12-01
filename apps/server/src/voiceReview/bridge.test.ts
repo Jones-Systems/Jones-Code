@@ -13,6 +13,7 @@ import {
   ThreadRegistryAssociationPayload,
   ThreadRegistryLabelPayload,
   ThreadRegistrySnapshot,
+  VoiceReviewRecentList,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - native fixtures prove credential permission and symlink defenses, with exact-root cleanup in finally.
 import * as NodeFSP from "node:fs/promises";
@@ -762,7 +763,7 @@ describe("voice command queue receipt enrichment", () => {
 
       const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
       expect(fetcher).toHaveBeenCalledTimes(1);
-      expect(result.entries).toEqual([entry]);
+      expect(result.entries).toEqual([{ ...entry, queue_delivery_omission: "none" }]);
     }));
 
   it("keeps present results authoritative without sharing links with legacy entries", async () =>
@@ -793,10 +794,11 @@ describe("voice command queue receipt enrichment", () => {
       expect(fetcher).toHaveBeenCalledTimes(2);
       expect(fetcher.mock.calls[1]?.[0]).toBe("http://127.0.0.1:7000/v1/commands/legacy");
       const denied = { status: "unavailable", reason: "source_unavailable", deliveries: [] };
+      const none = { queue_delivery_omission: "none" };
       expect(result.entries).toEqual([
-        ...duplicates.map((entry) => ({ ...entry, queue_delivery_links: denied })),
-        ...modern,
-        { ...legacy, queue_delivery_links: denied },
+        ...duplicates.map((entry) => ({ ...entry, ...none, queue_delivery_links: denied })),
+        ...modern.map((entry) => ({ ...entry, ...none })),
+        { ...legacy, ...none, queue_delivery_links: denied },
       ]);
     }));
 
@@ -862,7 +864,7 @@ describe("voice command queue receipt enrichment", () => {
       }
     }));
 
-  it("fails closed on malformed inline receipt evidence without a legacy read", async () =>
+  it("degrades malformed inline receipt evidence to invalid_receipt without a legacy read", async () =>
     withFixture(async (tokenFile) => {
       const entry = inlineEntry();
       const fetcher = vi.fn<typeof fetch>(async () =>
@@ -879,9 +881,10 @@ describe("voice command queue receipt enrichment", () => {
         ),
       );
 
-      await expect(
-        makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal),
-      ).rejects.toThrow();
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.entries.map((item) => item.queue_delivery_links)).toEqual([
+        { status: "unavailable", reason: "invalid_receipt", deliveries: [] },
+      ]);
       expect(fetcher).toHaveBeenCalledTimes(1);
     }));
 
@@ -1128,5 +1131,270 @@ describe("voice command queue receipt enrichment", () => {
       } finally {
         vi.useRealTimers();
       }
+    }));
+});
+
+describe("voice review responses across broker versions", () => {
+  const draftUrl = "http://127.0.0.1:7000/v1/prompt-review/drafts/capture";
+  const entry = (overrides: Record<string, unknown> = {}) => ({
+    draft: { ...draft, state: "released", command_id: "capture" },
+    text: "retained transcript",
+    original_source_text: null,
+    text_state: "available",
+    text_origin: "draft",
+    command_id: "capture",
+    workstream_refs: [],
+    ...overrides,
+  });
+  const recent = (entries: unknown[]) => ({
+    schema: "voice.recent-prompts/v1",
+    server_now: draft.server_now,
+    partial: false,
+    unavailable: [],
+    entries,
+  });
+  const readyLinks = {
+    status: "ready",
+    reason: null,
+    deliveries: [
+      {
+        delivery_id: "delivery",
+        queue_request_id: "queue-request",
+        payload_sha256: "a".repeat(64),
+        destination: { backend: "codex", instance: "worker", thread_id: null, project_id: null },
+      },
+    ],
+    unlinked_delivery_count: 0,
+  };
+  const encodeRecent = Schema.encodeUnknownSync(VoiceReviewRecentList);
+
+  it("decodes an unknown broker reason as absent instead of failing the draft", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json({ ...draft, reason: "rate_limited", routing_state: "superseded" }),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).get(
+        principal,
+        "capture",
+      );
+      expect(result.reason).toBeNull();
+      expect("routing_state" in result).toBe(false);
+    }));
+
+  it("drops only a pending draft with an unknown state and counts it", async () =>
+    withFixture(async (tokenFile) => {
+      const second = { ...draft, id: "second" };
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          server_now: draft.server_now,
+          drafts: [draft, { ...draft, id: "archived", state: "archived" }, second],
+        }),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).list(
+        principal,
+        "pending",
+        50,
+      );
+      expect(result).toEqual({
+        server_now: draft.server_now,
+        drafts: [draft, second],
+        omitted_draft_count: 1,
+      });
+    }));
+
+  it("reports zero omitted drafts when every draft is readable", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json({ server_now: draft.server_now, drafts: [draft] }),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).list(
+        principal,
+        "pending",
+        50,
+      );
+      expect(result.omitted_draft_count).toBe(0);
+    }));
+
+  it("drops one malformed recent entry and marks the list partial", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          recent([
+            entry({ command_id: null, draft: { ...draft, id: "first" } }),
+            entry({ text: " \n " }),
+            entry({ command_id: null, draft: { ...draft, id: "third", state: "archived" } }),
+            entry({ command_id: null, draft: { ...draft, id: "fourth" } }),
+          ]),
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.partial).toBe(true);
+      expect(result.unavailable).toEqual(["entries"]);
+      expect(result.entries.map((item) => item.draft.id)).toEqual(["first", "fourth"]);
+      expect(() => encodeRecent(result)).not.toThrow();
+    }));
+
+  it("keeps a readable recent list complete", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(recent([entry({ command_id: null, draft })])),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.partial).toBe(false);
+      expect(result.unavailable).toEqual([]);
+    }));
+
+  it("strips extra broker keys from links without letting them reach the client", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          recent([
+            entry({
+              queue_delivery_links: {
+                ...readyLinks,
+                detail: "private link detail",
+                deliveries: readyLinks.deliveries.map((delivery) => ({
+                  ...delivery,
+                  prompt: "private delivery prompt",
+                  destination: { ...delivery.destination, secret: "private destination" },
+                })),
+              },
+            }),
+          ]),
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(result.entries[0]?.queue_delivery_links).toEqual(readyLinks);
+      expect(JSON.stringify(encodeRecent(result))).not.toContain("private");
+    }));
+
+  it("strips extra broker keys from send options and the reviewed-send result", async () =>
+    withFixture(async (tokenFile) => {
+      const options = {
+        schema: "voice.reviewed-send/v1",
+        workstream_ids: [],
+        can_send_without_workstream: true,
+      };
+      const released = { ...draft, state: "released", revision: 2, command_id: "command" };
+      const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+        if (url === draftUrl) return Response.json(draft);
+        if (url === `${draftUrl}/send-options`)
+          return Response.json({ ...options, policy: "private option" });
+        expect(init?.method).toBe("POST");
+        return Response.json({ draft: released, edit_handle: null, receipt: "private receipt" });
+      });
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
+      const sendOptions = await bridge.sendOptions(principal, "capture");
+      expect(sendOptions).toEqual(options);
+      const sent = await bridge.sendReviewed(principal, "capture", {
+        expected_revision: 1,
+        workstream_id: null,
+      });
+      expect(sent).toEqual({ draft: released, edit_handle: null });
+      expect(JSON.stringify([sendOptions, sent])).not.toContain("private");
+    }));
+
+  it("reports why queue delivery links are withheld without changing retention", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          recent([
+            // Ready inline links hidden with unavailable text.
+            entry({ text_state: "unavailable", queue_delivery_links: readyLinks }),
+            // No command.
+            entry({ command_id: null, draft: { ...draft, id: "uncommanded" } }),
+            // Older broker without inline links, text unavailable.
+            entry({
+              text_state: "unavailable",
+              draft: { ...draft, id: "legacy", state: "released", command_id: "capture" },
+            }),
+          ]),
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(
+        result.entries.map((item) => [item.queue_delivery_links, item.queue_delivery_omission]),
+      ).toEqual([
+        [null, "text_retention"],
+        [null, "no_command"],
+        [{ status: "unavailable", reason: "source_unavailable", deliveries: [] }, "text_retention"],
+      ]);
+      expect(() => encodeRecent(result)).not.toThrow();
+    }));
+
+  it("never forwards a broker omission value, including the decode-only fallback", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          recent([
+            entry({
+              command_id: null,
+              draft,
+              queue_delivery_omission: "policy",
+            }),
+          ]),
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.entries[0]?.queue_delivery_omission).toBe("no_command");
+    }));
+
+  it("returns diagnostics with the draft revision the server read", async () =>
+    withFixture(async (tokenFile) => {
+      const current = { ...draft, revision: 4 };
+      const fetcher = vi.fn<typeof fetch>(async (url) =>
+        url === draftUrl
+          ? Response.json(current)
+          : Response.json({
+              schema: "voice.routing-diagnostics/v1",
+              draft_id: "capture",
+              source_id: "microphone",
+              draft_revision: 3,
+              routing_state: "proposed",
+              jobs: [],
+              unavailable: [],
+            }),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).diagnostics(
+        principal,
+        "capture",
+      );
+      expect(result).toMatchObject({ draft_revision: 3, current_draft_revision: 4 });
+    }));
+
+  it("treats a diagnostics route missing on an older broker as unavailable", async () =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async (url) =>
+        url === draftUrl
+          ? Response.json(draft)
+          : Response.json({ detail: "Not Found" }, { status: 404 }),
+      );
+      await expect(
+        makeVoiceReviewBridge(config(tokenFile), fetcher).diagnostics(principal, "capture"),
+      ).rejects.toBeInstanceOf(VoiceReviewUnavailableError);
+    }));
+
+  it("maps a rejected read to unavailable rather than a draft conflict", async () =>
+    withFixture(async (tokenFile) => {
+      for (const status of [400, 422]) {
+        const bridge = makeVoiceReviewBridge(
+          config(tokenFile),
+          async () => new Response("private detail", { status }),
+        );
+        await expect(bridge.get(principal, "capture")).rejects.toBeInstanceOf(
+          VoiceReviewUnavailableError,
+        );
+        await expect(bridge.recent(principal)).rejects.toBeInstanceOf(VoiceReviewUnavailableError);
+      }
+      const conflicted = makeVoiceReviewBridge(config(tokenFile), async (_url, init) =>
+        init?.method === "GET"
+          ? Response.json(draft)
+          : new Response("private detail", { status: 422 }),
+      );
+      await expect(
+        conflicted.mutate(principal, "capture", "pause", { expected_revision: 1 }),
+      ).rejects.toBeInstanceOf(VoiceReviewConflictError);
     }));
 });

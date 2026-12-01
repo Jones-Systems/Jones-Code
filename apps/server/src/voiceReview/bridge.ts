@@ -1,7 +1,7 @@
 import {
   VoiceReviewRecentList,
+  VoiceReviewRecentEntry,
   VoiceReviewQueueDeliveryLinks,
-  type VoiceReviewRecentEntry,
   VoiceReviewDiagnostics,
   ThreadRegistrySnapshot,
   ThreadRegistryComposedSnapshot,
@@ -38,6 +38,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
+import * as Option from "effect/Option";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Effect FileSystem OpenFlag cannot express numeric O_NOFOLLOW | O_NONBLOCK credential guards.
 import * as NodeFS from "node:fs";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - native descriptors preserve guarded open, fstat, bounded read, and finally close on the same credential file.
@@ -65,7 +66,14 @@ const Token = Schema.String.check(
 
 const decodeToken = Schema.decodeUnknownSync(Token);
 const decodeVoiceReviewDraft = Schema.decodeUnknownSync(VoiceReviewDraft);
-const decodeVoiceReviewDraftList = Schema.decodeUnknownSync(VoiceReviewDraftList);
+const decodeVoiceReviewDraftOption = Schema.decodeUnknownOption(VoiceReviewDraft);
+// Lists decode their items one at a time, so one unreadable item cannot fail the whole read.
+const decodeBrokerDraftList = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...VoiceReviewDraftList.fields,
+    drafts: Schema.Array(Schema.Unknown).check(Schema.isMaxLength(200)),
+  }),
+);
 const decodeVoiceReviewMutationResult = Schema.decodeUnknownSync(VoiceReviewMutationResult);
 const decodeVoiceReviewEditSavePayload = Schema.decodeUnknownSync(VoiceReviewEditSavePayload);
 const decodeVoiceReviewEditCancelPayload = Schema.decodeUnknownSync(VoiceReviewEditCancelPayload);
@@ -185,7 +193,13 @@ export interface VoiceReviewNativeReadPort {
   ) => Promise<readonly VoiceReviewPersonalMembership[]>;
 }
 const decodeThreadRegistryMutationReceipt = Schema.decodeUnknownSync(ThreadRegistryMutationReceipt);
-const decodeVoiceReviewRecentList = Schema.decodeUnknownSync(VoiceReviewRecentList);
+const decodeBrokerRecentList = Schema.decodeUnknownSync(
+  Schema.Struct({
+    ...VoiceReviewRecentList.fields,
+    entries: Schema.Array(Schema.Unknown).check(Schema.isMaxLength(200)),
+  }),
+);
+const decodeVoiceReviewRecentEntryOption = Schema.decodeUnknownOption(VoiceReviewRecentEntry);
 const decodeThreadRegistrySnapshot = Schema.decodeUnknownSync(ThreadRegistrySnapshot);
 const decodeThreadRegistryComposedSnapshot = Schema.decodeSync(ThreadRegistryComposedSnapshot);
 const decodeThreadRegistryWorkstreams = Schema.decodeUnknownSync(ThreadRegistryWorkstreams);
@@ -252,6 +266,9 @@ export const makeVoiceReviewBridge = (
         if (response.status === 404) throw new VoiceReviewNotFoundError({});
         if (response.status === 409 || response.status === 422 || response.status === 400) {
           if (options?.allowMissingRoute) throw new VoiceReviewUnavailableError({});
+          // A read sends no revision, so a rejected read is not a draft conflict.
+          if (body === undefined && response.status !== 409)
+            throw new VoiceReviewUnavailableError({});
           throw new VoiceReviewConflictError({});
         }
         throw new VoiceReviewUnavailableError({});
@@ -275,6 +292,7 @@ export const makeVoiceReviewBridge = (
     entries: readonly VoiceReviewRecentEntry[],
     deadline: number,
   ): Promise<readonly VoiceReviewRecentEntry[]> => {
+    // The omission annotates each existing branch; the retention conditions themselves are unchanged.
     // A broker result governs its own entry and prevents a legacy read for the same command.
     const advertisedCommands = new Set<string>();
     for (const entry of entries) {
@@ -284,17 +302,33 @@ export const makeVoiceReviewBridge = (
     }
     const projected = entries.map((entry) => {
       const { command_id: id, queue_delivery_links: embedded, draft } = entry;
+      const annotated = { ...entry, queue_delivery_omission: "none" as const };
       if (embedded !== undefined) {
-        if (embedded?.status !== "ready") return entry;
-        if (entry.text_state !== "available") return { ...entry, queue_delivery_links: null };
+        if (embedded?.status !== "ready") return annotated;
+        if (entry.text_state !== "available")
+          return {
+            ...entry,
+            queue_delivery_links: null,
+            queue_delivery_omission: "text_retention" as const,
+          };
         if (draft.state !== "released" || id === null || id !== draft.command_id || id !== draft.id)
-          return { ...entry, queue_delivery_links: unavailableLinks("invalid_receipt") };
-        return entry;
+          return { ...annotated, queue_delivery_links: unavailableLinks("invalid_receipt") };
+        return annotated;
       }
-      if (id === null) return { ...entry, queue_delivery_links: null };
+      if (id === null)
+        return {
+          ...entry,
+          queue_delivery_links: null,
+          queue_delivery_omission: "no_command" as const,
+        };
       if (entry.text_state !== "available" || advertisedCommands.has(id))
-        return { ...entry, queue_delivery_links: unavailableLinks("source_unavailable") };
-      return entry;
+        return {
+          ...entry,
+          queue_delivery_links: unavailableLinks("source_unavailable"),
+          queue_delivery_omission:
+            entry.text_state !== "available" ? ("text_retention" as const) : ("none" as const),
+        };
+      return annotated;
     });
 
     const links = new Map<string, VoiceReviewQueueDeliveryLinks>();
@@ -453,12 +487,27 @@ export const makeVoiceReviewBridge = (
     recent: async (principal: EnvironmentSessionPrincipalShape, limit = 50) => {
       const trusted = authorize(principal, false);
       const deadline = now() + REQUEST_TIMEOUT_MS;
-      const result = decodeVoiceReviewRecentList(
+      const brokerList = decodeBrokerRecentList(
         await request(
           trusted,
           `/v1/prompt-review/recent?source_id=${encodeURIComponent(trusted.source_id)}&limit=${checkedLimit(limit)}`,
         ),
       );
+      const readable = brokerList.entries.flatMap((raw) => {
+        const entry = decodeVoiceReviewRecentEntryOption(raw);
+        return Option.isSome(entry) ? [entry.value] : [];
+      });
+      const result =
+        readable.length === brokerList.entries.length
+          ? { ...brokerList, entries: readable }
+          : {
+              ...brokerList,
+              entries: readable,
+              partial: true,
+              unavailable: brokerList.unavailable.includes("entries")
+                ? brokerList.unavailable
+                : [...brokerList.unavailable, "entries"],
+            };
       const brokerTime = Date.parse(result.server_now);
       return {
         ...result,
@@ -589,13 +638,19 @@ export const makeVoiceReviewBridge = (
       metadataMutation(principal, "/v1/registry/labels", decodeThreadRegistryLabelPayload(payload)),
     diagnostics: async (principal: EnvironmentSessionPrincipalShape, id: string) => {
       const trusted = authorize(principal, false);
-      await get(principal, id);
-      const result = decodeVoiceReviewDiagnostics(
-        await request(trusted, `/v1/prompt-review/drafts/${encodeURIComponent(id)}/diagnostics`),
-      );
+      const draft = await get(principal, id);
+      let raw: unknown;
+      try {
+        raw = await request(trusted, `${draftPath(id)}/diagnostics`);
+      } catch (error) {
+        // The draft was just read, so a 404 here means a broker without the diagnostics route.
+        if (isVoiceReviewNotFoundError(error)) throw new VoiceReviewUnavailableError({});
+        throw error;
+      }
+      const result = decodeVoiceReviewDiagnostics(raw);
       if (result.draft_id !== id || result.source_id !== trusted.source_id)
         throw new VoiceReviewNotFoundError({});
-      return result;
+      return { ...result, current_draft_revision: draft.revision };
     },
     list: async (
       principal: EnvironmentSessionPrincipalShape,
@@ -603,15 +658,20 @@ export const makeVoiceReviewBridge = (
       limit: number,
     ) => {
       const trusted = authorize(principal, false);
-      const list = decodeVoiceReviewDraftList(
+      const list = decodeBrokerDraftList(
         await request(
           trusted,
           `/v1/prompt-review/drafts?scope=${scope}&limit=${checkedLimit(limit)}&source_id=${encodeURIComponent(trusted.source_id)}`,
         ),
       );
+      const drafts = list.drafts.flatMap((raw) => {
+        const draft = decodeVoiceReviewDraftOption(raw);
+        return Option.isSome(draft) ? [draft.value] : [];
+      });
       return {
-        ...list,
-        drafts: list.drafts.filter((draft) => draft.source_id === trusted.source_id),
+        server_now: list.server_now,
+        drafts: drafts.filter((draft) => draft.source_id === trusted.source_id),
+        omitted_draft_count: list.drafts.length - drafts.length,
       };
     },
     get,
