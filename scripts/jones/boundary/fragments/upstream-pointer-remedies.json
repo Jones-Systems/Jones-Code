@@ -14,6 +14,7 @@
     "apps/desktop/src/app/DesktopStartupRecovery.ts",
     "apps/desktop/src/backend/DesktopHomeOwner.ts",
     "apps/desktop/src/wsl/DesktopWslBackend.ts",
+    "apps/desktop/src/wsl/DesktopWslBackend.test.ts",
     "apps/server/src/provider/ModelManifest.ts",
     "docs/internals/03_providers.md"
   ],
