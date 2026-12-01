@@ -191,6 +191,7 @@ function run(threadId: ThreadId, id: RunId, ordinal: number, userMessageId: stri
 export interface FakeThread {
   readonly id: ThreadId;
   readonly title: string;
+  readonly settledOverride?: OrchestrationV2ThreadShell["settledOverride"];
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
 }
@@ -248,7 +249,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     createdAt: AT,
     updatedAt: AT,
     archivedAt: null,
-    settledOverride: null,
+    settledOverride: thread.settledOverride ?? null,
     settledAt: null,
     lastVisitedAt: AT,
     deletedAt: null,
@@ -285,7 +286,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       createdAt: AT,
       updatedAt: AT,
       archivedAt: null,
-      settledOverride: null,
+      settledOverride: thread.settledOverride ?? null,
       settledAt: null,
       lastVisitedAt: AT,
       deletedAt: null,
@@ -318,6 +319,53 @@ const shellSubscribers = new Set<Queue.Queue<OrchestrationV2ShellStreamItem>>();
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
 let threads: ReadonlyArray<FakeThread> = [];
 let sequence = 1;
+let fixtureServerConfig = serverConfig;
+let authRequestCount = 0;
+let nextAuthResponse: Promise<void> | null = null;
+
+// One held HTTP auth response; production refresh and strict permission hooks stay intact.
+export function deferNextFakeAuthSession() {
+  if (nextAuthResponse) throw new Error("A synthetic auth response is already held");
+  const baseline = authRequestCount;
+  let resolve!: () => void;
+  const ready = new Promise<void>((done) => { resolve = done; });
+  nextAuthResponse = ready;
+  const release = () => {
+    if (nextAuthResponse === ready) nextAuthResponse = null;
+    resolve();
+  };
+  return {
+    get requests() { return authRequestCount - baseline; },
+    release,
+    [Symbol.dispose]: release,
+  };
+}
+
+// Exactly one rename event or one complete title snapshot, through the real shell queue.
+export async function publishFakeShellTitles(
+  kind: "event" | "snapshot",
+  titles: ReadonlyMap<ThreadId, string>,
+): Promise<void> {
+  if (shellSubscribers.size !== 1) throw new Error("Expected exactly one live synthetic shell stream");
+  if ((kind === "event" && titles.size !== 1) ||
+    (kind === "snapshot" && (titles.size !== threads.length || titles.size > 4_000)))
+    throw new Error("Publication is outside the frozen one/complete-4000 bounds");
+  const knownIds = new Set(threads.map((thread) => thread.id));
+  if ([...titles.keys()].some((id) => !knownIds.has(id)))
+    throw new Error("Publication includes an unknown synthetic thread");
+  threads = threads.map((thread) => titles.has(thread.id) ? { ...thread, title: titles.get(thread.id)! } : thread);
+  sequence += 1;
+  const changed = threads.find((thread) => titles.has(thread.id))!;
+  const item: OrchestrationV2ShellStreamItem = kind === "event" ? {
+    kind: "thread.updated", location: "active", sequence, thread: shellOf(changed),
+  } : {
+    kind: "snapshot", snapshot: {
+      schemaVersion: 1, snapshotSequence: sequence, projects: [project],
+      threads: threads.map(shellOf), archivedThreads: [],
+    },
+  };
+  for (const queue of shellSubscribers) await Effect.runPromise(Queue.offer(queue, item));
+}
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
@@ -393,7 +441,7 @@ const handlers: Record<string, (input: never) => unknown> = {
     );
   },
   [WS_METHODS.subscribeServerConfig]: () =>
-    subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig }]),
+    subscribe([{ version: 1 as const, type: "snapshot" as const, config: fixtureServerConfig }]),
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -408,9 +456,9 @@ const client = new Proxy(handlers, {
 
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
-  initialConfig: Effect.succeed(serverConfig),
+  initialConfig: Effect.sync(() => fixtureServerConfig),
   subscribeServerConfig: () =>
-    subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig }]),
+    subscribe([{ version: 1 as const, type: "snapshot" as const, config: fixtureServerConfig }]),
   ready: Effect.void,
   probe: Effect.void,
   closed: Effect.never,
@@ -443,13 +491,31 @@ const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
 );
 
 /** Serves the environment's HTTP API and these threads until disposed. */
-export function installFakeEnvironment(fixtures: ReadonlyArray<FakeThread>): Disposable {
+export function installFakeEnvironment(
+  fixtures: ReadonlyArray<FakeThread>,
+  options: { readonly sidebarOperations?: boolean } = {},
+): Disposable {
   threads = fixtures;
+  fixtureServerConfig = options.sidebarOperations ? {
+    ...serverConfig,
+    environment: {
+      ...serverConfig.environment,
+      capabilities: { ...serverConfig.environment.capabilities,
+        threadSettlement: true, threadSnooze: true, threadPinning: true, threadPinReorder: true },
+    },
+  } : serverConfig;
+  const fixtureDescriptor = options.sidebarOperations
+    ? Schema.encodeSync(ExecutionEnvironmentDescriptor)(fixtureServerConfig.environment)
+    : encodedDescriptor;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
-    if (url.pathname === "/.well-known/t3/environment") return json(encodedDescriptor);
+    if (url.pathname === "/.well-known/t3/environment") return json(fixtureDescriptor);
     if (url.pathname === "/api/auth/session") {
+      authRequestCount += 1;
+      const held = nextAuthResponse;
+      nextAuthResponse = null;
+      if (held) await held;
       return json({
         authenticated: true,
         auth,
@@ -467,6 +533,8 @@ export function installFakeEnvironment(fixtures: ReadonlyArray<FakeThread>): Dis
       globalThis.fetch = realFetch;
       threads = [];
       sendHandler = null;
+      fixtureServerConfig = serverConfig;
+      nextAuthResponse = null;
     },
   };
 }
