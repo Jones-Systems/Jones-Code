@@ -17,7 +17,7 @@ import {
   JonesDesktopUpdateController,
   jonesNativeProcessRoles,
 } from "../jones/updates/JonesDesktopUpdates.ts";
-import { prepareJonesNativeInstall } from "../jones/updates/jonesNativePreparation.ts";
+import { jonesPrimaryNativeInstallPreparation } from "../jones/updates/jonesNativePreparation.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
@@ -485,24 +485,7 @@ export const make = Effect.gen(function* () {
           owner.assertCurrent();
           return { owner, backendPid: after.activePid.value, run: config.value };
         },
-        prepareNative: async (handle, transactionId, active) => {
-          const primary = await Effect.runPromiseWith(context)(pool.primary);
-          const backend = await Effect.runPromiseWith(context)(primary.currentConfig);
-          if (Option.isNone(backend)) throw new Error("Native backend preparation is unavailable.");
-          if (Option.isNone(localAuth))
-            throw new Error("Native backend preparation is unavailable.");
-          // The app keeps running when the backend refuses, so reuse the renderer's session.
-          const accessToken = await Effect.runPromiseWith(context)(
-            localAuth.value.getCurrentBearerToken,
-          );
-          return prepareJonesNativeInstall({
-            listener: backend.value.httpBaseUrl.toString(),
-            accessToken,
-            stagedHandle: handle,
-            transactionId,
-            active,
-          });
-        },
+        prepareNative: jonesPrimaryNativeInstallPreparation({ pool, localAuth }),
         processProofs: async () => {
           const instances = await Effect.runPromiseWith(context)(pool.list);
           const pids: number[] = [];

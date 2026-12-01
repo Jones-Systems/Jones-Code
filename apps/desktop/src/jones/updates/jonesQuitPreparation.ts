@@ -44,9 +44,11 @@ export const prepareLocalBackendsForQuit = Effect.fn("desktop.quit.prepareLocalB
           }
           // A feature-flag restart keeps the app running, so the primary backend must not mint a
           // desktop session: that would revoke the renderer's. Other backends stop only on quit.
+          // The cached token skips the revocation check, which would not fit the 3 s budget; the
+          // renderer's next connection attempt still replaces a revoked session.
           const accessToken =
             instance.id === DesktopBackendPool.PRIMARY_INSTANCE_ID
-              ? yield* localAuth.getCurrentBearerToken
+              ? yield* localAuth.getBearerToken
               : yield* Effect.flatMap(
                   jonesNativeBootstrapCredential(config.value.bootstrap),
                   (bootstrapToken) =>

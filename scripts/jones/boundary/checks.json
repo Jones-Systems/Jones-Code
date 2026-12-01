@@ -5992,7 +5992,7 @@
       "commands": [
         "vp test run apps/desktop/src/jones/localSession/currentBearerToken.test.ts apps/desktop/src/jones/updates/jonesNativePreparation.test.ts apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts apps/desktop/src/backend/DesktopLocalEnvironmentAuth.test.ts",
         "vp test run apps/web/src/jones/localSession/desktopPrimaryBearerRefresh.test.ts apps/web/src/environments/primary/httpLayer.test.ts",
-        "vp lint apps/desktop/src/jones/localSession/currentBearerToken.ts apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts apps/desktop/src/jones/updates/jonesNativePreparation.ts apps/desktop/src/jones/updates/jonesQuitPreparation.ts apps/desktop/src/updates/DesktopUpdates.ts apps/desktop/src/ipc/methods/window.ts apps/web/src/environments/primary/desktopAuth.ts apps/web/src/connection/platform.ts",
+        "vp lint apps/desktop/src/jones/localSession/currentBearerToken.ts apps/web/src/jones/localSession/desktopBearer.ts apps/desktop/src/backend/DesktopLocalEnvironmentAuth.ts apps/desktop/src/jones/updates/jonesNativePreparation.ts apps/desktop/src/jones/updates/jonesQuitPreparation.ts apps/desktop/src/updates/DesktopUpdates.ts apps/desktop/src/ipc/methods/window.ts apps/web/src/environments/primary/desktopAuth.ts apps/web/src/connection/platform.ts",
         "vp run --filter @t3tools/desktop typecheck",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"

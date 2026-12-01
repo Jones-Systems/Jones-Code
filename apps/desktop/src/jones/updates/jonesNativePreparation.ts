@@ -3,8 +3,11 @@ import * as NodeHttp from "node:http";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as Mac from "effect/crypto/Mac";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
+import type * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
+import type * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
 import type { JonesActiveInstall } from "./jonesActivation.ts";
 
 const NATIVE_INSTALL_PREPARATION_TIMEOUT_MS = 60_000;
@@ -192,3 +195,29 @@ export async function prepareJonesQuit(input: {
     return { prepared: false, threadCount: 0 };
   }
 }
+
+/**
+ * The native install preparation DesktopUpdates hands the Jones controller. The app keeps
+ * running when the backend refuses, so it authenticates with the renderer's own session.
+ */
+export const jonesPrimaryNativeInstallPreparation =
+  (input: {
+    readonly pool: DesktopBackendPool.DesktopBackendPool["Service"];
+    readonly localAuth: Option.Option<
+      DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth["Service"]
+    >;
+  }) =>
+  async (stagedHandle: string, transactionId: string, active: JonesActiveInstall) => {
+    const primary = await Effect.runPromise(input.pool.primary);
+    const backend = await Effect.runPromise(primary.currentConfig);
+    if (Option.isNone(backend) || Option.isNone(input.localAuth))
+      throw new Error("Native backend preparation is unavailable.");
+    const accessToken = await Effect.runPromise(input.localAuth.value.getCurrentBearerToken);
+    return prepareJonesNativeInstall({
+      listener: backend.value.httpBaseUrl.toString(),
+      accessToken,
+      stagedHandle,
+      transactionId,
+      active,
+    });
+  };

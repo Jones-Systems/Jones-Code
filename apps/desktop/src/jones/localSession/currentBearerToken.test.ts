@@ -10,7 +10,7 @@ import { expect } from "vite-plus/test";
 
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../../backend/DesktopLocalEnvironmentAuth.ts";
-import { prepareJonesNativeInstall } from "../updates/jonesNativePreparation.ts";
+import { jonesPrimaryNativeInstallPreparation } from "../updates/jonesNativePreparation.ts";
 import { prepareLocalBackendsForQuit } from "../updates/jonesQuitPreparation.ts";
 
 /**
@@ -210,17 +210,20 @@ it.live("a blocked install preparation leaves the renderer's bearer valid", () =
   withFakeBackend((backend) =>
     Effect.gen(function* () {
       const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+      const pool = yield* DesktopBackendPool.DesktopBackendPool;
       const renderer = yield* auth.getCurrentBearerToken;
-      const accessToken = yield* auth.getCurrentBearerToken;
+      // The exact closure DesktopUpdates hands the Jones controller as `prepareNative`.
+      const prepareNative = jonesPrimaryNativeInstallPreparation({
+        pool,
+        localAuth: Option.some(auth),
+      });
       const state = yield* Effect.promise(() =>
-        prepareJonesNativeInstall({
-          listener: backend.listener,
-          accessToken,
-          stagedHandle: "a".repeat(64),
-          transactionId: "b".repeat(64),
-          active,
-        }),
+        prepareNative("a".repeat(64), "b".repeat(64), active),
       );
+      expect(backend.requests).toContainEqual({
+        path: "/api/jones-updates/prepare-native",
+        authorization: `Bearer ${renderer}`,
+      });
       expect(state.phase).toBe("blocked");
       expect(backend.active.has(renderer)).toBe(true);
       expect(backend.exchanges()).toBe(1);
