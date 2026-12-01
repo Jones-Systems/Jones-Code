@@ -9,6 +9,13 @@ const ModelSelectionJson = Schema.fromJsonString(ModelSelection);
 const decodeSelection = Schema.decodeUnknownEffect(ModelSelectionJson);
 const encodeSelection = Schema.encodeEffect(ModelSelectionJson);
 
+export function sameSavedModelSelection(left: ModelSelection, right: ModelSelection): boolean {
+  return (
+    (left.options === undefined) === (right.options === undefined) &&
+    modelSelectionsEqual(left, right)
+  );
+}
+
 export const compareAndSetModelSelection = Effect.fn(
   "ScheduledTaskService.compareAndSetModelSelection",
 )(function* (
@@ -24,12 +31,7 @@ export const compareAndSetModelSelection = Effect.fn(
   // Two saved edits can share a timestamp. Decode legacy rows for comparison and
   // use the original JSON in the write guard so an interleaving edit is rejected.
   const saved = yield* decodeSelection(row.model_selection_json);
-  if (
-    !modelSelectionsEqual(saved, expected.modelSelection) ||
-    (saved.options === undefined) !== (expected.modelSelection.options === undefined)
-  ) {
-    return [];
-  }
+  if (!sameSavedModelSelection(saved, expected.modelSelection)) return [];
   return yield* sql<{ task_id: string }>`
     UPDATE scheduled_tasks
     SET model_selection_json = ${yield* encodeSelection(modelSelection)}, updated_at = ${updatedAt}

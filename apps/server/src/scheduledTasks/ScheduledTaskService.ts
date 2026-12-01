@@ -1,4 +1,7 @@
-import { compareAndSetModelSelection } from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
+import {
+  compareAndSetModelSelection,
+  sameSavedModelSelection,
+} from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
 import { makePendingWebhookRuns } from "../jones/scheduledTasks/webhookRunRecovery.ts";
 import { queuedWakeSkipReason, readQueuedWake } from "../jones/scheduledTasks/queuedWake.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
@@ -715,6 +718,7 @@ export const layer = Layer.effect(
       requireExisting: boolean,
       /** The schedule this save read, when it left the schedule unchanged. */
       keptSchedule: ScheduledTask["schedule"] | null,
+      modelSelectionChanged: boolean,
       /** The thread this save unbinds; any other stored thread is kept. */
       unboundThreadId: ThreadId | null,
       webhook: {
@@ -799,7 +803,11 @@ export const layer = Layer.effect(
           END,
           thread_mode = excluded.thread_mode,
           workspace_strategy_json = excluded.workspace_strategy_json,
-          model_selection_json = excluded.model_selection_json,
+          -- An unrelated save keeps model edits committed since its initial read.
+          model_selection_json = CASE
+            WHEN ${modelSelectionChanged ? 1 : 0} = 1 THEN excluded.model_selection_json
+            ELSE scheduled_tasks.model_selection_json
+          END,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           updated_at = excluded.updated_at,
@@ -1694,6 +1702,8 @@ export const layer = Layer.effect(
         task,
         input.requireExisting === true,
         scheduleUnchanged ? existingTask.schedule : null,
+        existingTask === null ||
+          !sameSavedModelSelection(input.modelSelection, existingTask.modelSelection),
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );

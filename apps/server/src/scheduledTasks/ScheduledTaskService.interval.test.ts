@@ -1,8 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId, ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -260,6 +262,70 @@ it.effect.each([
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
     ),
+);
+
+it.effect("a concurrent title-only edit keeps the newer saved launch selection", () =>
+  Effect.gen(function* () {
+    const editRead = yield* Deferred.make<void>();
+    const finishEdit = yield* Deferred.make<void>();
+    const checkProject = vi
+      .fn()
+      .mockReturnValueOnce(Effect.succeed(false))
+      .mockReturnValue(
+        Deferred.succeed(editRead, undefined).pipe(
+          Effect.andThen(Deferred.await(finishEdit)),
+          Effect.as(false),
+        ),
+      );
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.merge(
+          dependencies,
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: checkProject,
+          }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const decoded = yield* decodeInput({
+        ...input,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+        schedule: { type: "interval", everyMs: 60_000 },
+      });
+      const { task } = yield* service.upsert(decoded);
+      const rename = yield* service
+        .upsert({
+          ...decoded,
+          id: task.id,
+          title: "Renamed",
+          requireExisting: true,
+        })
+        .pipe(Effect.forkChild);
+
+      // The workspace check runs after the edit reads the row and before it writes.
+      yield* Deferred.await(editRead);
+      const selection = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-5",
+        options: [{ id: "effort", value: "max" }],
+      };
+      const saved = yield* service.setModelSelection(task, selection);
+      expect(saved.updatedAt).toBe(task.updatedAt);
+      yield* Deferred.succeed(finishEdit, undefined);
+
+      const { task: renamed } = yield* Fiber.join(rename);
+      expect(renamed.title).toBe("Renamed");
+      expect(renamed.modelSelection).toEqual(selection);
+      expect((yield* service.list()).tasks).toEqual([renamed]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(
+    Effect.provideService(ServerActivation, Effect.never),
+    Effect.provide(SqlitePersistence.layerMemory),
+  ),
 );
 
 it.effect("keeps a one-time run after a restart interrupts an earlier manual run", () =>
