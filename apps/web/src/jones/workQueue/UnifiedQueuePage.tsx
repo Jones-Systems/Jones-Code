@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { T } from "gt-react";
+import { T, useMessages } from "gt-react";
 import { useBlocker } from "@tanstack/react-router";
 import { ArrowUpRightIcon, ChevronDownIcon } from "lucide-react";
 import {
@@ -84,6 +84,9 @@ import {
   routingStateLabel,
   textStateLabel,
   turnStateLabel,
+  voiceProbeFailure,
+  voiceProbeMessage,
+  type VoiceProbeFailure,
 } from "./promptPresentation";
 import {
   PromptToolbar,
@@ -586,12 +589,23 @@ function EnvironmentPrompts({
     snapshot: null as typeof snapshot,
     nativeEnvironmentId: null as string | null,
   });
+  const unavailable = !environment.entry.enabled || environment.connection.phase !== "connected";
+  const queueConfigured = !unavailable && sources.queue === "configured";
+  const stale =
+    unavailable ||
+    queueFailed ||
+    metadata?.status === "stale" ||
+    (metadata !== null && "snapshot" in metadata && metadata.expires_at_ms <= now);
+  // A fresh, complete sample from a readable source: a request it omits has left the queue.
+  const queueSampleTrusted =
+    snapshot !== null && !stale && metadata?.status === "ready" && snapshot.coverage === "complete";
   const itemsInput = {
     drafts: [],
     recent: voice.recent?.entries ?? [],
     snapshot,
     nativeEnvironmentId,
     memory: stageMemory.memory,
+    queueSampleTrusted,
   };
   const built = buildPromptItems(itemsInput);
   if (
@@ -614,13 +628,13 @@ function EnvironmentPrompts({
     ? new Set(voice.recent.entries.map((entry) => entry.draft.id))
     : null;
   const reportDirty = useStableCallback((dirty: boolean) => onDirtyChange(environmentId, dirty));
-  const unavailable = !environment.entry.enabled || environment.connection.phase !== "connected";
-  const queueConfigured = !unavailable && sources.queue === "configured";
-  const stale =
-    unavailable ||
-    queueFailed ||
-    metadata?.status === "stale" ||
-    (metadata !== null && "snapshot" in metadata && metadata.expires_at_ms <= now);
+  const sentCurrent = built.sent.filter((item) => item.confirmation !== "remembered").length;
+  // Until the first queue read settles, Sent is loading rather than unavailable.
+  const queueLoading =
+    !unavailable &&
+    !queueFailed &&
+    metadata === null &&
+    (sources.queue === "configured" || sources.queueChecking);
   const voicePartial =
     voice.recent !== null &&
     (voice.recent.partial ||
@@ -751,7 +765,15 @@ function EnvironmentPrompts({
       <div hidden={pane !== "queued"} className="min-w-0 space-y-3">
         {voiceConfigured && voice.recentFailed ? (
           <p role="alert" className="text-sm">
-            Recent voice prompts are unavailable. Previously observed prompts may be stale.
+            {voice.recent === null ? (
+              <T>Recent voice prompts are unavailable.</T>
+            ) : (
+              <T>Recent voice prompts are unavailable. Previously observed prompts may be stale.</T>
+            )}
+          </p>
+        ) : voiceConfigured && voice.recent === null && !unavailable ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            <T>Loading recent voice prompts…</T>
           </p>
         ) : null}
         {voiceConfigured &&
@@ -806,7 +828,8 @@ function EnvironmentPrompts({
               snapshot
                 ? {
                     status: "ready",
-                    count: built.sent.length,
+                    count: sentCurrent,
+                    remembered: built.sent.length - sentCurrent,
                     omitted: built.sentOmitted,
                     observation: {
                       sampledAt: snapshot.observed_at_ms,
@@ -814,7 +837,9 @@ function EnvironmentPrompts({
                       stale,
                     },
                   }
-                : { status: "unavailable" }
+                : queueLoading
+                  ? { status: "loading" }
+                  : { status: "unavailable" }
             }
           >
             {built.sent.length > 0 || (linkedKey && snapshot) ? stage("sent") : null}
@@ -895,6 +920,7 @@ function PromptStageList({
     readWorkQueueLocalNames,
   );
   const formatTime = usePromptTime();
+  const messages = useMessages();
   const { state: personal } = usePersonalWorkstreams();
   const liveAssignments = useLivePersonalAssignments(stage === "sent" ? environmentId : null);
   const personalNames = new Map(
@@ -981,7 +1007,7 @@ function PromptStageList({
     return displayText(threadId ? liveTitles.get(threadId) : undefined, title(item));
   };
   const statusOf = (item: PromptItem) => {
-    const status = itemStatus(item);
+    const status = itemStatus(item, messages);
     const turn = item.destinations[0]?.handoff?.providerState;
     return stage === "sent" && item.destinations.length === 1 && turn
       ? { ...status, label: `${status.label} · ${turnStateLabel(turn)}` }
@@ -1182,6 +1208,7 @@ function PromptItemDetail({
   sentAssignment: ReactNode;
 }) {
   const [routingOpen, setRoutingOpen] = useState(false);
+  const messages = useMessages();
   const primary = item.destinations[0] ?? null;
   const threadId =
     item.destinations.length === 1 ? resolvableThread(primary, nativeEnvironmentId) : null;
@@ -1234,7 +1261,7 @@ function PromptItemDetail({
         item.destinations.length <= 1 ? (
           <PromptProgress
             label={`Progress for ${title}`}
-            steps={promptProgressSteps(item, primary)}
+            steps={promptProgressSteps(item, primary, undefined, messages)}
             formatTime={formatTime}
           />
         ) : (
@@ -1255,7 +1282,7 @@ function PromptItemDetail({
                 </p>
                 <PromptProgress
                   label={`Progress for destination ${index + 1} of ${item.destinations.length}`}
-                  steps={promptProgressSteps(item, destination)}
+                  steps={promptProgressSteps(item, destination, undefined, messages)}
                   formatTime={formatTime}
                 />
               </div>
@@ -1389,20 +1416,25 @@ function PromptSourceDiscovery({
   const loadQueue = useWorkQueueMetadata(environmentId);
   const probeVoice = useEffectEvent(() => fetchList("pending"));
   const probeQueue = useEffectEvent((signal: AbortSignal) => loadQueue(signal));
+  const messages = useMessages();
   const connected = environment.entry.enabled && environment.connection.phase === "connected";
   const supportsQueue =
     environment.serverConfig?.environment.capabilities.workQueueMetadata === true;
+  // Present only on servers that advertise prompt review routes; absent means unknown.
+  const voiceFlagged = environment.serverConfig?.environment.capabilities.voiceReview !== undefined;
   const requestKey = `${connected}:${supportsQueue}:${revision}`;
   const [sources, setSources] = useState<{
     voice: SourcePresence;
     queue: SourcePresence;
     voiceObservedFor: string | null;
     queueObservedFor: string | null;
+    voiceFailure: VoiceProbeFailure | null;
   }>({
     voice: "unknown",
     queue: "unknown",
     voiceObservedFor: null,
     queueObservedFor: null,
+    voiceFailure: null,
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed source capability and checking state to the containing unified queue.
@@ -1423,18 +1455,25 @@ function PromptSourceDiscovery({
   useEffect(() => {
     if (!connected) return;
     const controller = new AbortController();
-    const publish = (kind: "voice" | "queue", presence: SourcePresence) => {
+    const publish = (
+      kind: "voice" | "queue",
+      presence: SourcePresence,
+      failure: VoiceProbeFailure | null = null,
+    ) => {
       if (controller.signal.aborted) return;
       setSources((current) => ({
         ...current,
         [kind]: presence === "unknown" && current[kind] === "configured" ? "configured" : presence,
         [kind === "voice" ? "voiceObservedFor" : "queueObservedFor"]: requestKey,
+        ...(kind === "voice" ? { voiceFailure: failure } : {}),
       }));
     };
     void probeVoice().then(
       () => publish("voice", "configured"),
-      (error) =>
-        publish("voice", error?._tag === "VoiceReviewNotConfiguredError" ? "absent" : "unknown"),
+      (error) => {
+        const failure = voiceProbeFailure(error);
+        publish("voice", failure === "not_configured" ? "absent" : "unknown", failure);
+      },
     );
     void (
       supportsQueue
@@ -1450,7 +1489,12 @@ function PromptSourceDiscovery({
     return null;
   return (
     <p className="text-sm text-muted-foreground">
-      Prompt review is unavailable on {environment.label}.
+      {voiceProbeMessage(
+        sources.voiceFailure ?? "other",
+        environment.label,
+        voiceFlagged,
+        messages,
+      )}
     </p>
   );
 }

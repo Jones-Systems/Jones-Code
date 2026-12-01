@@ -1046,7 +1046,11 @@ describe("Prompts environment composition", () => {
       expect(container.textContent).not.toContain("Set up this device");
       expect(container.querySelector('[aria-label$="device setup"]')).toBeNull();
       expect(fixture.selfIdentity).not.toHaveBeenCalled();
-      expect(container.textContent).toContain("Prompt review is unavailable on Alpha.");
+      expect(container.textContent).toContain(
+        _tag === "VoiceReviewNotConfiguredError"
+          ? "Prompt review is not set up on Alpha."
+          : "Prompt review could not be reached on Alpha. Its server may predate prompt review.",
+      );
       expect(container.textContent).toContain(
         _tag === "VoiceReviewNotConfiguredError"
           ? "No prompt review or queue is configured on Alpha."
@@ -1217,6 +1221,154 @@ describe("Prompts environment composition", () => {
     ]);
   });
 
+  it("keeps a handed-off prompt under Sent when the queue sample drops its request", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    using _timers = fakeTimers();
+    fixture.recent = recentList([releasedEntry()]);
+    let read: () => WorkQueueMetadataResult = () => queueSample("confirmed");
+    fixture.load.mockImplementation(async () => read());
+    await render();
+    await click("Sent");
+    expect(rowsIn("Sent prompts list").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Handed off · Turn not started"),
+    ]);
+    expect(tabCount("queued")).toBe(0);
+
+    // A fresh, complete sample no longer lists the request: the row stays in Sent, remembered.
+    read = () => queueSample("absent");
+    await advance(60_000);
+    expect(tabCount("queued")).toBe(0);
+    const rows = rowsIn("Sent prompts list");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain(
+      "Handed off · confirmed earlier, no longer in the queue sample",
+    );
+    expect(rows[0]!.textContent).not.toContain("Turn not started");
+    const frame = container.querySelector('section[aria-label="Sent prompts"]')!;
+    // Not counted as confirmed in this sample.
+    expect(frame.textContent).toContain("No confirmed handoffs in this sample");
+    expect(frame.textContent).toContain(
+      "1 prompt was confirmed handed off earlier and is no longer in the queue sample.",
+    );
+    await click("Queued");
+    expect(rowsIn("Queued prompts")).toHaveLength(0);
+
+    // A partial sample cannot say the request left the queue: the strict rule applies again.
+    read = () => {
+      const sample = queueSample("absent") as Extract<
+        WorkQueueMetadataResult,
+        { snapshot: unknown }
+      >;
+      return {
+        ...sample,
+        status: "partial",
+        snapshot: { ...sample.snapshot, coverage: "partial" },
+      };
+    };
+    await advance(60_000);
+    expect(rowsIn("Queued prompts").map((row) => row.textContent)).toEqual([
+      expect.stringContaining("Linked prompt text"),
+    ]);
+    expect(tabCount("queued")).toBe(1);
+  });
+
+  it("shows Sent as loading until the first queue read settles", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    using _timers = fakeTimers();
+    fixture.recent = recentList([]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fixture.load.mockImplementation(async () => {
+      await gate;
+      return queueSample("confirmed");
+    });
+    await render();
+    await click("Sent");
+    expect(container.textContent).toContain("Loading sent prompts…");
+    expect(container.textContent).not.toContain("Sent history is unavailable");
+    await act(async () => release());
+    expect(container.textContent).not.toContain("Loading sent prompts…");
+    expect(container.textContent).not.toContain("Sent history is unavailable");
+    expect(container.textContent).toContain("Confirmed handoffs in this sample");
+  });
+
+  it("shows visible loading text on Queued for a voice-only source", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    let fail!: () => void;
+    fixture.recentRead.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          fail = () => reject(new Error("Recent prompts unavailable"));
+        }),
+    );
+    await render();
+    await click("Queued");
+    const loading = [...container.querySelectorAll('[role="status"]')].find(
+      (element) => element.textContent === "Loading recent voice prompts…",
+    );
+    expect(loading).toBeDefined();
+    expect(loading!.closest("[hidden]")).toBeNull();
+    // A failed first read has nothing earlier to call stale.
+    await act(async () => fail());
+    expect(container.textContent).toContain("Recent voice prompts are unavailable.");
+    expect(container.textContent).not.toContain("Previously observed");
+    expect(container.textContent).not.toContain("Loading recent voice prompts…");
+  });
+
+  it.each([
+    {
+      error: { _tag: "VoiceReviewNotConfiguredError" },
+      flagged: false,
+      copy: "Prompt review is not set up on Alpha.",
+    },
+    {
+      error: { _tag: "VoiceReviewUnavailableError" },
+      flagged: false,
+      copy: "Prompt review on Alpha is not responding. Retry sources.",
+    },
+    {
+      error: { _tag: "RemoteEnvironmentAuthTimeoutError" },
+      flagged: true,
+      copy: "Prompt review on Alpha is not responding. Retry sources.",
+    },
+    {
+      error: { _tag: "VoiceReviewNotFoundError" },
+      flagged: false,
+      copy: "Prompt review could not be reached on Alpha. Its server may predate prompt review.",
+    },
+    {
+      error: { _tag: "VoiceReviewNotFoundError" },
+      flagged: true,
+      copy: "Prompt review could not be checked on Alpha. Retry sources.",
+    },
+  ])(
+    "distinguishes not set up, not responding and possibly unsupported ($error._tag, flag $flagged)",
+    async ({ error, flagged, copy }) => {
+      await using _fixture = await setupFixture1();
+      alphaOnly();
+      if (flagged)
+        fixture.environments[0] = {
+          ...fixture.environments[0]!,
+          serverConfig: {
+            environment: {
+              environmentId: "alpha",
+              capabilities: { workQueueMetadata: true, voiceReview: { version: 1 } },
+            },
+          },
+        } as (typeof fixture.environments)[number];
+      fixture.voiceList.mockRejectedValue(error);
+      await render();
+      expect(container.textContent).toContain(copy);
+      expect(container.textContent).not.toMatch(/not supported/i);
+    },
+  );
+
   it("offers Refresh queue on the Sent pane", async () => {
     await using _fixture = await setupFixture1();
     alphaOnly();
@@ -1231,7 +1383,7 @@ describe("Prompts environment composition", () => {
     await click("Sent");
     expect(refresh()?.closest("[hidden]")).toBeNull();
     const status = refresh()!.closest('section[aria-label="Queue metadata"]')!;
-    expect(status.querySelector('[role="status"]')!.textContent).toContain("Ready sample");
+    expect(status.textContent).toContain("Ready sample");
     const reads = fixture.load.mock.calls.length;
     await act(() => refresh()!.click());
     expect(fixture.load).toHaveBeenCalledTimes(reads + 1);

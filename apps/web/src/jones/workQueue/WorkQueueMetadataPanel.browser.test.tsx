@@ -300,6 +300,40 @@ describe("submitted work metadata", () => {
       expect(onFailedChange).toHaveBeenLastCalledWith(true);
     },
   );
+  it("does not announce routine refreshes", async () => {
+    await using _fixture = await setupFixture1();
+    using visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const load = vi.fn<WorkQueueMetadataLoader>(async () => ready());
+    await render(load);
+    const live = container.querySelectorAll('[role="status"]');
+    expect(live).toHaveLength(1);
+    const region = live[0]!;
+    expect(region.textContent).toBe("");
+    expect(container.textContent).toContain("Ready sample");
+    const observer = new MutationObserver(() => undefined);
+    observer.observe(region, { childList: true, subtree: true, characterData: true });
+    // Two automatic reads at expiry and one manual refresh change nothing that is announced.
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    await act(() => container.querySelector<HTMLButtonElement>("button")!.click());
+    expect(load).toHaveBeenCalledTimes(4);
+    expect(observer.takeRecords()).toEqual([]);
+    expect(region.textContent).toBe("");
+    // The move to stale is announced once.
+    visibility.mockReturnValue("hidden");
+    await act(() => vi.advanceTimersByTimeAsync(120_000));
+    expect(region.textContent).toBe("The queue sample is stale. Current queue may differ.");
+    visibility.mockReturnValue("visible");
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    expect(region.textContent).toBe("");
+    // A failed refresh is announced.
+    load.mockRejectedValueOnce(new Error("offline"));
+    await act(() => container.querySelector<HTMLButtonElement>("button")!.click());
+    expect(region.textContent).toBe(
+      "Refresh failed. The queue sample below is from an earlier read.",
+    );
+    observer.disconnect();
+  });
   it("reports a failed first read without inventing a sample", async () => {
     await using _fixture = await setupFixture1();
     await render(async () => {
@@ -339,7 +373,7 @@ describe("submitted work metadata", () => {
         },
         expires_at_ms: vi.getMockedSystemTime()!.getTime() + 60_000,
       }));
-      expect(container.querySelector("[role='status']")!.textContent).toContain(
+      expect(container.textContent).toContain(
         status === "stale" ? "Stale sample" : "Partial sample",
       );
       expect(container.textContent).toContain("Current queue may differ.");

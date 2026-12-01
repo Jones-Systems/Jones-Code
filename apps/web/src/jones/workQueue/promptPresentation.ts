@@ -1,8 +1,11 @@
 import type {
   VoiceReviewDraft,
+  VoiceReviewQueueDeliveryOmission,
   WorkQueueAssignment,
   WorkQueueMetadataResult,
 } from "@t3tools/contracts";
+import { msg } from "gt-react";
+import { m, type MessageResolver } from "../../i18n/messages";
 import type { PromptDestination, PromptItem, PromptTextState } from "./promptItems";
 
 /**
@@ -328,6 +331,84 @@ export function textStateLabel(text: PromptTextState) {
   }
 }
 
+const REMEMBERED_HANDOFF_LABEL = msg(
+  "Handed off · confirmed earlier, no longer in the queue sample",
+);
+
+/**
+ * Copy for why a voice entry's queue delivery links were withheld. It never says links were
+ * deleted, will not return, or that the prompt was not delivered; "none" or an older server
+ * that omits the field keeps the existing copy.
+ */
+export function deliveryOmissionCopy(
+  omission: VoiceReviewQueueDeliveryOmission | undefined,
+  resolve: MessageResolver = m,
+): { readonly status: string | null; readonly detail: string | null } {
+  switch (omission) {
+    case "text_retention":
+      return {
+        status: resolve(msg("Released · delivery details not shown")),
+        detail: resolve(
+          msg(
+            "Delivery details aren't shown because this prompt's text is no longer kept on the voice source.",
+          ),
+        ),
+      };
+    case "no_command":
+      return {
+        status: resolve(msg("Released · no queue command reported")),
+        detail: resolve(msg("The voice source reported no queue command for this prompt.")),
+      };
+    case "unknown":
+      return {
+        status: null,
+        detail: resolve(msg("Delivery details aren't available from this server version.")),
+      };
+    default:
+      return { status: null, detail: null };
+  }
+}
+
+/**
+ * Why a prompt review source check failed. The capability flag only says the routes exist; an
+ * absent flag is unknown (servers before it still serve prompt review), never "not supported".
+ */
+export type VoiceProbeFailure = "not_configured" | "not_responding" | "other";
+export function voiceProbeFailure(error: unknown): VoiceProbeFailure {
+  const tag =
+    typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : null;
+  if (tag === "VoiceReviewNotConfiguredError") return "not_configured";
+  if (
+    tag === "VoiceReviewUnavailableError" ||
+    tag === "RemoteEnvironmentAuthTimeoutError" ||
+    tag === "RemoteEnvironmentAuthFetchError"
+  )
+    return "not_responding";
+  return "other";
+}
+export function voiceProbeMessage(
+  failure: VoiceProbeFailure,
+  label: string,
+  flagged: boolean,
+  resolve: MessageResolver = m,
+) {
+  switch (failure) {
+    case "not_configured":
+      return resolve(msg("Prompt review is not set up on {label}.", { label }));
+    case "not_responding":
+      return resolve(msg("Prompt review on {label} is not responding. Retry sources.", { label }));
+    default:
+      return flagged
+        ? resolve(msg("Prompt review could not be checked on {label}. Retry sources.", { label }))
+        : resolve(
+            msg(
+              "Prompt review could not be reached on {label}. Its server may predate prompt review.",
+              { label },
+            ),
+          );
+  }
+}
+
 /** The assignment carried by a v4 queue item, when the snapshot schema has one. */
 export function destinationAssignment(destination: PromptDestination | null) {
   const item = destination?.queueItem;
@@ -348,11 +429,21 @@ export function destinationNeedsAttention(destination: PromptDestination) {
 }
 
 /** Badge for a queued or sent item. Pending items use `draftStatus`. */
-export function itemStatus(item: PromptItem): PromptStatus {
+export function itemStatus(item: PromptItem, resolve: MessageResolver = m): PromptStatus {
   if (item.stage === "sent") {
     const turn = item.destinations.find((destination) =>
       turnNeedsAttention(destination.handoff?.providerState),
     );
+    if (item.confirmation === "remembered")
+      return {
+        label: resolve(REMEMBERED_HANDOFF_LABEL),
+        tone: "neutral",
+        explanation: resolve(
+          msg(
+            "An earlier queue sample in this tab confirmed this handoff. The current sample no longer lists it, so no receipt is shown.",
+          ),
+        ),
+      };
     return {
       label: "Handed off",
       tone: turn ? "warning" : "success",
@@ -366,12 +457,15 @@ export function itemStatus(item: PromptItem): PromptStatus {
       null;
     const explanation =
       "Queued items are read-only here. Accepted dispatch does not prove a handoff.";
-    if (!destination?.queueItem)
-      return {
+    if (!destination?.queueItem) {
+      const notObserved: PromptStatus = {
         label: "Released · queue intake not observed",
         tone: "neutral",
         explanation,
       };
+      const omitted = deliveryOmissionCopy(item.entry?.queue_delivery_omission, resolve).status;
+      return omitted === null ? notObserved : { ...notObserved, label: omitted };
+    }
     const state = queueStateLabel(destination.queueItem.queue_state);
     return { ...state, explanation };
   }
@@ -397,6 +491,7 @@ export function promptProgressSteps(
   item: PromptItem,
   destination: PromptDestination | null,
   pendingStatus?: PromptStatus,
+  resolve: MessageResolver = m,
 ): readonly PromptStep[] {
   const draft = item.draft;
   const created = draft ? Date.parse(draft.created_at) : Number.NaN;
@@ -458,9 +553,13 @@ export function promptProgressSteps(
     {
       key: "handoff",
       label: "Handed to thread",
-      status: handoff ? "observed" : "not_observed",
-      detail: handoff ? "Handoff confirmed" : "Handoff not confirmed in this sample",
-      time: handoff?.sentAt ?? null,
+      status: handoff || item.confirmation === "remembered" ? "observed" : "not_observed",
+      detail: handoff
+        ? "Handoff confirmed"
+        : item.confirmation === "remembered"
+          ? resolve(msg("Confirmed by an earlier sample · no longer in the queue sample"))
+          : "Handoff not confirmed in this sample",
+      time: handoff?.sentAt ?? (item.confirmation === "remembered" ? item.time : null),
     },
     {
       key: "turn",
