@@ -19,6 +19,7 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type ServerConfigIssue,
   type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
@@ -60,6 +61,7 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { makeSettingsFileHealth } from "./jones/settingsHealth/SettingsFileHealth.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -345,6 +347,16 @@ export class ServerSettingsService extends Context.Service<
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+
+    /** Problems with the settings file as of the last load, for clients' config issues. */
+    readonly issues?: Effect.Effect<ReadonlyArray<ServerConfigIssue>>;
+
+    /**
+     * Settings for a client's config snapshot: while the file is unreadable, the last settings
+     * this process loaded, so the snapshot can carry the issue. Fails like `getSettings` when
+     * there are none; never falls back to defaults.
+     */
+    readonly getSettingsForClients?: Effect.Effect<ServerSettings, ServerSettingsError>;
   }
 >()("t3/serverSettings/ServerSettingsService") {
   static readonly layerTest = (
@@ -789,6 +801,9 @@ function foldLegacyProjectSettings(
 
 const compiledMain3acaCodec29 = Schema.is(ServerSettingsError);
 
+const isFileReadOperation = (operation: ServerSettingsError["operation"]) =>
+  operation === "read-file" || operation === "check-exists";
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -815,6 +830,9 @@ const make = Effect.gen(function* () {
 
   const emitChange = (settings: ServerSettings) =>
     PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
+  const settingsHealth = makeSettingsFileHealth(settingsPath);
+  // Set once the watcher's revalidation exists; a read that recovers an unreadable file runs it.
+  let publishRecovery: Effect.Effect<void> = Effect.void;
 
   const readConfigExists = fs.exists(settingsPath).pipe(
     Effect.mapError(
@@ -924,8 +942,14 @@ const make = Effect.gen(function* () {
   );
 
   const loadSettingsFromDisk = Effect.gen(function* () {
-    const raw = (yield* readConfigExists) ? yield* readRawConfig : undefined;
+    const raw = yield* Effect.flatMap(readConfigExists, (exists) =>
+      exists ? readRawConfig : Effect.undefined,
+    ).pipe(Effect.tapError((error) => settingsHealth.recordReadFailure(error.cause)));
     const decoded = decodeSettingsFile(raw, managed);
+    const recoveredFromUnreadable = settingsHealth.unreadable;
+    yield* settingsHealth.recordRead(raw, decoded.cause);
+    // A permission fix can arrive without a watcher event; tell subscribers the issue cleared.
+    if (recoveredFromUnreadable) yield* Effect.forkIn(publishRecovery, watcherScope);
     const legacyProviders = decoded.legacy.providers;
     const legacySourceControl = decoded.legacy;
     const settingsFileTrusted = decoded.settingsFileTrusted;
@@ -1348,12 +1372,27 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure } = yield* reloadSettings;
+        const { settings: current, parseFailure } = yield* reloadSettings.pipe(
+          Effect.mapError((error) =>
+            settingsHealth.unreadable && isFileReadOperation(error.operation)
+              ? new ServerSettingsError({
+                  settingsPath,
+                  operation: error.operation,
+                  settingsFileProblem: "unreadable",
+                  cause: error.cause,
+                })
+              : error,
+          ),
+        );
         if (Option.isSome(parseFailure)) {
+          // Parse and schema errors can quote the file (values, or keys in a path), which can hold
+          // credentials, and this error reaches clients. Send only the failure class; the load
+          // already logged the detail on the server.
           return yield* new ServerSettingsError({
             settingsPath,
             operation: "read-file",
-            cause: parseFailure.value,
+            settingsFileProblem: settingsHealth.malformedReason,
+            cause: new Error(`settings.json is unusable: ${settingsHealth.malformedReason}`),
           });
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
@@ -1441,7 +1480,14 @@ const make = Effect.gen(function* () {
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
-      const { settings } = yield* reloadSettings;
+      // A file that became unreadable re-sends the last snapshot so clients pick up its issue.
+      const { settings } = yield* reloadSettings.pipe(
+        Effect.tapError(() =>
+          settingsHealth.unreadable && materialized !== null
+            ? emitChange(materialized.value)
+            : Effect.void,
+        ),
+      );
       const value = yield* getMaterializedSettings.pipe(
         Effect.catch((error) =>
           Effect.logWarning("failed to materialize settings secrets", {
@@ -1454,6 +1500,16 @@ const make = Effect.gen(function* () {
       );
       yield* emitChange(value);
     }),
+  );
+
+  publishRecovery = revalidateAndEmit.pipe(Effect.ignoreCause({ log: true }));
+
+  const getSettingsForClients = getMaterializedSettings.pipe(
+    Effect.catchIf(
+      (error) =>
+        settingsHealth.unreadable && isFileReadOperation(error.operation) && materialized !== null,
+      () => Effect.succeed(materialized!.value),
+    ),
   );
 
   // `ready` completes once the watch is registered, or once it fails to be.
@@ -1628,6 +1684,8 @@ const make = Effect.gen(function* () {
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
+    issues: settingsHealth.issues,
+    getSettingsForClients,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },

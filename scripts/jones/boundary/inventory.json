@@ -3911,6 +3911,7 @@
     "scripts/jones/boundary/fragments/claude-start-refusal.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-backend-supervision.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-local-session.json": "jones-owned",
+    "scripts/jones/boundary/fragments/settings-file-health.json": "jones-owned",
     "apps/desktop/src/window/DesktopApplicationMenu.ts": "accepted-shared",
     "apps/web/src/components/AppSidebarLayout.tsx": "accepted-shared",
     "apps/web/src/components/ComposerPromptEditorTiptap.input.browser.test.tsx": "jones-tests-in-upstream",
