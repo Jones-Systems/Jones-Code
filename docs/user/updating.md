@@ -213,6 +213,33 @@ A stop request can remain pending. Use a new lowercase UUIDv4 as the stop ID
 and reuse it if the reply is lost. Re-read the receipt to see whether the
 worker has stopped.
 
+Inspection can prove cleanup for a hold left by the same Jones Code build
+that is running, or by some earlier builds. An older build can report
+`unproved` for a hold it created, and that hold also blocks the download
+that would fix it.
+
+In that case, use a newer build's maintenance command without installing it.
+On a Mac, download the newer qualified desktop disk image yourself and check
+its signature. Copy `Jones Code.app` out of the image into a private folder.
+Then run the copied app as the account that owns the held state. Write the
+recovery request as a mode `0600` JSON file owned by that account. It names
+the home, job, worker and retained mount, plus the expected hash of each file.
+If the command cannot prove the request, it reports `held` and leaves the
+hold in place.
+
+```sh
+app="/private/path/Jones Code.app"
+exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __jones-reconcile-preparation inspect --request "$request"
+ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.asar/apps/server/dist/bin.mjs" \
+  __jones-reconcile-preparation apply --request "$request" --expect-proof "$proof_sha256"
+```
+
+Apply only the `proofSha256` that `inspect` reported as `eligible`. Then
+retry the download from the running server. The copied app releases only the
+preparation hold. It does not install or activate the newer build.
+
 To end the rollout from the Laptop, use the plan ID, Laptop environment ID and
 revision from plan status. The desktop applies the same checks as **Stop
 scheduling this plan** and keeps unresolved attempts in history.
