@@ -412,7 +412,7 @@ describe("voice review composition and actions", () => {
     await actions.reconcile();
     expect(actions.uncertain).toBe(false);
     expect(actions.reviewRequired).toBe(false);
-    expect(actions.error).toContain("No change was observed after every deadline");
+    expect(actions.error).toContain("No change was observed after every request deadline passed.");
     expect(mutate).toHaveBeenCalledTimes(1);
 
     await actions.act("send-now");

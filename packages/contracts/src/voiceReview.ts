@@ -1,8 +1,27 @@
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ThreadRegistryAssociation } from "./threadRegistry.ts";
-import { NonNegativeInt, PositiveInt, IsoDateTime } from "./baseSchemas.ts";
+import {
+  ForwardCompatibleArray,
+  ForwardCompatibleNullable,
+  ForwardCompatibleOptional,
+  NonNegativeInt,
+  PositiveInt,
+  IsoDateTime,
+} from "./baseSchemas.ts";
+import { knownOr } from "./jones/tolerantDecode.ts";
 
+/**
+ * Voice review wire compatibility: clients, servers and the broker upgrade independently.
+ * Responses drop unknown keys and decode an unknown literal to its field's documented fallback.
+ * The server is the downgrade point: it sends only declared keys and literals, never a decode-only
+ * fallback, and always sends every field it knows (null for none), so absence means older.
+ */
+
+// Frozen for released clients, which reject new values: draft `state`, `reason`, `routing_state`;
+// entry `text_state`, `text_origin`; links `status`, `reason`; every `schema` tag. Express new
+// meaning as a new field on the draft, entry, list or diagnostics. `state` has no fallback, so
+// the server omits an unreadable draft and reports the omission.
 export const VoiceReviewState = Schema.Literals([
   "held",
   "paused",
@@ -13,6 +32,7 @@ export const VoiceReviewState = Schema.Literals([
   "expired",
 ]);
 export type VoiceReviewState = typeof VoiceReviewState.Type;
+// Frozen set: an unknown reason decodes to null.
 export const VoiceReviewReason = Schema.Literals([
   "source_unavailable",
   "grant_denied",
@@ -33,7 +53,8 @@ const VoiceReviewDependency = Schema.Union([
   Schema.Struct({
     draft_id: VoiceReviewDraftId,
     revision: PositiveInt,
-    kind: Schema.Literals(["follows", "routing"]),
+    // Discarded on decode, so a new broker kind must not fail the draft.
+    kind: Schema.String,
   }),
 ]).pipe(
   Schema.decodeTo(
@@ -60,9 +81,11 @@ export const VoiceReviewDraft = Schema.Struct({
   expires_at: IsoDateTime,
   command_id: Schema.NullOr(Schema.String),
   command_status: Schema.NullOr(Schema.String),
-  reason: Schema.NullOr(VoiceReviewReason),
+  /** An unknown reason decodes to null. */
+  reason: ForwardCompatibleNullable(VoiceReviewReason),
   server_now: IsoDateTime,
-  routing_state: Schema.optional(
+  /** An unknown routing state decodes as absent. */
+  routing_state: ForwardCompatibleOptional(
     Schema.Literals([
       "unclassified",
       "classifying",
@@ -80,6 +103,8 @@ export type VoiceReviewDraft = typeof VoiceReviewDraft.Type;
 export const VoiceReviewDraftList = Schema.Struct({
   server_now: IsoDateTime,
   drafts: Schema.Array(VoiceReviewDraft).check(Schema.isMaxLength(200)),
+  /** Drafts this server could not read and left out. Absent from older servers. */
+  omitted_draft_count: Schema.optionalKey(NonNegativeInt),
 });
 export type VoiceReviewDraftList = typeof VoiceReviewDraftList.Type;
 export const VoiceReviewMutationResult = Schema.Struct({
@@ -97,6 +122,8 @@ export const VoiceReviewAction = Schema.Literals([
   "delete",
 ]);
 export type VoiceReviewAction = typeof VoiceReviewAction.Type;
+// Requests reject unknown keys, so a new request field needs a server capability the client
+// checks first.
 const strictPayload = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
   Schema.Record(Schema.String, Schema.Unknown)
     .check(Schema.isPropertyNames(Schema.Literals(Object.keys(fields))))
@@ -123,7 +150,9 @@ const ReviewedSendWorkstreamId = Schema.String.check(
   Schema.isPattern(/\S/),
   Schema.isMaxLength(256),
 );
-export const VoiceReviewSendOptions = strictPayload({
+// Response objects strip unknown keys. Released clients still reject new keys in links, delivery,
+// destination, send options and the reviewed-send result, so those objects never grow.
+export const VoiceReviewSendOptions = Schema.Struct({
   schema: Schema.Literal("voice.reviewed-send/v1"),
   workstream_ids: Schema.Array(ReviewedSendWorkstreamId),
   can_send_without_workstream: Schema.Boolean,
@@ -141,7 +170,7 @@ export const VoiceReviewSendReviewedPayload = strictPayload({
 });
 export type VoiceReviewSendReviewedPayload = typeof VoiceReviewSendReviewedPayload.Type;
 
-export const VoiceReviewSendReviewedResult = strictPayload({
+export const VoiceReviewSendReviewedResult = Schema.Struct({
   draft: VoiceReviewDraft,
   edit_handle: Schema.Null,
 });
@@ -203,11 +232,11 @@ export const VoiceReviewError = Schema.Union(VoiceReviewErrors);
 export type VoiceReviewError = typeof VoiceReviewError.Type;
 
 const DeliveryId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(512));
-export const VoiceReviewQueueDelivery = strictPayload({
+export const VoiceReviewQueueDelivery = Schema.Struct({
   delivery_id: DeliveryId,
   queue_request_id: DeliveryId,
   payload_sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
-  destination: strictPayload({
+  destination: Schema.Struct({
     backend: DeliveryId,
     instance: DeliveryId,
     thread_id: Schema.NullOr(DeliveryId),
@@ -215,7 +244,7 @@ export const VoiceReviewQueueDelivery = strictPayload({
   }),
 });
 export type VoiceReviewQueueDelivery = typeof VoiceReviewQueueDelivery.Type;
-export const VoiceReviewQueueDeliveryLinks = strictPayload({
+export const VoiceReviewQueueDeliveryLinks = Schema.Struct({
   status: Schema.Literals(["ready", "unavailable"]),
   reason: Schema.NullOr(
     Schema.Literals(["forbidden", "source_unavailable", "invalid_receipt", "limit"]),
@@ -234,17 +263,50 @@ export const VoiceReviewQueueDeliveryLinks = strictPayload({
 );
 export type VoiceReviewQueueDeliveryLinks = typeof VoiceReviewQueueDeliveryLinks.Type;
 
+/**
+ * Whether the server withheld an entry's queue delivery links: "none" (nothing withheld, even
+ * when the broker itself sent null links), "no_command" (the draft has no command) or
+ * "text_retention" (hidden with the retained text).
+ */
+export const VoiceReviewQueueDeliveryOmission = Schema.Literals([
+  "none",
+  "no_command",
+  "text_retention",
+]);
+export type VoiceReviewQueueDeliveryOmission =
+  | typeof VoiceReviewQueueDeliveryOmission.Type
+  | "unknown";
 export const VoiceReviewRecentEntry = Schema.Struct({
   draft: VoiceReviewDraft,
-  queue_delivery_links: Schema.optional(Schema.NullOr(VoiceReviewQueueDeliveryLinks)),
+  /** Links that cannot be read decode as unavailable with `invalid_receipt`. */
+  queue_delivery_links: Schema.optionalKey(
+    knownOr(Schema.UndefinedOr(Schema.NullOr(VoiceReviewQueueDeliveryLinks)), {
+      status: "unavailable",
+      reason: "invalid_receipt",
+      deliveries: [],
+    }),
+  ),
   thread_key: Schema.optional(Schema.NullOr(Schema.String)),
   text: Schema.NullOr(VoiceReviewText),
-  text_state: Schema.Literals(["available", "deleted", "expired", "unavailable"]),
-  text_origin: Schema.NullOr(Schema.Literals(["draft", "retained_command"])),
+  /** An unknown text state decodes as "unavailable"; the server then withholds the text. */
+  text_state: knownOr(
+    Schema.Literals(["available", "deleted", "expired", "unavailable"]),
+    "unavailable",
+  ),
+  /** An unknown origin decodes to null. */
+  text_origin: ForwardCompatibleNullable(Schema.Literals(["draft", "retained_command"])),
   original_source_text: Schema.NullOr(VoiceReviewText),
   command_id: Schema.NullOr(Schema.String),
-  associations: Schema.optional(Schema.Array(ThreadRegistryAssociation)),
-  workstream_refs: Schema.Array(Schema.String.check(Schema.isPattern(/^(native|inferred):.+$/))),
+  // Unreadable elements are dropped here only; registry mutation receipts stay strict.
+  associations: Schema.optional(ForwardCompatibleArray(ThreadRegistryAssociation)),
+  workstream_refs: ForwardCompatibleArray(
+    Schema.String.check(Schema.isPattern(/^(native|inferred):.+$/)),
+  ),
+  /**
+   * Why `queue_delivery_links` is null or withheld. Absent from older servers; an unknown value
+   * decodes to the decode-only "unknown", which fails to encode, so a server never sends it.
+   */
+  queue_delivery_omission: Schema.optionalKey(knownOr(VoiceReviewQueueDeliveryOmission, "unknown")),
 });
 export type VoiceReviewRecentEntry = typeof VoiceReviewRecentEntry.Type;
 export const VoiceReviewRecentList = Schema.Struct({
@@ -260,6 +322,8 @@ export const VoiceReviewDiagnostics = Schema.Struct({
   draft_id: Schema.String,
   source_id: Schema.String,
   draft_revision: PositiveInt,
+  /** The draft revision the server read alongside these diagnostics. Absent from older servers. */
+  current_draft_revision: Schema.optionalKey(PositiveInt),
   routing_state: Schema.String,
   jobs: Schema.Array(
     Schema.Struct({
