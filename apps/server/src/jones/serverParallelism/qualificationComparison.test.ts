@@ -193,6 +193,42 @@ describe("comparisonForms", () => {
       "unknown",
     );
   });
+
+  it("keeps malformed report-only samples from affecting a valid gating comparison", () => {
+    const windows = [sampled(1, flat(1)), sampled(1, flat(1)), sampled(1, flat(1))];
+    const candidate = [
+      passes(9, 3_000, 100, [1_000, 1_000, 1_000]),
+      passes(16, 6_000, 200, [2_000, 2_000, 2_000]),
+    ];
+    const gating = { writerP99Ms: 1, writerP95Ms: 1, loopP99Ms: 1 };
+    const expected = comparativePredicates(windows, candidate, { ...gating, churn: candidate });
+    assert.deepEqual(expected, {
+      writerTarget: true,
+      writerP95Target: true,
+      loopComparison: true,
+      churnThroughput: true,
+    });
+
+    for (const malformed of [{ length: 3 }, [1_000, 1_000, "invalid"], [1_000, 1_000, NaN]]) {
+      const baseline = {
+        ...gating,
+        churn: [
+          { ...candidate[0]!, passDurationsMs: malformed as readonly number[] },
+          candidate[1]!,
+        ],
+        writerSamplesMs: [flat(1), [1, NaN], flat(1)],
+      };
+      assert.deepEqual(comparativePredicates(windows, candidate, baseline), expected);
+      const forms = comparisonForms(windows, candidate, baseline);
+      assert.deepEqual(forms.churnDuration, { everyWindow: true, medianPass: "unknown" });
+      assert.isTrue(forms.churnLatencyP99);
+      assert.deepEqual(forms.writerP95, {
+        everyWindow: true,
+        medianWindow: true,
+        pooled: "unknown",
+      });
+    }
+  });
 });
 
 describe("comparisonDetail", () => {

@@ -44,10 +44,11 @@ export const outcomePredicate = (outcome) =>
 
 /**
  * Every command passed, except a non-zero exit already recorded by its own
- * readable report (failed or inconclusive): that failure is the report's
- * predicate, so counting the exit again would only duplicate it.
+ * readable report: that exit is accounted for by the report's predicate.
+ * The absolute-only projection also accounts for unknown native comparisons
+ * when it has a readable absolute-only result from the same report.
  */
-export function commandsSucceeded(results, reports) {
+export function commandsSucceeded(results, reports, { absoluteOnly = false } = {}) {
   return (
     results.length > 0 &&
     results.every(
@@ -59,7 +60,10 @@ export function commandsSucceeded(results, reports) {
             (report) =>
               report.name === result.name &&
               report.error === undefined &&
-              ["failed", "inconclusive"].includes(report.outcome),
+              (["failed", "inconclusive"].includes(report.outcome) ||
+                (absoluteOnly &&
+                  report.outcome === "unknown" &&
+                  ["passed", "failed", "unknown"].includes(report.interpretation?.absoluteOnly))),
           )),
     )
   );

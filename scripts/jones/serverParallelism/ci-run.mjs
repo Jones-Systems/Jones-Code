@@ -90,6 +90,7 @@ const results = [],
   calibrationScores = {},
   calibrationMatrices = [];
 let diagnosticComplete = false;
+let deterministicSucceeded = false;
 let active,
   cancelled = false,
   admissionClosed = false;
@@ -383,7 +384,7 @@ try {
     NodePath.join(output, "source-build.patch"),
     NodeChildProcess.execFileSync("git", ["diff", "--binary"], { cwd: root }),
   );
-  await node("deterministic", [
+  deterministicSucceeded = await node("deterministic", [
     "--test",
     "--test-concurrency=1",
     "scripts/jones/serverParallelism/buildIdentity.node-test.mjs",
@@ -709,13 +710,16 @@ try {
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);
   if (calibrationScope) {
-    const complete =
-      !cancelled &&
+    const cleanupProved =
       !admissionClosed &&
-      calibrationMatrices.length === profiles.length &&
-      calibrationMatrices.every((matrix) => matrix.complete) &&
       reports.length === profiles.length * calibrationMatrixBaselines &&
       reports.every((value) => value.cleanupProved === true);
+    const complete =
+      !cancelled &&
+      deterministicSucceeded &&
+      cleanupProved &&
+      calibrationMatrices.length === profiles.length &&
+      calibrationMatrices.every((matrix) => matrix.complete);
     await NodeFSP.writeFile(
       NodePath.join(output, "qualification.json"),
       JSON.stringify(
@@ -727,6 +731,7 @@ try {
           source,
           sourceTree,
           scope,
+          predicates: { cleanupProved },
           matrices: calibrationMatrices,
           results,
           reports,
@@ -820,15 +825,18 @@ try {
             scope,
             profiles,
             forms,
-            predicates: Object.fromEntries(
-              Object.entries(predicates)
-                .filter(([name]) => !name.startsWith("aaCalibration-"))
-                .map(([name, value]) => {
-                  const absolute = reports.findLast((entry) => entry.name === name)?.interpretation
-                    ?.absoluteOnly;
-                  return [name, absolute === undefined ? value : outcomePredicate(absolute)];
-                }),
-            ),
+            predicates: {
+              ...Object.fromEntries(
+                Object.entries(predicates)
+                  .filter(([name]) => !name.startsWith("aaCalibration-"))
+                  .map(([name, value]) => {
+                    const absolute = reports.findLast((entry) => entry.name === name)
+                      ?.interpretation?.absoluteOnly;
+                    return [name, absolute === undefined ? value : outcomePredicate(absolute)];
+                  }),
+              ),
+              commandsSucceeded: commandsSucceeded(results, reports, { absoluteOnly: true }),
+            },
             reports,
             results,
             blockReceipts,

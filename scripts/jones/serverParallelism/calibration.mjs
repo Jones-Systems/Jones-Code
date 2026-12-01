@@ -163,7 +163,7 @@ export function calibrationMatrix(baselines, binding, expected = calibrationMatr
       });
     }
   const expectedPairings = expected * (expected - 1);
-  const complete =
+  const cohortsComplete =
     baselines.length === expected && usable.every(Boolean) && pairings.length === expectedPairings;
   const predicates = Object.fromEntries(
     [...calibrationGatingPredicates, ...calibrationReportedPredicates].map((name) => [
@@ -171,6 +171,8 @@ export function calibrationMatrix(baselines, binding, expected = calibrationMatr
       tally(pairings.map((pairing) => pairing.gating[name] ?? pairing.reported[name])),
     ]),
   );
+  const complete =
+    cohortsComplete && calibrationGatingPredicates.every((name) => predicates[name].unknown === 0);
   const forms = {
     ...Object.fromEntries(
       Object.entries(comparisonFormOrder).map(([statistic, order]) => [
@@ -185,20 +187,20 @@ export function calibrationMatrix(baselines, binding, expected = calibrationMatr
     ),
     churnLatencyP99: tally(pairings.map((pairing) => pairing.forms?.churnLatencyP99 ?? "unknown")),
   };
-  const meets = (count) =>
-    count.unknown === 0 &&
-    count.of === expectedPairings &&
-    count.passed >= adoptionPassRate * count.of;
   const recommendation = Object.fromEntries(
     Object.entries(comparisonFormOrder).map(([statistic, order]) => {
-      if (!complete) return [statistic, { result: "inconclusive", form: null }];
-      const form = order.find((name) => meets(forms[statistic][name]));
-      return [
-        statistic,
-        form === undefined
-          ? { result: "no-form-passes", form: null }
-          : { result: form === order[0] ? "current-form-passes" : "adopt-form", form },
-      ];
+      if (!cohortsComplete) return [statistic, { result: "inconclusive", form: null }];
+      // An unscored form may still be the first one that meets the adoption rate.
+      for (const form of order) {
+        const count = forms[statistic][form];
+        if (count.unknown > 0) return [statistic, { result: "inconclusive", form: null }];
+        if (count.passed >= adoptionPassRate * expectedPairings)
+          return [
+            statistic,
+            { result: form === order[0] ? "current-form-passes" : "adopt-form", form },
+          ];
+      }
+      return [statistic, { result: "no-form-passes", form: null }];
     }),
   );
   return {

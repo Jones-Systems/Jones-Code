@@ -169,10 +169,21 @@ const p95 = (values: readonly number[]) => {
   return sorted[Math.max(0, Math.ceil(sorted.length * 0.95) - 1)] ?? null;
 };
 
-const pooledWriterSamples = (samples: readonly (readonly number[] | undefined)[]) =>
-  samples.length >= 3 && samples.every((window) => Array.isArray(window) && window.length > 0)
-    ? samples.flatMap((window) => window!)
-    : null;
+function isTimingSamples(samples: unknown): samples is readonly number[] {
+  if (!Array.isArray(samples) || samples.length === 0) return false;
+  for (const sample of samples) {
+    if (typeof sample !== "number" || !Number.isFinite(sample) || sample < 0) return false;
+  }
+  return true;
+}
+
+function pooledWriterSamples(samples: readonly (readonly number[] | undefined)[]): number[] | null {
+  if (!Array.isArray(samples) || samples.length < 3) return null;
+  for (const window of samples) {
+    if (!isTimingSamples(window)) return null;
+  }
+  return samples.flat();
+}
 
 const within = (value: number | null, reference: number | null, ratio: number) =>
   value === null || reference === null || !Number.isFinite(reference) || reference <= 0
@@ -200,8 +211,10 @@ export function comparisonForms(
   const candidatePooled = pooledWriterSamples(windows.map((window) => window.writerSamplesMs));
   const baselinePooled = writerSamplesMs ? pooledWriterSamples(writerSamplesMs) : null;
   const churnReady = churn?.length === 2;
-  const medianPass = (window: ComparisonChurnWindow) =>
-    window.passDurationsMs?.length === 3 ? median(window.passDurationsMs) : null;
+  const medianPass = ({ passDurationsMs }: ComparisonChurnWindow) =>
+    isTimingSamples(passDurationsMs) && passDurationsMs.length === 3
+      ? median(passDurationsMs)
+      : null;
   const medianPassOutcome = (): ComparisonOutcome => {
     if (!churnReady) return "unknown";
     const results = churn.map((reference) => {
