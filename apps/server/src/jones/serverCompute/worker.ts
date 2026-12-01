@@ -449,7 +449,9 @@ export async function runServerComputeWorkerCommand(args: ReadonlyArray<string>)
             );
             break;
           case "refresh":
-            await executeRequest(resident.runtime.refresh());
+            await executeRequest(
+              resident.runtime.refresh(request.input === "passive" ? "passive" : undefined),
+            );
             break;
           case "refreshContent":
             if (resident.key.variant !== "content") throw computeFailure("protocol");

@@ -220,6 +220,7 @@ function fixture(
       Net.NetService.of({
         isPortAvailableOnLoopback: () => Effect.succeed(!options.busy),
         canListenOnHost: () => Effect.succeed(!options.busy),
+        probeListenOnHost: () => Effect.succeed(!options.busy),
         hasListenerOnHost: () => Effect.succeed(options.busy === true),
         reserveLoopbackPort: () => Effect.succeed(4321),
         findAvailablePort: () => Effect.succeed(4321),

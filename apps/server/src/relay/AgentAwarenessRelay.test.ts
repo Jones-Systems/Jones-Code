@@ -301,6 +301,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     delegatedTaskResultPending: unused,
     streamStoredEvents: Stream.empty,
     streamStoredEventsFrom: () => Stream.empty,
+    acquireDomainEvents: Effect.succeed(options.domainEvents ?? Stream.empty),
     streamDomainEvents: options.domainEvents ?? Stream.empty,
   });
   const publications: Array<{
@@ -1271,7 +1272,12 @@ describe("AgentAwarenessRelay", () => {
       );
     }).pipe(
       Effect.scoped,
-      Effect.provide(ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+      Effect.provide(
+        ProjectionStore.layer.pipe(
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(SqlitePersistence.layerMemory),
+        ),
+      ),
     ),
   );
 });

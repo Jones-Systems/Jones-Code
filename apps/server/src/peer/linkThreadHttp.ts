@@ -21,6 +21,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { legacyThreadMoveItem } from "../orchestration-v2/WireProjection.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 
@@ -102,6 +103,7 @@ const streamRoute = HttpRouter.add(
     const items = yield* subscribeOrchestrationV2Thread({
       threadId: admitted.threadId,
       acceptBoundedSnapshot: true,
+      acceptThreadMoveEvents: admitted.params.get("threadMoveEvents") === "1",
     }).pipe(Effect.option);
     if (items._tag === "None") return refusal(500, "thread_read_failed");
     return withLinkExpiry(
@@ -127,9 +129,18 @@ const historyRoute = HttpRouter.add(
     const cursor = admitted.params.get("cursor");
     if (!cursor) return refusal(400, "invalid_request");
     const threads = yield* ThreadManagement.ThreadManagementService;
-    const body = yield* threads
-      .getThreadHistoryPage(admitted.threadId, cursor)
-      .pipe(Effect.flatMap(encodeHistoryPage), Effect.option);
+    const body = yield* threads.getThreadHistoryPage(admitted.threadId, cursor).pipe(
+      Effect.map((page) =>
+        admitted.params.get("threadMoveEvents") === "1"
+          ? page
+          : {
+              ...page,
+              items: page.items.map((row) => ({ ...row, item: legacyThreadMoveItem(row.item) })),
+            },
+      ),
+      Effect.flatMap(encodeHistoryPage),
+      Effect.option,
+    );
     if (body._tag === "None") return refusal(500, "thread_read_failed");
     return withLinkExpiry(
       HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE }),
@@ -149,7 +160,15 @@ const itemRoute = HttpRouter.add(
     const threads = yield* ThreadManagement.ThreadManagementService;
     const body = yield* threads
       .getTurnItem({ threadId: admitted.threadId, itemId: TurnItemId.make(itemId) })
-      .pipe(Effect.flatMap(encodeItem), Effect.option);
+      .pipe(
+        Effect.map((result) =>
+          admitted.params.get("threadMoveEvents") === "1" || result.item === null
+            ? result
+            : { item: legacyThreadMoveItem(result.item) },
+        ),
+        Effect.flatMap(encodeItem),
+        Effect.option,
+      );
     if (body._tag === "None") return refusal(500, "thread_read_failed");
     return withLinkExpiry(
       HttpServerResponse.jsonUnsafe(body.value, { headers: NO_STORE }),

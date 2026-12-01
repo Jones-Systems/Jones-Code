@@ -7,6 +7,7 @@
     "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
   ],
   "hookPaths": [
+    "apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift",
     "apps/mobile/src/lib/composerAttachmentUploadQueue.ts",
     "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
     "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorView.kt",

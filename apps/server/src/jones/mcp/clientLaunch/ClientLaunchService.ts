@@ -268,6 +268,9 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     projectId,
     title: input.title.trim(),
     ...(input.generateTitle === true ? { generateTitle: true } : {}),
+    ...(caller.caller?.toolOverrides === undefined
+      ? {}
+      : { toolOverrides: caller.caller.toolOverrides }),
     workspaceStrategy,
     ...initialMessage,
     createdBy: "agent" as const,

@@ -111,6 +111,7 @@ const environments = [
     label: "Test environment",
     isPending: false,
     canReadDiagnostics: true,
+    accessRequests: [],
     isConnected: true,
     needsCursorKeychainAccess: false,
     error: null,

@@ -357,6 +357,8 @@ export interface EventSinkV2Shape {
       readonly guardPendingUserInputCancellations?: boolean;
       readonly commandId?: CommandId;
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+      readonly onlyIf?: Effect.Effect<boolean>;
+      readonly moveTurnItemToEnd?: OrchestrationV2TurnItem["id"];
     },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeWithEffects: (
@@ -385,6 +387,7 @@ export interface EventSinkV2Shape {
       readonly commandId?: CommandId;
       readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
       readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
+      readonly onlyIf?: Effect.Effect<boolean>;
     },
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (
@@ -1103,7 +1106,10 @@ const layerBase: Layer.Layer<
       return changed;
     });
 
-    const normalizeEvents = (events: ReadonlyArray<OrchestrationV2DomainEvent>) => {
+    const normalizeEvents = (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
+    ) => {
       const runOrdinals = new Map(
         events.flatMap((event) =>
           event.type === "run.created" || event.type === "run.updated"
@@ -1119,6 +1125,7 @@ const layerBase: Layer.Layer<
                 .normalize(
                   event.payload,
                   event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+                  event.payload.id === moveTurnItemToEnd,
                 )
                 .pipe(Effect.map((payload) => ({ ...event, payload })))
             : Effect.succeed(event),
@@ -1250,7 +1257,8 @@ const layerBase: Layer.Layer<
     });
 
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
-      input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0],
+      input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
+        Pick<Parameters<EventSinkV2Shape["write"]>[0], "moveTurnItemToEnd">,
     ) {
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.command_id": input.commandId ?? null,
@@ -1307,6 +1315,9 @@ const layerBase: Layer.Layer<
             !(yield* input.wakeDeliveryStillCurrent)
           )
             return { accepted: false, committed: [], outcomes: [] };
+          if (input.onlyIf !== undefined && !(yield* input.onlyIf)) {
+            return { accepted: false, committed: [], outcomes: [] };
+          }
           // Check ownership in the same transaction that claims the native session.
           const imported = input.unlessNativeThreadOwned;
           if (imported?.nativeThreadRef != null) {
@@ -1336,6 +1347,7 @@ const layerBase: Layer.Layer<
             input.releasedRequestSession === undefined
               ? pendingRequests
               : yield* guardReleasedRequests(pendingRequests, input.releasedRequestSession),
+            input.moveTurnItemToEnd,
           );
           const committed = yield* eventStore
             .append({

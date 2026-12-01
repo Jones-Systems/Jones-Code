@@ -53,6 +53,7 @@
       "commands": [
         "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/state/thread-outbox.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts",
         "vp run --filter @t3tools/mobile typecheck",
+        "node scripts/mobile-native-static-check.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

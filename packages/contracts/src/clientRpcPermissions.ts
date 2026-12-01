@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
+  AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthDiagnosticsReadScope,
   AuthEnvironmentMaintainScope,
@@ -119,6 +120,11 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksAnswerRequest]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairClient]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
+  [WS_METHODS.threadHandoffOptions]: AuthAccessReadScope,
+  [WS_METHODS.threadHandoffStart]: AuthAccessWriteScope,
+  [WS_METHODS.threadHandoffCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadHandoffAdopt]: AuthAccessWriteScope,
+  [WS_METHODS.subscribeHtmlPreviewTheme]: AuthPreviewOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
 } as const;
@@ -152,6 +158,17 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
+  }
+  // Moving uses this environment's outgoing link. Adoption removes a link's origin fence.
+  if (method === WS_METHODS.threadHandoffOptions) {
+    return [AuthOrchestrationReadScope, AuthAccessReadScope];
+  }
+  if (method === WS_METHODS.threadHandoffStart || method === WS_METHODS.threadHandoffAdopt) {
+    return [AuthOrchestrationOperateScope, AuthAccessWriteScope];
+  }
+  // Checking a secret source resolves a caller-named reference and applies it to providers.
+  if (method === WS_METHODS.serverCheckSecretSource) {
+    return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

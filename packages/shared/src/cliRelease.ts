@@ -107,7 +107,7 @@ export function cliReleaseIndexPageUrl(page: number): string {
 }
 
 /**
- * Drafts are skipped because their assets are not downloadable.
+ * Include draft assets only for authenticated release discovery.
  */
 export function newestCliReleaseVersion(
   releases: ReadonlyArray<{
@@ -115,9 +115,10 @@ export function newestCliReleaseVersion(
     readonly draft?: boolean | undefined;
   }>,
   channel: CliReleaseChannel,
+  options?: { readonly includeDrafts?: boolean },
 ): string | undefined {
   for (const release of releases) {
-    if (release.draft) continue;
+    if (release.draft && options?.includeDrafts !== true) continue;
     const version = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(release.tag_name)?.[1];
     if (version === undefined) continue;
     if (cliReleaseChannelOf(version) === channel) return version;

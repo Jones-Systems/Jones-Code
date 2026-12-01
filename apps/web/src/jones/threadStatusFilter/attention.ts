@@ -1,5 +1,7 @@
 import { resolveThreadAttentionPill } from "@t3tools/shared/jones/threadAttention";
 import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-settled";
+import { resolveThreadConnectionStatus } from "@t3tools/client-runtime/state/models";
+import { msg } from "gt-react";
 import type {
   resolveThreadStatusPill as upstreamStatusPill,
   ThreadStatusPill,
@@ -66,6 +68,22 @@ export function resolveNavigationAttentionPill(
       pulse: false,
     };
   const attention = resolveThreadAttentionPill(input);
+  const connectionStatus = resolveThreadConnectionStatus(thread);
+  if (
+    connectionStatus !== null &&
+    attention !== "Pending Approval" &&
+    attention !== "Awaiting Input"
+  ) {
+    return {
+      label:
+        connectionStatus === "connecting"
+          ? msg("Connecting")
+          : connectionStatus === "reconnecting"
+            ? msg("Reconnecting")
+            : msg("Offline"),
+      ...THREAD_PILL_STYLES.Waiting,
+    };
+  }
   const label =
     attention === "Working" &&
     thread.runtime?.status === "running" &&

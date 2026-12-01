@@ -5,6 +5,8 @@ import {
   type EnvironmentConnectReachability,
   formatConnectReachable,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import { readTailscaleExitNode, type TailscaleExitNode } from "@t3tools/tailscale";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -297,10 +299,28 @@ const make = Effect.gen(function* () {
     restartOrder: 0,
   });
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hostPlatform = yield* HostProcess.Platform;
+  const hostEnv = yield* HostProcess.Environment;
+  const resolveExecutable = yield* SpawnExecutableResolution;
   const scope = yield* Scope.Scope;
-  const readExitNode = readTailscaleExitNode.pipe(
-    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    Effect.orElseSucceed(() => null),
+  // Looks up the command readTailscaleExitNode runs, so a machine without Tailscale does not
+  // log a failed spawn on every unreachable check.
+  const hasTailscaleCli = Effect.promise(async () => {
+    const command = hostPlatform === "win32" ? "tailscale.exe" : "tailscale";
+    try {
+      return (await resolveExecutable(command, hostPlatform, hostEnv)) !== undefined;
+    } catch {
+      return false;
+    }
+  });
+  const readExitNode = Effect.flatMap(hasTailscaleCli, (available) =>
+    available
+      ? readTailscaleExitNode.pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provideService(HostProcess.Platform, hostPlatform),
+          Effect.orElseSucceed(() => null),
+        )
+      : Effect.succeed(null),
   );
 
   // DNS JSON status 0 is NOERROR (the name exists, even with no A record) and 3 is NXDOMAIN.
@@ -365,7 +385,7 @@ const make = Effect.gen(function* () {
       yield* secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG).pipe(Effect.orElseSucceed(Option.none)),
     );
     const connector = managedTunnelConfigured ? yield* runtime.inspectConnector : null;
-    const endpoint =
+    const endpoint: EndpointProbe | null =
       connector?.hostname && connector.readyConnections !== 0
         ? yield* probeEndpoint(connector.hostname)
         : null;
@@ -379,17 +399,41 @@ const make = Effect.gen(function* () {
     if (connector === null || (endpoint?.kind === "status" && endpoint.status === 200)) {
       return facts;
     }
-    const [edgeResults, exitNode, local] = yield* Effect.all(
+    // Run only the probes classifyReachability can use for this endpoint result.
+    const status = endpoint?.kind === "status" ? endpoint.status : null;
+    const needsEdgeProbe =
+      status !== 502 && (connector.readyConnections ?? 0) === 0 && endpoint?.kind !== "dns_failed";
+    const endpointUsesExitNode =
+      endpoint?.kind === "timeout" ||
+      endpoint?.kind === "network_error" ||
+      (endpoint?.kind === "dns_failed" && endpoint.existsPublicly !== false);
+    const needsLocalProbe =
+      endpoint?.kind === "status" &&
+      status !== 502 &&
+      (status !== 530 ||
+        (endpoint.cloudflareError !== undefined &&
+          endpoint.cloudflareError !== "1033" &&
+          endpoint.cloudflareError !== "1016"));
+    const probeEdge = Effect.forEach(
+      TUNNEL_EDGE_HOSTS,
+      (host) => canOpenTcp(host, TUNNEL_EDGE_PORT),
+      { concurrency: "unbounded" },
+    ).pipe(Effect.map((results) => results.some(Boolean)));
+    const [edgeReachable, exitNode, local] = yield* Effect.all(
       [
-        Effect.forEach(TUNNEL_EDGE_HOSTS, (host) => canOpenTcp(host, TUNNEL_EDGE_PORT), {
-          concurrency: "unbounded",
-        }),
-        readExitNode,
-        probeLocal,
+        needsEdgeProbe ? probeEdge : Effect.succeed(null),
+        endpointUsesExitNode ? readExitNode : Effect.succeed(null),
+        needsLocalProbe ? probeLocal : Effect.succeed(null),
       ],
       { concurrency: 2 },
     );
-    return { ...facts, edgeReachable: edgeResults.some(Boolean), exitNode, local };
+    return {
+      ...facts,
+      edgeReachable,
+      local,
+      // An unreachable edge names the exit node in its fix.
+      exitNode: endpointUsesExitNode || edgeReachable !== false ? exitNode : yield* readExitNode,
+    };
   });
 
   const isLatest = (order: number) =>

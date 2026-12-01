@@ -1,6 +1,7 @@
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as QueueCompatibility from "./QueueCompatibility.ts";
 import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
@@ -623,6 +624,7 @@ it("serves authenticated full, bounded and shell HTTP snapshots from recorded SQ
 
 const unrelatedWsOwners = Layer.mergeAll(
   WorkspacePreviewRevisions.layer,
+  Layer.mock(ThreadHandoff.ThreadHandoff)({}),
   Layer.mock(WorkstreamFleetWorker)({}),
   Layer.mock(IssueService.IssueService)({}),
   Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),

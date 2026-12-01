@@ -98,6 +98,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
         ready: Effect.void,
         probe: Effect.void,
         inboundFrames: Effect.succeed(0),
+        awaitingReply: Effect.succeed(false),
         closed: Effect.never,
       };
       const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
@@ -169,6 +170,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       ),
       retryNow: Effect.fn("Fixture.retryNow")(() => Effect.void),
       setEnabled: Effect.fn("Fixture.setEnabled")(() => Effect.die("Unexpected toggle")),
+      setLabel: Effect.fn("Fixture.setLabel")(() => Effect.die("Unexpected label update")),
       setCompatibility: Effect.fn("Fixture.setCompatibility")(() =>
         Effect.die("Unexpected compatibility"),
       ),
@@ -216,7 +218,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
     const shell = createEnvironmentShellAtoms(runtime);
     const stateAtom = shell.stateAtom;
     const snapshots = createEnvironmentSnapshotAtom(stateAtom);
-    const lifecycle = createOptimisticThreadLifecycle(snapshots);
+    const lifecycle = createOptimisticThreadLifecycle(snapshots, shell.commandHistoryAtom);
     const catalog = Atom.make({
       isReady: true,
       entries: new Map(
@@ -229,6 +231,7 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
     const threads = createEnvironmentThreadShellAtoms({
       hiddenThreadTagsAtom: () => Atom.make(null),
       catalogValueAtom: catalog,
+      connectionPhaseAtom: Atom.family((_id: EnvironmentId) => Atom.make(undefined)),
       snapshotAtom: lifecycle.snapshotAtom,
     });
     const metrics = {
@@ -252,7 +255,14 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       >(
         {
           label: "synthetic rename",
-          run: (_registry, { input }) => Deferred.await(replyByThread.get(input.threadId)!),
+          run: Effect.fn("Fixture.rename")(function* (registry, { input, environmentId }) {
+            const session = Option.getOrUndefined(
+              yield* SubscriptionRef.get(environments.get(environmentId)!.supervisor.session),
+            );
+            const history = registry.get(shell.commandHistoryAtom(environmentId));
+            const value = yield* Deferred.await(replyByThread.get(input.threadId)!);
+            return { value, dispatched: session === undefined ? undefined : { session, history } };
+          }),
         },
         (thread, input) => ({ ...thread, title: input.title }),
       );

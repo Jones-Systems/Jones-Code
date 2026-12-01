@@ -1,5 +1,5 @@
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
-import { type ClientActivityReportInput, EnvironmentId } from "@t3tools/contracts";
+import { type ClientActivityReportInput, EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -10,6 +10,7 @@ import { vi } from "vite-plus/test";
 
 import * as MobileStorage from "../persistence/mobile-storage";
 import { layerReporter } from "./background-activity";
+import { observeMobileBackgroundActivitySubscription } from "./background-activity-scopes";
 
 const native = vi.hoisted(() => ({
   listeners: new Set<(state: string) => void>(),
@@ -98,11 +99,26 @@ describe("mobile activity reporter", () => {
       expect(canceled).toEqual([]);
 
       yield* TestClock.adjust("25 seconds");
+      expect(reports.filter((report) => report.environmentId === b)).toHaveLength(2);
+      yield* Effect.acquireRelease(
+        observeMobileBackgroundActivitySubscription({
+          method: WS_METHODS.subscribeVcsStatus,
+          environmentId: b,
+          input: { cwd: "/workspace" },
+        }),
+        (release) => release,
+      );
+      yield* TestClock.adjust("250 millis");
+      yield* TestClock.adjust("25 seconds");
       yield* TestClock.adjust("25 seconds");
       const renewals = reports.filter((report) => report.environmentId === b);
-      expect(renewals).toHaveLength(4);
+      expect(renewals).toHaveLength(5);
+      expect(renewals[4]?.scopes).toEqual([
+        { type: "provider-status" },
+        { type: "vcs-status", cwd: "/workspace" },
+      ]);
       const observed = renewals.map((report) => DateTime.toEpochMillis(report.observedAt));
-      expect(observed[3]! - observed[2]!).toBe(25_000);
+      expect(observed[4]! - observed[3]!).toBe(25_000);
       expect(canceled.length).toBeGreaterThan(0);
 
       const beforeRemoval = canceled.length;

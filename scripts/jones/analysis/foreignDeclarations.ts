@@ -21,7 +21,7 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
       "f255cc9ff0b848e98a8940cca8a1fa36543313e1283c72bae93bd0c40bba357b",
     "scripts/build-desktop-artifact.ts":
-      "02a51dc2f32412cb4638624761ee5683607a98af0591eca146d32f0d674adf32",
+      "7f05572efa4d4f15fbd650b863ab26e3b173d7f71f1c19ab3944c8b9355b306a",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
@@ -35,8 +35,8 @@ export const sourcePins = {
   },
   compiler: {
     "tsconfig.base.json": "68c74b9c2b2295b28221b027a457f3837da638b59d89ee8a88a745cd1c981fe3",
-    "apps/web/tsconfig.json": "89df0fbf8b1b79d159772892d1f1111e9d6b41b85610f9a1b78d8d081c9d9bd9",
-    "apps/web/vite.config.ts": "ffb7d9babb8638ff3ae725de94250adcae1845e0e43bb2b76000e5b2a6caadfb",
+    "apps/web/tsconfig.json": "1e5e5fdefc5fc64d79f19075fb88e23df9695df8bcf4bd31fffd14250d56d5b1",
+    "apps/web/vite.config.ts": "86ed8faf2bccb570930a5ed7a935f527fac16275597f3949c857d1533b262fe0",
     "scripts/jones/tsrs/typecheck.ts":
       "b9035485249e0e8c48a28554ea9f250de1efadf6e9b74a9c1e99a667d91bfd77",
     "scripts/jones/tsrs/local-mac-capacity.ts":

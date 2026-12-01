@@ -146,9 +146,10 @@ vi.mock(import("../../state/orchestration"), async (original) => {
 });
 // Tooltip and hover card content renders inline so the suite can read every row's agent
 // details across many states without hovering each row.
-vi.mock(import("../../components/ui/tooltip"), async () => {
+vi.mock(import("../../components/ui/tooltip"), async (original) => {
   const { cloneElement } = await import("react");
   return {
+    ...(await original()),
     Tooltip: (({ children }: { children: ReactNode }) => children) as never,
     TooltipTrigger: (({ render, children }: { render: ReactElement; children: ReactNode }) =>
       cloneElement(render, {}, children)) as never,

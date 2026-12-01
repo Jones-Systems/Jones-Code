@@ -15,6 +15,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
+import * as Tuple from "effect/Tuple";
 import {
   OrchestrationEffectRequestV2,
   NativeOrchestrationEffectPayloadV2,
@@ -64,80 +66,25 @@ const SelfConfigurationCommand = Schema.Struct({
   environmentId: EnvironmentId,
   input: ThreadSelfConfigurationInput,
 });
-const withLegacyInputs = <const Fields extends Schema.Struct.Fields>(
-  command: Schema.Struct<Fields>,
-) =>
-  command.mapFields(
-    (fields) => ({
-      ...fields,
-      legacyBootstrap: Schema.optionalKey(OrchestrationV2LegacyBootstrapPolicy),
-      legacyPreparationFailureKnown: Schema.optionalKey(Schema.Boolean),
-    }),
-    { unsafePreserveChecks: true },
-  );
-// Keep each member's inferred field correlations, including its original checks.
-const publicServerCommand = Schema.Union([
-  withLegacyInputs(OrchestrationV2Command.members[0]),
-  withLegacyInputs(OrchestrationV2Command.members[1]),
-  withLegacyInputs(OrchestrationV2Command.members[2]),
-  withLegacyInputs(OrchestrationV2Command.members[3]),
-  withLegacyInputs(OrchestrationV2Command.members[4]),
-  withLegacyInputs(OrchestrationV2Command.members[5]),
-  withLegacyInputs(OrchestrationV2Command.members[6]),
-  withLegacyInputs(OrchestrationV2Command.members[7]),
-  withLegacyInputs(OrchestrationV2Command.members[8]),
-  withLegacyInputs(OrchestrationV2Command.members[9]),
-  withLegacyInputs(OrchestrationV2Command.members[10]),
-  withLegacyInputs(OrchestrationV2Command.members[11]),
-  withLegacyInputs(OrchestrationV2Command.members[12]),
-  withLegacyInputs(OrchestrationV2Command.members[13]),
-  withLegacyInputs(OrchestrationV2Command.members[14]),
-  withLegacyInputs(OrchestrationV2Command.members[15]),
-  withLegacyInputs(OrchestrationV2Command.members[16]),
-  withLegacyInputs(OrchestrationV2Command.members[17]),
-  withLegacyInputs(OrchestrationV2Command.members[18]),
-  withLegacyInputs(OrchestrationV2Command.members[19]),
-  withLegacyInputs(OrchestrationV2Command.members[20]),
-  withLegacyInputs(OrchestrationV2Command.members[21]),
-  withLegacyInputs(OrchestrationV2Command.members[22]),
-  withLegacyInputs(OrchestrationV2Command.members[23]),
-  withLegacyInputs(OrchestrationV2Command.members[24]),
-  withLegacyInputs(OrchestrationV2Command.members[25]),
-  withLegacyInputs(OrchestrationV2Command.members[26]),
-  withLegacyInputs(OrchestrationV2Command.members[27]),
-  withLegacyInputs(OrchestrationV2Command.members[28]),
-  withLegacyInputs(OrchestrationV2Command.members[29]),
-  withLegacyInputs(OrchestrationV2Command.members[30]),
-  withLegacyInputs(OrchestrationV2Command.members[31]),
-  withLegacyInputs(OrchestrationV2Command.members[32]),
-  withLegacyInputs(OrchestrationV2Command.members[33]),
-  withLegacyInputs(OrchestrationV2Command.members[34]),
-  withLegacyInputs(OrchestrationV2Command.members[35]),
-  withLegacyInputs(OrchestrationV2Command.members[36]),
-  withLegacyInputs(OrchestrationV2Command.members[37]),
-  withLegacyInputs(OrchestrationV2Command.members[38]),
-  withLegacyInputs(OrchestrationV2Command.members[39]),
-  withLegacyInputs(OrchestrationV2Command.members[40]),
-  withLegacyInputs(OrchestrationV2Command.members[41]),
-  withLegacyInputs(OrchestrationV2Command.members[42]),
-  withLegacyInputs(OrchestrationV2Command.members[43]),
-  withLegacyInputs(OrchestrationV2Command.members[44]),
-  withLegacyInputs(OrchestrationV2Command.members[45]),
-  withLegacyInputs(OrchestrationV2Command.members[46]),
-  withLegacyInputs(OrchestrationV2Command.members[47]),
-  withLegacyInputs(OrchestrationV2Command.members[48]),
-  withLegacyInputs(OrchestrationV2Command.members[49]),
-  withLegacyInputs(OrchestrationV2Command.members[50]),
-  withLegacyInputs(OrchestrationV2Command.members[51]),
-  withLegacyInputs(OrchestrationV2Command.members[52]),
-  withLegacyInputs(OrchestrationV2Command.members[53]),
-  withLegacyInputs(OrchestrationV2Command.members[54]),
-  withLegacyInputs(OrchestrationV2Command.members[55]),
-  withLegacyInputs(OrchestrationV2Command.members[56]),
-  withLegacyInputs(OrchestrationV2Command.members[57]),
-  withLegacyInputs(OrchestrationV2Command.members[58]),
-  withLegacyInputs(OrchestrationV2Command.members[59]),
-]) satisfies Schema.Constraint & { readonly Type: OrchestrationV2ServerCommand };
+const legacyInputs = {
+  legacyBootstrap: Schema.optionalKey(OrchestrationV2LegacyBootstrapPolicy),
+  legacyPreparationFailureKnown: Schema.optionalKey(Schema.Boolean),
+};
+interface WithLegacyInputs extends Struct.Lambda {
+  <const Fields extends Schema.Struct.Fields>(
+    member: Schema.Struct<Fields>,
+  ): Schema.Struct<Struct.Assign<Fields, typeof legacyInputs>>;
+  readonly "~lambda.out": this["~lambda.in"] extends Schema.Struct<infer Fields>
+    ? Schema.Struct<Struct.Assign<Fields, typeof legacyInputs>>
+    : never;
+}
+const withLegacyInputs = Struct.lambda<WithLegacyInputs>((member) =>
+  member.mapFields((fields) => Struct.assign(fields, legacyInputs), { unsafePreserveChecks: true }),
+);
+// Extend every public member while keeping its checks and discriminated field types.
+const publicServerCommand = OrchestrationV2Command.mapMembers(
+  Tuple.map(withLegacyInputs),
+) satisfies Schema.Constraint & { readonly Type: OrchestrationV2ServerCommand };
 type ServerCommandCoverage<
   A extends typeof publicServerCommand.Type | typeof internalCommand.Type,
 > = A;

@@ -1,5 +1,6 @@
 import { createContext, useId, useRef, useState, type ReactNode } from "react";
 import { CollapsibleSectionHeader } from "../../components/ui/collapsible-section-header";
+import { TooltipProvider } from "../../components/ui/tooltip";
 import { ThreadDetailsControl } from "../../components/chat/ThreadDetailsControl";
 
 export const LinkedContinuationFocusContext = createContext(0);
@@ -80,7 +81,7 @@ export function LinkedThreadsSection(props: {
       >
         {expanded ? (
           <LinkedContinuationFocusContext value={focusRequest}>
-            {props.children}
+            <TooltipProvider>{props.children}</TooltipProvider>
           </LinkedContinuationFocusContext>
         ) : null}
       </div>

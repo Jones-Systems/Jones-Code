@@ -361,6 +361,14 @@ export function makeCodexThreadRetirements<Producer extends object>() {
           ? Effect.void
           : Deferred.await(closure.outcome).pipe(Effect.asVoid);
       }),
+    confirmIdleClose: (producer: Producer, binding: ProviderRuntimeBinding) =>
+      Effect.suspend(() => {
+        const load = findLoad(producer, binding.nativeThreadId);
+        const closure = load === undefined ? undefined : idleClosureFor(load, binding);
+        return closure === undefined
+          ? Effect.succeed(false)
+          : Deferred.await(closure.outcome).pipe(Effect.map((outcome) => outcome === "closed"));
+      }),
     trackReload: <A, E, R>(
       producer: Producer,
       nativeThreadId: string,

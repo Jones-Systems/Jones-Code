@@ -1,5 +1,6 @@
 import {
   type ChatAttachment,
+  type CommandId,
   type ThreadId,
   WorktreeMcpHandoffResult,
   WorktreeMcpSetupScriptStatus,
@@ -179,6 +180,11 @@ export interface ConversationAllocationInput {
 
 export const ParentConversation = Context.Reference<string | undefined>(
   "jones/conversationWorkspace/ParentConversation",
+  { defaultValue: () => undefined },
+);
+
+export const CurrentHandoffBinding = Context.Reference<CommandId | undefined>(
+  "jones/conversationWorkspace/CurrentHandoffBinding",
   { defaultValue: () => undefined },
 );
 
