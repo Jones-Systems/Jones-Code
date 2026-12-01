@@ -19868,10 +19868,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       NodeServices.layer,
       NodeCrypto.layer,
     );
-    const startOfferedTurn = Effect.fnUntraced(function* (
-      harness: Effect.Success<typeof makeWakeHarness>,
-      name: string,
-    ) {
+    type WakeHarness = Effect.Success<typeof makeWakeHarness>;
+    const startOfferedTurn = Effect.fnUntraced(function* (harness: WakeHarness, name: string) {
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const input = makeClaudeTestTurnInput({
         threadId: harness.threadId,
@@ -19887,14 +19885,33 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         nativeTurnId: `turn:${input.attemptId}`,
       });
     });
-    const unansweredFailures = (harness: Effect.Success<typeof makeWakeHarness>) =>
+    const unansweredFailures = (harness: WakeHarness) =>
       harness
         .terminalEvents()
         .filter(
           (event) =>
             event.status === "failed" && event.failure.code === "claude_request_unanswered",
         );
-
+    let frameOrdinal = 0;
+    const preStartFrame = (
+      harness: WakeHarness,
+      kind: "queued" | "hook_started" | "hook_progress",
+    ) =>
+      harness.offerAndWait(
+        claudeSdkFrame({
+          ...(kind === "queued"
+            ? { type: "command_lifecycle", command_uuid: harness.promptUuid(0), state: "queued" }
+            : {
+                type: "system",
+                subtype: kind,
+                hook_id: "hook-offer-deadline",
+                hook_name: "SessionStart:startup",
+                hook_event: "SessionStart",
+              }),
+          uuid: `00000000-0000-4000-8000-0000000008${String(frameOrdinal++).padStart(2, "0")}`,
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
     it.effect("fails the turn once the silence budget passes with no frame at all", () =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;
@@ -19907,7 +19924,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
 
         yield* TestClock.adjust(1);
         yield* yieldTicks(50);
-        // The stop is unconfirmed, so the turn settles once its confirmation timeout passes.
         yield* TestClock.adjust("1 minute");
         yield* harness.awaitTerminal(1);
         const [terminal] = harness.terminalEvents();
@@ -19919,26 +19935,91 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.provide(providers)),
     );
 
-    it.effect("does not fail a turn whose first frame arrives before the budget", () =>
+    it.effect(
+      "keeps failing a turn that wedges after routine frames (queued, then a hung hook)",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          yield* startOfferedTurn(harness, "hung-hook");
+          yield* preStartFrame(harness, "queued");
+          yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
+          yield* yieldTicks(50);
+          // Each routine frame restarts the budget, so the original deadline passes quietly.
+          yield* preStartFrame(harness, "hook_started");
+          yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0, "failed before the restarted budget passed");
+
+          yield* TestClock.adjust(60_000);
+          yield* yieldTicks(50);
+          yield* TestClock.adjust("1 minute");
+          yield* harness.awaitTerminal(1);
+          assert.lengthOf(unansweredFailures(harness), 1);
+        }).pipe(Effect.provide(providers)),
+    );
+
+    it.effect("does not fail a slow pre-start phase whose frames keep arriving", () =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;
-        yield* startOfferedTurn(harness, "slow-first-frame");
-
-        yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
-        yield* yieldTicks(50);
+        yield* startOfferedTurn(harness, "slow-hook");
+        yield* preStartFrame(harness, "queued");
+        yield* preStartFrame(harness, "hook_started");
+        // A hook that reports progress every two minutes for eight.
+        for (let minute = 0; minute < 4; minute++) {
+          yield* TestClock.adjust("2 minutes");
+          yield* yieldTicks(50);
+          yield* preStartFrame(harness, "hook_progress");
+        }
+        assert.lengthOf(harness.terminalEvents(), 0);
         yield* harness.offerAndWait(
           claudeSdkFrame({
             type: "command_lifecycle",
             command_uuid: harness.promptUuid(0),
-            state: "queued",
-            uuid: "00000000-0000-4000-8000-0000000007c0",
+            state: "started",
+            uuid: "00000000-0000-4000-8000-0000000008a0",
             session_id: WAKE_NATIVE_SESSION,
           }),
         );
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: { type: "message_start", message: { id: "msg_slow_hook" } },
+            parent_tool_use_id: null,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-0000000008a1",
+          }),
+        );
+
+        // Once streaming, silence follows the existing behavior: the watch is gone.
+        yield* TestClock.adjust("1 hour");
+        yield* yieldTicks(50);
+        assert.lengthOf(harness.terminalEvents(), 0, "a started turn was failed as silence");
+      }).pipe(Effect.provide(providers)),
+    );
+
+    it.effect("clears the watch for output that arrives without a lifecycle started frame", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* startOfferedTurn(harness, "output-first");
+        yield* preStartFrame(harness, "hook_started");
+        yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
+        yield* yieldTicks(50);
+        // Older CLIs go from init straight to assistant output.
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: { type: "message_start", message: { id: "msg_output_first" } },
+            parent_tool_use_id: null,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-0000000008b0",
+          }),
+        );
+        // A later routine frame must not bring the pre-start restart back.
+        yield* preStartFrame(harness, "hook_progress");
 
         yield* TestClock.adjust("1 hour");
         yield* yieldTicks(50);
-        assert.lengthOf(harness.terminalEvents(), 0, "an answered prompt was failed as silence");
+        assert.lengthOf(harness.terminalEvents(), 0, "a turn with output was failed as silence");
       }).pipe(Effect.provide(providers)),
     );
 
@@ -19963,7 +20044,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       }).pipe(Effect.provide(providers)),
     );
 
-    it.effect("arms no watch for a wake turn, which has its own start deadline", () =>
+    it.effect("arms no watch for a wake turn, which settles on its own deadline", () =>
       Effect.gen(function* () {
         const harness = yield* makeWakeHarness;
         yield* harness.runtime.startTurn(
@@ -19979,11 +20060,126 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           }),
         );
         assert.lengthOf(harness.offeredMessages, 0);
+        // Nothing is buffered, so the wake turn completes without a prompt or a watch.
+        yield* harness.awaitTerminal(1);
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
+
+        yield* TestClock.adjust("1 hour");
+        yield* yieldTicks(50);
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.lengthOf(unansweredFailures(harness), 0);
+      }).pipe(Effect.provide(providers)),
+    );
+
+    it.effect("arms no watch for a recovery resume turn's empty-content prompt", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn({
+          ...makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-offer-deadline-resume"),
+            text: "resume",
+            attachments: [],
+            nativeThreadHasTurns: true,
+          }),
+          resume: true,
+        });
+        assert.lengthOf(harness.offeredMessages, 1);
 
         yield* TestClock.adjust("1 hour");
         yield* yieldTicks(50);
         assert.lengthOf(unansweredFailures(harness), 0);
-        assert.isAtMost(harness.terminalEvents().length, 1);
+        assert.lengthOf(harness.terminalEvents(), 0);
+      }).pipe(Effect.provide(providers)),
+    );
+
+    // Recorded CLIs of each generation, replayed with two quiet minutes before every frame: a
+    // healthy turn never goes a whole budget without a frame, so none may be failed as silent.
+    it.effect.each([
+      { fixture: "multi_turn", generation: "no lifecycle frames, hook frames first" },
+      { fixture: "claude_idle_resume", generation: "no lifecycle frames, hook frames first" },
+      { fixture: "command_output_streaming", generation: "queued/started lifecycle frames" },
+      {
+        fixture: "claude_compact_after_peer_turn",
+        generation: "lifecycle frames with prompt echo",
+      },
+    ] as const)("does not fail a healthy recorded turn ($fixture: $generation)", ({ fixture }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const text = yield* fileSystem.readFileString(
+          path.join(
+            NodePath.dirname(NodePath.dirname(import.meta.filename)),
+            "testkit/fixtures",
+            fixture,
+            "claude_transcript.ndjson",
+          ),
+        );
+        const entries: ReadonlyArray<{
+          readonly type: string;
+          readonly frame?: { readonly type?: string; readonly uuid?: string };
+        }> = text
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const offerIndex = entries.findIndex(
+          (entry) => entry.type === "expect_outbound" && entry.frame?.type === "prompt.offer",
+        );
+        const recordedPromptUuid = (
+          entries[offerIndex]?.frame as { message?: { uuid?: string } } | undefined
+        )?.message?.uuid;
+        const nextOffer = entries.findIndex(
+          (entry, index) =>
+            index > offerIndex &&
+            entry.type === "expect_outbound" &&
+            entry.frame?.type === "prompt.offer",
+        );
+        const firstTurn = entries
+          .slice(offerIndex + 1, nextOffer === -1 ? undefined : nextOffer)
+          .filter((entry) => entry.type === "emit_inbound" && entry.frame !== undefined)
+          .map((entry) => entry.frame!)
+          // `session.forked`, `permission.request` and similar are replay-harness frames.
+          .filter((frame) => !String(frame.type).includes("."));
+        const recordedSession = JSON.stringify(entries[0]).match(
+          /"nativeSessionId":"([^"]+)"/,
+        )?.[1];
+        const rewrite = (value: unknown): unknown => {
+          if (typeof value === "string") {
+            return value === recordedSession
+              ? WAKE_NATIVE_SESSION
+              : value === recordedPromptUuid
+                ? "PROMPT_UUID"
+                : value;
+          }
+          if (Array.isArray(value)) return value.map(rewrite);
+          if (typeof value === "object" && value !== null) {
+            return Object.fromEntries(
+              Object.entries(value).map(([key, entry]) => [key, rewrite(entry)]),
+            );
+          }
+          return value;
+        };
+
+        const harness = yield* makeWakeHarness;
+        yield* startOfferedTurn(harness, `fixture-${fixture}`);
+        const promptUuid = harness.promptUuid(0);
+        for (const frame of firstTurn) {
+          yield* TestClock.adjust("2 minutes");
+          yield* yieldTicks(20);
+          const replayed = JSON.parse(
+            JSON.stringify(rewrite(frame)).replaceAll("PROMPT_UUID", promptUuid),
+          );
+          yield* harness.offerAndWait(claudeSdkFrame(replayed));
+        }
+        yield* yieldTicks(50);
+        assert.lengthOf(unansweredFailures(harness), 0);
+        assert.isTrue(
+          firstTurn.some((frame) => frame.type === "result"),
+          "the fixture's first turn ends in a result",
+        );
+        assert.equal(harness.terminalEvents()[0]?.status, "completed");
       }).pipe(Effect.provide(providers)),
     );
   });

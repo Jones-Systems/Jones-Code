@@ -5407,6 +5407,23 @@ function isClaudeProviderContinuationTurn(
   return input.message.createdBy === "agent" && input.message.creationSource === "provider";
 }
 
+// Evidence that the CLI is working on the prompt, beyond the lifecycle `started` and `requesting`
+// frames that arm the watch: older CLIs send assistant output without either, and an API retry or
+// status change means a request already went out. Hook and queue frames are not evidence.
+function isClaudePromptStartEvidence(message: SDKMessage): boolean {
+  switch (message.type) {
+    case "assistant":
+    case "stream_event":
+    case "user":
+    case "result":
+      return true;
+    case "system":
+      return message.subtype === "status" || message.subtype === "api_retry";
+    default:
+      return false;
+  }
+}
+
 function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   switch (message.type) {
     case "assistant":
@@ -5809,6 +5826,9 @@ interface ActiveClaudeTurnContext {
   unansweredRequestSince?: DateTime.Utc | undefined;
   // Interrupted once the silence clears, so the session scope stops holding this context.
   unansweredRequestWatch?: Fiber.Fiber<unknown> | undefined;
+  // True from the prompt's offer until the turn shows it started; routine frames in between
+  // (queued, init, hook progress) restart the silence budget instead of clearing it.
+  awaitingPromptStart?: boolean | undefined;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly autoCompactWindow: string;
@@ -12353,6 +12373,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 requestedQueries.add(input.query);
                 yield* reportStartupPhase("connecting");
               }
+              context.awaitingPromptStart = false;
               yield* armUnansweredRequestWatch(context);
             } else if (
               // Background tasks from earlier turns keep streaming while the root request hangs.
@@ -12364,9 +12385,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 !(message.subtype === "task_started" && (message.spawn_depth ?? 1) <= 1)
               )
             ) {
-              context.unansweredRequestSince = undefined;
-              yield* clearUnansweredRequestWatch(context);
-              if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
+              if (context.awaitingPromptStart === true && !isClaudePromptStartEvidence(message)) {
+                // A CLI that is still working through hooks or MCP setup stays within budget.
+                yield* armUnansweredRequestWatch(context);
+              } else {
+                context.awaitingPromptStart = false;
+                context.unansweredRequestSince = undefined;
+                yield* clearUnansweredRequestWatch(context);
+                if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
+              }
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
@@ -16047,10 +16074,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                         ),
                       ),
                     ),
-                    // A CLI that accepts the prompt but never starts it sends no frame to arm the
-                    // watch; a resume probe's empty prompt may legitimately draw none.
+                    // The silence budget starts at the offer; until the turn shows it started, each
+                    // routine root frame restarts it, so a hung hook or MCP reconnect is failed
+                    // after a whole silent budget. A resume probe's empty prompt may draw no frame.
                     Effect.andThen(
-                      turnInput.resume ? Effect.void : armUnansweredRequestWatch(context),
+                      turnInput.resume
+                        ? Effect.void
+                        : Effect.suspend(() => {
+                            context.awaitingPromptStart = true;
+                            return armUnansweredRequestWatch(context);
+                          }),
                     ),
                   );
             if (userMessage !== null && !turnInput.resume) {
