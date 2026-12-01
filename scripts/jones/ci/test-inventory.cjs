@@ -23,6 +23,33 @@ const REPOSITORY_DIRECTORY = /^(?:apps|packages|scripts|native|infra|docs|\.gith
 // path-checked: brace lists, shell variables and expressions resolve only at run time.
 const TOKEN_SEPARATOR = /[\s'"`()<>;|&,=:\\]+/;
 const TOKEN_CHARACTERS = /^[A-Za-z0-9_.\-/+*]+$/;
+// Options that consume the following token when written without `=`.
+const RUNNER_VALUE_OPTIONS = new Set([
+  "--config",
+  "--dir",
+  "--filter",
+  "--grep",
+  "--include",
+  "--exclude",
+  "--import",
+  "--outputFile",
+  "--project",
+  "--reporter",
+  "--require",
+  "--root",
+  "--test-coverage-exclude",
+  "--test-coverage-include",
+  "--test-global-setup",
+  "--test-name-pattern",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-rerun-failures",
+  "--test-skip-pattern",
+  "--testNamePattern",
+  "-c",
+  "-r",
+  "-t",
+]);
 
 function trackedFiles(root = ROOT) {
   const listed = execFileSync("git", ["-C", root, "ls-files", "-z"], {
@@ -134,7 +161,76 @@ const withoutComments = (text) =>
     .filter((line) => !/^\s*#/.test(line))
     .join("\n");
 
-// A ci or advisory runner must name its tests: the glob itself, or every matched file.
+function workflowTestArguments(source) {
+  const lines = withoutComments(source).split("\n");
+  const scripts = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const step = /^(\s*)(-\s+)?run:\s*(.*)$/.exec(lines[index]);
+    if (!step) continue;
+    const [, indent, dash, value] = step;
+    const blockStyle = /^([|>])[-+]?(?:\s+#.*)?\s*$/.exec(value)?.[1];
+    if (!blockStyle) {
+      scripts.push(value.replace(/^(['"])(.*)\1$/, "$2"));
+      continue;
+    }
+    const block = [];
+    const keyIndent = indent.length + (dash?.length ?? 0);
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1];
+      if (next.trim() && next.search(/\S/) <= keyIndent) break;
+      block.push(next.trim());
+      index += 1;
+    }
+    scripts.push(block.join(blockStyle === ">" ? " " : "\n"));
+  }
+
+  const argumentsPassed = new Set();
+  for (const script of scripts) {
+    // Keep quoted text together so prose and command substitutions cannot stand in for a command.
+    const tokens =
+      script
+        .replace(/\\[ \t]*\n/g, " ")
+        .match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|"'#])+|[;&|\n]|#[^\n]*/g) ?? [];
+    let words = [];
+    const collect = () => {
+      const start = words.findIndex((word) => !/^\w+=/.test(word));
+      const [program, ...args] = words
+        .slice(start < 0 ? words.length : start)
+        .map((word) => word.replace(/^(['"])(.*)\1$/, "$2"));
+      const nodeTest = program === "node" && args[0] === "--test";
+      const vitest =
+        program === "vitest" ||
+        (program === "vp" && args[0] === "test") ||
+        (/^(?:vp|vpr|pnpm)$/.test(program ?? "") &&
+          /^(?:run )?(?:--filter \S+ )*test(?: |$)|^exec vitest(?: |$)/.test(args.join(" ")));
+      const python = /^python(?:3(?:\.\d+)?)?$/.test(program ?? "");
+      if (python) {
+        const file = args.find((arg) => arg !== "-B");
+        if (file) argumentsPassed.add(file.replace(/^\.\//, ""));
+      } else if (nodeTest || vitest) {
+        let positionalOnly = false;
+        for (let index = 0; index < args.length; index += 1) {
+          const arg = args[index];
+          if (!positionalOnly && arg.startsWith("-")) {
+            if (arg === "--") positionalOnly = true;
+            if (RUNNER_VALUE_OPTIONS.has(arg)) index += 1;
+            continue;
+          }
+          argumentsPassed.add(arg.replace(/^\.\//, ""));
+        }
+      }
+      words = [];
+    };
+    for (const token of tokens) {
+      if (/^[;&|\n]$/.test(token) || token.startsWith("#")) collect();
+      else words.push(token);
+    }
+    collect();
+  }
+  return argumentsPassed;
+}
+
+// A ci or advisory runner must run its glob or every matched file.
 // Paths may be relative to the runner's directory, as in a package script.
 function runnerProblems(matched, files, readText) {
   const problems = [];
@@ -146,8 +242,7 @@ function runnerProblems(matched, files, readText) {
       continue;
     }
     const source = readText(entry.runner);
-    // A glob named only in a YAML comment runs nothing.
-    const text = /\.ya?ml$/.test(entry.runner) ? withoutComments(source) : source;
+    const workflowArguments = /\.ya?ml$/.test(entry.runner) ? workflowTestArguments(source) : null;
     const directory = path.posix.dirname(entry.runner);
     const spellings = (name) => [
       name,
@@ -155,10 +250,13 @@ function runnerProblems(matched, files, readText) {
         ? [name.slice(directory.length + 1)]
         : []),
     ];
-    const names = (name) => spellings(name).some((spelling) => text.includes(spelling));
+    const names = (name) =>
+      spellings(name).some((spelling) =>
+        workflowArguments ? workflowArguments.has(spelling) : source.includes(spelling),
+      );
     if (!names(entry.glob) && !tests.every(names))
       problems.push(
-        `${entry.glob}: ${entry.runner} neither contains this glob nor names every test it matches`,
+        `${entry.glob}: ${entry.runner} neither runs this glob nor runs every test it matches`,
       );
   }
   return problems;

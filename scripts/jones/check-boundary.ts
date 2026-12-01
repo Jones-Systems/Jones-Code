@@ -283,6 +283,57 @@ export function parseRegistry(features: unknown, checks: unknown): Registry {
   };
 }
 const testFilePattern = /\.(?:node-)?test\.(?:[cm]?[jt]sx?|py)$/;
+// These directories mirror the package globs in pnpm-workspace.yaml.
+const workspaceManifestPattern =
+  /^(?:(?:apps|infra|packages)\/[^/]+|evals|oxlint-plugin-t3code|scripts)\/package\.json$/;
+const recipeValueOptions = new Set([
+  "--config",
+  "--dir",
+  "--filter",
+  "--grep",
+  "--maxWorkers",
+  "--project",
+  "--root",
+  "--test-concurrency",
+  "--test-name-pattern",
+  "--test-skip-pattern",
+  "--testNamePattern",
+  "-c",
+  "-t",
+]);
+
+function recipeCommands(command: string): string[][] {
+  const tokens = command.match(
+    /(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'\\])+|&&|\|\||[;&|\n]/g,
+  );
+  const commands: string[][] = [];
+  let words: string[] = [];
+  for (const token of tokens ?? []) {
+    if (
+      /^(?:&&|\|\||[;&|\n])$/.test(token) ||
+      (words.length === 2 && /^(?:'&&'|"&&")$/.test(token) && unquoteRecipeWord(words[0]!) === "cd")
+    ) {
+      // Some recipes spell the separator after cd as a quoted &&.
+      commands.push(words);
+      words = [];
+    } else {
+      words.push(token);
+    }
+  }
+  commands.push(words);
+  return commands;
+}
+
+function unquoteRecipeWord(word: string): string {
+  return word.replace(
+    /"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|\\([\s\S])/g,
+    (_part, doubleQuoted?: string, singleQuoted?: string, escaped?: string) =>
+      doubleQuoted?.replace(/\\(?:(["\\$`])|\n)/g, "$1") ??
+      singleQuoted ??
+      (escaped === "\n" ? "" : escaped!),
+  );
+}
+
 // Reads the test file names a recipe command passes, with the directories they are relative to.
 // Commands are not evaluated: this follows `cd <dir> &&`, `--root <dir>` and
 // `--filter <package>`, and skips globs and quoted test-name patterns.
@@ -292,37 +343,55 @@ export function commandTestFiles(
 ): { file: string; bases: string[]; vitest: boolean }[] {
   const result: { file: string; bases: string[]; vitest: boolean }[] = [];
   let cwd = ".";
-  for (const segment of command.split(/\s+(?:&&|'&&'|"&&")\s+|\s*;\s+/)) {
-    const words = segment
-      .trim()
-      .split(/\s+/)
-      .map((word) => word.replace(/^['"]|['"]$/g, ""));
-    if (words[0] === "cd" && words.length === 2) {
-      cwd = NodePath.posix.join(cwd, words[1]!);
+  for (const words of recipeCommands(command)) {
+    if (words.length === 2 && unquoteRecipeWord(words[0]!) === "cd") {
+      cwd = NodePath.posix.join(cwd, unquoteRecipeWord(words[1]!));
       continue;
     }
-    const program = words.find((word) => !/^\w+=/.test(word));
+    const programIndex = words.findIndex((word) => !/^\w+=/.test(word));
+    if (programIndex < 0) continue;
+    const program = unquoteRecipeWord(words[programIndex]!);
     // Vitest treats file arguments as filters on the collected paths.
-    const vitest =
-      /^(?:vp|vpr|vitest|pnpm)$/.test(program ?? "") &&
-      words.some((word) => word === "test" || word === "vitest");
-    const bases = [cwd];
-    words.forEach((word, index) => {
-      const next = words[index + 1];
-      if (word === "--root" && next) bases.push(NodePath.posix.join(cwd, next));
-      const directory = word === "--filter" && next ? packageDirectories.get(next) : undefined;
-      if (directory) bases.push(directory);
-    });
-    for (const word of words)
+    let vitest = false;
+    const vitestProgram = /^(?:vp|vpr|vitest|pnpm)$/.test(program);
+    let packageBases: string[] | undefined;
+    let root: string | undefined;
+    const files: string[] = [];
+    let positionalOnly = false;
+    for (let index = programIndex + 1; index < words.length; index += 1) {
+      const word = unquoteRecipeWord(words[index]!);
+      if (!positionalOnly && word === "--") {
+        positionalOnly = true;
+        continue;
+      }
+      const equals = word.indexOf("=");
+      const flag = equals < 0 ? word : word.slice(0, equals);
+      if (!positionalOnly && recipeValueOptions.has(flag)) {
+        const value = equals < 0 ? unquoteRecipeWord(words[++index] ?? "") : word.slice(equals + 1);
+        if (flag === "--root") root = value;
+        if (flag === "--filter") {
+          // An explicit filter with no match leaves the recipe with no search roots.
+          packageBases ??= [];
+          const directory = value ? packageDirectories.get(value) : undefined;
+          if (directory) packageBases.push(directory);
+        }
+        continue;
+      }
+      if (!positionalOnly && vitestProgram && (word === "test" || word === "vitest")) vitest = true;
       if (testFilePattern.test(word) && /^[\w@.+/-]+$/.test(word))
-        result.push({ file: word, bases, vitest });
+        files.push(NodePath.posix.normalize(word));
+    }
+    const bases = ((vitest ? packageBases : undefined) ?? [cwd]).map((base) =>
+      (vitest && root ? NodePath.posix.join(base, root) : base).replace(/([^/])\/+$/, "$1"),
+    );
+    for (const file of files) result.push({ file, bases, vitest });
   }
   return result;
 }
 function packageDirectories(tree: Tree): Map<string, string> {
   const result = new Map<string, string>();
   for (const [name, text] of tree) {
-    if (!/^(?:apps|packages)\/[^/]+\/package\.json$/.test(name) || !text) continue;
+    if (!workspaceManifestPattern.test(name) || !text) continue;
     const metadata: unknown = JSON.parse(text);
     if (metadata && typeof metadata === "object" && "name" in metadata)
       if (typeof metadata.name === "string")
@@ -344,8 +413,16 @@ function registeredTestViolations(registry: Registry, tree: Tree): Violation[] {
       if (!tree.has(test)) missing(test, `checks.json ${group.id} tests`);
     for (const command of group.commands)
       for (const { file, bases, vitest } of commandTestFiles(command, directories)) {
-        const exact = bases.some((base) => tree.has(NodePath.posix.join(base, file)));
-        if (exact || (vitest && names.some((name) => name.endsWith(`/${file}`)))) continue;
+        const exists = bases.some((base) => {
+          const path = NodePath.posix.join(base, file);
+          if (!vitest) return tree.has(path);
+          const inScope = (name: string) => base === "." || name.startsWith(`${base}/`);
+          return (
+            (inScope(path) && tree.has(path)) ||
+            names.some((name) => inScope(name) && name.endsWith(`/${file}`))
+          );
+        });
+        if (exists) continue;
         missing(file, `checks.json ${group.id} command`);
       }
   }
@@ -735,11 +812,11 @@ export function runCli(args: string[]): number {
     .filter(Boolean);
   const tree = new Map<string, string>();
   for (const name of new Set(files)) {
-    if (!/^(?:apps|packages|scripts)\//.test(name) && !requiredSnapshots.has(name)) continue;
     // Scan only source, package metadata and explicitly bound resolution anchors.
     if (
-      !sourcePattern.test(name) &&
-      !/^(?:(?:apps|packages)\/[^/]+|apps\/mobile\/modules\/[^/]+)\/package\.json$/.test(name) &&
+      !(sourcePattern.test(name) && /^(?:apps|packages|scripts)\//.test(name)) &&
+      !workspaceManifestPattern.test(name) &&
+      !/^apps\/mobile\/modules\/[^/]+\/package\.json$/.test(name) &&
       !requiredSnapshots.has(name)
     )
       continue;

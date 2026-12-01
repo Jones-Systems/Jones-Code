@@ -380,6 +380,7 @@
     {
       "id": "pull-request-check-observation",
       "tests": [
+        "apps/server/src/jones/orchestration/EffectWorker.notification.jones.test.ts",
         "packages/contracts/src/jones/pullRequestCheckObservation.test.ts",
         "packages/source-control-github/src/jones/pullRequestCheckObservation.test.ts",
         "packages/source-control-github/src/jones/pullRequestCheckExpectations.test.ts",
@@ -875,6 +876,7 @@
     {
       "id": "process-placement",
       "tests": [
+        "apps/server/src/jones/composition/serverComposition.test.ts",
         "apps/server/src/jones/processPlacement/processPlacement.test.ts",
         "apps/server/src/jones/processPlacement/processPlacementBootstrap.test.ts",
         "apps/server/src/jones/processPlacement/processPlacementSpawner.test.ts",
@@ -1605,11 +1607,13 @@
         "apps/server/src/jones/updates/recoverStagedSelection.test.ts",
         "scripts/jones/updates/recover-staged-selection.test.ts",
         "apps/server/src/jones/cloud/qualifiedLauncher.test.ts",
+        "apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts",
         "apps/desktop/src/jones/updates/updateChannels.test.ts",
         "apps/mobile/src/jones/updates/environmentMaintenance.test.ts",
         "apps/mobile/src/features/settings/environment-maintenance.test.ts",
         "apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
+        "apps/desktop/src/jones/updates/previewUpdateTarget.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/server/src/jones/updates/nativePreparation.test.ts",
         "scripts/jones/updates/desktop-worker-smoke.test.ts",
@@ -1968,6 +1972,7 @@
     {
       "id": "cross-host-integration",
       "tests": [
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
         "apps/server/src/jones/remoteDelegation/Lifecycle.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
