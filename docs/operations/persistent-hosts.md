@@ -486,11 +486,13 @@ build available while it verifies the incoming build. Cleanup releases a slot
 after the worker and its native effects have stopped, the exact allocation is
 unreferenced, and its removal is durable. Pending installs or unresolved
 cleanup can pause new downloads; installing the ready build frees a slot.
-A published candidate whose trial fails counts against the limit until a later
-install settles, unless its version is still active or the rollback target.
-Releasing that slot frees only the accounting: the failed build stays in the
-shared version cache. Only the current version's selection can hold a slot;
-a selection left by an earlier version is retired when its stage is removed.
+A published candidate whose trial fails keeps counting against the limit while
+its selection still names it, and while its version is active or the rollback
+target. Otherwise its slot is released once the trial ends. Releasing that slot
+frees only the accounting: the failed build stays in the shared version cache.
+Only the current version's selection can hold a slot; a selection left by an
+earlier version is retired when its stage is removed. A replacement still in
+progress holds both of its builds.
 
 Install publishes the selected private payload into the shared version cache
 after the launcher durably accepts the exact handle. An older launcher uses the

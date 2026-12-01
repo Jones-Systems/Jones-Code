@@ -10,7 +10,11 @@ import {
   reserveStageStorage,
   stageOwnerLock,
 } from "../../cloud/stageStorage.ts";
-import { retainStagedSelection, selectionPath } from "../stagedSelection.ts";
+import {
+  retainStagedSelection,
+  retireStaleStagedSelections,
+  selectionPath,
+} from "../stagedSelection.ts";
 import { preparationJobLock, preparationJobsDirectory } from "./protocol.ts";
 import { RETAINED_COMPLETED_STAGES, sweepPreparationLeftovers } from "./sweep.ts";
 import type { StagedQualifiedRuntime } from "../../cloud/qualifiedRuntime.ts";
@@ -231,11 +235,13 @@ describe("preparation sweep", () => {
     await recordUpdate(fixture, first, "rolled-back");
     const second = await publishedTrial(fixture, first, "0.0.0-preview.20261002.102");
     await recordUpdate(fixture, second, "rolled-back");
+    await retainStagedSelection(second); // The current pointer still selects the latest trial.
     await sweepStorage(fixture);
-    // The latest failed trial stays charged; the one it superseded is released.
+    // The selected failed trial stays charged; the one it superseded is released.
     expect((await listStageReservations(fixture.base)).map((entry) => entry.handle)).toEqual([
       second.stagedHandle,
     ]);
+    await NodeFSP.unlink(selectionPath(second.binding));
 
     const fix = await publishedTrial(fixture, first, "0.0.0-preview.20261002.103");
     await recordUpdate(fixture, fix, "committed");
@@ -244,6 +250,68 @@ describe("preparation sweep", () => {
     await recordAllocation(fixture, NodeCrypto.randomUUID(), "0.0.0-preview.20261002.104");
     await recordAllocation(fixture, NodeCrypto.randomUUID(), "0.0.0-preview.20261002.105");
     expect(await listStageReservations(fixture.base)).toHaveLength(2);
+  });
+
+  it("releases an unselected rolled-back build while a downloaded build waits to install", async () => {
+    const fixture = await home();
+    const legacy = await stageFixtureRuntime(fixture);
+    const failed = await publishedTrial(fixture, legacy, VERSION);
+    await recordUpdate(fixture, failed, "rolled-back");
+    // The next download replaced the failed trial's pointer.
+    const ready = {
+      ...legacy,
+      stagedHandle: NodeCrypto.randomUUID(),
+      receipt: { ...legacy.receipt, version: "0.0.0-preview.20261002.102" },
+      privateStage: true as const,
+    };
+    await recordAllocation(fixture, ready.stagedHandle, ready.receipt.version);
+    await file(NodePath.join(privateStagePath(fixture.base, ready.stagedHandle), "t3"));
+    await retainStagedSelection(ready);
+    await sweepStorage(fixture);
+    expect(await listStageReservations(fixture.base)).toMatchObject([
+      { handle: ready.stagedHandle },
+    ]);
+    expect(await exists(NodePath.join(fixture.base, "runtime", "versions", VERSION))).toBe(true);
+    await recordAllocation(fixture, NodeCrypto.randomUUID(), "0.0.0-preview.20261002.103");
+  });
+
+  it("refuses to retire a stale pointer that changed to another stage", async () => {
+    const fixture = await home();
+    const legacy = await stageFixtureRuntime(fixture);
+    const other = { ...legacy, stagedHandle: NodeCrypto.randomUUID(), privateStage: true as const };
+    await retainStagedSelection(other);
+    const path = selectionPath(other.binding);
+    await expect(retireStaleStagedSelections(NodeCrypto.randomUUID(), [path])).rejects.toThrow(
+      /changed during cleanup/,
+    );
+    expect(await exists(path)).toBe(true);
+  });
+
+  it("keeps a stage held by a replacement intent from an earlier version", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    const legacy = await stageFixtureRuntime(fixture);
+    const [previous, next] = [0, 1].map(() => ({
+      ...legacy,
+      stagedHandle: NodeCrypto.randomUUID(),
+      privateStage: true as const,
+    }));
+    for (const stage of [previous!, next!]) {
+      await recordAllocation(fixture, stage.stagedHandle, stage.receipt.version);
+      await file(NodePath.join(privateStagePath(fixture.base, stage.stagedHandle), "t3"));
+    }
+    await file(
+      `${selectionPath(legacy.binding)}.replacement`,
+      JSON.stringify({ schema: 1, operationId: NodeCrypto.randomUUID(), previous, next }),
+    );
+    await file(
+      NodePath.join(fixture.base, "runtime", "service-state.json"),
+      JSON.stringify({ protocol: 4, activeVersion: "0.0.0-preview.20261002.150" }),
+    );
+    const result = await sweepStorage(fixture);
+    expect(result.failed).toBe(0);
+    expect(await listStageReservations(fixture.base)).toHaveLength(2);
+    expect(await exists(privateStagePath(fixture.base, next!.stagedHandle))).toBe(true);
   });
 
   it.each([

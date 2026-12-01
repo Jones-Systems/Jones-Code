@@ -189,15 +189,11 @@ async function sweepStageStorage(baseDir: string, keepJob: string) {
                     throw cause;
                   },
                 );
-                // The launcher promotes a private stage into the shared cache only after it
-                // durably records that handle's pending update, so a terminal update for another
-                // handle proves this trial ended. Keep it charged until then, and whenever its
-                // version could still run. Release only the accounting: the shared copy stays.
-                const superseded =
-                  update !== undefined &&
-                  update.qualified?.stagedHandle !== reservation.handle &&
-                  !runnable.has(reservation.version);
-                if (stage?.privateStage === true && !superseded) return false;
+                // Promotion follows a durable pending update for this handle, so any terminal
+                // update proves the trial ended; a retry records a new pending update first.
+                // Keep the slot while this version could run. Release only the accounting.
+                const settled = update !== undefined && !runnable.has(reservation.version);
+                if (stage?.privateStage === true && !settled) return false;
               } else if (!privateAbsent) {
                 // Removing the private payload must not leave a pointer that could select it.
                 await retireStaleStagedSelections(
