@@ -21,6 +21,11 @@ const isDispatchGuardRejected = Schema.is(Schema.suspend(() => DispatchGuardReje
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
 import * as ImportedChoice from "../jones/importedHistory/ImportedHistoryChoice.ts";
 import * as ImportedHistoryCommit from "../jones/importedHistory/ImportedHistoryCommit.ts";
+import {
+  autoSettlementRecoveryReason,
+  makeUsageLimitRecoveryTransaction,
+  type UsageLimitClaim,
+} from "../jones/usageLimitRecovery/Transaction.ts";
 import { captureNativeProviderSettlementProof } from "../jones/workstreams/nativeProvider/settlementProof.ts";
 import type { TaskContinuationCommitContext } from "../jones/taskContinuation/commitContext.ts";
 import type { ProviderConversationReselectionCommitContext } from "../jones/runtime/ProviderConversationReselection.ts";
@@ -495,6 +500,9 @@ export interface EventSinkV2Shape {
       readonly runId: RunId;
       readonly requestId: CommandId | undefined;
     };
+    readonly usageLimitClaim?: UsageLimitClaim;
+    readonly automaticSettlement?: true;
+    readonly usageLimitChoice?: true;
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
@@ -688,6 +696,7 @@ const layerBase: Layer.Layer<
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
     const tables = makeJonesTablePresence(sql);
+    const usageRecovery = makeUsageLimitRecoveryTransaction(sql, projectionStore);
     const importedHistoryCommit = yield* ImportedHistoryCommit.make;
     const ownerSelections = makeOwnerSelectionStore(sql, tables);
     const codexFailoverStore = yield* CodexFailoverStore.make;
@@ -1177,6 +1186,7 @@ const layerBase: Layer.Layer<
         yield* Effect.forEach(storedEvents, (stored) => projectionStore.apply(stored.event), {
           concurrency: 1,
         });
+        yield* usageRecovery.events(storedEvents);
         for (const { event } of storedEvents) {
           if (event.type !== "provider-thread.updated" || event.payload.driver !== "cursor")
             continue;
@@ -2037,7 +2047,8 @@ const layerBase: Layer.Layer<
               if (
                 !recovery?.autoResume ||
                 recovery.runId !== input.usageLimitContinuation.runId ||
-                recovery.requestId !== input.usageLimitContinuation.requestId
+                recovery.requestId !== input.usageLimitContinuation.requestId ||
+                (input.usageLimitClaim === undefined && (yield* usageRecovery.available))
               )
                 return false;
             }
@@ -2052,11 +2063,36 @@ const layerBase: Layer.Layer<
                   (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
             );
           });
-          if (
-            (input.wakeDeliveryStillCurrent !== undefined &&
-              !(yield* input.wakeDeliveryStillCurrent)) ||
-            !(yield* automaticDispatchStillAllowed)
-          ) {
+          if (input.automaticSettlement === true) {
+            const hold = yield* usageRecovery.store.getOpenForThread(input.threadId);
+            if (hold !== null)
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: input.events.length,
+                cause: autoSettlementRecoveryReason(hold.reason ?? hold.state),
+              });
+          }
+          const claim = input.usageLimitClaim;
+          const currentWake =
+            input.wakeDeliveryStillCurrent === undefined || (yield* input.wakeDeliveryStillCurrent);
+          const canDispatch = currentWake && (yield* automaticDispatchStillAllowed);
+          const plannedSuccessor =
+            claim?.kind !== "deadline" ||
+            input.events.some(
+              (event) => event.type === "run.created" && event.threadId === input.threadId,
+            );
+          const lostClaim =
+            canDispatch &&
+            claim !== undefined &&
+            plannedSuccessor &&
+            !(yield* usageRecovery.claim(claim, input));
+          if (lostClaim && claim?.kind !== "deadline")
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "The usage-limit recovery generation can no longer admit this continuation.",
+            });
+          if (!currentWake || !canDispatch || lostClaim) {
             // Stop may commit after planning. Settle the automatic request
             // without admitting its proposed runs or effects.
             const receipt: CommandReceiptStore.CommandReceiptV2 = {
@@ -2172,6 +2208,18 @@ const layerBase: Layer.Layer<
           const outcomes = yield* applyStoredEvents(storedEvents, {
             commandType: input.commandType,
           });
+          if (input.usageLimitChoice === true && !(yield* usageRecovery.applyChoice(input)))
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "The usage-limit recovery generation changed before it could be armed.",
+            });
+          if (input.commandType === "thread.stop")
+            yield* usageRecovery.store.stopThread(
+              input.threadId,
+              input.acceptedAt,
+              input.scopedStop?.runIds,
+            );
           if (
             input.resultRequest !== undefined &&
             ((input.commandType !== "message.dispatch" && input.commandType !== "thread.create") ||
@@ -3077,8 +3125,15 @@ const layerBase: Layer.Layer<
         runtimeStops.hasStoppedRuntime(binding).pipe(Effect.mapError(stopError)),
       hasAttributedRuntimeStop: (threadId, runId) =>
         runtimeStops.hasAttributedRunStop(threadId, runId).pipe(Effect.mapError(stopError)),
-      assertRuntimeStopStartAllowed: (input) =>
-        runtimeStops.assertStartAllowed(input).pipe(Effect.mapError(stopError)),
+      assertRuntimeStopStartAllowed: Effect.fn("EventSink.assertRuntimeStopStartAllowed")(
+        function* (input: Parameters<EventSinkV2Shape["assertRuntimeStopStartAllowed"]>[0]) {
+          yield* runtimeStops.assertStartAllowed(input);
+          const reason = yield* usageRecovery.startBlocker(input.threadId, input.runId);
+          if (reason !== null)
+            return yield* Effect.fail(`Usage-limit successor start is held (${reason}).`);
+        },
+        Effect.mapError(stopError),
+      ),
       reviewImportedHistory: (input) =>
         sql
           .withTransaction(

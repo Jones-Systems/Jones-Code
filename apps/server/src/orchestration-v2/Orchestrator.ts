@@ -101,6 +101,11 @@ import {
   readMonitorSettlementBlocker,
   monitorSettlementBlockerMessage,
 } from "../jones/threadMonitor/guardedSettle.ts";
+import {
+  autoSettlementRecoveryReason,
+  makeUsageLimitRecoveryTransaction,
+  UsageLimitRecoveryStartupError,
+} from "../jones/usageLimitRecovery/Transaction.ts";
 import { isUpdateAdmissionRefusal } from "../jones/updates/UpdateAdmissionFence.ts";
 import { admitWorkMode } from "../jones/workMode/Admission.ts";
 import {
@@ -712,6 +717,7 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
     readonly providerInstanceId: ProviderInstanceId;
   }) => Effect.Effect<SelfSettlementIntent, OrchestratorV2Error>;
   readonly recoverSelfSettlements: Effect.Effect<void>;
+  readonly recoverUsageLimitObligations: Effect.Effect<void, UsageLimitRecoveryStartupError>;
   readonly remoteSendReceipts: RemoteSendReceipts.RemoteSendReceiptPorts;
   readonly followUpCommandOwner: import("../jones/remoteDelegation/FollowUp.ts").FollowUpCommandOwner["Service"];
   readonly recoverCodexFailover: Effect.Effect<void>;
@@ -2189,6 +2195,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
   const publicProjectionStore = yield* ProjectionStoreV2;
   const projectionStore = LegacyDecision.withRetainedRecords(publicProjectionStore, legacyStorage);
+  const usageRecovery = makeUsageLimitRecoveryTransaction(sql, projectionStore);
+  const vetoRecoverySettlement = (command: OrchestrationV2ServerCommand, threadId: ThreadId) =>
+    usageRecovery.store.getOpenForThread(threadId).pipe(
+      mapDispatchError(command),
+      Effect.flatMap((hold) =>
+        hold == null
+          ? Effect.void
+          : Effect.fail(
+              new OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: autoSettlementRecoveryReason(hold.reason ?? hold.state),
+              }),
+            ),
+      ),
+    );
 
   const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
   const startRefusalProbe = yield* Effect.serviceOption(StartRefusalProbe.Probe);
@@ -4551,6 +4573,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
   const awaitsCheckpointCapture = (run: OrchestrationV2Run) =>
     readsPendingCheckpointCapture(run).pipe(Effect.orElseSucceed(() => false));
+  const reconcileUsageLimitSuccessor = Effect.fn("Orchestrator.reconcileUsageLimitSuccessor")(
+    function* (run: OrchestrationV2Run) {
+      const owner = yield* usageRecovery.store.getForSuccessor(run.threadId, run.id);
+      if (owner === null || owner.state === "resolved") return;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          if (run.status === "completed" && run.checkpointId === null) {
+            const capture = yield* effectOutbox.get(`effect:checkpoint.capture:${run.id}`);
+            if (Option.isSome(capture)) {
+              if (capture.value.status === "failed" || capture.value.status === "cancelled")
+                yield* usageRecovery.store.hold({
+                  ...owner,
+                  reason: "checkpoint_unconfirmed",
+                  at: yield* DateTime.now,
+                });
+              if (capture.value.status !== "succeeded") return;
+            } else if (owner.reason === "checkpoint_unconfirmed") return;
+          }
+          yield* usageRecovery.observeSuccessor(run.threadId, run.id, true);
+        }),
+      );
+    },
+  );
 
   const awaitLatestRunCapture = Effect.fn("Orchestrator.awaitLatestRunCapture")(
     function* (threadId: ThreadId) {
@@ -6264,17 +6309,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     if (command.type === "thread.settle") {
+      if (command.guard !== undefined || command.expectedLatestRunId !== undefined)
+        yield* vetoRecoverySettlement(command, command.threadId);
       if (command.guard !== undefined) {
         const blocker = yield* readMonitorSettlementBlocker(
           projectionStore,
           command.threadId,
           command.guard.expectedUpdatedAt,
+          (threadId) =>
+            usageRecovery.store
+              .getOpenForThread(threadId)
+              .pipe(Effect.map((row) => (row == null ? null : (row.reason ?? row.state)))),
         ).pipe(mapDispatchError(command));
         if (blocker !== null)
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: monitorSettlementBlockerMessage[blocker],
+            cause: monitorSettlementBlockerMessage(blocker),
           });
       }
       const projection = yield* loadProjectionForCommand(command, [
@@ -9410,6 +9461,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         return;
       }
+      command = { ...command, modelSelection: run.modelSelection };
     }
 
     if (command.restartContinuationOfRunId !== undefined) {
@@ -9523,6 +9575,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A run the thread queues for itself continues the task of the run that sent it.
     const continuedSourceRunId =
       command.restartContinuationOfRunId ??
+      command.usageLimitContinuationOfRunId ??
+      command.manualContinuationOfRunId ??
       (yield* codexFailover.continuationSourceRunId(command).pipe(mapDispatchError(command)));
     const continuedTaskId = projection.runs.find((run) =>
       continuedSourceRunId === undefined
@@ -20593,6 +20647,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       }
       case "thread.auto-settle": {
+        yield* vetoRecoverySettlement(command, command.threadId);
         const duties = yield* dependencies.duties(command.threadId).pipe(mapDispatchError(command));
         if (duties.outgoing > 0)
           return yield* new OrchestratorDispatchError({
@@ -22068,12 +22123,42 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // Run-end queue release can lag a new send. Durable continuations and unread steers
     // must commit their selection and queue position before the next run is released.
+    const failoverSourceRunId =
+      command.type === "message.dispatch"
+        ? yield* codexFailover.continuationSourceRunId(command).pipe(mapDispatchError(command))
+        : undefined;
+    const recoverySourceRunId =
+      command.type === "message.dispatch"
+        ? (command.usageLimitContinuationOfRunId ??
+          command.manualContinuationOfRunId ??
+          failoverSourceRunId)
+        : undefined;
+    const recoveryBasis =
+      command.type === "message.dispatch" && recoverySourceRunId !== undefined
+        ? yield* usageRecovery.store
+            .getForRun(command.threadId, recoverySourceRunId)
+            .pipe(mapDispatchError(command))
+        : null;
+    const usageLimitClaim =
+      command.type === "message.dispatch" && recoveryBasis != null
+        ? {
+            runId: recoveryBasis.runId,
+            attemptId: recoveryBasis.attemptId,
+            generation: recoveryBasis.generation,
+            kind:
+              command.usageLimitContinuationOfRunId !== undefined
+                ? ("deadline" as const)
+                : failoverSourceRunId !== undefined
+                  ? ("failover" as const)
+                  : ("manual" as const),
+          }
+        : undefined;
     const advancesForSend =
       command.type === "message.dispatch" &&
       command.restartContinuationOfRunId === undefined &&
       command.steerFollowUpOfRunId === undefined &&
-      (yield* codexFailover.continuationSourceRunId(command).pipe(mapDispatchError(command))) ===
-        undefined;
+      failoverSourceRunId === undefined &&
+      usageLimitClaim === undefined;
     const releasesQueue = command.type === "queue.resume" || command.type === "queued-run.start";
     let queueSource: OrchestrationV2Run | null = null;
     if (advancesForSend) {
@@ -22448,6 +22533,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: commandThreadId(command),
           commandType: command.type,
           acceptedAt,
+          ...(usageLimitClaim === undefined ? {} : { usageLimitClaim }),
+          ...(command.type === "thread.auto-settle" ||
+          (command.type === "thread.settle" &&
+            (command.guard !== undefined || command.expectedLatestRunId !== undefined))
+            ? { automaticSettlement: true }
+            : {}),
+          ...((command.type === "thread.metadata.update" && command.limitRecovery !== undefined) ||
+          (command.type === "message.dispatch" &&
+            command.usageLimitContinuationOfRunId !== undefined &&
+            plan.events.some(
+              (event) =>
+                event.type === "thread.metadata-updated" &&
+                event.payload.limitRecovery?.requestId === command.commandId,
+            ))
+            ? { usageLimitChoice: true }
+            : {}),
           ...(scopedStopSequence === undefined ? {} : { scopedStopSequence }),
           ...(plan.scopedStop === undefined ? {} : { scopedStop: plan.scopedStop }),
           ...(command.type === "message.dispatch" &&
@@ -23102,6 +23203,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
     const intent = projection.thread.selfSettlement;
     if (intent == null) return;
+    const recovery = yield* usageRecovery.store.getOpenForThread(threadId);
     const receipt = yield* commandReceipts.getByCommandId(intent.commandId);
     if (
       Option.isNone(receipt) ||
@@ -23119,8 +23221,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection,
       acceptedAt: receipt.value.acceptedAt,
       duties: yield* dependencies.duties(threadId),
+      usageLimitRecoveryReason: recovery == null ? null : (recovery.reason ?? recovery.state),
     });
-    if (disposition === "ignore") return;
+    if (disposition === "ignore" || disposition === "hold") return;
     if (disposition === "cancel") return yield* cancelSelfSettlement(threadId);
     const latest = projection.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
     if (latest === undefined) return;
@@ -23132,6 +23235,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }).pipe(
       Effect.catch((cause) =>
         Effect.gen(function* () {
+          if ((yield* usageRecovery.store.getOpenForThread(threadId)) !== null) return;
           yield* cancelSelfSettlement(threadId);
           yield* Effect.logWarning("Self-settlement was cancelled at completion", {
             threadId,
@@ -23169,6 +23273,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* dispatchWithReceiptEffect({ type: "queue.resume", threadId, commandId });
     yield* plannedContinuity.value.finishQueue(threadId);
   });
+  const recoverUsageLimitObligations = Effect.gen(function* () {
+    yield* usageRecovery.recover();
+    for (const row of yield* usageRecovery.store.listAdmitted()) {
+      if (row.successorRunId === null) continue;
+      const run = yield* projectionStore.getRun(row.threadId, row.successorRunId);
+      if (run !== undefined) yield* reconcileUsageLimitSuccessor(run);
+    }
+  }).pipe(Effect.mapError((cause) => new UsageLimitRecoveryStartupError({ cause })));
   const recoverPlannedUpdateQueues = Effect.gen(function* () {
     if (Option.isNone(plannedContinuity)) return;
     for (const threadId of yield* plannedContinuity.value.queueThreadIds)
@@ -23240,6 +23352,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         delegatedTaskTerminalStatus(run.status) !== null &&
         !(yield* awaitsCheckpointCapture(run))
       ) {
+        if (run.status === "completed")
+          yield* reconcileUsageLimitSuccessor(run).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Usage-limit successor completion remains held", {
+                threadId,
+                runId: run.id,
+                cause,
+              }),
+            ),
+          );
         // Before the parent hears of the failure: a pending continuation keeps the task open.
         if (run.status === "failed" && run.restartContinuationOfRunId !== undefined) {
           yield* threadDispatch.withLock(threadId, retryContinuationStart(threadId, run.id)).pipe(
@@ -24204,6 +24326,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     requestWorkMode,
     requestSelfSettlement,
     recoverSelfSettlements,
+    recoverUsageLimitObligations,
     remoteSendReceipts,
     followUpCommandOwner,
     recoverCodexFailover: codexFailover.recoverCodexFailover,

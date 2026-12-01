@@ -714,6 +714,7 @@ it.effect.each([
             }),
             Layer.mock(Orchestrator.OrchestratorV2)({
               ...unusedCorePorts(),
+              recoverUsageLimitObligations: record("usage-limit-obligations"),
               recoverCodexFailover: record("failover"),
               recoverSelfSettlements: record("self-settlement"),
               recoverDelegatedTasks: record("delegation"),
@@ -789,6 +790,7 @@ it.effect.each([
               "settings",
               "legacy",
               "recovery",
+              "usage-limit-obligations",
               "failover",
               "self-settlement",
               "delegation",

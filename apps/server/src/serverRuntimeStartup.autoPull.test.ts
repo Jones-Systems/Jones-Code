@@ -147,6 +147,7 @@ it.effect("parks automatic pull until activation without delaying command readin
           ...unusedCorePorts(),
           recoverCodexFailover: Effect.void,
           recoverSelfSettlements: Effect.void,
+          recoverUsageLimitObligations: Effect.void,
           recoverDelegatedTasks: Effect.void,
           recoverRemoteTaskQuestions: Effect.void,
           recoverPlannedUpdateQueues: Effect.void,

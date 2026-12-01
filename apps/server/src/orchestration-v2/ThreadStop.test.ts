@@ -1420,65 +1420,82 @@ it.effect("task Stop disarms its pending usage-limit continuation before reset",
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const events = yield* EventSink.EventSinkV2;
     const threadId = ThreadId.make("thread:owned-stop-usage-limit");
     yield* createWatchingThread(threadId, 34);
     yield* send(threadId, "original", "start_immediately");
     const before = yield* orchestrator.getThreadProjection(threadId);
     const [run] = before.runs;
+    assert.isDefined(run);
+    const attempt = before.attempts.find((row) => row.id === run.activeAttemptId);
+    assert.isDefined(attempt);
     const now = yield* DateTime.now;
     const reset = DateTime.add(now, { minutes: 1 });
     const resetAt = DateTime.formatIso(reset);
-    yield* projections.apply({
-      id: EventId.make("event:owned-stop-usage-limit-failed"),
-      type: "run.updated",
-      threadId,
-      runId: run!.id,
-      occurredAt: now,
-      payload: { ...run!, status: "failed", completedAt: now },
-    });
-    yield* projections.apply({
-      id: EventId.make("event:owned-stop-usage-limit-error"),
-      type: "turn-item.updated",
-      threadId,
-      runId: run!.id,
-      occurredAt: now,
-      payload: {
-        id: TurnItemId.make("item:owned-stop-usage-limit-error"),
-        type: "error",
-        threadId,
-        runId: run!.id,
-        nodeId: run!.rootNodeId,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 2,
-        status: "failed",
-        title: "Usage limit",
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        failure: {
-          class: "usage_limit",
-          message: "Limit reached",
-          code: null,
-          retryable: null,
-          resetAt,
+    yield* events.write({
+      events: [
+        {
+          id: EventId.make("event:owned-stop-usage-limit-failed"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "failed", completedAt: now },
         },
-      },
+        {
+          id: EventId.make("event:owned-stop-usage-limit-attempt-failed"),
+          type: "run-attempt.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...attempt, status: "failed", completedAt: now },
+        },
+        {
+          id: EventId.make("event:owned-stop-usage-limit-error"),
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:owned-stop-usage-limit-error"),
+            type: "error",
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "failed",
+            title: "Usage limit",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              message: "Limit reached",
+              code: null,
+              retryable: null,
+              resetAt,
+            },
+          },
+        },
+      ],
     });
     yield* orchestrator.autoArmLimitRecovery({
       commandId: CommandId.make("command:arm-owned-limit-reset"),
       threadId,
-      limitRecovery: { runId: run!.id, resetAt, autoResume: true },
+      limitRecovery: { runId: run.id, resetAt, autoResume: true },
     });
     const armed = (yield* projections.getLimitRecoveryCandidates({
       now: reset,
       autoResume: true,
       snooze: false,
-    })).find((row) => row.id === threadId)!;
-    const scheduled = limitRecoveryCommand(armed, true, DateTime.toEpochMillis(reset))!;
-    assert.equal(scheduled.type, "message.dispatch");
+    })).find((row) => row.id === threadId);
+    assert.isDefined(armed);
+    const scheduled = limitRecoveryCommand(armed, true, DateTime.toEpochMillis(reset));
+    assert(scheduled?.type === "message.dispatch");
     yield* orchestrator
       .dispatch({
         type: "thread.stop",
@@ -1488,17 +1505,18 @@ it.effect("task Stop disarms its pending usage-limit continuation before reset",
       .pipe(
         Effect.provideService(ScopedTaskStop, {
           kind: "linked",
-          originalRunId: run!.id,
+          originalRunId: run.id,
           verify: () => Effect.succeed(true),
         }),
       );
+    assert.isFalse((yield* projections.getThread(threadId)).limitRecovery?.autoResume);
     yield* TestClock.adjust("1 minute");
     yield* orchestrator.dispatch(scheduled);
     const stopped = yield* orchestrator.getThreadProjection(threadId);
     assert.isFalse(stopped.thread.limitRecovery?.autoResume);
     assert.deepEqual(
       stopped.runs.map(({ id }) => id),
-      [run!.id],
+      [run.id],
     );
   }).pipe(Effect.provide(layerTest)),
 );

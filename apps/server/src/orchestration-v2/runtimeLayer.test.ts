@@ -6898,6 +6898,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           // Each subscriber reads every event, as each event sink stream does, and replay means one
           // that subscribes late misses none.
           Layer.mock(Orchestrator.OrchestratorV2)({
+            recoverUsageLimitObligations: orchestrator.recoverUsageLimitObligations,
             remoteSendReceipts: orchestrator.remoteSendReceipts,
             followUpCommandOwner: orchestrator.followUpCommandOwner,
             dispatch: orchestrator.dispatch,
@@ -14584,6 +14585,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       }
       const projection = yield* orchestrator.getThreadProjection(threadId);
       const run = projection.runs[0]!;
+      const attempt = projection.attempts.find((row) => row.id === run.activeAttemptId);
+      assert.isDefined(attempt);
       const now = yield* DateTime.now;
       const resetAt =
         scenario === "invalid-snooze"
@@ -14601,6 +14604,14 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             threadId,
             occurredAt: now,
             payload: { ...run, status: "failed", completedAt: now },
+          },
+          {
+            id: EventId.make(`recovery:attempt:${scenario}`),
+            type: "run-attempt.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...attempt, status: "failed", completedAt: now },
           },
           {
             id: EventId.make(`recovery:error:${scenario}`),
