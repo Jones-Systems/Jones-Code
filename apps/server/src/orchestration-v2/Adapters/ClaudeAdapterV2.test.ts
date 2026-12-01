@@ -19861,6 +19861,133 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  describe("a CLI that accepts the prompt but never starts it", () => {
+    const providers = Layer.mergeAll(
+      IdAllocator.layer,
+      McpProviderSessions.layer,
+      NodeServices.layer,
+      NodeCrypto.layer,
+    );
+    const startOfferedTurn = Effect.fnUntraced(function* (
+      harness: Effect.Success<typeof makeWakeHarness>,
+      name: string,
+    ) {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make(`attempt-claude-offer-deadline-${name}`),
+        text: "start again",
+        attachments: [],
+      });
+      yield* harness.runtime.startTurn(input);
+      return idAllocator.derive.providerTurn({
+        driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+        nativeTurnId: `turn:${input.attemptId}`,
+      });
+    });
+    const unansweredFailures = (harness: Effect.Success<typeof makeWakeHarness>) =>
+      harness
+        .terminalEvents()
+        .filter(
+          (event) =>
+            event.status === "failed" && event.failure.code === "claude_request_unanswered",
+        );
+
+    it.effect("fails the turn once the silence budget passes with no frame at all", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* startOfferedTurn(harness, "silent");
+        assert.lengthOf(harness.offeredMessages, 1);
+
+        yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 1);
+        yield* yieldTicks(50);
+        assert.lengthOf(harness.terminalEvents(), 0, "failed before the silence budget passed");
+
+        yield* TestClock.adjust(1);
+        yield* yieldTicks(50);
+        // The stop is unconfirmed, so the turn settles once its confirmation timeout passes.
+        yield* TestClock.adjust("1 minute");
+        yield* harness.awaitTerminal(1);
+        const [terminal] = harness.terminalEvents();
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status !== "failed") return;
+        assert.equal(terminal.failure.code, "claude_request_unanswered");
+        assert.equal(terminal.failure.retryable, false);
+        assert.include(terminal.failure.message, "not responding");
+      }).pipe(Effect.provide(providers)),
+    );
+
+    it.effect("does not fail a turn whose first frame arrives before the budget", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* startOfferedTurn(harness, "slow-first-frame");
+
+        yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
+        yield* yieldTicks(50);
+        yield* harness.offerAndWait(
+          claudeSdkFrame({
+            type: "command_lifecycle",
+            command_uuid: harness.promptUuid(0),
+            state: "queued",
+            uuid: "00000000-0000-4000-8000-0000000007c0",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+
+        yield* TestClock.adjust("1 hour");
+        yield* yieldTicks(50);
+        assert.lengthOf(harness.terminalEvents(), 0, "an answered prompt was failed as silence");
+      }).pipe(Effect.provide(providers)),
+    );
+
+    it.effect("keeps a user stop before the budget as an interruption", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const providerTurnId = yield* startOfferedTurn(harness, "stopped");
+
+        yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
+        yield* yieldTicks(50);
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId,
+        });
+        yield* harness.awaitTerminal(1);
+
+        yield* TestClock.adjust("1 hour");
+        yield* yieldTicks(50);
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+        assert.lengthOf(unansweredFailures(harness), 0);
+      }).pipe(Effect.provide(providers)),
+    );
+
+    it.effect("arms no watch for a wake turn, which has its own start deadline", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-offer-deadline-wake"),
+            text: "wake",
+            attachments: [],
+            messageCreatedBy: "agent",
+            messageCreationSource: "provider",
+          }),
+        );
+        assert.lengthOf(harness.offeredMessages, 0);
+
+        yield* TestClock.adjust("1 hour");
+        yield* yieldTicks(50);
+        assert.lengthOf(unansweredFailures(harness), 0);
+        assert.isAtMost(harness.terminalEvents().length, 1);
+      }).pipe(Effect.provide(providers)),
+    );
+  });
+
   // regression: #17531 a mod that holds a tool behind a focused pane must fail the turn, not hang it
   it.effect.each([
     { case: "fails a turn whose mod requests focus for a pane T3 cannot show", focus: true },

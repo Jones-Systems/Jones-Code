@@ -5805,7 +5805,7 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 interface ActiveClaudeTurnContext {
   readonly nativeSessionProof: ClaudeNativeSessionProof | undefined;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
-  // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
+  // Set when the prompt is offered or starts, or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
   // Interrupted once the silence clears, so the session scope stops holding this context.
   unansweredRequestWatch?: Fiber.Fiber<unknown> | undefined;
@@ -7652,6 +7652,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           context.unansweredRequestWatch = undefined;
           return watch === undefined ? Effect.void : Fiber.interrupt(watch);
         };
+
+        // Starts (or restarts) the silence budget; the turn's next root frame clears it.
+        const armUnansweredRequestWatch = Effect.fn("ClaudeAdapterV2.armUnansweredRequestWatch")(
+          function* (context: ActiveClaudeTurnContext) {
+            const since = yield* DateTime.now;
+            context.unansweredRequestSince = since;
+            const previousWatch = context.unansweredRequestWatch;
+            // Only the wait is interruptible: a fired failure runs on its own fiber.
+            context.unansweredRequestWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
+              Effect.andThen(
+                failUnansweredRequest(context, since).pipe(Effect.forkIn(sessionScope)),
+              ),
+              Effect.forkIn(sessionScope),
+            );
+            if (previousWatch !== undefined) yield* Fiber.interrupt(previousWatch);
+            // A turn that settled meanwhile already cleared its watch, so drop the new one too.
+            if ((yield* Ref.get(activeTurn)) !== context) {
+              yield* clearUnansweredRequestWatch(context);
+            }
+          },
+        );
 
         const failStalledTurn = Effect.fn("ClaudeAdapterV2.failStalledTurn")(function* (
           context: ActiveClaudeTurnContext,
@@ -12332,21 +12353,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 requestedQueries.add(input.query);
                 yield* reportStartupPhase("connecting");
               }
-              const since = yield* DateTime.now;
-              context.unansweredRequestSince = since;
-              const previousWatch = context.unansweredRequestWatch;
-              // Only the wait is interruptible: a fired failure runs on its own fiber.
-              context.unansweredRequestWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
-                Effect.andThen(
-                  failUnansweredRequest(context, since).pipe(Effect.forkIn(sessionScope)),
-                ),
-                Effect.forkIn(sessionScope),
-              );
-              if (previousWatch !== undefined) yield* Fiber.interrupt(previousWatch);
-              // A turn that settled meanwhile already cleared its watch, so drop the new one too.
-              if ((yield* Ref.get(activeTurn)) !== context) {
-                yield* clearUnansweredRequestWatch(context);
-              }
+              yield* armUnansweredRequestWatch(context);
             } else if (
               // Background tasks from earlier turns keep streaming while the root request hangs.
               // Only the root starts depth-1 tasks, so such a start (a forked skill) is this turn's.
@@ -16039,6 +16046,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),
                       ),
+                    ),
+                    // A CLI that accepts the prompt but never starts it sends no frame to arm the
+                    // watch; a resume probe's empty prompt may legitimately draw none.
+                    Effect.andThen(
+                      turnInput.resume ? Effect.void : armUnansweredRequestWatch(context),
                     ),
                   );
             if (userMessage !== null && !turnInput.resume) {
