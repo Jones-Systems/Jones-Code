@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/desktop",
-  "version": "0.1.1",
+  "version": "0.0.0-preview.20261106.108",
   "private": true,
   "type": "module",
   "main": "dist-electron/boot.cjs",
@@ -41,5 +41,11 @@
     "tailwindcss": "^4.0.0",
     "vite-plus": "catalog:"
   },
-  "productName": "Jones Code"
+  "productName": "Jones Code",
+  "jonesStartupGateProtocol": 1,
+  "jonesSource": {
+    "repository": "Jones-Systems/Jones-Code",
+    "sha": "6e9e3cc18ac84cb9977732a7d710ade02e5f2051",
+    "tree": "618a556a7893fbca5cd88de00f4d5410b580120d"
+  }
 }
