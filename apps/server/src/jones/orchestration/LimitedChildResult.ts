@@ -19,6 +19,11 @@ export interface LimitedChildResultFacts {
   readonly autoResumeEnabled: boolean;
   readonly childArchived: boolean;
   readonly childSettled: boolean;
+  /** The child's saved provider instance and the limited run's; a resume needs them to match. */
+  readonly childProviderInstanceId: string;
+  readonly runProviderInstanceId: string;
+  /** The sweep abandons a subagent whose parent is settled, archived or deleted. */
+  readonly parentAbandoned: boolean;
   readonly recovery: OrchestrationV2LimitRecovery | null | undefined;
 }
 
@@ -28,11 +33,13 @@ const RESEND_INSTRUCTION =
   /(^|[.!?]\s+)(?:please\s+)?(?:send the message again|resend|try again|retry(?!-))\b[^.!?\n]*[.!?]?/gi;
 
 /**
- * Whether the server will resume the child by itself at the reset: the same conditions under
- * which the recovery sweep arms and resumes a limited thread.
+ * Whether the server will resume the child by itself at the reset: the conditions under which the
+ * recovery sweep arms it and the resume is not declined for good (instance still matches).
  */
 function resumesAutomatically(facts: LimitedChildResultFacts, resetAt: string): boolean {
   if (!facts.autoResumeEnabled || facts.childArchived || facts.childSettled) return false;
+  if (facts.parentAbandoned || facts.childProviderInstanceId !== facts.runProviderInstanceId)
+    return false;
   const resetMs = Date.parse(resetAt);
   if (!Number.isFinite(resetMs) || resetMs <= facts.runEndedAtMs) return false;
   const { recovery } = facts;

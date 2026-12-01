@@ -68,9 +68,10 @@ export function limitResumeStartedWork(outcome: LimitResumeDispatchOutcome): boo
 }
 
 /**
- * Whether a failed arm or resume was a deliberate refusal by the decider, which repeating the
- * same command cannot change. Other failures, such as a storage error, may be transient and are
- * retried on the next tick.
+ * Whether a failed arm or resume was a decider refusal, which repeating the same command cannot
+ * change. Decider refusals carry a user-facing string `cause`; the dispatch path also wraps
+ * transient failures (storage busy, capability reads) in the same error with an object cause,
+ * and those are retried on the next tick.
  */
 export function limitRecoveryRefused(cause: Cause.Cause<unknown>): boolean {
   const error = Cause.findErrorOption(cause);
@@ -79,6 +80,8 @@ export function limitRecoveryRefused(cause: Cause.Cause<unknown>): boolean {
     typeof error.value === "object" &&
     error.value !== null &&
     "_tag" in error.value &&
-    error.value._tag === "OrchestratorDispatchError"
+    error.value._tag === "OrchestratorDispatchError" &&
+    "cause" in error.value &&
+    typeof error.value.cause === "string"
   );
 }

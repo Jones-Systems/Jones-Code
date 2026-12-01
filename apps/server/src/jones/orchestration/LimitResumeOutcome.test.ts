@@ -113,8 +113,16 @@ describe("limitResumeStartedWork", () => {
 });
 
 describe("limitRecoveryRefused", () => {
-  it("recognizes a decider refusal but not an unexpected failure", () => {
-    assert.isTrue(limitRecoveryRefused(Cause.fail({ _tag: "OrchestratorDispatchError" })));
+  const dispatchError = (cause: unknown) =>
+    Cause.fail({ _tag: "OrchestratorDispatchError", cause });
+
+  it("recognizes a decider refusal, which carries a string cause", () => {
+    assert.isTrue(limitRecoveryRefused(dispatchError("This thread can no longer be resumed.")));
+  });
+
+  it("does not treat a wrapped transient failure as a refusal", () => {
+    assert.isFalse(limitRecoveryRefused(dispatchError({ _tag: "SqlError", message: "busy" })));
+    assert.isFalse(limitRecoveryRefused(dispatchError(undefined)));
     assert.isFalse(limitRecoveryRefused(Cause.fail({ _tag: "OrchestratorProjectionError" })));
     assert.isFalse(limitRecoveryRefused(Cause.die(new Error("storage"))));
   });

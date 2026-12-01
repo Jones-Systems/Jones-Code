@@ -19900,10 +19900,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           failure: latestRootProviderFailure(limitedRun, childProjection.turnItems),
           runId: childRun.id,
           runEndedAtMs: DateTime.toEpochMillis(childRun.completedAt ?? childRun.requestedAt),
-          autoResumeEnabled: (yield* serverSettings.getSettings.pipe(Effect.orDie))
-            .autoResumeLimitedThreads,
+          // A cosmetic note must not abort result delivery; without settings, leave the text alone.
+          autoResumeEnabled: yield* serverSettings.getSettings.pipe(
+            Effect.map((settings) => settings.autoResumeLimitedThreads),
+            Effect.orElseSucceed(() => false),
+          ),
           childArchived: childControls.thread.archivedAt !== null,
           childSettled: childControls.thread.settledOverride === "settled",
+          childProviderInstanceId: childControls.thread.providerInstanceId,
+          runProviderInstanceId: childRun.providerInstanceId,
+          parentAbandoned:
+            parentTask.thread.settledOverride === "settled" ||
+            parentTask.thread.archivedAt !== null ||
+            parentTask.thread.deletedAt !== null,
           recovery: childControls.thread.limitRecovery,
         }),
       };

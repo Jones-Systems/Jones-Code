@@ -192,9 +192,24 @@ describe("declined resume", () => {
   it.effect("does not re-sweep every tick after a refused dispatch", () =>
     Effect.gen(function* () {
       const extraSweeps = yield* declinedResumeSweep(() =>
-        Effect.fail({ _tag: "OrchestratorDispatchError" }),
+        Effect.fail({
+          _tag: "OrchestratorDispatchError",
+          cause: "This thread can no longer be resumed from that run.",
+        }),
       );
       assert.equal(extraSweeps, 0);
+    }),
+  );
+
+  it.effect("keeps retrying a dispatch error that wraps a transient failure", () =>
+    Effect.gen(function* () {
+      const extraSweeps = yield* declinedResumeSweep(() =>
+        Effect.fail({
+          _tag: "OrchestratorDispatchError",
+          cause: { _tag: "SqlError", message: "database is busy" },
+        }),
+      );
+      assert.isAbove(extraSweeps, 1);
     }),
   );
 

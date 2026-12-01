@@ -17,6 +17,9 @@ const facts = (overrides: Partial<LimitedChildResultFacts> = {}): LimitedChildRe
   autoResumeEnabled: true,
   childArchived: false,
   childSettled: false,
+  childProviderInstanceId: "claudeAgent",
+  runProviderInstanceId: "claudeAgent",
+  parentAbandoned: false,
   recovery: null,
   ...overrides,
 });
@@ -31,6 +34,11 @@ const unchanged: ReadonlyArray<{
   { name: "auto-resume is off", overrides: { autoResumeEnabled: false } },
   { name: "the child is archived", overrides: { childArchived: true } },
   { name: "the child is settled", overrides: { childSettled: true } },
+  {
+    name: "the child moved to another provider instance",
+    overrides: { childProviderInstanceId: "claudeAgent_jace" },
+  },
+  { name: "the parent is settled, archived or deleted", overrides: { parentAbandoned: true } },
   {
     name: "the reset is not after the run ended",
     overrides: { runEndedAtMs: Date.parse(resetAt) },
@@ -64,7 +72,7 @@ describe("limitedChildResultText", () => {
     );
   });
 
-  it("strips other providers' retry sentences too", () => {
+  it("strips a sentence that starts with another provider's retry instruction", () => {
     assert.equal(
       limitedChildResultText(withMessage("Grok usage limit reached. Try again later.")),
       `Grok usage limit reached.\n\n${note}`,
