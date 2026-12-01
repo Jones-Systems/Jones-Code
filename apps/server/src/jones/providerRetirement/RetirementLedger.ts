@@ -78,6 +78,16 @@ export function makeRetirementLedger() {
           record.threadIds.has(threadId) &&
           (destinationKey === undefined || destinationKey === record.conversationKey),
       ),
+    /** Any unfinished retirement of this session's runtime or of this thread's writer. */
+    pendingFor: (input: {
+      readonly providerSessionId: ProviderSessionId;
+      readonly threadId: ThreadId;
+    }) =>
+      [...pending].some(
+        (record) =>
+          record.providerSessionId === input.providerSessionId ||
+          record.threadIds.has(input.threadId),
+      ),
     completeScope: (scope: Scope.Closeable) =>
       Effect.forEach(
         [...pending].filter((record) => record.scope === scope),

@@ -389,7 +389,7 @@ describe("voice review composition and actions", () => {
     expect(actions.hasLocalWork).toBe(false);
   });
 
-  it("settles an unchanged revision as not applied after the settle window and sends only on a new explicit action", async () => {
+  it("settles an unchanged revision as unobserved after the settle window and sends only on a new explicit action", async () => {
     using clock = manualClock();
     const paused = draft({ state: "paused" });
     const mutate = vi
@@ -412,7 +412,7 @@ describe("voice review composition and actions", () => {
     await actions.reconcile();
     expect(actions.uncertain).toBe(false);
     expect(actions.reviewRequired).toBe(false);
-    expect(actions.error).toContain("did not take effect");
+    expect(actions.error).toContain("No change was observed after every deadline");
     expect(mutate).toHaveBeenCalledTimes(1);
 
     await actions.act("send-now");
@@ -441,7 +441,7 @@ describe("voice review composition and actions", () => {
     expect(mutate).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the edit lease and local text when an unconfirmed save settles as not applied", async () => {
+  it("keeps the edit lease and local text when an unconfirmed save settles unobserved", async () => {
     using clock = manualClock();
     const mutate = vi
       .fn<VoiceReviewTransport["mutate"]>()

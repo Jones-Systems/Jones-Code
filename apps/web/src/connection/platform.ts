@@ -46,7 +46,7 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
 
 import { APP_VERSION } from "../branding";
-import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
+import { refreshDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import {
   readPrimaryEnvironmentTarget,
@@ -457,8 +457,9 @@ const layerCapabilities = Layer.effectContext(
       deviceId: Effect.succeedNone,
     });
     const primaryAuth = ClientCapabilities.PrimaryEnvironmentAuth.of({
+      // Jones: each connection attempt re-asks, so a revoked desktop session is replaced.
       bearerToken: Effect.tryPromise({
-        try: readDesktopPrimaryBearerToken,
+        try: refreshDesktopPrimaryBearerToken,
         catch: (cause) =>
           new ConnectionTransientError({
             reason: "remote-unavailable",

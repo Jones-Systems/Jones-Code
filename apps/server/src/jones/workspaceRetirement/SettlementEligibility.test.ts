@@ -38,6 +38,11 @@ it.effect.each([
   "pending",
   "running",
   "failed",
+  "failed-run",
+  "rolled-back-run",
+  "failed-run-pending-capture",
+  "rolled-back-run-running-capture",
+  "completed-run-without-checkpoint",
 ] as const)("default-unconfigured retirement qualification keeps the real %s protections", (mode) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -63,6 +68,25 @@ it.effect.each([
               mode === "failed" ? "failed" : "completed",
               mode === "failed" ? 1 : 0,
             );
+        }
+        if (mode.includes("-run")) {
+          // The latest run's terminal status; capture evidence is the durable outbox effect.
+          const status = mode.startsWith("failed")
+            ? "failed"
+            : mode.startsWith("rolled-back")
+              ? "rolled_back"
+              : "completed";
+          const now = DateTime.formatIso(DateTime.nowUnsafe());
+          yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES ('fixture-run',${threadId},1,'codex',${status},${now},${now},'{}')`;
+          const capture = mode.endsWith("-pending-capture")
+            ? "pending"
+            : mode.endsWith("-running-capture")
+              ? "running"
+              : null;
+          if (capture !== null)
+            yield* sql`INSERT INTO orchestration_v2_effect_outbox (effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,created_at,updated_at) VALUES ('effect:checkpoint.capture:fixture-run','command:effect:checkpoint.capture:fixture-run',${threadId},'checkpoint.capture',${JSON.stringify({ type: "checkpoint.capture", runId: "fixture-run", scopeId: "fixture-scope" })},${capture},0,${now},${now},${now})`;
+          // A terminal capture effect for an earlier run cannot hold.
+          yield* sql`INSERT INTO orchestration_v2_effect_outbox (effect_id,command_id,thread_id,effect_type,payload_json,status,attempt_count,available_at,created_at,updated_at,completed_at) VALUES ('effect:checkpoint.capture:earlier','command:effect:checkpoint.capture:earlier',${threadId},'checkpoint.capture',${JSON.stringify({ type: "checkpoint.capture", runId: "earlier", scopeId: "fixture-scope" })},'failed',1,${now},${now},${now},${now})`;
         }
         if (mode === "dirty") yield* f.fs.writeFileString(f.linked + "/tracked", "dirty");
         if (mode === "untracked") yield* f.fs.writeFileString(f.linked + "/novel", "untracked");
@@ -173,9 +197,11 @@ it.effect.each([
           );
         }
         const result = yield* request;
-        if (["clean", "legacy", "lifecycle-only"].includes(mode))
-          expect(result.outcome.state).toBe("proposed");
+        if (["clean", "legacy", "lifecycle-only", "failed-run", "rolled-back-run"].includes(mode))
+          expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("proposed");
         else expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("held");
+        if (mode.includes("-capture") || mode === "completed-run-without-checkpoint")
+          expect(result.outcome.reasonCodes).toContain("final_checkpoint_unfinished");
         if (mode === "legacy")
           expect(
             yield* sql`SELECT * FROM jones_workspace_retirement_intents WHERE thread_id='historical'`,

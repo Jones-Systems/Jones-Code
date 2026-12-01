@@ -60,6 +60,16 @@ import {
 
 const PENDING_LIMIT = 50;
 const terminalStates: ReadonlySet<string> = new Set(["released", "deleted", "expired"]);
+export const RELEASED_WAITING_LABEL = "Released · waiting for the Queued read";
+
+/** The observation with the highest revision; earlier candidates win a tie. */
+function newestDraft(...candidates: readonly (VoiceReviewDraft | undefined)[]) {
+  let newest: VoiceReviewDraft | undefined;
+  for (const candidate of candidates) {
+    if (candidate && (!newest || candidate.revision > newest.revision)) newest = candidate;
+  }
+  return newest;
+}
 
 /** An immutable view of one draft's action controller, rebuilt whenever it changes. */
 interface PendingDraftView {
@@ -176,9 +186,9 @@ class PendingDraftStore {
 }
 
 /**
- * The Pending stage for one environment: voice drafts held before release, shown as a list
- * with one detail pane. It stays mounted while other stages are open so local edits and
- * uncertain outcomes are retained, and reports them to the page leave guard.
+ * The Pending stage for one environment. It stays mounted on every pane to keep local work.
+ * Rows show the newest list or controller revision. A draft seen released stays read-only and
+ * uncounted until `recentDraftIds` has it; `onReleased` fires when one is released or leaves.
  */
 export function EnvironmentVoiceReview({
   environmentId,
@@ -189,6 +199,8 @@ export function EnvironmentVoiceReview({
   listView,
   linkedKey,
   onLinkSelection,
+  onReleased,
+  recentDraftIds,
 }: {
   environmentId: EnvironmentId;
   pane?: "pending" | "queued" | "sent";
@@ -198,6 +210,9 @@ export function EnvironmentVoiceReview({
   listView?: PromptListView | undefined;
   linkedKey?: string | undefined;
   onLinkSelection?: ((key: string) => void) | undefined;
+  onReleased?: (() => void) | undefined;
+  /** Draft IDs in the latest recent read; null while unknown. Omit to drop released rows. */
+  recentDraftIds?: ReadonlySet<string> | null | undefined;
 }) {
   const { fetchList, transport, review } = useVoiceReview(environmentId);
   const [drafts, setDrafts] = useState<readonly VoiceReviewDraft[]>([]);
@@ -249,6 +264,54 @@ export function EnvironmentVoiceReview({
   useEffect(() => {
     store.sync(drafts);
   }, [store, drafts]);
+  const retainReleased = recentDraftIds !== undefined;
+  // Drafts observed released, until the recent read shows them; null once it has.
+  const [released, setReleased] = useState<ReadonlyMap<string, VoiceReviewDraft | null>>(
+    () => new Map(),
+  );
+  const observedReleased = [...[...views.values()].map((view) => view.draft), ...drafts].filter(
+    (draft) => draft.state === "released",
+  );
+  if (retainReleased) {
+    let next: Map<string, VoiceReviewDraft | null> | null = null;
+    for (const draft of observedReleased) {
+      const known = (next ?? released).get(draft.id);
+      if (known === null || (known && known.revision >= draft.revision)) continue;
+      if (next === null) next = new Map(released);
+      next.set(draft.id, draft);
+    }
+    for (const [id, draft] of next ?? released) {
+      if (draft === null || !recentDraftIds?.has(id)) continue;
+      if (next === null) next = new Map(released);
+      next.set(id, null);
+    }
+    if (next) setReleased(next);
+  }
+  const announced = useRef(new Set<string>());
+  const previousPending = useRef<ReadonlySet<string> | null>(null);
+  const notifyReleased = useEffectEvent(() => onReleased?.());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Ask the owner of the recent read for one read when a draft is released or leaves Pending.
+  useEffect(() => {
+    const listed = new Set(
+      drafts.filter((draft) => !terminalStates.has(draft.state)).map(({ id }) => id),
+    );
+    const departed = [
+      ...[...views.values()]
+        .map((view) => view.draft)
+        .filter((draft) => draft.state === "released")
+        .map(({ id }) => id),
+      ...drafts.filter((draft) => draft.state === "released").map(({ id }) => id),
+      ...[...(previousPending.current ?? [])].filter((id) => !listed.has(id)),
+    ];
+    previousPending.current = listed;
+    let fire = false;
+    for (const id of departed) {
+      if (announced.current.has(id)) continue;
+      announced.current.add(id);
+      fire = true;
+    }
+    if (fire) notifyReleased();
+  }, [drafts, views]);
   const dirty = [...views.values()].some((view) => view.dirty);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Report retained local work to the page leave guard.
   useEffect(() => {
@@ -256,7 +319,32 @@ export function EnvironmentVoiceReview({
   }, [dirty, onDirtyChange]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the page leave guard when this environment's pending stage unmounts.
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
-  const pendingCount = loading && drafts.length === 0 ? null : pending.length;
+  const pendingIds = new Set(pending.map(({ id }) => id));
+  const listedById = new Map(drafts.map((draft) => [draft.id, draft]));
+  const items: PromptItem[] = [];
+  const releasedWaiting = new Set<string>();
+  let counted = 0;
+  const candidateIds = new Set([
+    ...pending.map(({ id }) => id),
+    ...[...views.values()].filter((view) => view.dirty).map((view) => view.draft.id),
+    ...(retainReleased ? [...released].flatMap(([id, draft]) => (draft ? [id] : [])) : []),
+  ]);
+  for (const id of candidateIds) {
+    const view = views.get(id);
+    const draft = newestDraft(view?.draft, listedById.get(id), released.get(id) ?? undefined);
+    if (!draft) continue;
+    const dirty = view?.dirty ?? false;
+    if (draft.state === "released" && !dirty) {
+      if (!retainReleased || recentDraftIds?.has(id)) continue;
+      releasedWaiting.add(id);
+    } else if (terminalStates.has(draft.state) && !dirty) {
+      continue;
+    } else if (!terminalStates.has(draft.state) && pendingIds.has(id)) {
+      counted++;
+    }
+    items.push(pendingPromptItem(draft));
+  }
+  const pendingCount = loading && drafts.length === 0 ? null : counted;
   const qualifier: PromptCount["qualifier"] =
     unavailable || error !== null ? "?" : drafts.length >= PENDING_LIMIT ? "+" : "";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish the pending count to the page tabs when it changes.
@@ -264,12 +352,6 @@ export function EnvironmentVoiceReview({
     onPendingCountChange?.(pendingCount === null ? null : { count: pendingCount, qualifier });
   }, [pendingCount, qualifier, onPendingCountChange]);
 
-  const pendingIds = new Set(pending.map(({ id }) => id));
-  // Group by the controller's draft, which can be newer than this list sample.
-  const items = pending.map((draft) => pendingPromptItem(views.get(draft.id)?.draft ?? draft));
-  for (const view of views.values()) {
-    if (view.dirty && !pendingIds.has(view.draft.id)) items.push(pendingPromptItem(view.draft));
-  }
   const blocked = unavailable || error !== null;
   const localAttention = (item: PromptItem) => {
     const view = item.draft ? views.get(item.draft.id) : undefined;
@@ -312,9 +394,9 @@ export function EnvironmentVoiceReview({
   const formatTime = usePromptTime();
   const rows = (item: PromptItem): PromptRowView => {
     const view = item.draft ? views.get(item.draft.id) : undefined;
-    const draft = view?.draft ?? item.draft!;
+    const draft = item.draft!;
     const seconds = remainingSeconds(draft, Math.max(0, now - (view?.observedAt ?? now)));
-    const status = draftStatus(draft, {
+    const observed = draftStatus(draft, {
       seconds,
       busy: view?.busy ?? false,
       uncertain: view?.uncertain ?? false,
@@ -322,6 +404,9 @@ export function EnvironmentVoiceReview({
       ownsEdit: view?.ownsEdit ?? false,
       unavailable: blocked,
     });
+    const status = releasedWaiting.has(draft.id)
+      ? { ...observed, label: RELEASED_WAITING_LABEL }
+      : observed;
     const text = view?.effectiveText ?? draft.text;
     return {
       key: item.key,
@@ -475,7 +560,7 @@ function PendingPromptDetail({
   const instructionsId = useId();
   const workstreamPickerId = useId();
   const [routingOpen, setRoutingOpen] = useState(false);
-  const draft = view?.draft ?? item.draft!;
+  const draft = newestDraft(view?.draft, item.draft ?? undefined)!;
   const destination = displayText(draft.routing_target, "Destination not observed yet");
   const ownsEdit = view?.ownsEdit ?? false;
   const editing = ownsEdit && draft.state === "editing";
@@ -517,7 +602,9 @@ function PendingPromptDetail({
     unavailable,
   });
   const reason = !view
-    ? "Preparing prompt actions…"
+    ? terminal
+      ? null
+      : "Preparing prompt actions…"
     : unavailable
       ? "Server disconnected or voice review unavailable. Actions are unavailable."
       : view.busy
@@ -707,7 +794,11 @@ function PendingPromptDetail({
           ) : null}
           <p>The voice source verifies the receiving thread when you send.</p>
           {routingOpen ? (
-            <RoutingDiagnostics draftId={draft.id} fetchDiagnostics={fetchDiagnostics} />
+            <RoutingDiagnostics
+              draftId={draft.id}
+              currentRevision={draft.revision}
+              fetchDiagnostics={fetchDiagnostics}
+            />
           ) : null}
         </PromptDisclosure>
       }
@@ -798,9 +889,12 @@ export interface VoiceReviewMetadata {
   readonly review: ReturnType<typeof useVoiceReview>["review"];
 }
 
+const RECENT_POLL_MS = 10_000;
+
 /**
- * Recent voice prompts and their Workstream labels, polled every 10 seconds while visible. A
- * failed label read is reported separately so it disables only Workstream corrections.
+ * Recent prompts and labels, polled every 10 s while visible; labels keep their last good value.
+ * One read at a time: a tick is skipped while one runs. `refresh()` during a read queues one
+ * trailing read and resolves with it, so a caller's write is never reconciled by an older read.
  */
 export function useVoiceReviewMetadata(
   environmentId: EnvironmentId,
@@ -812,36 +906,79 @@ export function useVoiceReviewMetadata(
   const [workstreams, setWorkstreams] = useState<ThreadRegistryWorkstreams | null>(null);
   const [recentFailed, setRecentFailed] = useState(false);
   const [labelsFailed, setLabelsFailed] = useState(false);
-  const metadataRequest = useRef(0);
-  const refresh = async () => {
-    const request = ++metadataRequest.current;
-    const results = await Promise.allSettled([
-      review.recent(),
-      review.registry(),
-      review.workstreams(),
+  // Incremented on unmount or disable so late results are ignored.
+  const generation = useRef(0);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const trailing = useRef<Promise<void> | null>(null);
+  const read = async () => {
+    const fence = generation.current;
+    const live = () => fence === generation.current;
+    const prompts = review.recent().then(
+      (value) => {
+        if (!live()) return;
+        setRecent(value);
+        setRecentFailed(false);
+      },
+      (cause: unknown) => {
+        if (live()) setRecentFailed(true);
+        throw cause;
+      },
+    );
+    const threads = review.registry().then((value) => {
+      if (live()) setRegistry(value);
+    });
+    const labels = review.workstreams().then((value) => {
+      if (live()) setWorkstreams(value);
+    });
+    const [promptsResult, threadsResult, labelsResult] = await Promise.allSettled([
+      prompts,
+      threads,
+      labels,
     ]);
-    if (request !== metadataRequest.current) throw new Error("Metadata read superseded");
-    const [prompts, threads, labels] = results;
-    if (prompts.status === "fulfilled") setRecent(prompts.value);
-    setRecentFailed(prompts.status === "rejected");
-    setRegistry(threads.status === "fulfilled" ? threads.value : null);
-    setWorkstreams(labels.status === "fulfilled" ? labels.value : null);
-    setLabelsFailed(threads.status === "rejected" || labels.status === "rejected");
-    if (results.some((result) => result.status === "rejected"))
+    if (!live()) return;
+    setLabelsFailed(threadsResult.status === "rejected" || labelsResult.status === "rejected");
+    if ([promptsResult, threadsResult, labelsResult].some(({ status }) => status === "rejected"))
       throw new Error("Metadata unavailable");
   };
-  const refreshFromPoll = useEffectEvent(refresh);
+  const start = () => {
+    const run: Promise<void> = read().finally(() => {
+      if (inFlight.current === run) inFlight.current = null;
+    });
+    inFlight.current = run;
+    return run;
+  };
+  const refresh = () => {
+    const current = inFlight.current;
+    if (current === null) return start();
+    if (trailing.current === null) {
+      const fence = generation.current;
+      const next: Promise<void> = current
+        .catch(() => undefined)
+        .then(() => {
+          if (trailing.current === next) trailing.current = null;
+          return fence === generation.current ? start() : undefined;
+        });
+      trailing.current = next;
+    }
+    return trailing.current;
+  };
+  const refreshFromPoll = useEffectEvent(() => {
+    if (inFlight.current !== null || trailing.current !== null) return;
+    void start().catch(() => undefined);
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own metadata polling and visibility listeners, fencing responses when the page unmounts.
   useEffect(() => {
     if (!enabled) return;
     const poll = () => {
-      if (document.visibilityState === "visible") void refreshFromPoll().catch(() => undefined);
+      if (document.visibilityState === "visible") refreshFromPoll();
     };
     poll();
-    const timer = window.setInterval(poll, 10000);
+    const timer = window.setInterval(poll, RECENT_POLL_MS);
     document.addEventListener("visibilitychange", poll);
     return () => {
-      metadataRequest.current++;
+      generation.current++;
+      inFlight.current = null;
+      trailing.current = null;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", poll);
     };
