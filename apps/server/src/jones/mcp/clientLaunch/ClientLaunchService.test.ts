@@ -1039,6 +1039,60 @@ it.effect("C2: launch, lookup and fence find a key recorded under the suffixed n
   }).pipe(Effect.provide(harnessWithLaunchLinks())),
 );
 
+it.effect("a historical fence survives a credential change without a launch claim", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const first = credential("first-credential");
+    const namespace = `thread:${first.caller!.id}:subagent`;
+    const historical = yield* ClientLaunch.fence(namespace, input.clientRequestId);
+    assert.equal(historical.basis, "fence");
+    assert.isFalse(historical.claimed);
+
+    const retry = credential("replacement-credential");
+    assert.deepEqual(yield* ClientLaunch.lookupForCaller(retry, input.clientRequestId), historical);
+    assert.deepEqual(yield* ClientLaunch.fenceForCaller(retry, input.clientRequestId), historical);
+    const failure = yield* ClientLaunch.launch(input, retry, modes, gate).pipe(Effect.flip);
+    assert.equal(failure.code, "launch_fenced");
+    const canonical = `thread:${first.caller!.id}`;
+    assert.equal((yield* ClientLaunch.lookup(canonical, input.clientRequestId)).state, "absent");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("an ambiguous bare fence blocks reuse without attributing it to either caller", () =>
+  Effect.gen(function* () {
+    const first = (yield* threadCredentialCallers())("first-credential");
+    const threadId = ThreadId.make(`${first.caller!.id}:subagent`);
+    yield* first.threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-suffix-fence-caller"),
+      threadId,
+      projectId,
+      title: "Another caller",
+      modelSelection,
+      runtimeMode: modes.runtimeMode,
+      interactionMode: modes.interactionMode,
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const second = {
+      ...first,
+      caller: (yield* first.threads.getThreadShell(threadId))!,
+      scope: { ...first.scope, thread: { ...first.scope.thread!, threadId } },
+    };
+    yield* ClientLaunch.fence(`thread:${threadId}`, input.clientRequestId);
+    for (const caller of [first, second]) {
+      const lookup = yield* ClientLaunch.lookupForCaller(caller, input.clientRequestId).pipe(
+        Effect.flip,
+      );
+      const launch = yield* ClientLaunch.launch(input, caller, modes, gate).pipe(Effect.flip);
+      assert.equal(lookup.code, "request_conflict");
+      assert.equal(launch.code, "request_conflict");
+    }
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
 it.effect.each(["accepted", "claimed"] as const)(
   "a legacy namespace alias cannot look up or fence another caller's %s launch",
   (state) =>

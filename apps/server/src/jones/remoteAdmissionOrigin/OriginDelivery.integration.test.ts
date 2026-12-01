@@ -104,3 +104,25 @@ it.effect(
       ),
     ),
 );
+
+it.effect("an older peer's wire key is retained without scheduling observation", () =>
+  Effect.gen(function* () {
+    const delivery = yield* Delivery.OriginDelivery;
+    const sql = yield* SqlClient.SqlClient;
+    const prepared = yield* Effect.scoped(
+      delivery.prepare({ ...input, clientRequestId: "fwd:legacy", legacyWire: true }),
+    );
+    expect(prepared.transmit).toBe(true);
+    const stored = yield* makeOriginStore(sql).get(input.binding.rootObservationKey);
+    expect(stored?.client_request_id).toBe("fwd:legacy");
+    expect(stored?.link_generation).toBe("generation");
+    expect(stored?.state).toBe("released");
+    expect(intent(stored!)).toMatchObject({ legacyWire: true, registered: false });
+
+    const recorded = yield* Effect.gen(function* () {
+      const fresh = yield* Delivery.OriginDelivery;
+      return yield* fresh.recorded(input.binding.rootObservationKey);
+    }).pipe(Effect.provide(Delivery.layer.pipe(Layer.provide(peers()))));
+    expect(recorded).toEqual(stored);
+  }).pipe(Effect.provide(layer)),
+);

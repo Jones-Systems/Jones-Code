@@ -30,6 +30,7 @@ export class OriginDelivery extends Context.Service<
       readonly binding: ReturnBinding;
       readonly fingerprint: string;
       readonly limits?: import("../../peer/PeerMcpClient.ts").PeerCallLimits;
+      readonly legacyWire?: boolean;
     }) => Effect.Effect<
       ObservationRow & { readonly transmit: boolean },
       OrchestratorMcpFailure,
@@ -104,15 +105,17 @@ const make = Effect.gen(function* () {
             intent_json: encodeIntent({
               phase: "prepared",
               fingerprint: input.fingerprint,
-              registered: true,
+              registered: !input.legacyWire,
               acknowledged: false,
+              ...(input.legacyWire ? { legacyWire: true } : {}),
               limits: input.limits ?? peer.limits,
             }),
             result_json: null,
-            state: "intent",
+            // The wire key is durable even if the peer has no observation protocol.
+            state: input.legacyWire ? "released" : "intent",
             created_at: timestamp,
             updated_at: timestamp,
-            terminal_at: null,
+            terminal_at: input.legacyWire ? timestamp : null,
           });
           return { ...row, transmit: true };
         }),

@@ -21,6 +21,7 @@ import * as Links from "./LinkedThreads.ts";
 import { linkedThreadIdentity } from "./identity.ts";
 import { ThreadLinksTool } from "./tools.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
+import { encodeIntent } from "../remoteAdmissionOrigin/OriginStore.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 
 it.effect(
@@ -181,8 +182,27 @@ const forwardingServices = (options: {
   /** Forwarded keys that already have an origin row before the test's first call. */
   readonly seeded?: ReadonlyArray<string>;
 }) => {
-  // Durable origin intent: one row per forwarded key, transmitted only when first prepared.
-  const intents = new Set<string>(options.seeded);
+  const intents = new Map<string, unknown>();
+  for (const clientRequestId of options.seeded ?? []) {
+    const key = `origin:${away}:${clientRequestId}`;
+    intents.set(key, {
+      observation_key: key,
+      client_request_id: clientRequestId,
+      intent_json: encodeIntent({
+        phase: "prepared",
+        fingerprint: "historical",
+        registered: true,
+        acknowledged: false,
+      }),
+      return_binding_json: JSON.stringify({
+        rootObservationKey: key,
+        originThreadId: originThread,
+        returnRouteKey: key,
+        waiterGeneration: 0,
+        waiterRunId: null,
+      }),
+    });
+  }
   return Layer.mergeAll(
     NodeCrypto.layer,
     Layer.mock(Threads.ThreadManagementService)({
@@ -218,31 +238,25 @@ const forwardingServices = (options: {
       prepare: (input) =>
         Effect.sync(() => {
           options.prepared?.push(input.clientRequestId);
-          const transmit = !intents.has(input.clientRequestId);
-          intents.add(input.clientRequestId);
-          return {
-            observation_key: `origin:${input.environmentId}:${input.clientRequestId}`,
+          const key = input.binding.rootObservationKey;
+          const transmit = !intents.has(key);
+          const row = {
+            observation_key: key,
             link_generation: "generation-1",
-            transmit,
-          } as never;
+            client_request_id: input.clientRequestId,
+            intent_json: encodeIntent({
+              phase: "prepared",
+              fingerprint: input.fingerprint,
+              registered: !input.legacyWire,
+              acknowledged: false,
+              ...(input.legacyWire ? { legacyWire: true } : {}),
+            }),
+            return_binding_json: JSON.stringify(input.binding),
+          };
+          if (transmit) intents.set(key, row);
+          return { ...row, transmit } as never;
         }),
-      recorded: (key) =>
-        Effect.sync(() => {
-          const clientRequestId = key.slice(`origin:${away}:`.length);
-          return intents.has(clientRequestId)
-            ? ({
-                observation_key: key,
-                client_request_id: clientRequestId,
-                return_binding_json: JSON.stringify({
-                  rootObservationKey: key,
-                  originThreadId: originThread,
-                  returnRouteKey: key,
-                  waiterGeneration: 0,
-                  waiterRunId: null,
-                }),
-              } as never)
-            : undefined;
-        }),
+      recorded: (key) => Effect.sync(() => intents.get(key) as never),
       isSending: () => false,
       release: () => Effect.void,
       pending: () => Effect.void,
@@ -349,6 +363,80 @@ it.effect("a pre-upgrade subagent launch replays on a receiver without observati
     expect(retry.threadId).toBe(launchResult.threadId);
     expect(accepted.size).toBe(1);
   }).pipe(Effect.provide(NodeCrypto.layer));
+});
+
+it.effect("a launch to an older receiver keeps its wire key after the receiver upgrades", () => {
+  const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+  const prepared: string[] = [];
+  const accepted = new Map<string, typeof launchResult>();
+  const options = {
+    observation: false,
+    calls,
+    prepared,
+    result: ({ arguments: args }: (typeof calls)[number]) => {
+      const key = String(args.clientRequestId);
+      const existing = accepted.get(key);
+      if (existing !== undefined) return existing;
+      const launched = { ...launchResult, threadId: ThreadId.make(`launched-${accepted.size}`) };
+      accepted.set(key, launched);
+      return launched;
+    },
+  };
+  return Effect.gen(function* () {
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const base = issuedScope("first-credential");
+    const request = { title: "Keyed", clientRequestId: "key" };
+    const first = yield* forwarding.call(
+      { ...base, thread: { ...base.thread!, subagent: true } },
+      ProjectToolkit.tools.t3_thread_launch,
+      away,
+      request,
+    );
+    options.observation = true;
+    const retry = yield* forwarding.call(
+      issuedScope("replacement-credential"),
+      ProjectToolkit.tools.t3_thread_launch,
+      away,
+      request,
+    );
+    expect(retry.threadId).toBe(first.threadId);
+    expect(accepted.size).toBe(1);
+    const legacy = yield* forwardedKey("thread:origin:subagent", "key");
+    expect(prepared).toEqual([legacy]);
+    const launches = calls.filter((call) => call.tool === "t3_thread_launch");
+    expect(launches.map((call) => call.arguments.clientRequestId)).toEqual([legacy, legacy]);
+    expect(launches.map((call) => call.expectedGeneration)).toEqual([
+      "generation-1",
+      "generation-1",
+    ]);
+  }).pipe(Effect.provide(Forwarding.layer.pipe(Layer.provide(forwardingServices(options)))));
+});
+
+it.effect("a subagent and a distinct suffixed thread use different keys on older receivers", () => {
+  const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+  return Effect.gen(function* () {
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const first = issuedScope("first-credential");
+    const second = issuedScope("second-credential");
+    const request = { title: "Keyed", clientRequestId: "key" };
+    for (const scope of [
+      { ...first, thread: { ...first.thread!, subagent: true } },
+      { ...second, thread: { ...second.thread!, threadId: ThreadId.make("origin:subagent") } },
+    ]) {
+      yield* forwarding.call(scope, ProjectToolkit.tools.t3_thread_launch, away, request);
+    }
+    const keys = calls
+      .filter((call) => call.tool === "t3_thread_launch")
+      .map((call) => call.arguments.clientRequestId);
+    expect(keys).toEqual([
+      yield* forwardedKey("thread:origin:subagent", "key"),
+      yield* forwardedKey("thread-launch:origin:subagent", "key"),
+    ]);
+  }).pipe(
+    Effect.provide(
+      Forwarding.layer.pipe(Layer.provide(forwardingServices({ observation: false, calls }))),
+    ),
+  );
 });
 
 it.effect("delegated launches keep the persisted intent namespace", () => {

@@ -40,7 +40,11 @@ import * as RequestContextSender from "./RequestContextSender.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { returnBinding, type ObservationRow } from "../remoteAdmissionOrigin/OriginStore.ts";
+import {
+  intent,
+  returnBinding,
+  type ObservationRow,
+} from "../remoteAdmissionOrigin/OriginStore.ts";
 import {
   callerKeyNamespace,
   launchCallerKeyNamespace,
@@ -172,28 +176,35 @@ export const make = Effect.gen(function* () {
         }
       | undefined;
     let launchObservation: ObservationRow | undefined;
+    let launchGeneration: string | undefined;
     if (
       toolName === "t3_thread_launch" &&
       caller.caller !== undefined &&
       args.delegatedFrom === undefined
     ) {
       const originKey = (key: string) => `origin:${environmentId}:${key}`;
+      const launchFingerprint = () =>
+        digest
+          .digest(Digest.sha256, new TextEncoder().encode(encodeDependencyRequest(args)))
+          .pipe(Effect.map(Hex.encode), Effect.orDie);
+      let legacyLaunch: ObservationRow | undefined;
       if (callerKey !== undefined && Option.isSome(originDelivery)) {
         // A prior intent still owns the launch after a run or link changes.
         const recorded = yield* originDelivery.value.recorded(
           originKey(String(args.clientRequestId)),
         );
-        let ownsRecorded = recorded !== undefined;
-        for (const namespace of ownsRecorded ? [] : legacyLaunchKeyNamespaces(scope)) {
-          const legacy = yield* originDelivery.value.recorded(
+        if (recorded !== undefined && intent(recorded).legacyWire) legacyLaunch = recorded;
+        let ownsObservation = recorded !== undefined && legacyLaunch === undefined;
+        for (const namespace of recorded === undefined ? legacyLaunchKeyNamespaces(scope) : []) {
+          const alias = yield* originDelivery.value.recorded(
             originKey(yield* scopedRequestId(namespace, callerKey)),
           );
-          if (legacy !== undefined && returnBinding(legacy).originThreadId === caller.caller.id) {
-            ownsRecorded = true;
-            break;
-          }
+          if (alias === undefined || returnBinding(alias).originThreadId !== caller.caller.id)
+            continue;
+          ownsObservation = true;
+          break;
         }
-        if (ownsRecorded)
+        if (ownsObservation)
           return yield* new OrchestratorMcpFailure({
             code: "request_conflict",
             message: OriginDelivery.linkedLaunchIntentRecorded,
@@ -204,57 +215,69 @@ export const make = Effect.gen(function* () {
           scope.requestNamespace,
           yield* random.uuidV4().pipe(Effect.mapError(unavailable)),
         );
-      const capabilities = yield* peers.call({
-        environmentId,
-        tool: "orchestrator_capabilities",
-        arguments: {},
-        limits,
-        success: OrchestratorMcpCapabilitiesResult,
-      });
-      if (
-        capabilities.features.remoteAdmissionObservationVersion ===
-        REMOTE_ADMISSION_OBSERVATION_VERSION
-      ) {
-        if (Option.isNone(originDelivery))
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Durable linked launch observation is not configured. Nothing was sent.",
-          });
-        const records = yield* threads
-          .getThreadRecords(caller.caller.id, ["runs"])
-          .pipe(Effect.mapError(unavailable));
-        const key = originKey(String(args.clientRequestId));
-        const prepared = yield* originDelivery.value.prepare({
-          environmentId,
-          clientRequestId: String(args.clientRequestId),
-          limits,
-          fingerprint: Hex.encode(
-            yield* digest
-              .digest(Digest.sha256, new TextEncoder().encode(encodeDependencyRequest(args)))
-              .pipe(Effect.orDie),
-          ),
-          binding: {
-            rootObservationKey: key,
-            originThreadId: caller.caller.id,
-            returnRouteKey: key,
-            waiterGeneration,
-            waiterRunId:
-              records.runs
-                .filter(ThreadManagement.isActiveRun)
-                .toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id ?? null,
-          },
-        });
-        if (!prepared.transmit)
+      if (legacyLaunch !== undefined) {
+        args.clientRequestId = legacyLaunch.client_request_id;
+        if (
+          returnBinding(legacyLaunch).originThreadId !== caller.caller.id ||
+          intent(legacyLaunch).fingerprint !== (yield* launchFingerprint())
+        )
           return yield* new OrchestratorMcpFailure({
             code: "request_conflict",
-            message: OriginDelivery.linkedLaunchIntentRecorded,
+            message: "The linked launch key belongs to a different request.",
           });
-        launchObservation = prepared;
-      } else if (callerKey !== undefined) {
-        args.clientRequestId = yield* scopedRequestId(
-          legacyLinkedLaunchKeyNamespace(scope),
-          callerKey,
-        );
+        launchGeneration = legacyLaunch.link_generation;
+      } else {
+        const key = originKey(String(args.clientRequestId));
+        const capabilities = yield* peers.call({
+          environmentId,
+          tool: "orchestrator_capabilities",
+          arguments: {},
+          limits,
+          success: OrchestratorMcpCapabilitiesResult,
+        });
+        const observes =
+          capabilities.features.remoteAdmissionObservationVersion ===
+          REMOTE_ADMISSION_OBSERVATION_VERSION;
+        const rememberLegacy = !observes && scope.registryIssued && callerKey !== undefined;
+        if ((observes || rememberLegacy) && Option.isNone(originDelivery))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Durable linked launch storage is not configured. Nothing was sent.",
+          });
+        if (!observes && callerKey !== undefined)
+          args.clientRequestId = yield* scopedRequestId(
+            legacyLinkedLaunchKeyNamespace(scope),
+            callerKey,
+          );
+        if (Option.isSome(originDelivery) && (observes || rememberLegacy)) {
+          const records = yield* threads
+            .getThreadRecords(caller.caller.id, ["runs"])
+            .pipe(Effect.mapError(unavailable));
+          const prepared = yield* originDelivery.value.prepare({
+            environmentId,
+            clientRequestId: String(args.clientRequestId),
+            limits,
+            fingerprint: yield* launchFingerprint(),
+            ...(rememberLegacy ? { legacyWire: true } : {}),
+            binding: {
+              rootObservationKey: key,
+              originThreadId: caller.caller.id,
+              returnRouteKey: key,
+              waiterGeneration,
+              waiterRunId:
+                records.runs
+                  .filter(ThreadManagement.isActiveRun)
+                  .toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id ?? null,
+            },
+          });
+          if (!prepared.transmit)
+            return yield* new OrchestratorMcpFailure({
+              code: "request_conflict",
+              message: OriginDelivery.linkedLaunchIntentRecorded,
+            });
+          launchGeneration = prepared.link_generation;
+          if (observes) launchObservation = prepared;
+        }
       }
     }
     let origin: LinkedMessageOrigin | undefined;
@@ -453,6 +476,7 @@ export const make = Effect.gen(function* () {
       readOnly,
     }).pipe(Effect.provideService(ProjectService.ProjectService, projects));
     let followUpIntent: FollowUpIntent | undefined;
+    let replayedSend: OrchestratorMcpThreadSendResult | undefined;
     if (
       toolName === "t3_thread_send" &&
       scope.thread !== undefined &&
@@ -474,79 +498,77 @@ export const make = Effect.gen(function* () {
         )
           return yield* unavailable();
       } else {
-        // Follow-ups use their existing receipt and wire key until their owner can replay across credentials.
-        const followUpArgs =
-          callerKey === undefined || callerKeyNamespace(scope) === scope.requestNamespace
-            ? args
-            : {
-                ...args,
-                clientRequestId: yield* scopedRequestId(scope.requestNamespace, callerKey),
-              };
-        const requestDigest = Hex.encode(
-          yield* digest
-            .digest(
-              Digest.sha256,
-              new TextEncoder().encode(
-                canonicalJson({
-                  ...followUpArgs,
-                  expectedThreadCreatedAt: followUpTarget.createdAt,
-                }),
-              ),
-            )
-            .pipe(Effect.orDie),
-        );
-        followUpIntent = yield* followUps.prepare({
+        const sendDigest = (request: Record<string, unknown>) =>
+          digest
+            .digest(Digest.sha256, new TextEncoder().encode(canonicalJson(request)))
+            .pipe(Effect.map(Hex.encode), Effect.orDie);
+        const prepared = yield* followUps.prepare({
           scope,
           environmentId,
           hasStableClientRequestId,
           ...(scope.registryIssued && callerKey !== undefined
-            ? { directForwardedKey: String(args.clientRequestId) }
+            ? {
+                directSend: {
+                  requestDigest: yield* sendDigest(args),
+                  legacyFollowUpKey: yield* scopedRequestId(scope.requestNamespace, callerKey),
+                },
+              }
             : {}),
           targetModes: followUpTarget,
           targetCreatedAt: followUpTarget.createdAt,
-          requestDigest,
+          requestDigest: yield* sendDigest({
+            ...args,
+            expectedThreadCreatedAt: followUpTarget.createdAt,
+          }),
           capture: {
-            arguments: followUpArgs,
+            arguments: args,
             limits,
             origin: { ...origin, thread: origin.thread },
             ...(context === undefined ? {} : { context }),
           },
         });
+        if (prepared !== undefined && "replayedSend" in prepared)
+          replayedSend = prepared.replayedSend;
+        else followUpIntent = prepared;
       }
     }
-    const generation = launchObservation?.link_generation ?? expectedGeneration;
+    const generation = launchGeneration ?? expectedGeneration;
     const invoke =
-      followUpIntent === undefined
-        ? peers.call({
-            environmentId,
-            tool: toolName,
-            ...(generation === undefined ? {} : { expectedGeneration: generation }),
-            arguments: args,
-            limits,
-            ...(origin === undefined ? {} : { origin }),
-            ...(context === undefined ? {} : { context }),
-            success: success as Schema.Decoder<A>,
-          })
-        : followUps!
-            .send(followUpIntent, (capture, generation) =>
-              peers.call({
-                environmentId,
-                expectedGeneration: generation,
-                tool: "t3_thread_send",
-                arguments: { ...capture.arguments },
-                limits: capture.limits,
-                origin: capture.origin,
-                ...(capture.context === undefined ? {} : { context: capture.context }),
-                success: OrchestratorMcpThreadSendResult,
-              }),
-            )
-            .pipe(
-              Effect.flatMap((sent) =>
-                Schema.decodeEffect(success as Schema.Decoder<A>)(sent).pipe(
-                  Effect.mapError(unavailable),
+      replayedSend !== undefined
+        ? Schema.decodeEffect(success as Schema.Decoder<A>)(replayedSend).pipe(
+            Effect.mapError(unavailable),
+          )
+        : followUpIntent === undefined
+          ? peers.call({
+              environmentId,
+              tool: toolName,
+              ...(generation === undefined ? {} : { expectedGeneration: generation }),
+              arguments: args,
+              limits,
+              ...(origin === undefined ? {} : { origin }),
+              ...(context === undefined ? {} : { context }),
+              success: success as Schema.Decoder<A>,
+            })
+          : followUps!
+              .send(followUpIntent, (capture, generation) =>
+                peers.call({
+                  environmentId,
+                  expectedGeneration: generation,
+                  tool: "t3_thread_send",
+                  arguments: { ...capture.arguments },
+                  limits: capture.limits,
+                  origin: capture.origin,
+                  ...(capture.context === undefined ? {} : { context: capture.context }),
+                  success: OrchestratorMcpThreadSendResult,
+                }),
+              )
+              .pipe(
+                Effect.flatMap((sent) =>
+                  Schema.decodeEffect(success as Schema.Decoder<A>)(sent).pipe(
+                    Effect.mapError(unavailable),
+                  ),
                 ),
-              ),
-            );
+              );
     const result = yield* invoke.pipe(
       Effect.tap(() =>
         launchObservation && Option.isSome(originDelivery)

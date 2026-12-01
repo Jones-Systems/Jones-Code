@@ -31,11 +31,13 @@ export const legacyLaunchKeyNamespaces = (scope: KeyScope): ReadonlyArray<string
   return [...(launchCallerKeyNamespace(scope) === primary ? [] : [primary]), `${primary}:subagent`];
 };
 
-/** An older receiver replays a launch using the original wire key alone. */
-export const legacyLinkedLaunchKeyNamespace = (scope: KeyScope): string =>
-  issuedThread(scope)?.subagent === true
+/** Keep the historical subagent wire key across receiver versions. */
+export const legacyLinkedLaunchKeyNamespace = (scope: KeyScope): string => {
+  const thread = issuedThread(scope);
+  return thread?.subagent === true && !thread.threadId.endsWith(":subagent")
     ? `${callerKeyNamespace(scope)}:subagent`
-    : callerKeyNamespace(scope);
+    : launchCallerKeyNamespace(scope);
+};
 
 /** The scope with its request namespace replaced by the caller's key namespace. */
 export const callerKeyScope = <S extends KeyScope>(scope: S): S => ({

@@ -5,6 +5,7 @@ import {
   MessageId,
   NodeId,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendReceiptLookupInput,
   ProviderDriverKind,
   RunId,
   type OrchestrationV2Subagent,
@@ -29,13 +30,24 @@ import {
 import * as Store from "./IntentStore.ts";
 import { layerMemory as layer } from "../../persistence/Sqlite.ts";
 import * as FollowUp from "./FollowUp.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import {
+  commandIdFor,
+  makeRemoteSendReceiptStore,
+  messageIdFor,
+} from "../orchestration/RemoteSendReceiptStore.ts";
 
 // Real production mechanism + released SQLite ledger. Only the authoritative
 // core/peer ports are fakes: these do not qualify native locking or socket behavior.
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+const decodeReceiptRequest = Schema.decodeUnknownEffect(
+  OrchestratorMcpThreadSendReceiptLookupInput,
+);
 const fixture = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* Store.makeFollowUps;
+  const receiverReceipts = makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql));
+  const receiverNamespace = "client:peer-link-session";
   const base = parentFixture();
   const destination = EnvironmentId.make("destination");
   const oldTask: OrchestrationV2Subagent = {
@@ -212,12 +224,14 @@ const fixture = Effect.gen(function* () {
                 : {}),
           };
         else if (input.tool === "t3_thread_send_receipt_lookup") {
+          const request = yield* decodeReceiptRequest(input.arguments).pipe(Effect.orDie);
           result = receipt ?? {
             version: FollowUp.receiptVersion,
             environmentId: destination,
-            ...input.arguments,
-            outcome: "unknown",
-            sent: null,
+            ...request,
+            ...(yield* receiverReceipts
+              .lookup({ ...request, originNamespace: receiverNamespace })
+              .pipe(Effect.orDie)),
           };
         } else if (input.tool === "t3_remote_admission_cancel") {
           withdrawals++;
@@ -244,9 +258,23 @@ const fixture = Effect.gen(function* () {
       Effect.provideService(Links.PeerLinks, linkService),
       Effect.provideService(Peers.PeerMcpClient, peerService),
     );
-    return withOwner
+    const service = withOwner
       ? effect.pipe(Effect.provideService(FollowUp.FollowUpCommandOwner, commandOwner))
       : effect;
+    return service.pipe(
+      Effect.map((followUp) => ({
+        ...followUp,
+        prepareForwarded: followUp.prepare,
+        prepare: (input: Parameters<typeof followUp.prepare>[0]) =>
+          followUp.prepare(input).pipe(
+            Effect.map((prepared) => {
+              if (prepared !== undefined && "replayedSend" in prepared)
+                throw new Error("Expected a follow-up intent, got a replayed direct send");
+              return prepared;
+            }),
+          ),
+      })),
+    );
   };
   const service = yield* make();
   const capture: Store.FollowUpEnvelope["send"] = {
@@ -299,6 +327,25 @@ const fixture = Effect.gen(function* () {
     sql,
     input,
     oldTask,
+    setChildFinished: (finished: boolean) => {
+      tasks = [finished ? oldTask : { ...oldTask, status: "running", result: null }];
+    },
+    recordDirectReceipt: (clientRequestId: string, requestDigest: string) => {
+      const messageId = messageIdFor(receiverNamespace, clientRequestId);
+      return sql.withTransaction(
+        receiverReceipts.record(
+          {
+            commandId: commandIdFor(receiverNamespace, clientRequestId),
+            originNamespace: receiverNamespace,
+            clientRequestId,
+            requestDigest,
+            threadId: sent.threadId,
+            messageId,
+          },
+          { ...sent, messageId },
+        ),
+      );
+    },
     sent,
     network,
     make,
@@ -417,6 +464,54 @@ it.effect(
       );
       assert.equal(f.counts().sends, 0);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a pre-upgrade direct send receipt replays after the child finishes", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const clientRequestId = "thread-scoped-forwarded-key";
+    const requestDigest = "b".repeat(64);
+    const retry = {
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId },
+      },
+      directSend: { requestDigest, legacyFollowUpKey: "credential-scoped-forwarded-key" },
+    };
+    f.setChildFinished(false);
+    const accepted = yield* f.recordDirectReceipt(clientRequestId, requestDigest);
+    assert.isFalse(yield* f.store.directSendRecorded(f.input.environmentId, clientRequestId));
+    f.setChildFinished(true);
+
+    const service = yield* f.make();
+    const replayed = yield* service.prepareForwarded(retry);
+    assert.deepEqual(replayed, { replayedSend: accepted });
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.deepEqual(yield* f.store.pending, []);
+    assert.equal(f.counts().sends, 0);
+    assert.isTrue(yield* f.store.directSendRecorded(f.input.environmentId, clientRequestId));
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a persisted follow-up retains its original wire key", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const original = (yield* f.service.prepare(f.input))!;
+    const replayed = yield* (yield* f.make()).prepare({
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId: "thread-scoped-forwarded-key" },
+      },
+      directSend: {
+        requestDigest: "b".repeat(64),
+        legacyFollowUpKey: String(f.input.capture.arguments.clientRequestId),
+      },
+    });
+    assert.deepEqual(replayed, original);
+    assert.deepEqual(f.readCalls, []);
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("Stop during a pre-SEND probe releases the unstarted follow-up", () =>
