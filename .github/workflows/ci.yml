@@ -1566,6 +1566,7 @@ jobs:
     outputs:
       mobile: ${{ steps.detect.outputs.mobile }}
       enrollment: ${{ steps.detect.outputs.enrollment }}
+      darwin_server: ${{ steps.detect.outputs.darwin_server }}
     steps:
       - name: Detect native changes
         id: detect
@@ -1584,6 +1585,7 @@ jobs:
             echo "$* Running every native job."
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "enrollment=true" >> "$GITHUB_OUTPUT"
+            echo "darwin_server=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -1631,7 +1633,8 @@ jobs:
             else
               base="${BEFORE_SHA}" head="${GITHUB_SHA}"
             fi
-            rows=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${base}...${head}" --jq ".files[]? | ${row}") \
+            rows=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${base}...${head}" \
+              --jq "if (.files | type) == \"array\" then .files[] | ${row} else error(\"Expected a comparison files array\") end") \
               || fail_open "Could not resolve changed files."
 
             # The compare endpoint reports at most 300 files and pagination does
@@ -1672,6 +1675,12 @@ jobs:
           # server; the Linux leg runs on every change and covers those.
           detect enrollment "native enrollment sources or runtime configuration" \
             '^apps/server/src/jones/workstreams/enrollment/|^apps/server/src/environment/[Nn]ativeStoreAuthority|^packages/shared/src/nodeSqliteClient|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+
+          # The Darwin-only worktree retirement and zsh idle-prompt cases, plus the
+          # manifests, Vitest configuration and server setup files they load.
+          # Linux runs the rest of these files on every server change.
+          detect darwin_server "Darwin server test sources or runtime configuration" \
+            '^apps/server/src/jones/workspaceRetirement/|^apps/server/src/jones/terminal/ShellIdlePrompt|^apps/server/src/.*\.setup\.ts$|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
@@ -1871,6 +1880,83 @@ jobs:
       QUALIFICATION_ARCHITECTURE: arm64
     steps: *native_enrollment_steps
 
+  # Darwin-only cases skip on Linux, so this job proves they ran and passed:
+  # a skipped case fails it. Only path changes select it, for the scarce runner.
+  jones_darwin_server_tests:
+    name: Jones Darwin Server Tests
+    needs: native_changes
+    # Skip only on an explicit "no", as for the mobile lint.
+    if: ${{ !cancelled() && needs.native_changes.outputs.darwin_server != 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - *server_checkout
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 26.13.1
+          cache: false
+          run-install: true
+
+      - name: Run the Darwin server cases
+        run: |
+          vp test run \
+            apps/server/src/jones/workspaceRetirement/NativeObservation.test.ts \
+            apps/server/src/jones/workspaceRetirement/SettlementEligibility.test.ts \
+            apps/server/src/jones/terminal/ShellIdlePrompt.test.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/darwin-server.json"
+
+      # Runs after a failed test step too, so every required case's status is logged.
+      - name: Require the Darwin cases to pass, not skip
+        if: ${{ !cancelled() }}
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/darwin-server.json" <<'NODE'
+          import { readFileSync } from "node:fs";
+          const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const cases = report.testResults.flatMap((file) => file.assertionResults);
+          const required = [
+            "owner propose then retire removes a real linked worktree using native Darwin observations",
+            // Every darwinNativeObservationCases title in NativeObservation.testkit.ts.
+            "native Darwin process probe is complete and detects a child cwd",
+            "qualifies zsh startup, builtin command tracking and original configuration in an isolated home",
+          ];
+          let failed = false;
+          for (const title of required) {
+            const statuses = cases.filter((test) => test.title === title).map((test) => test.status);
+            console.log(`${title}: ${statuses.join(", ") || "missing"}`);
+            if (statuses.length === 0 || statuses.some((status) => status !== "passed")) failed = true;
+          }
+          if (failed) {
+            console.error("A required Darwin case did not pass.");
+            process.exit(1);
+          }
+          NODE
+
+      - name: Run the Darwin native observation node tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=1 --test-reporter=tap \
+            apps/server/src/jones/workspaceRetirement/NativeObservation.node-test.mjs \
+            | tee "$RUNNER_TEMP/darwin-node-test.tap"
+          grep -qx 'ok [0-9]* - native Darwin process probe is complete and detects a child cwd' "$RUNNER_TEMP/darwin-node-test.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/darwin-node-test.tap"
+
+      # Retirement holds when the runner's launchd readback fails. Record only each
+      # domain's exit status, size, service count and duration, never definitions.
+      - name: Describe the launchd readback after a failure
+        if: ${{ failure() }}
+        run: |
+          uid="$(id -u)"
+          for domain in "user/$uid" "gui/$uid"; do
+            started="$(date +%s)"
+            status=0
+            out="$(/bin/launchctl print "$domain" 2>&1)" || status=$?
+            services="$(printf '%s\n' "$out" | sed -n '/services = {/,/^	}/p' | grep -c . || true)"
+            echo "$domain: exit $status, $(printf '%s' "$out" | wc -c) bytes, ~$services service lines, $(( $(date +%s) - started ))s"
+          done
+
   release_smoke:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.release_smoke != 'false' }}
@@ -1964,6 +2050,7 @@ jobs:
         release_smoke,
         native_enrollment_qualification,
         native_enrollment_qualification_macos,
+        jones_darwin_server_tests,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

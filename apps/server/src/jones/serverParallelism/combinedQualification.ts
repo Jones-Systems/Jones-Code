@@ -225,8 +225,15 @@ export async function combinedReaderWriterWindow(
       observations.filter((event) => event.phase === "lease").map((event) => event.durationMs),
     ),
     writer: percentiles(writerMs),
+    // Raw samples for the report-only pooled writer form; percentiles above still gate.
+    writerSamplesMs: writerMs,
     writerPacing: pacing
-      ? { paced: true as const, ...writerCoverage(computeSpan, writerSpan) }
+      ? {
+          paced: true as const,
+          // Compute requests the pacing gate saw; zero means writers were released only at the end.
+          computeProgress: pacing.progress(),
+          ...writerCoverage(computeSpan, writerSpan),
+        }
       : { paced: false as const },
     control: percentiles(controlMs),
     readerObservations: observations,

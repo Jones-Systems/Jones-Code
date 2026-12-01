@@ -7,6 +7,7 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import {
+  baselineIsNews,
   evaluateObservedChecks,
   type ObservedPass,
 } from "../jones/pullRequestWatch/checkObservation.ts";
@@ -113,13 +114,12 @@ export function evaluatePullRequestWatch(
           passed,
           passedChecks,
           owedChecks,
+          baseline: checksBaseline,
+          baselineIsNews: baselineIsNews(watch, now),
         });
   if (observed !== undefined) {
     if (checks.length > 0) checksPending = checks.some((check) => check.status === "pending");
-    if (!checksBaseline && observed.newlyFailed.length > 0) {
-      changes.push({ kind: "checks-failed", failed: observed.newlyFailed });
-    }
-    if (!checksBaseline && observed.pass !== undefined) changes.push(observed.pass);
+    changes.push(...observed.changes);
     ({ failedChecks, passed, passedChecks, owedChecks } = observed);
   } else if (checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.

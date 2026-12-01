@@ -2,7 +2,8 @@ import { enableCliCompileCache } from "./cliCompileCache.ts";
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
 // ACP bridge/call and Jones private protocols (native restore, server compute) dispatch before the
-// full CLI graph, socket guard and compile cache, and never fall through to server initialization.
+// full CLI graph and socket guard, and never fall through to server initialization. Server compute
+// uses the CLI compile cache only when its parent applied the same policy and marked the worker env.
 export async function runCliCommand() {
   const command = process.argv[2];
   if (command === "__jones-reconcile-preparation") {
@@ -13,6 +14,7 @@ export async function runCliCommand() {
   }
   if (command === "__jones-server-compute") {
     // Never fall through, including when bootstrap validation or native loading rejects the command.
+    if (process.env.JONES_SERVER_COMPUTE_COMPILE_CACHE === "1") enableCliCompileCache();
     const { runServerComputeWorkerCommand } = await import("./jones/serverCompute/worker.ts");
     await runServerComputeWorkerCommand(process.argv.slice(3));
     return;

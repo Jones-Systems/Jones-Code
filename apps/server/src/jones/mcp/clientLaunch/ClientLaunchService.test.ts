@@ -1,16 +1,21 @@
-import { makeClientLaunchHarness as makeHarness } from "./ClientLaunch.testkit.ts";
+import {
+  clientLaunchTestAdapter,
+  makeClientLaunchHarness as makeHarness,
+} from "./ClientLaunch.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as LinkedThreads from "../../linkedThreads/LinkedThreads.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   RunId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   OrchestratorMcpFailure,
+  type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -23,6 +28,7 @@ import * as ClientLaunch from "./ClientLaunchService.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
+import * as OrchestrationMcp from "../../../mcp/OrchestratorMcpService.ts";
 import { launchThread } from "../../../mcp/toolkits/project/handlers.ts";
 import { clientLaunchIds } from "./ClientLaunchIdentity.ts";
 import * as Deferred from "effect/Deferred";
@@ -35,12 +41,25 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as Git from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Selector from "../../accountRouting/selectAutoAccount.ts";
+import {
+  AccountLaunchIntent,
+  type AccountLaunchAdmission,
+} from "../../accountRouting/accountBinding.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as ProviderInstances from "../../../provider/ProviderInstanceRegistry.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { buildUnavailableProviderSnapshot } from "../../../provider/unavailableProviderSnapshot.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const modelSelection = {
@@ -74,6 +93,532 @@ const caller = Effect.gen(function* () {
     limits: modes,
   } satisfies Caller;
 });
+
+it.effect("Auto launches and local delegation bind a concrete account before replay", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-mcp-auto-" });
+    const config = yield* ProviderReplayHarness.makeReplayServerConfig("mcp-auto").pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        makeTempDirectory: () => Effect.succeed(cwd),
+      }),
+    );
+    const winnerId = ProviderInstanceId.make("codex-routed");
+    const representative: ServerProvider = {
+      ...(yield* buildUnavailableProviderSnapshot({
+        driverKind: "codex",
+        instanceId: modelSelection.instanceId,
+        reason: "Synthetic fixture",
+      })),
+      availability: "available",
+      enabled: true,
+      installed: true,
+      status: "ready",
+    };
+    const firstWinner = { ...representative, instanceId: winnerId };
+    let currentWinner = firstWinner;
+    const physicalRoot = yield* fs.realPath(cwd);
+    let expectedCwd = physicalRoot;
+    let beforeSelectionReturns: Effect.Effect<void> = Effect.void;
+    const selected = { ...modelSelection, instanceId: winnerId };
+    using select = vi.spyOn(Selector, "selectAutoAccount").mockImplementation((request) =>
+      Effect.gen(function* () {
+        assert.equal(request.projectId, projectId);
+        assert.equal(request.cwd, expectedCwd);
+        assert.deepEqual(request.modelSelection, modelSelection);
+        const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
+        assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
+        const workspace = {
+          projectRoot: project.workspaceRoot,
+          physicalRoot,
+          worktreePath: request.cwd === cwd || request.cwd === physicalRoot ? null : request.cwd!,
+        };
+        yield* beforeSelectionReturns;
+        return {
+          modelSelection: selection,
+          binding: { instanceId: selection.instanceId, digest: "synthetic" },
+          workspace,
+        };
+      }),
+    );
+    const adapters = [
+      clientLaunchTestAdapter,
+      { ...clientLaunchTestAdapter, instanceId: winnerId },
+    ];
+    const project = {
+      id: projectId,
+      title: "Auto",
+      workspaceRoot: cwd,
+      repositoryIdentity: null,
+      faviconPath: null,
+      defaultModelSelection: modelSelection,
+      defaultThreadEnvMode: null,
+      scripts: [],
+      createdAt: "2026-06-20T00:00:00.000Z",
+      updatedAt: "2026-06-20T00:00:00.000Z",
+      deletedAt: null,
+    };
+    const h = makeHarness({
+      adapters,
+      providers: [representative, firstWinner],
+      projectRecord: project,
+      serverSettings: {
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [winnerId]: { enabled: true } } },
+        },
+      },
+      serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
+    });
+    const dependencies = Layer.mergeAll(
+      h.layer,
+      Layer.mock(ProviderInstances.ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({}),
+      ProviderAdapterRegistry.layerFromAdapters(adapters),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
+      DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+    );
+    yield* Effect.gen(function* () {
+      const context = yield* caller;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectCommand = (operation: string) => {
+        const commandId = CommandId.make(`command:test:auto-project-${operation}`);
+        return {
+          eventId: EventId.make(`${commandId}:event`),
+          aggregateKind: "project" as const,
+          aggregateId: projectId,
+          occurredAt: project.updatedAt,
+          commandId,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+        };
+      };
+      const createdProject = projectCommand("create");
+      yield* sink.commitProjectCommand({
+        commandId: createdProject.commandId,
+        projectId,
+        commandType: "project.create",
+        acceptedAt: yield* DateTime.now,
+        event: {
+          ...createdProject,
+          type: "project.created",
+          payload: {
+            projectId,
+            title: project.title,
+            workspaceRoot: project.workspaceRoot,
+            defaultModelSelection: project.defaultModelSelection,
+            scripts: project.scripts,
+            createdAt: project.createdAt,
+            updatedAt: project.updatedAt,
+          },
+        },
+      });
+      const auto = {
+        projectId,
+        title: "Auto",
+        modelSelection,
+        message: "Start some work",
+        accountRouting: { mode: "auto" as const },
+        workspaceStrategy: { type: "root" as const },
+      };
+      const launch = (request: Parameters<typeof launchThread>[0]) =>
+        launchThread(request, gate).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, context.scope),
+        );
+      const keyed = yield* launch({ ...auto, clientRequestId: "auto-1" });
+      assert.deepEqual(keyed.modelSelection, selected);
+      const lookup = yield* ClientLaunch.lookupForCaller(context, "auto-1");
+      assert.equal(lookup.state, "launched");
+      assert.equal(lookup.initialMessage, "accepted");
+      currentWinner = representative;
+      const replayed = yield* launch({ ...auto, clientRequestId: "auto-1" });
+      assert.equal(replayed.threadId, keyed.threadId);
+      assert.deepEqual(replayed.modelSelection, selected);
+      const conflict = yield* launch({
+        ...auto,
+        clientRequestId: "auto-1",
+        accountRouting: undefined,
+        modelSelection: selected,
+      }).pipe(Effect.flip);
+      assert.equal(conflict.code, "request_conflict");
+      assert.lengthOf(select.mock.calls, 1);
+      expectedCwd = cwd;
+      const unkeyed = yield* launch(auto);
+      assert.deepEqual(unkeyed.modelSelection, modelSelection);
+      assert.lengthOf(select.mock.calls, 2);
+
+      const mcp = yield* OrchestrationMcp.OrchestratorMcpService;
+      const scope = {
+        ...context.scope,
+        client: undefined,
+        thread: {
+          threadId: unkeyed.threadId,
+          providerInstanceId: modelSelection.instanceId,
+          providerSessionId: "synthetic-active-parent",
+        },
+      };
+      assert.isTrue((yield* mcp.capabilities(scope)).features.accountAutoRouting);
+      currentWinner = firstWinner;
+      const task = {
+        task: "Delegate fresh work",
+        clientRequestId: "auto-child",
+        accountRouting: auto.accountRouting,
+        target: { providerInstanceId: modelSelection.instanceId, model: modelSelection.model },
+      };
+      const denied = yield* mcp
+        .delegateTask(scope, {
+          ...task,
+          target: { ...task.target, environmentId: EnvironmentId.make("linked-peer") },
+        })
+        .pipe(Effect.flip);
+      assert.equal(denied.code, "invalid_request");
+      const missingDirectory = yield* mcp
+        .delegateTask(scope, {
+          ...task,
+          workspaceStrategy: { type: "worktree", baseRef: "main" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(missingDirectory.code, "invalid_request");
+      assert.lengthOf(select.mock.calls, 2);
+      const child = yield* mcp.delegateTask(scope, task);
+      assert.equal(child.providerInstanceId, winnerId);
+      currentWinner = representative;
+      const retried = yield* mcp.delegateTask(scope, task);
+      assert.equal(retried.taskId, child.taskId);
+      assert.equal(retried.providerInstanceId, winnerId);
+      assert.lengthOf(select.mock.calls, 3);
+
+      const firstCheckout = `${yield* fs.realPath(cwd)}/checkout-a`;
+      const otherCheckout = `${yield* fs.realPath(cwd)}/checkout-b`;
+      const alias = `${cwd}/checkout-alias`;
+      yield* fs.makeDirectory(firstCheckout);
+      yield* fs.makeDirectory(otherCheckout);
+      const git = yield* Git.GitVcsDriver;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const registered = Effect.provideService(Git.GitVcsDriver, {
+        ...git,
+        listWorktreePaths: () => Effect.succeed([firstCheckout, otherCheckout]),
+      });
+      for (const step of ["claim", "thread"] as const) {
+        yield* fs.symlink(firstCheckout, alias);
+        expectedCwd = firstCheckout;
+        currentWinner = firstWinner;
+        const worktree = {
+          ...auto,
+          clientRequestId: `auto-worktree-alias-${step}`,
+          workspaceStrategy: { type: "existing_worktree" as const, worktreePath: alias },
+        };
+        const stop = failAfter(launches, step);
+        const interrupted = yield* launch(worktree).pipe(
+          registered,
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...stop,
+            launch: (request) =>
+              stop
+                .launch(request)
+                .pipe(
+                  Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+                ),
+          }),
+          Effect.exit,
+        );
+        assert.isTrue(Exit.isFailure(interrupted));
+        const state = yield* ClientLaunch.lookupForCaller(context, worktree.clientRequestId);
+        assert.isTrue(state.claimed);
+        assert.equal(state.state, step === "claim" ? "absent" : "launched");
+        assert.equal(state.initialMessage, "pending");
+        yield* fs.remove(alias);
+        yield* fs.symlink(otherCheckout, alias);
+        expectedCwd = otherCheckout;
+        currentWinner = representative;
+        const observeRetry = failAfter(launches, "claim");
+        let observed:
+          | {
+              request: ThreadLaunch.ThreadLaunchInput;
+              admission: AccountLaunchAdmission | undefined;
+            }
+          | undefined;
+        yield* launch(worktree).pipe(
+          registered,
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...observeRetry,
+            launch: (request) =>
+              Effect.gen(function* () {
+                observed = { request, admission: yield* AccountLaunchIntent };
+                return yield* observeRetry
+                  .launch(request)
+                  .pipe(
+                    Effect.provideService(
+                      ThreadManagement.ThreadManagementService,
+                      context.threads,
+                    ),
+                  );
+              }),
+          }),
+          Effect.exit,
+        );
+        assert.deepEqual(observed?.request.workspaceStrategy, {
+          type: "existing_worktree",
+          worktreePath: firstCheckout,
+        });
+        assert.deepEqual(observed?.request.modelSelection, selected);
+        assert.deepEqual(observed?.admission?.binding, {
+          instanceId: winnerId,
+          digest: "synthetic",
+        });
+        yield* fs.remove(alias);
+      }
+      assert.lengthOf(select.mock.calls, 5);
+
+      const reachedProbe = yield* Deferred.make<void>();
+      const releaseProbe = yield* Deferred.make<void>();
+      const reachedLaunch = yield* Deferred.make<void>();
+      const releaseLaunch = yield* Deferred.make<void>();
+      const attempts: Array<{
+        request: ThreadLaunch.ThreadLaunchInput;
+        admission: AccountLaunchAdmission | undefined;
+      }> = [];
+      const interruptedLaunches = failAfter(launches, "claim");
+      const race = {
+        ...auto,
+        clientRequestId: "auto-worktree-race",
+        workspaceStrategy: { type: "existing_worktree" as const, worktreePath: alias },
+      };
+      const attempt = launch(race).pipe(
+        registered,
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...interruptedLaunches,
+          launch: (request) =>
+            Effect.gen(function* () {
+              attempts.push({ request, admission: yield* AccountLaunchIntent });
+              yield* Deferred.succeed(reachedLaunch, undefined);
+              yield* Deferred.await(releaseLaunch);
+              return yield* interruptedLaunches
+                .launch(request)
+                .pipe(
+                  Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+                );
+            }),
+        }),
+        Effect.exit,
+      );
+      yield* fs.symlink(firstCheckout, alias);
+      expectedCwd = firstCheckout;
+      currentWinner = firstWinner;
+      beforeSelectionReturns = Deferred.succeed(reachedProbe, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseProbe)),
+      );
+      const first = yield* attempt.pipe(Effect.forkScoped);
+      yield* Deferred.await(reachedProbe);
+      yield* fs.remove(alias);
+      yield* fs.symlink(otherCheckout, alias);
+      expectedCwd = otherCheckout;
+      currentWinner = representative;
+      beforeSelectionReturns = Effect.void;
+      const second = yield* attempt.pipe(Effect.forkScoped);
+      yield* Deferred.await(reachedLaunch);
+      yield* Deferred.succeed(releaseProbe, undefined);
+      yield* Deferred.succeed(releaseLaunch, undefined);
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(first)));
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(second)));
+      assert.lengthOf(attempts, 2);
+      for (const { request, admission } of attempts) {
+        assert.deepEqual(request.workspaceStrategy, {
+          type: "existing_worktree",
+          worktreePath: otherCheckout,
+        });
+        assert.deepEqual(request.modelSelection, modelSelection);
+        assert.equal(admission?.binding.instanceId, modelSelection.instanceId);
+      }
+      assert.lengthOf(select.mock.calls, 7);
+
+      expectedCwd = physicalRoot;
+      const reservedRequest = { ...auto, message: undefined, clientRequestId: "auto-claim-owner" };
+      const stopAfterClaim = failAfter(launches, "claim");
+      const disconnected = yield* launch(reservedRequest).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...stopAfterClaim,
+          launch: (request) =>
+            stopAfterClaim
+              .launch(request)
+              .pipe(
+                Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+              ),
+        }),
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(disconnected));
+      const reserved = clientLaunchIds(
+        context.scope.requestNamespace,
+        reservedRequest.clientRequestId,
+      );
+      const claimed = yield* ClientLaunch.lookupForCaller(context, reservedRequest.clientRequestId);
+      assert.isTrue(claimed.claimed);
+      assert.equal(claimed.state, "absent");
+      const competing = yield* context.threads
+        .dispatch({
+          type: "thread.create",
+          commandId: reserved.commandId,
+          threadId: reserved.threadId,
+          projectId,
+          title: "Competing explicit launch",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(competing));
+      assert.isNull(yield* context.threads.getThreadShell(reserved.threadId));
+      const competingProject = yield* sink
+        .commitRejectedProjectCommand({
+          commandId: reserved.commandId,
+          projectId,
+          commandType: "project.update",
+          rejectedAt: yield* DateTime.now,
+          error: "Competing project command",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(competingProject));
+      assert.equal(
+        (yield* ClientLaunch.lookupForCaller(context, reservedRequest.clientRequestId)).state,
+        "absent",
+      );
+      const recovered = yield* launch(reservedRequest);
+      assert.equal(recovered.threadId, reserved.threadId);
+      assert.deepEqual(recovered.modelSelection, {
+        ...modelSelection,
+        instanceId: currentWinner.instanceId,
+      });
+
+      expectedCwd = cwd;
+      const parentTasks = context.threads.getThreadRecords(unkeyed.threadId, ["subagents"]);
+      const originalTasks = (yield* parentTasks).subagents.map(({ id }) => id);
+      beforeSelectionReturns = context.threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:test:auto-move-parent"),
+          threadId: unkeyed.threadId,
+          worktreePath: otherCheckout,
+        })
+        .pipe(Effect.asVoid, Effect.orDie);
+      const movedParent = yield* mcp
+        .delegateTask(scope, { ...task, clientRequestId: "moved-parent" })
+        .pipe(Effect.exit);
+      assert.equal(
+        (yield* context.threads.getThreadShell(unkeyed.threadId))?.worktreePath,
+        otherCheckout,
+      );
+      const currentTasks = (yield* parentTasks).subagents.map(({ id }) => id);
+
+      const updatedProject = projectCommand("move");
+      beforeSelectionReturns = sink
+        .commitProjectCommand({
+          commandId: updatedProject.commandId,
+          projectId,
+          commandType: "project.update",
+          acceptedAt: yield* DateTime.now,
+          event: {
+            ...updatedProject,
+            type: "project.meta-updated",
+            payload: { projectId, workspaceRoot: otherCheckout, updatedAt: project.updatedAt },
+          },
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => (project.workspaceRoot = otherCheckout))),
+          Effect.asVoid,
+          Effect.orDie,
+        );
+      let attempted: ThreadLaunch.ThreadLaunchInput | undefined;
+      const movedProject = yield* launch(auto).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) => {
+            attempted = request;
+            return launches.launch(request);
+          },
+        }),
+        Effect.exit,
+      );
+      assert.equal(project.workspaceRoot, otherCheckout);
+      assert.isDefined(attempted?.threadId);
+      const movedShell = yield* context.threads.getThreadShell(attempted!.threadId!);
+      assert.deepEqual(
+        {
+          parentMoveRefused: Exit.isFailure(movedParent),
+          currentTasks,
+          projectMoveRefused: Exit.isFailure(movedProject),
+          movedShell: movedShell?.id ?? null,
+        },
+        {
+          parentMoveRefused: true,
+          currentTasks: originalTasks,
+          projectMoveRefused: true,
+          movedShell: null,
+        },
+      );
+
+      const rootAlias = `${cwd}/root-alias`;
+      yield* fs.symlink(firstCheckout, rootAlias);
+      const aliasedProject = projectCommand("register-alias");
+      yield* sink.commitProjectCommand({
+        commandId: aliasedProject.commandId,
+        projectId,
+        commandType: "project.update",
+        acceptedAt: yield* DateTime.now,
+        event: {
+          ...aliasedProject,
+          type: "project.meta-updated",
+          payload: { projectId, workspaceRoot: rootAlias, updatedAt: project.updatedAt },
+        },
+      });
+      project.workspaceRoot = rootAlias;
+      select.mockImplementationOnce((request) =>
+        Effect.gen(function* () {
+          assert.equal(request.cwd, rootAlias);
+          const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
+          assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
+          const physicalRoot = yield* fs.realPath(rootAlias).pipe(Effect.orDie);
+          assert.equal(physicalRoot, firstCheckout);
+          return {
+            modelSelection: selection,
+            binding: { instanceId: selection.instanceId, digest: "synthetic" },
+            workspace: { projectRoot: rootAlias, physicalRoot, worktreePath: null },
+          };
+        }),
+      );
+      let aliasLaunch: ThreadLaunch.ThreadLaunchInput | undefined;
+      const retargetedRoot = yield* launch(auto).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) => {
+            aliasLaunch = request;
+            return fs
+              .remove(rootAlias)
+              .pipe(
+                Effect.andThen(fs.symlink(otherCheckout, rootAlias)),
+                Effect.orDie,
+                Effect.andThen(launches.launch(request)),
+              );
+          },
+        }),
+        Effect.exit,
+      );
+      assert.equal(project.workspaceRoot, rootAlias);
+      assert.equal(yield* fs.realPath(rootAlias), otherCheckout);
+      assert.isDefined(aliasLaunch?.threadId);
+      assert.isTrue(Exit.isFailure(retargetedRoot));
+      assert.isNull(yield* context.threads.getThreadShell(aliasLaunch!.threadId!));
+    }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 const failAfter = (
   launches: ThreadLaunch.ThreadLaunchService["Service"],
   step: "claim" | "thread" | "message",
@@ -94,7 +639,10 @@ const failAfter = (
             runtimeMode: request.runtimeMode,
             interactionMode: request.interactionMode,
             branch: null,
-            worktreePath: null,
+            worktreePath:
+              request.workspaceStrategy.type === "existing_worktree"
+                ? request.workspaceStrategy.worktreePath
+                : null,
             createdBy: "agent",
             creationSource: "mcp",
           })

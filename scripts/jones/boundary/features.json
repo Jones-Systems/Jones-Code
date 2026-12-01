@@ -4,6 +4,45 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "account-auto-routing",
+      "tests": [
+        "apps/server/src/jones/accountRouting/policy.test.ts",
+        "apps/server/src/jones/accountRouting/launchIngress.test.ts",
+        "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
+        "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+        "apps/server/src/provider/CodexProvider.test.ts",
+        "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
+        "apps/server/src/provider/Drivers/ClaudeHome.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "packages/provider-core/src/server/failure.test.ts",
+        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts",
+        "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts",
+        "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts",
+        "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts",
+        "apps/server/src/cli/thread.test.ts",
+        "apps/mobile/src/dependency-graph.test.ts",
+        "apps/mobile/src/jones/accountRouting/outbox.test.ts",
+        "apps/mobile/src/features/threads/new-task-flow-provider.test.tsx",
+        "apps/mobile/src/state/thread-outbox.test.ts",
+        "apps/mobile/src/state/thread-outbox-removal.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+        "apps/mobile/src/state/use-composer-drafts.test.ts",
+        "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+        "apps/mobile/src/state/pending-new-tasks-model.test.ts",
+        "apps/mobile/src/jones/threadConfiguration/outboxRecovery.test.ts",
+        "apps/mobile/src/jones/threadConfiguration/outboxDrainReplay.test.ts",
+        "apps/web/src/jones/pendingSends/send.test.ts",
+        "apps/web/src/composerDraftStore.test.ts",
+        "apps/web/src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "packages/client-runtime/src/operations/commands.test.ts",
+        "packages/contracts/src/jones/accountRouting.test.ts"
+      ],
+      "scope": "Opt-in native Codex and Claude account selection for fresh launches in an existing execution directory. Promptless, contextual provider authentication and ordinary allowance govern admission. The existing immutable launch claim records a concrete instance for replay and follow-ups. Web and desktop share a fresh-thread picker. Mobile persists Auto intent in version 5 outbox rows, preserves the legacy draft file through sign-out, and reconciles by the original command ID. The CLI checks the active MCP capability. Local keyed and unkeyed MCP launches and explicit local delegation use contextual admission. Shared-file hooks expose the optional wire intent and capability, attach provider observations, and integrate existing launch, picker and outbox paths. Shared integration tests reuse the established transport, renderer and delivery harnesses. Native recovery, scheduled selections, and persisted server event shapes retain their existing contracts."
+    },
+    {
       "id": "antigravity-global-rules",
       "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
       "scope": "The existing Antigravity profile preparation shares the user's global rule files and modular rules directory while keeping hooks, MCP servers, and credentials private to each profile. The shared helper and its existing integration tests cover profile creation and refresh."
@@ -345,6 +384,7 @@
         "packages/source-control-github/src/jones/pullRequestCheckObservation.test.ts",
         "packages/source-control-github/src/jones/pullRequestCheckExpectations.test.ts",
         "apps/server/src/jones/pullRequestWatch/checkObservation.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
         "packages/source-control-github/src/server/GitHubPullRequestApi.test.ts",
         "packages/source-control-github/src/server/GitHubPullRequestProvider.test.ts",
         "apps/server/src/pullRequest/PullRequestService.test.ts",
@@ -3902,9 +3942,11 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/mcp/WorktreeMcpService.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
       ],
-      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
+      "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. The same lease-protected helper (`ensureProjectRoot`) also runs before any Git read of the root by a worktree launch (delegated task, thread launch, client strategy resolution) or a worktree handoff, which happen before a turn exists; each is one call in ThreadLaunchService.ts or WorktreeMcpService.ts, discards the notice and, like a turn start, records facts for a present root. WorktreeMcpService.test.ts gains one describe block and two harness options (project root, durable handoff mock); this accepted shared-test exception reuses its large harness instead of copying it. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
     },
     {
       "id": "settings-file-health",

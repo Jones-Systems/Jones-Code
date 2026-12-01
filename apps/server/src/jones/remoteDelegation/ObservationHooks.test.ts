@@ -421,3 +421,121 @@ it.effect("prunes every drained ended row of a parent in one startup pass", () =
     }),
   ).pipe(Effect.provide(database)),
 );
+
+const attentionOnly = (
+  attention: NonNullable<RemoteTaskObservation["blockingQuestions"]["attention"]>,
+): RemoteTaskObservation => ({
+  ...observation,
+  blockingQuestions: { resumeToken: "attention", requests: [], attention },
+});
+const dispatched = (commands: ReadonlyArray<OrchestrationV2ServerCommand>) =>
+  commands.flatMap((command) => (command.type === "message.dispatch" ? [command] : []));
+
+it.effect(
+  "tells the delegating thread about a question asked without suspending the turn, once",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* migration;
+        const f = yield* fixture;
+        const asked = attentionOnly({
+          messageRequests: [
+            { requestId: RuntimeRequestId.make("request:asked"), runId: RunId.make("run:remote") },
+          ],
+        });
+        yield* f.hooks.observeRemoteTask({ ...input, observation: asked });
+        yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+        yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+        const notices = dispatched(yield* Ref.get(f.commands));
+        expect(notices).toHaveLength(2);
+        expect(notices[0]?.commandId).toBe(notices[1]?.commandId);
+        expect(notices[0]?.text).toContain("asked a question");
+        expect(notices[0]?.text).toContain("its result waits for the answer");
+        expect(notices[0]?.text).toContain(
+          `environmentId ${observation.environmentId}, threadId ${observation.threadId}, requestId request:asked`,
+        );
+        expect(notices[0]?.notification?.summary).toBe("Remote delegated task has a question");
+        expect(ObservationHooks.remoteNotices(asked).map((notice) => notice.kind)).toEqual([
+          "message",
+        ]);
+        // Answered: the queued wake is withdrawn like a live question's.
+        const queuedRunId = RunId.make("run:queued-asked");
+        yield* Ref.update(f.parent, (parent) => ({
+          ...parent,
+          runs: [
+            {
+              id: queuedRunId,
+              status: "queued",
+              userMessageId: notices[0]!.messageId,
+            } as OrchestrationV2Run,
+          ],
+        }));
+        yield* f.hooks.observeRemoteTask({
+          ...input,
+          observation: {
+            ...observation,
+            blockingQuestions: { resumeToken: "cleared", requests: [] },
+          },
+        });
+        yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+        expect((yield* Ref.get(f.commands)).at(-1)).toMatchObject({
+          type: "queued-run.cancel",
+          runId: queuedRunId,
+        });
+      }),
+    ).pipe(Effect.provide(database)),
+);
+
+it.effect(
+  "tells the delegating thread that a remote goal stopped, and again when it stops again",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* migration;
+        const f = yield* fixture;
+        const stopped = (run: string) =>
+          attentionOnly({
+            messageRequests: [],
+            goal: { status: "blocked", runId: RunId.make(run) },
+          });
+        yield* f.hooks.observeRemoteTask({ ...input, observation: stopped("run:remote") });
+        yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+        const [first] = dispatched(yield* Ref.get(f.commands));
+        expect(first?.text).toContain("its goal is blocked");
+        expect(first?.text).toContain("will not continue on its own");
+        expect(first?.text).toContain("t3_thread_read");
+        expect(first?.notification).toMatchObject({
+          source: { kind: "delegated_task", taskIds: [taskId] },
+          summary: "Remote delegated task's goal is blocked",
+        });
+        // Resumed, then stopped after another run: a distinct notice, not a deduplicated one.
+        yield* f.hooks.observeRemoteTask({
+          ...input,
+          observation: {
+            ...observation,
+            blockingQuestions: { resumeToken: "cleared", requests: [] },
+          },
+        });
+        yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+        yield* f.hooks.observeRemoteTask({ ...input, observation: stopped("run:remote-2") });
+        yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+        const notices = dispatched(yield* Ref.get(f.commands));
+        expect(notices).toHaveLength(2);
+        expect(notices[1]?.commandId).not.toBe(first?.commandId);
+      }),
+    ).pipe(Effect.provide(database)),
+);
+
+it("reports an open question in place of the stopped goal it explains", () => {
+  const both = attentionOnly({
+    messageRequests: [
+      { requestId: RuntimeRequestId.make("request:asked"), runId: RunId.make("run:remote") },
+    ],
+    goal: { status: "paused", runId: RunId.make("run:remote") },
+  });
+  expect(ObservationHooks.remoteNotices(both).map((notice) => notice.kind)).toEqual(["message"]);
+  expect(ObservationHooks.remoteNotices(observation).map((notice) => notice.kind)).toEqual([
+    "live",
+  ]);
+  expect(ObservationHooks.remoteNotices(undefined)).toEqual([]);
+});

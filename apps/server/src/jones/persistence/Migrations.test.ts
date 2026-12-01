@@ -508,7 +508,8 @@ it.effect(
           [173, "TaskOwnedStops"],
           [174, "TaskStopAttempts"],
           [175, "ProjectRootRecovery"],
-          [176, "DirectRemoteChildSends"],
+          [176, "AutoAccountBindings"],
+          [177, "DirectRemoteChildSends"],
         ],
       );
       assert.deepStrictEqual(
@@ -766,7 +767,8 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [173, "TaskOwnedStops"],
       [174, "TaskStopAttempts"],
       [175, "ProjectRootRecovery"],
-      [176, "DirectRemoteChildSends"],
+      [176, "AutoAccountBindings"],
+      [177, "DirectRemoteChildSends"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
