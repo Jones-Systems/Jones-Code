@@ -148,7 +148,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Create one new top-level thread, bound to its workspace before the agent starts. Use only when the user requests a standalone top-level thread; use delegate_task for delegated work in a separate session. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After an error or lost reply, retry with the same `clientRequestId` and request; it returns the same thread, even after a restart. In a linked environment a retry may be refused with `request_conflict`: the outcome then arrives here as a notice, so do not relaunch. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "Create one new top-level thread, bound to its workspace before the agent starts. Use only when the user requests a standalone top-level thread; use delegate_task for delegated work in a separate session. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After a lost reply, retry the unchanged request with the same `clientRequestId`. Thread callers keep their keys across agent restarts. For a linked `request_conflict`, follow its message and avoid a replacement. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),

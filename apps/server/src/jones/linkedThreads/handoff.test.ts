@@ -54,7 +54,6 @@ import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "./LinkedThreads.ts";
 import * as Launch from "./launchTransport.ts";
 import * as Handoff from "./handoff.ts";
-import { linkedLaunchIntentRecorded } from "../peerTransport/Forwarding.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
@@ -682,8 +681,9 @@ it("bounds prefixed keys without losing deterministic retries", () => {
   expect(handoffRequestKey("key", true)).toBe("handoff:key:message");
 });
 
-it.effect("does not advise a retry when the linked launch already has durable intent", () => {
+it.effect("does not advise a retry for a linked launch conflict", () => {
   const away = EnvironmentId.make("away");
+  const conflict = "A linked launch with this key is in progress and was not sent again.";
   const forwarded: string[] = [];
   const f = fixture(undefined, {
     forwarding: (_scope, tool) => {
@@ -691,7 +691,7 @@ it.effect("does not advise a retry when the linked launch already has durable in
       return Effect.fail(
         new OrchestratorMcpFailure({
           code: "request_conflict",
-          message: linkedLaunchIntentRecorded,
+          message: conflict,
         }),
       ) as never;
     },
@@ -706,7 +706,123 @@ it.effect("does not advise a retry when the linked launch already has durable in
     expect(result.destination).toBeNull();
     expect(result.detail).not.toMatch(/retry only/i);
     expect(result.detail).toMatch(/was not sent again/);
-    expect(result.detail).toMatch(/linked launch result notice/);
+    expect(result.detail).toContain(conflict);
     expect(f.launchKeys).toEqual([]);
   }).pipe(Effect.provide(f.layer));
+});
+
+it.effect("S3: a handoff to an existing thread keeps one send identity across credentials", () => {
+  const away = EnvironmentId.make("away");
+  const local: string[] = [];
+  const remote: string[] = [];
+  const credentialScope = (credential: string): Invocation.McpInvocationScope => ({
+    ...scope,
+    registryIssued: true,
+    issuedAt: 1_700_000_000_000,
+    requestNamespace: credential,
+    thread: { ...scope.thread!, providerSessionId: credential },
+  });
+  const blocked = new Dispatch.OrchestratorThreadMessagesBlockedError({
+    commandId: CommandId.make("blocked"),
+    threadId: target,
+  });
+  const threads = Layer.unwrap(
+    Effect.map(SqlClient.SqlClient, (sql) =>
+      Layer.mock(Threads.ThreadManagementService)({
+        remoteSendReceipts: acceptingSendReceipts(sql).remoteSendReceipts,
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+        getThreadRecords: (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id))),
+        getProjectThreadRecords: ({ threadId }) =>
+          Effect.succeed(idleThreadProjection(liveThreadShell(threadId))),
+        sendToThread: (command) => {
+          local.push(command.commandId);
+          return Effect.fail(blocked);
+        },
+      }),
+    ),
+  ).pipe(
+    Layer.provide(
+      Layer.effectDiscard(remoteSendReceiptsMigration).pipe(
+        Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+      ),
+    ),
+  );
+  const mcp = Orchestrator.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+        threads,
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderAdapters.ProviderAdapterRegistryV2)({}),
+        Layer.mock(Projects.ProjectService)({}),
+        Layer.mock(Secrets.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+        Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+        Layer.mock(GitDriver.GitVcsDriver)({}),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const service = yield* Orchestrator.OrchestratorMcpService;
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const f = fixture(undefined, { send: service.sendToThread, forwarding: forwarding.call });
+    for (const environmentId of [undefined, away])
+      for (const credential of ["credential-1", "credential-2"])
+        yield* Effect.flatMap(Handoff.ThreadHandoff, (handoff) =>
+          handoff.execute(
+            {
+              ...input,
+              to: { ...input.to, ...(environmentId === undefined ? {} : { environmentId }) },
+            },
+            gate,
+          ),
+        ).pipe(
+          Effect.provideService(Invocation.McpInvocationContext, credentialScope(credential)),
+          Effect.provide(f.layer),
+        );
+    // One identity for each destination: the thread's, not the credential's.
+    expect(local).toHaveLength(2);
+    expect(local[1]).toBe(local[0]);
+    expect(remote).toHaveLength(2);
+    expect(remote[1]).toBe(remote[0]);
+  }).pipe(
+    Effect.provide(
+      Forwarding.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+            threads,
+            Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(PeerLinks.PeerLinks)({
+              enabled: Effect.succeed(true),
+              get: () => Effect.succeedNone,
+            }),
+            Layer.mock(Peers.PeerMcpClient)({
+              call: (request) => {
+                if (request.tool === "t3_thread_read")
+                  return Effect.succeed({
+                    remoteMessagePolicy: {
+                      schemaVersion: "t3.linked-message-policy/v1",
+                      authenticatedOrigin: true,
+                      incomingAcceptance: true,
+                    },
+                  } as never);
+                if (request.tool === "t3_thread_send")
+                  remote.push(String(request.arguments.clientRequestId));
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Connection closed",
+                  }),
+                );
+              },
+            }),
+          ),
+        ),
+        Layer.provideMerge(mcp),
+      ),
+    ),
+  );
 });

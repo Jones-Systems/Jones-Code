@@ -90,6 +90,7 @@ import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.t
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode } from "./delegatedTaskModes.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as ServerConfig from "../config.ts";
 
@@ -3952,6 +3953,210 @@ describe("OrchestratorMcpService provider resolution", () => {
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  // Jones (recorded test exception): keyed creators key by the calling thread, not
+  // its credential. These cases need this file's real-orchestrator harness.
+  describe("Jones: one caller-key namespace", () => {
+    const driver = ProviderDriverKind.make("codex");
+    const credentialScope = (credential: string, registryIssued = true): McpInvocationScope => ({
+      ...scope,
+      ...(registryIssued ? { registryIssued: true } : {}),
+      requestNamespace: credential,
+      thread: { ...scope.thread!, providerSessionId: credential },
+    });
+    const withRealOrchestrator = <A, E>(
+      name: string,
+      body: (
+        cwd: string,
+      ) => Effect.Effect<
+        A,
+        E,
+        | Orchestrator.OrchestratorV2
+        | OrchestratorMcpService.OrchestratorMcpService
+        | ThreadManagementService.ThreadManagementService
+      >,
+    ) =>
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace(name);
+        const registry = ProviderAdapterRegistry.layerFromAdapters([
+          {
+            instanceId: codexInstanceId,
+            driver,
+            getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+            planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+            openSession: () => Effect.die("Admission coverage never opens a provider process."),
+          },
+        ]);
+        const database = SqlitePersistence.layerMemory;
+        const runtime = ProviderReplayHarness.layerWithRegistry(
+          { name, runtimePolicyOverride: { cwd } },
+          registry,
+          { databaseLayer: database, runEffectWorker: false },
+        );
+        const settings = ServerSettings.layerTest();
+        const threads = ThreadManagementService.layer.pipe(
+          Layer.provideMerge(runtime),
+          Layer.provide(
+            LegacyV1ThreadImporter.layer.pipe(Layer.provide(runtime), Layer.provide(database)),
+          ),
+          Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(database))),
+          Layer.provideMerge(settings),
+        );
+        const layer = layerOrchestratorService.pipe(
+          Layer.provideMerge(threads),
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              registry,
+              settings,
+              providerRegistryLayer([
+                providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" }),
+              ]),
+              Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            ),
+          ),
+        );
+        return yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${name}:parent`),
+            threadId: parentThreadId,
+            projectId,
+            title: "Parent",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make(`${name}:start`),
+            threadId: parentThreadId,
+            messageId: MessageId.make(`${name}:message`),
+            text: "Delegate work.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+          return yield* body(cwd);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+    const delegateRequest = {
+      task: "Summarize the diff.",
+      target: { driverKind: driver },
+      mode: "async" as const,
+      clientRequestId: "same-key",
+    };
+
+    it.effect("D1: a keyed delegation retried under a re-issued credential replays", () =>
+      withRealOrchestrator("mcp-delegate-reissue", () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const first = yield* service.delegateTask(credentialScope("cred-1"), delegateRequest);
+          const retry = yield* service.delegateTask(credentialScope("cred-2"), delegateRequest);
+          assert.equal(retry.taskId, first.taskId);
+          assert.equal(retry.childThreadId, first.childThreadId);
+          assert.lengthOf((yield* orchestrator.getThreadProjection(parentThreadId)).subagents, 1);
+          // The task is keyed by the thread, so no credential is needed to find it again.
+          assert.equal(
+            first.taskId,
+            derive.delegatedTaskNode({
+              commandId: CommandId.make(
+                `command:mcp:${encodeURIComponent(`thread:${parentThreadId}`)}:delegate-task:same-key`,
+              ),
+            }),
+          );
+        }),
+      ),
+    );
+
+    it.effect("D2: a delegation keyed under a credential replays after the cutover", () =>
+      withRealOrchestrator("mcp-delegate-legacy", () =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          // An unmarked scope uses the credential namespace used before the cutover.
+          const first = yield* service.delegateTask(
+            credentialScope("cred-0", false),
+            delegateRequest,
+          );
+          const retry = yield* service.delegateTask(credentialScope("cred-1"), delegateRequest);
+          assert.equal(retry.taskId, first.taskId);
+          assert.equal(retry.childThreadId, first.childThreadId);
+          assert.lengthOf((yield* orchestrator.getThreadProjection(parentThreadId)).subagents, 1);
+        }),
+      ),
+    );
+
+    it.effect("CT1: keyed thread creation retried under a re-issued credential replays", () =>
+      withRealOrchestrator("mcp-create-reissue", () =>
+        Effect.gen(function* () {
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const request = {
+            threads: [
+              { target: { driverKind: driver, model: "gpt-5.4" } },
+              { target: { driverKind: driver, model: "gpt-5.4" }, prompt: "Start work." },
+            ],
+            clientRequestId: "create-key",
+          };
+          const first = yield* service.createThreads(credentialScope("cred-1"), request);
+          const retry = yield* service.createThreads(credentialScope("cred-2"), request);
+          assert.deepEqual(
+            retry.threads.map((thread) => thread.threadId),
+            first.threads.map((thread) => thread.threadId),
+          );
+          for (const [index] of request.threads.entries()) {
+            const underCredential = ThreadId.make(`thread:mcp:cred-2:create-key:${index}`);
+            assert.isNull(yield* threads.getThreadShell(underCredential));
+          }
+        }),
+      ),
+    );
+
+    it.effect("S1: a keyed send retried under a re-issued credential is one message", () =>
+      withRealOrchestrator("mcp-send-reissue", (cwd) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const target = ThreadId.make("thread:mcp-send-target");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("mcp-send-reissue:target"),
+            threadId: target,
+            projectId,
+            title: "Target",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+          const request = { threadId: target, message: "Once.", clientRequestId: "k" };
+          const first = yield* service.sendToThread(credentialScope("cred-1"), request);
+          const retry = yield* service.sendToThread(credentialScope("cred-2"), request);
+          assert.equal(
+            first.messageId,
+            `message:mcp:${encodeURIComponent(`thread:${parentThreadId}`)}:thread-send:k`,
+          );
+          assert.equal(retry.messageId, first.messageId);
+          assert.lengthOf((yield* orchestrator.getThreadProjection(target)).messages, 1);
+        }),
+      ),
+    );
+  });
 
   it.effect.each([
     { name: "parent instance", parentEnabled: true, model: "gpt-5.4" },

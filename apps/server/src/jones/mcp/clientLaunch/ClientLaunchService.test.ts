@@ -883,6 +883,7 @@ const threadCredentialCallers = Effect.fn("test.threadCredentialCallers")(functi
     scope: {
       ...client.scope,
       client: undefined,
+      registryIssued: true,
       issuedAt: 1_700_000_000_000,
       requestNamespace: credential,
       thread: {
@@ -959,5 +960,87 @@ it.effect("another thread using the same key gets its own launch", () =>
       (yield* ClientLaunch.lookupForCaller(second("credential-3"), "child")).threadId,
       other.threadId,
     );
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+const withSubagentFlag = (base: Caller, subagent: boolean): Caller => ({
+  ...base,
+  scope: { ...base.scope, thread: { ...base.scope.thread!, subagent } },
+});
+
+it.effect("C1: a retry after the thread's subagent flag flips replays the same launch", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const request = { ...input, clientRequestId: "child" };
+    const first = yield* ClientLaunch.launch(
+      request,
+      withSubagentFlag(credential("credential-1"), false),
+      modes,
+      gate,
+    );
+    const retried = yield* ClientLaunch.launch(
+      request,
+      withSubagentFlag(credential("credential-2"), true),
+      modes,
+      gate,
+    );
+    assert.equal(retried.threadId, first.threadId);
+    assert.isTrue(retried.replayed);
+    // The suffixed spelling holds no second thread.
+    const parent = credential("credential-3").scope.thread!.threadId;
+    const suffixed = clientLaunchIds(`thread:${parent}:subagent`, "child");
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    assert.isNull(yield* threads.getThreadShell(suffixed.threadId));
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("C2: launch, lookup and fence find a key recorded under the suffixed namespace", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const issued = credential("credential-1");
+    const parent = issued.scope.thread!.threadId;
+    // Before one namespace, a subagent thread keyed under `thread:<id>:subagent`.
+    const { registryIssued: _registryIssued, ...savedScope } = issued.scope;
+    const legacy: Caller = {
+      ...issued,
+      scope: {
+        ...savedScope,
+        issuedAt: 0,
+        requestNamespace: `thread:${parent}:subagent`,
+        thread: { ...issued.scope.thread!, providerSessionId: "credential-0", subagent: true },
+      },
+    };
+    const request = { ...input, clientRequestId: "child" };
+    const seeded = yield* ClientLaunch.launch(request, legacy, modes, gate);
+    assert.equal(seeded.threadId, clientLaunchIds(`thread:${parent}:subagent`, "child").threadId);
+
+    const retried = yield* ClientLaunch.launch(request, issued, modes, gate);
+    assert.equal(retried.threadId, seeded.threadId);
+    assert.isTrue(retried.replayed);
+    const found = yield* ClientLaunch.lookupForCaller(credential("credential-2"), "child");
+    assert.equal(found.state, "launched");
+    assert.equal(found.threadId, seeded.threadId);
+    const fenced = yield* ClientLaunch.fenceForCaller(credential("credential-3"), "child");
+    assert.equal(fenced.state, "launched");
+    assert.equal(fenced.threadId, seeded.threadId);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    assert.isNull(
+      yield* threads.getThreadShell(clientLaunchIds(`thread:${parent}`, "child").threadId),
+    );
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("a fence with nothing recorded rejects only the thread namespace", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const issued = credential("credential-1");
+    const parent = issued.scope.thread!.threadId;
+    const fenced = yield* ClientLaunch.fenceForCaller(issued, "unused");
+    assert.equal(fenced.state, "no_effect");
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const primary = clientLaunchIds(`thread:${parent}`, "unused").commandId;
+    const suffixed = clientLaunchIds(`thread:${parent}:subagent`, "unused").commandId;
+    assert.equal((yield* receipts.getByCommandId(primary))._tag, "Some");
+    assert.equal((yield* receipts.getByCommandId(suffixed))._tag, "None");
   }).pipe(Effect.provide(makeHarness().layer)),
 );

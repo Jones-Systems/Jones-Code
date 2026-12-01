@@ -41,11 +41,7 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type { ObservationRow } from "../remoteAdmissionOrigin/OriginStore.ts";
-import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
-
-/** A linked launch retried under a key that already has durable origin intent. */
-export const linkedLaunchIntentRecorded =
-  "This launch key already has durable intent here and was not sent again. Its outcome arrives in this thread as a linked launch result notice; do not launch a replacement.";
+import { callerKeyNamespace, legacyCallerKeyNamespaces } from "../mcp/callerKeyNamespace.ts";
 
 const isRuntimeMode = Schema.is(RuntimeMode);
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
@@ -152,8 +148,13 @@ export const make = Effect.gen(function* () {
     }
     const hasStableClientRequestId = typeof args.clientRequestId === "string";
     const callerKey = hasStableClientRequestId ? String(args.clientRequestId) : undefined;
+    // A thread's own key outlives its credential, so a retry after a re-issue carries the
+    // same forwarded key. Delegated launches replay their persisted scope's namespace.
     if (typeof args.clientRequestId === "string") {
-      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
+      args.clientRequestId = yield* scopedRequestId(
+        args.delegatedFrom === undefined ? callerKeyNamespace(scope) : scope.requestNamespace,
+        args.clientRequestId,
+      );
     }
     let followUpTarget:
       | {
@@ -168,10 +169,25 @@ export const make = Effect.gen(function* () {
       caller.caller !== undefined &&
       args.delegatedFrom === undefined
     ) {
-      // The agent's own key outlives its credential, so a retry after a re-issue reaches the
-      // same origin intent and the same receiver key. Persisted scopes keep the rewrite above.
-      if (callerKey !== undefined)
-        args.clientRequestId = yield* scopedRequestId(callerKeyNamespace(scope), callerKey);
+      const originKey = (key: string) => `origin:${environmentId}:${key}`;
+      if (callerKey !== undefined && Option.isSome(originDelivery)) {
+        // A prior intent still owns the launch after a run or link changes.
+        const legacyNamespace = legacyCallerKeyNamespaces(scope)[0];
+        const recorded = yield* originDelivery.value.recorded(
+          originKey(String(args.clientRequestId)),
+        );
+        const legacy =
+          recorded === undefined && legacyNamespace !== undefined
+            ? yield* originDelivery.value.recorded(
+                originKey(yield* scopedRequestId(legacyNamespace, callerKey)),
+              )
+            : undefined;
+        if (recorded !== undefined || legacy !== undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "request_conflict",
+            message: OriginDelivery.linkedLaunchIntentRecorded,
+          });
+      }
       if (typeof args.clientRequestId !== "string")
         args.clientRequestId = yield* scopedRequestId(
           scope.requestNamespace,
@@ -196,7 +212,7 @@ export const make = Effect.gen(function* () {
         const records = yield* threads
           .getThreadRecords(caller.caller.id, ["runs"])
           .pipe(Effect.mapError(unavailable));
-        const key = `origin:${environmentId}:${args.clientRequestId}`;
+        const key = originKey(String(args.clientRequestId));
         const prepared = yield* originDelivery.value.prepare({
           environmentId,
           clientRequestId: String(args.clientRequestId),
@@ -220,7 +236,7 @@ export const make = Effect.gen(function* () {
         if (!prepared.transmit)
           return yield* new OrchestratorMcpFailure({
             code: "request_conflict",
-            message: linkedLaunchIntentRecorded,
+            message: OriginDelivery.linkedLaunchIntentRecorded,
           });
         launchObservation = prepared;
       }
@@ -442,12 +458,23 @@ export const make = Effect.gen(function* () {
         )
           return yield* unavailable();
       } else {
+        // Follow-ups use their existing receipt and wire key until their owner can replay across credentials.
+        const followUpArgs =
+          callerKey === undefined || callerKeyNamespace(scope) === scope.requestNamespace
+            ? args
+            : {
+                ...args,
+                clientRequestId: yield* scopedRequestId(scope.requestNamespace, callerKey),
+              };
         const requestDigest = Hex.encode(
           yield* digest
             .digest(
               Digest.sha256,
               new TextEncoder().encode(
-                canonicalJson({ ...args, expectedThreadCreatedAt: followUpTarget.createdAt }),
+                canonicalJson({
+                  ...followUpArgs,
+                  expectedThreadCreatedAt: followUpTarget.createdAt,
+                }),
               ),
             )
             .pipe(Effect.orDie),
@@ -460,7 +487,7 @@ export const make = Effect.gen(function* () {
           targetCreatedAt: followUpTarget.createdAt,
           requestDigest,
           capture: {
-            arguments: args,
+            arguments: followUpArgs,
             limits,
             origin: { ...origin, thread: origin.thread },
             ...(context === undefined ? {} : { context }),

@@ -2273,6 +2273,70 @@ it.effect("the same key from a re-issued provider session of the thread replays 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+// B3: the thread's key finds its intent before any link, peer or parent-run check.
+it.effect(
+  "B3: a re-issued same-key delegate replays its task with the link gone and no active run",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        const first = yield* delegateToBox(a);
+        const launches = (yield* Ref.get(thread.launchCalls)).length;
+        // The link is removed, so nothing can reach the box, and the parent's run ends.
+        yield* a.links.unlink(box.environmentId);
+        const now = yield* DateTime.now;
+        const projection = yield* a.orchestrator.getThreadProjection(parentThreadId);
+        const run = projection.runs.find((candidate) => candidate.id === parentRunId)!;
+        yield* a.sink.write({
+          commandId: CommandId.make("command:seed:laptop-parent-ended-b3"),
+          events: [
+            {
+              id: EventId.make("event:seed-run-ended-b3:laptop-parent"),
+              type: "run.updated",
+              threadId: parentThreadId,
+              runId: parentRunId,
+              nodeId: parentRootNode,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        const reissued = {
+          ...parentScope,
+          requestNamespace: "provider-session:laptop-parent-3",
+          thread: { ...parentScope.thread, providerSessionId: "provider-session:laptop-parent-3" },
+        };
+        // The MCP tool refuses a caller with no active run before delegation, so the runtime
+        // is called directly: an agent's own background work can still hold its credential.
+        const later = yield* a.remote.delegate(reissued, {
+          task: "Run the full suite on the box.",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "suite-on-box",
+        });
+        expect(later.taskId).toBe(first.taskId);
+        expect(yield* Ref.get(thread.launchCalls)).toHaveLength(launches);
+        expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(
+          1,
+        );
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect.each([null, "Working before the provider failed."])(
   "reports the failed remote run's error instead of its earlier reply (%s)",
   (reply) =>

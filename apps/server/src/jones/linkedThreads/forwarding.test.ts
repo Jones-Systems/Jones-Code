@@ -21,6 +21,7 @@ import * as Links from "./LinkedThreads.ts";
 import { linkedThreadIdentity } from "./identity.ts";
 import { ThreadLinksTool } from "./tools.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
+import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 
 it.effect(
   "forwards authenticated launch origins, records the returned copy, and excludes remote delegation",
@@ -144,6 +145,7 @@ const here = EnvironmentId.make("here"),
 // A credential the session registry issued: its namespace is the provider session id.
 const issuedScope = (credential: string): Invocation.McpInvocationScope => ({
   environmentId: here,
+  registryIssued: true,
   issuedAt: 1_700_000_000_000,
   requestNamespace: credential,
   capabilities: new Set(["orchestration"]),
@@ -176,9 +178,11 @@ const forwardingServices = (options: {
   readonly calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][];
   readonly result?: (input: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0]) => unknown;
   readonly prepared?: string[];
+  /** Forwarded keys that already have an origin row before the test's first call. */
+  readonly seeded?: ReadonlyArray<string>;
 }) => {
   // Durable origin intent: one row per forwarded key, transmitted only when first prepared.
-  const intents = new Set<string>();
+  const intents = new Set<string>(options.seeded);
   return Layer.mergeAll(
     NodeCrypto.layer,
     Layer.mock(Threads.ThreadManagementService)({
@@ -222,6 +226,13 @@ const forwardingServices = (options: {
             transmit,
           } as never;
         }),
+      recorded: (key) =>
+        Effect.sync(() => {
+          const clientRequestId = key.slice(`origin:${away}:`.length);
+          return intents.has(clientRequestId)
+            ? ({ observation_key: key, client_request_id: clientRequestId } as never)
+            : undefined;
+        }),
       isSending: () => false,
       release: () => Effect.void,
       pending: () => Effect.void,
@@ -248,11 +259,16 @@ it.effect("a keyed linked launch retried under a new credential is not transmitt
       .pipe(Effect.flip);
     expect(retried.code).toBe("request_conflict");
     expect(retried.message).toMatch(/not sent again/);
+    expect(retried.message).toMatch(/check this thread for a linked launch result notice/i);
     expect(retried.message).toMatch(/do not launch a replacement/i);
     expect(launches()).toHaveLength(1);
-    // Both attempts name the one durable origin intent, keyed by the thread.
+    // The retry uses the recorded intent without talking to the peer again.
     const key = yield* forwardedKey("thread:origin", "key");
-    expect(prepared).toEqual([key, key]);
+    expect(prepared).toEqual([key]);
+    expect(calls.map(({ tool }) => tool)).toEqual([
+      "orchestrator_capabilities",
+      "t3_thread_launch",
+    ]);
     expect(launches()[0]?.arguments.clientRequestId).toBe(key);
   }).pipe(
     Effect.provide(
@@ -339,6 +355,137 @@ it.effect("forwards t3_thread_links with the calling thread as origin", () => {
             calls,
             result: () => ({ environmentId: away, links: [], siblings: [], truncated: false }),
           }),
+        ),
+      ),
+    ),
+  );
+});
+
+it.effect(
+  "F1: a linked launch first keyed under the suffixed namespace keeps that origin row",
+  () => {
+    const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+    const prepared: string[] = [];
+    return Effect.gen(function* () {
+      const forwarding = yield* Forwarding.PeerForwarding;
+      const retried = yield* forwarding
+        .call(issuedScope("credential-2"), ProjectToolkit.tools.t3_thread_launch, away, {
+          title: "Keyed",
+          clientRequestId: "key",
+        })
+        .pipe(Effect.flip);
+      // The retry reaches the row recorded under the older key and is not sent again.
+      expect(retried.code).toBe("request_conflict");
+      expect(retried.message).toMatch(/not sent again/);
+      expect(prepared).toEqual([]);
+      expect(calls).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        Layer.unwrap(
+          forwardedKey("thread:origin:subagent", "key").pipe(
+            Effect.map((legacy) =>
+              Forwarding.layer.pipe(
+                Layer.provide(
+                  forwardingServices({ observation: true, calls, prepared, seeded: [legacy] }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  },
+);
+
+it.effect("F1: a key with no older origin row is keyed by the thread", () => {
+  const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+  const prepared: string[] = [];
+  return Effect.gen(function* () {
+    const forwarding = yield* Forwarding.PeerForwarding;
+    yield* forwarding.call(
+      issuedScope("credential-1"),
+      ProjectToolkit.tools.t3_thread_launch,
+      away,
+      {
+        title: "Keyed",
+        clientRequestId: "fresh",
+      },
+    );
+    const primary = yield* forwardedKey("thread:origin", "fresh");
+    expect(prepared).toEqual([primary]);
+    expect(calls.find((call) => call.tool === "t3_thread_launch")?.arguments.clientRequestId).toBe(
+      primary,
+    );
+  }).pipe(
+    Effect.provide(
+      Forwarding.layer.pipe(
+        Layer.provide(forwardingServices({ observation: true, calls, prepared })),
+      ),
+    ),
+  );
+});
+
+it.effect("S2: a forwarded send keeps one key across the caller's credentials", () => {
+  const calls: Parameters<Peers.PeerMcpClient["Service"]["call"]>[0][] = [];
+  return Effect.gen(function* () {
+    const forwarding = yield* Forwarding.PeerForwarding;
+    for (const credential of ["credential-1", "credential-2"])
+      yield* forwarding.call(
+        issuedScope(credential),
+        OrchestratorToolkit.tools.t3_thread_send,
+        away,
+        {
+          threadId: destinationThread,
+          message: "Once.",
+          clientRequestId: "k",
+        },
+      );
+    const sent = calls.filter((call) => call.tool === "t3_thread_send");
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.arguments.clientRequestId).toBe(yield* forwardedKey("thread:origin", "k"));
+    expect(sent[1]?.arguments.clientRequestId).toBe(sent[0]?.arguments.clientRequestId);
+  }).pipe(
+    Effect.provide(
+      Forwarding.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodeCrypto.layer,
+            Layer.mock(Threads.ThreadManagementService)({
+              getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+              getThreadRecords: () => Effect.succeed({ subagents: [] } as never),
+            }),
+            Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(PeerLinks.PeerLinks)({
+              enabled: Effect.succeed(true),
+              get: () => Effect.succeedNone,
+            }),
+            Layer.mock(Peers.PeerMcpClient)({
+              call: (input) =>
+                Effect.sync(() => {
+                  calls.push(input);
+                  return (
+                    input.tool === "t3_thread_read"
+                      ? {
+                          thread: liveThreadShell(destinationThread),
+                          recentRuns: [],
+                          remoteMessagePolicy: {
+                            schemaVersion: "t3.linked-message-policy/v1",
+                            authenticatedOrigin: true,
+                            incomingAcceptance: true,
+                          },
+                        }
+                      : {
+                          threadId: destinationThread,
+                          messageId: "message",
+                          runId: null,
+                          status: "queued",
+                          delivery: "queued",
+                        }
+                  ) as never;
+                }),
+            }),
+            Layer.mock(Links.LinkedThreads)({}),
+          ),
         ),
       ),
     ),

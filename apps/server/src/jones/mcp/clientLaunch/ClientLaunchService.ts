@@ -28,7 +28,7 @@ import {
   type ClientLaunchRequest,
 } from "./ClientLaunchIdentity.ts";
 import { resolveLaunchDefaults } from "./launchDefaults.ts";
-import { callerKeyNamespace } from "../callerKeyNamespace.ts";
+import { callerKeyNamespace, legacyCallerKeyNamespaces } from "../callerKeyNamespace.ts";
 
 interface Claim {
   readonly request_digest: string;
@@ -46,6 +46,24 @@ const readReceipt = (commandId: CommandId) =>
     Effect.mapError(unavailable),
     Effect.map(Option.getOrUndefined),
   );
+
+/**
+ * The namespace that owns a caller's key: the thread namespace when it has a receipt or
+ * claim, otherwise the first older spelling that has one, otherwise the thread namespace.
+ * New launches and fences with nothing recorded therefore write only the primary id.
+ */
+const owningNamespace = Effect.fn("jones.clientLaunch.owningNamespace")(function* (
+  scope: Caller["scope"],
+  clientRequestId: string,
+) {
+  const primary = callerKeyNamespace(scope);
+  for (const namespace of [primary, ...legacyCallerKeyNamespaces(scope)]) {
+    const { commandId } = clientLaunchIds(namespace, clientRequestId);
+    if ((yield* readReceipt(commandId)) !== undefined) return namespace;
+    if ((yield* readClaim(commandId)) !== undefined) return namespace;
+  }
+  return primary;
+});
 
 export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
   namespace: string,
@@ -189,7 +207,7 @@ export const lookupForCaller = Effect.fn("jones.clientLaunch.lookupForCaller")(f
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* lookup(callerKeyNamespace(caller.scope), clientRequestId);
+  return yield* lookup(yield* owningNamespace(caller.scope, clientRequestId), clientRequestId);
 });
 
 export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(function* (
@@ -197,7 +215,7 @@ export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(fun
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* fence(callerKeyNamespace(caller.scope), clientRequestId);
+  return yield* fence(yield* owningNamespace(caller.scope, clientRequestId), clientRequestId);
 });
 
 export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
@@ -233,7 +251,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
   }
   const projectId = input.projectId ?? caller.caller!.projectId;
   // A thread's key outlives the credential it was first used under.
-  const namespace = callerKeyNamespace(caller.scope);
+  const namespace = yield* owningNamespace(caller.scope, input.clientRequestId);
   const ids = clientLaunchIds(namespace, input.clientRequestId);
   const digest = yield* Effect.try({
     try: () => clientLaunchDigest(input, projectId),

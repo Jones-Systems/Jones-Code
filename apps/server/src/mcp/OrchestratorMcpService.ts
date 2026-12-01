@@ -7,6 +7,8 @@ import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
 import { remoteAdmissionFeatures } from "../jones/mcp/remoteAdmissionFeatures.ts";
 import * as DelegatedTaskWorkspace from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { refuseUnsolicitedSupervision } from "../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
+import { callerKeyNamespace, callerKeyScope } from "../jones/mcp/callerKeyNamespace.ts";
+import { resolveDelegateCommandId } from "../jones/mcp/delegateTaskKey.ts";
 import {
   acceptedReplay,
   recordedCreation,
@@ -3285,10 +3287,15 @@ const make = Effect.gen(function* () {
         );
       }
       const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({
-        scope,
-        requestKey: key,
-        operation: "delegate-task",
+      // Jones: one key namespace per thread, with a read-only fallback to older task ids.
+      const commandId = yield* resolveDelegateCommandId(threadManagement, {
+        primary: stableCommandId({
+          scope: callerKeyScope(scope),
+          requestKey: key,
+          operation: "delegate-task",
+        }),
+        parentThreadId: scope.thread.threadId,
+        clientRequestId: scope.registryIssued ? input.clientRequestId : undefined,
       });
       const replay = yield* acceptedReplay(threadManagement, {
         type: "delegated_task.request",
@@ -3737,18 +3744,20 @@ const make = Effect.gen(function* () {
         }
         const parentNodeId = parentRun.rootNodeId;
         const key = yield* requestKey(input.clientRequestId);
+        // Jones: created threads are keyed by the calling thread, not its credential.
+        const keyScope = callerKeyScope(scope);
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
             Effect.gen(function* () {
               const commandId = stableCommandId({
-                scope,
+                scope: keyScope,
                 requestKey: key,
                 operation: "create-thread",
                 index,
               });
               const threadId = stableThreadId({
-                scope,
+                scope: keyScope,
                 requestKey: key,
                 index,
               });
@@ -3821,7 +3830,7 @@ const make = Effect.gen(function* () {
                       : {
                           initialMessage: {
                             senderThreadId: scope.thread.threadId,
-                            messageId: stableMessageId({ scope, requestKey: key, index }),
+                            messageId: stableMessageId({ scope: keyScope, requestKey: key, index }),
                             text: request.prompt,
                             attachments: [],
                           },
@@ -3849,7 +3858,7 @@ const make = Effect.gen(function* () {
                 );
               yield* loadTargetThread(scope, threadId);
               const resolvedModelSelection = binding.modelSelection;
-              const messageId = stableMessageId({ scope, requestKey: key, index });
+              const messageId = stableMessageId({ scope: keyScope, requestKey: key, index });
               if (
                 request.prompt !== undefined &&
                 !creation.storedEvents.some(({ event }) => event.type === "run.created")
@@ -3859,7 +3868,7 @@ const make = Effect.gen(function* () {
                   createdBy: "agent" as const,
                   creationSource: "mcp" as const,
                   commandId: stableCommandId({
-                    scope,
+                    scope: keyScope,
                     requestKey: key,
                     operation: "dispatch-thread",
                     index,
@@ -3982,7 +3991,7 @@ const make = Effect.gen(function* () {
                 .dispatch({
                   type: "thread.created.record",
                   commandId: stableCommandId({
-                    scope,
+                    scope: keyScope,
                     requestKey: key,
                     operation: "record-created-thread",
                     index,
@@ -4388,7 +4397,7 @@ const make = Effect.gen(function* () {
     lookupSendReceipt: sendIngress.lookup,
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const key = yield* requestKey(input.clientRequestId);
-      const { commandId, messageId } = threadSendIdentity(scope.requestNamespace, key);
+      const { commandId, messageId } = threadSendIdentity(callerKeyNamespace(scope), key);
       const operation = Effect.gen(function* () {
         const waiterGeneration =
           scope.thread &&

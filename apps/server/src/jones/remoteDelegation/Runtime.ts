@@ -20,6 +20,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
 import * as Option from "effect/Option";
 
 import * as Scope from "effect/Scope";
@@ -271,19 +272,15 @@ export const make = Effect.gen(function* () {
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
       const key = input.clientRequestId ?? (yield* random.uuidV4().pipe(Effect.orDie));
+      const launchKey = delegateLaunchKey(scope.thread.threadId, key);
       const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+        `command:mcp:${encodeURIComponent(callerKeyNamespace(scope))}:remote-delegate:${encodeURIComponent(key)}`,
       );
       const replayed = yield* lifecycle.replay(commandId, input);
       if (replayed !== undefined) return replayed;
-      // A re-issued credential changes the command id; the thread's key still names its intent,
-      // which replays as it was, even when its parent run has since ended.
+      // Intents from before thread-scoped command ids can replay after their parent run ends.
       if (input.clientRequestId !== undefined) {
-        const previous = yield* lifecycle.byCallerKey(
-          scope.thread.threadId,
-          delegateLaunchKey(scope.thread.threadId, key),
-          input,
-        );
+        const previous = yield* lifecycle.byCallerKey(scope.thread.threadId, launchKey, input);
         const resumed =
           previous === undefined ? undefined : yield* lifecycle.replay(previous.commandId, input);
         if (resumed !== undefined) return resumed;
@@ -413,44 +410,49 @@ export const make = Effect.gen(function* () {
         );
       }
       const modelSelection = { instanceId, model, ...(options === undefined ? {} : { options }) };
-      return yield* lifecycle.submit(commandId, input, {
-        scope: {
-          environmentId: scope.environmentId,
-          requestNamespace: scope.requestNamespace,
-          thread: scope.thread,
-        },
-        environmentId: target.environmentId,
-        linkedAt: DateTime.formatIso(link.linkedAt),
-        linkGeneration,
-        label: link.label,
-        launch: {
-          projectId,
-          title: input.title ?? parent.thread.title,
-          modelSelection,
-          ...(runtimeMode === undefined ? {} : { runtimeMode }),
-          ...(interactionMode === undefined ? {} : { interactionMode }),
-          ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-          message: task,
-          clientRequestId: delegateLaunchKey(scope.thread.threadId, key),
-          delegatedFrom: {
-            environmentId: hereId,
-            threadId: parent.thread.id,
-            title: parent.thread.title,
+      return yield* lifecycle.submit(
+        commandId,
+        input,
+        {
+          scope: {
+            environmentId: scope.environmentId,
+            requestNamespace: scope.requestNamespace,
+            thread: scope.thread,
+          },
+          environmentId: target.environmentId,
+          linkedAt: DateTime.formatIso(link.linkedAt),
+          linkGeneration,
+          label: link.label,
+          launch: {
+            projectId,
+            title: input.title ?? parent.thread.title,
+            modelSelection,
+            ...(runtimeMode === undefined ? {} : { runtimeMode }),
+            ...(interactionMode === undefined ? {} : { interactionMode }),
+            ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+            message: task,
+            clientRequestId: launchKey,
+            delegatedFrom: {
+              environmentId: hereId,
+              threadId: parent.thread.id,
+              title: parent.thread.title,
+            },
+          },
+          request: {
+            type: "delegated_task.remote.request",
+            commandId,
+            parentThreadId: scope.thread.threadId,
+            parentRunId: parentRun.id,
+            parentNodeId,
+            task,
+            ...(input.title === undefined ? {} : { title: input.title }),
+            driver: ProviderDriverKind.make("remote"),
+            modelSelection,
+            completionWake: input.mode === "wait" ? "settled_only" : "always",
           },
         },
-        request: {
-          type: "delegated_task.remote.request",
-          commandId,
-          parentThreadId: scope.thread.threadId,
-          parentRunId: parentRun.id,
-          parentNodeId,
-          task,
-          ...(input.title === undefined ? {} : { title: input.title }),
-          driver: ProviderDriverKind.make("remote"),
-          modelSelection,
-          completionWake: input.mode === "wait" ? "settled_only" : "always",
-        },
-      });
+        input.clientRequestId === undefined ? undefined : launchKey,
+      );
     },
   );
 

@@ -1862,6 +1862,7 @@
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts",
         "apps/server/src/jones/mcp/callerKeyNamespace.test.ts",
+        "apps/server/src/jones/mcp/delegateTaskKey.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts",
         "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -1883,7 +1884,7 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "packages/client-runtime/src/jones/toolSummaryCompatibility.test.ts"
       ],
-      "scope": "Keyed top-level launch, authoritative lookup and explicit fence; immutable Jones claims and bound-run preparation truth. Upstream fixture edits add only typed services, migration 112 and the preparation accessor; existing assertions remain intact. Cross-host launch propagates the authoritative linked origin through keyed and unkeyed paths; the existing project-handler harness covers integration and keeps its upstream assertions. Idle new-worktree launches preserve the optional initial message and hold new sends with sparse Jones metadata until workspace preparation is ready. Hold acceptance is atomic with thread creation; accepted receipts replay, unknown preparation remains fenced, and readiness relinquishes automatic checkout cleanup ownership. Shared launch and orchestration edits are narrow transaction and admission hooks."
+      "scope": "Keyed top-level launch, authoritative lookup and explicit fence; immutable Jones claims and bound-run preparation truth. Upstream fixture edits add only typed services, migration 112 and the preparation accessor; existing assertions remain intact. Cross-host launch propagates the authoritative linked origin through keyed and unkeyed paths; the existing project-handler harness covers integration and keeps its upstream assertions. Idle new-worktree launches preserve the optional initial message and hold new sends with sparse Jones metadata until workspace preparation is ready. Hold acceptance is atomic with thread creation; accepted receipts replay, unknown preparation remains fenced, and readiness relinquishes automatic checkout cleanup ownership. Shared launch and orchestration edits are narrow transaction and admission hooks. Keyed launches, local delegate_task, create_threads and sends key by the calling thread, not its credential; read-only fallbacks find launch keys recorded under the older subagent namespace and delegated tasks recorded under a credential. Three narrow OrchestratorMcpService hooks call Jones modules; their real-orchestrator cases live in the upstream OrchestratorMcpService and RemoteDelegation test harnesses as recorded test exceptions."
     },
     {
       "id": "request-economy",

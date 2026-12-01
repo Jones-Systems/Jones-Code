@@ -158,9 +158,8 @@ export const make = Effect.gen(function* () {
     return yield* Effect.try({ try: () => decode(row), catch: storageFailure });
   });
   /**
-   * The command id embeds the credential that first used a key, so a retry
-   * after a credential re-issue misses `find`. The launch key belongs to the
-   * parent thread instead; it finds that intent under its original id.
+   * Earlier command ids include the credential that first used a key.
+   * The parent thread's launch key still finds that intent.
    */
   const findByCallerKey = Effect.fn("RemoteDelegationIntentStore.findByCallerKey")(function* (
     parentThreadId: ThreadId,
@@ -175,20 +174,21 @@ export const make = Effect.gen(function* () {
     if (row === undefined) return undefined;
     return yield* find(row.command_id, request);
   });
-  const prepare = (commandId: CommandId, request: unknown, envelope: IntentEnvelope) =>
+  const prepare = (
+    commandId: CommandId,
+    request: unknown,
+    envelope: IntentEnvelope,
+    callerLaunchKey?: string,
+  ) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
           const previous =
             (yield* find(commandId, request)) ??
             // Inside the transaction, so two credentials racing on one key resolve to one row.
-            (envelope.launch.clientRequestId === undefined
+            (callerLaunchKey === undefined
               ? undefined
-              : yield* findByCallerKey(
-                  envelope.request.parentThreadId,
-                  envelope.launch.clientRequestId,
-                  request,
-                ));
+              : yield* findByCallerKey(envelope.request.parentThreadId, callerLaunchKey, request));
           if (previous !== undefined) return previous;
           const now = DateTime.formatIso(yield* DateTime.now);
           yield* sql`INSERT INTO jones_remote_delegation_intents

@@ -66,13 +66,22 @@ it.effect(
           expect(delivery.isSending("root")).toBe(true);
           expect((yield* store.get("root"))?.receiver_namespace).toBe("client:receiver-session");
           expect(intent(prepared).limits).toEqual(input.limits);
+          const inFlight = yield* Effect.scoped(delivery.prepare(input)).pipe(Effect.flip);
+          expect(inFlight.code).toBe("request_conflict");
+          expect(inFlight.message).toContain("in progress and was not sent again");
+          expect(delivery.isSending("root")).toBe(true);
           yield* delivery.pending("root", "sent_unknown");
         }),
       );
       expect(delivery.isSending("root")).toBe(false);
       yield* Effect.scoped(
         Effect.gen(function* () {
-          expect((yield* delivery.prepare(input)).transmit).toBe(false);
+          const retry = yield* delivery.prepare({
+            ...input,
+            binding: { ...input.binding, waiterRunId: "later-run" },
+          });
+          expect(retry.transmit).toBe(false);
+          expect(retry.return_binding_json).toBe((yield* store.get("root"))?.return_binding_json);
         }),
       );
       expect((yield* store.list()).length).toBe(1);
