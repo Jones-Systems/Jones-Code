@@ -62,7 +62,11 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorProviderAdapterError,
+} from "../orchestration-v2/Orchestrator.ts";
+import { ProviderAdapterRegistryLookupError } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -397,8 +401,23 @@ function errorMessage(error: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
+const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
+const isProviderInstanceDisabled = Schema.is(
+  ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+);
+const isProviderAdapterError = Schema.is(OrchestratorProviderAdapterError);
+const isProviderAdapterMissing = Schema.is(ProviderAdapterRegistryLookupError);
+
 function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   const failure = Cause.squash(cause);
+  const refusal = isThreadLaunchError(failure) ? failure.cause : failure;
+  // Provider admission errors carry safe, structured identifiers across the launch boundary.
+  if (isProviderInstanceDisabled(refusal)) {
+    return refusal.message;
+  }
+  if (isProviderAdapterError(refusal) && isProviderAdapterMissing(refusal.cause)) {
+    return refusal.cause.message;
+  }
   // Direct orchestration refusals are user-facing; nested defects can contain private data.
   return isOrchestratorDispatchError(failure) && typeof failure.cause === "string"
     ? (userFacingDispatchErrorMessage(failure.cause) ?? errorMessage(failure))

@@ -1,8 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import { ProviderInstanceId, ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -348,6 +350,75 @@ it.effect(
       expect((yield* service.list()).tasks).toEqual([]);
     }).pipe(
       Effect.provide(serviceLayer),
+      Effect.provideService(ServerActivation, Effect.never),
+      Effect.provide(SqlitePersistence.layerMemory),
+    ),
+);
+
+it.effect.each(["current", "legacy"] as const)(
+  "a timer launches the saved Claude selection after a stale edit to a %s row",
+  (rowFormat) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-18T14:00:00Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const launches = yield* Ref.make<ThreadLaunchService.ThreadLaunchInput[]>([]);
+      const tick = yield* Ref.make(Effect.void);
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            dependencies,
+            Layer.succeed(Scheduler.Scheduler, {
+              register: <E, R>(name: string, run: Effect.Effect<void, E, R>) =>
+                name === "scheduled-tasks"
+                  ? Effect.context<R>().pipe(
+                      Effect.flatMap((context) =>
+                        Ref.set(tick, run.pipe(Effect.provideContext(context), Effect.orDie)),
+                      ),
+                    )
+                  : Effect.void,
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (request) =>
+                Ref.update(launches, (all) => [...all, request]).pipe(
+                  Effect.andThen(Effect.die("synthetic dispatch failure")),
+                ),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert(
+          yield* decodeInput({
+            ...input,
+            createdBy: "agent",
+            creationSource: "mcp",
+            schedule: { type: "interval", everyMs: 60_000 },
+          }),
+        );
+        if (rowFormat === "legacy") {
+          yield* sql`UPDATE scheduled_tasks
+            SET model_selection_json = ${JSON.stringify({ provider: "codex", model: "gpt-5.4" })}
+            WHERE task_id = ${task.id}`;
+        }
+        const selection = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-5-5",
+          options: [{ id: "effort", value: "max" }],
+        };
+        const saved = yield* service.setModelSelection(task, selection);
+        expect(saved.updatedAt).toBe(task.updatedAt);
+        expect(saved.nextRunAt).toBe(task.nextRunAt);
+        const staleEdit = yield* Effect.exit(service.setModelSelection(task, task.modelSelection));
+
+        yield* TestClock.adjust("1 minute");
+        yield* Ref.get(tick).pipe(Effect.flatten);
+        expect((yield* Ref.get(launches)).map((request) => request.modelSelection)).toEqual([
+          selection,
+        ]);
+        expect(Exit.isFailure(staleEdit)).toBe(true);
+      }).pipe(Effect.provide(layer));
+    }).pipe(
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
     ),
