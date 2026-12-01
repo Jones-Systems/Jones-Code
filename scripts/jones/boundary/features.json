@@ -3804,6 +3804,15 @@
         "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
       ],
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
+    },
+    {
+      "id": "usage-limit-recovery-hardening",
+      "tests": [
+        "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
+        "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
+      ],
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
     }
   ]
 }

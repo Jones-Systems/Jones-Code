@@ -1,10 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RunId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { CommandId, RunId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -117,4 +118,99 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS + 1);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
   });
+});
+
+const declinedResumeSweep = (dispatch: () => Effect.Effect<unknown, unknown>) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(nowMs);
+    const queries = yield* Queue.unbounded<number>();
+    const candidate: ProjectionStore.ProjectionLimitRecoveryCandidate = {
+      ...failedThread(2 * HOUR_MS, HOUR_MS),
+      limitRecovery: {
+        runId: RunId.make("run:limited"),
+        resetAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - HOUR_MS)),
+        autoResume: true,
+        snooze: false,
+        requestId: CommandId.make("limit-arm:thread:limited"),
+      },
+    };
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Scheduler.layer,
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((ms) => Queue.offer(queries, ms - nowMs)),
+                Effect.as([candidate]),
+              ),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: dispatch as never,
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            ...unusedCorePorts(),
+            streamDomainEvents: Stream.never,
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              autoResumeLimitedThreads: true,
+              snoozeLimitedThreads: false,
+            } as never),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+    return yield* Effect.gen(function* () {
+      assert.equal(yield* Queue.take(queries), 0);
+      yield* TestClock.adjust("60 seconds");
+      // No event arrived, so the idle hint holds the sweep until something changes.
+      return yield* Queue.size(queries);
+    }).pipe(Effect.provide(layer));
+  });
+
+describe("declined resume", () => {
+  it.effect("does not re-sweep every tick after a declined resume", () =>
+    Effect.gen(function* () {
+      const dispatched = yield* Ref.make(0);
+      const extraSweeps = yield* declinedResumeSweep(() =>
+        // The decider committed only a no-op metadata update: no run was created.
+        Ref.update(dispatched, (count) => count + 1).pipe(
+          Effect.as({
+            sequence: 1,
+            storedEvents: [{ event: { type: "thread.metadata-updated" } }],
+          }),
+        ),
+      );
+      assert.equal(extraSweeps, 0);
+      assert.equal(yield* Ref.get(dispatched), 1);
+    }),
+  );
+
+  it.effect("does not re-sweep every tick after a refused dispatch", () =>
+    Effect.gen(function* () {
+      const extraSweeps = yield* declinedResumeSweep(() =>
+        Effect.fail({ _tag: "OrchestratorDispatchError" }),
+      );
+      assert.equal(extraSweeps, 0);
+    }),
+  );
+
+  it.effect("keeps retrying a dispatch that failed unexpectedly", () =>
+    Effect.gen(function* () {
+      const extraSweeps = yield* declinedResumeSweep(() => Effect.die(new Error("storage busy")));
+      assert.isAbove(extraSweeps, 1);
+    }),
+  );
+
+  it.effect("re-checks after a resume that started a run", () =>
+    Effect.gen(function* () {
+      const extraSweeps = yield* declinedResumeSweep(() =>
+        Effect.succeed({ sequence: 1, storedEvents: [{ event: { type: "run.created" } }] }),
+      );
+      assert.isAbove(extraSweeps, 1);
+    }),
+  );
 });
