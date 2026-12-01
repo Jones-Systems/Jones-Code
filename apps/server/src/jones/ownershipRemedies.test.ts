@@ -12,6 +12,18 @@ describe("olderBootServiceMessage", () => {
     assert.include(message, "No server was stopped");
   });
 
+  it("checks the unit and waits out a pending restart before suggesting a stop", () => {
+    // The unit check matches by name, so a Jones host adopted under it can be refused too.
+    assert.include(message, "or a Jones host adopted under that legacy name");
+    assert.include(message, "first run `t3 jones host status --base-dir /home/me/.t3`");
+    assert.include(
+      message,
+      "an update restart is pending, wait for the restart instead of stopping it",
+    );
+    assert.include(message, "Stop and disable only a confirmed upstream unit");
+    assert.notInclude(message, "An upstream T3 Code background service");
+  });
+
   it("never recommends running upstream CLI commands", () => {
     for (const command of ["try `t3 update`", "run `npx t3@latest`", "`t3 service install`"]) {
       assert.notInclude(message, command);

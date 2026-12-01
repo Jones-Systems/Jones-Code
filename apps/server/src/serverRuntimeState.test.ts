@@ -458,6 +458,11 @@ describe("server ownership", () => {
           },
         });
         assert.equal(result._tag === "Failure" && result.failure._tag, "OlderBootServiceError");
+        // Jones: a pending restart may be a live Jones host; the remedy is to check, then wait.
+        assert.include(
+          result._tag === "Failure" ? result.failure.message : "",
+          "an update restart is pending, wait for the restart instead of stopping it",
+        );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 

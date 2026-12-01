@@ -53,6 +53,10 @@ describe("Jones startup recovery help", () => {
     assert.include(details, "updating.md");
     assert.include(details, "t3 jones host status");
     assert.include(details, "Do not run `t3 update` or `npx t3@latest`");
+    assert.notInclude(details, "t3 jones updates plan status");
+    const reinstall = startupRecoveryHelpDetails({ appVersion: "0.1.3", previousVersion: "0.1.2" });
+    assert.include(reinstall, "t3 jones updates plan status --json");
+    assert.include(reinstall, '"If an update fails"');
   });
 });
 
@@ -70,6 +74,10 @@ describe("Jones home-owner remedies", () => {
       assert.include(message, "t3 jones host status");
       assert.include(message, "Do not run `t3 update` or `npx t3@latest`");
     }
+    // A `t3code.service` unit may be a Jones host adopted under the legacy name: check first.
+    assert.include(messages[0]!, "a Jones host adopted under the legacy name");
+    assert.include(messages[0]!, "First run `t3 jones host status --base-dir <T3 home>`");
+    assert.include(messages[0]!, "Stop and disable only a confirmed upstream unit");
     assert.include(messages[1]!, "PID 41, port 3790)");
     assert.include(messages[2]!, "PID 41, port 3790, version 0.1.13)");
   });

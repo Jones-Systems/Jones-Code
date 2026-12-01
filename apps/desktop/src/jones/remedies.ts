@@ -44,7 +44,9 @@ export function startupRecoveryHelpDetails(input: {
     `- ${NO_UPSTREAM_COMMANDS}`,
     ...(input.previousVersion === undefined || input.previousVersion === null
       ? []
-      : [`- Version ${input.previousVersion} started correctly on this computer before.`]),
+      : [
+          `- Version ${input.previousVersion} started correctly on this computer before. Read the last update attempt with \`t3 jones updates plan status --json\` and docs/user/updating.md, "If an update fails", before trying another build.`,
+        ]),
   ].join("\n");
 }
 
@@ -56,7 +58,7 @@ export function homeOwnedRemedyMessage(
   owner: HomeOwnerDescription | undefined,
 ): string | undefined {
   if (owner === undefined) {
-    return `Another Jones Code server, such as the background service, is using this data directory, or a pre-lock upstream T3 Code background service (t3code.service or com.t3tools.t3code.service) is set up for it. Inspect a Jones service with \`t3 jones host status\` and stop it with \`t3 service uninstall\` from the matching Jones CLI, passing \`--base-dir\` with that T3 home to each command. ${NO_UPSTREAM_COMMANDS} Then reopen Jones Code. ${SEPARATE_HOME}`;
+    return `Another Jones Code server, such as the background service, is using this data directory, or a \`t3code.service\` unit (\`com.t3tools.t3code.service\` on macOS) is set up for it. That unit can be an upstream T3 Code service or a Jones host adopted under the legacy name. First run \`t3 jones host status --base-dir <T3 home>\`; if it reports a Jones host, or an update restart is pending, let that finish instead of stopping it. Stop and disable only a confirmed upstream unit, with its service manager (\`systemctl --user\` or \`launchctl\`); \`t3 service uninstall\` from the Jones CLI manages the Jones unit only. ${NO_UPSTREAM_COMMANDS} Then reopen Jones Code. ${SEPARATE_HOME}`;
   }
   if (!owner.serviceManaged) return undefined;
   const details =

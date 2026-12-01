@@ -8,7 +8,8 @@
     "apps/server/src/jones/modelManifestSource.test.ts",
     "apps/server/src/jones/ownershipRemedies.ts",
     "apps/server/src/jones/ownershipRemedies.test.ts",
-    "apps/server/src/jones/upstreamPointers.test.ts"
+    "apps/server/src/jones/upstreamPointers.test.ts",
+    "apps/web/src/jones/settings/ProviderUpdateCopy.tsx"
   ],
   "hookPaths": [
     "apps/desktop/src/app/DesktopStartupRecovery.ts",
@@ -16,6 +17,7 @@
     "apps/desktop/src/wsl/DesktopWslBackend.ts",
     "apps/desktop/src/wsl/DesktopWslBackend.test.ts",
     "apps/server/src/provider/ModelManifest.ts",
+    "apps/web/src/components/settings/BackgroundActivitySettings.tsx",
     "docs/internals/03_providers.md"
   ],
   "tombstones": [],
@@ -35,6 +37,14 @@
     {
       "from": "apps/server/src/provider/ModelManifest.ts",
       "to": "apps/server/src/jones/modelManifestSource.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/BackgroundActivitySettings.tsx",
+      "to": "apps/web/src/jones/settings/ProviderUpdateCopy.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/settings/ProviderUpdateCopy.tsx"
     },
     {
       "from": "apps/server/src/serverOwnership.ts",
