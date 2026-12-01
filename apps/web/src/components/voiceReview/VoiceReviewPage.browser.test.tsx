@@ -685,6 +685,35 @@ describe("Pending inline composition", () => {
     expect(text()).toContain("Routing: proposed · prompt revision 2");
   });
 
+  it("drops the previous diagnostics reading when the server refuses a refresh", async () => {
+    const reading = {
+      schema: "voice.routing-diagnostics/v1" as const,
+      draft_id: draft.id,
+      source_id: draft.source_id,
+      draft_revision: 2,
+      routing_state: "proposed",
+      jobs: [],
+      unavailable: ["future_token", "future_token"],
+    };
+    const diagnostics = vi
+      .fn()
+      .mockResolvedValueOnce(reading)
+      .mockRejectedValueOnce({ _tag: "VoiceReviewNotFoundError" });
+    await using screen = await render(
+      <RoutingDiagnostics draftId={draft.id} currentRevision={2} fetchDiagnostics={diagnostics} />,
+      { router: false },
+    );
+    await expect.element(screen.getByText("Routing: proposed · prompt revision 2")).toBeVisible();
+    // A repeated token shows once, so its list key stays unique.
+    expect(screen.container.querySelectorAll('ul[aria-label="Not shown"] li')).toHaveLength(1);
+    await screen.getByRole("button", { name: "Refresh diagnostics" }).click();
+    await expect
+      .element(screen.getByText("Routing diagnostics are not available for this prompt."))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Routing: proposed");
+    expect(screen.container.textContent).not.toContain("future_token");
+  });
+
   it("says pending prompts could not be read when no read has succeeded", async () => {
     using _fixture = setupVoiceFixture();
     voice.list.mockRejectedValue(new Error("Pending read failed"));
@@ -765,6 +794,52 @@ describe("Pending inline composition", () => {
     await act(() => (document.activeElement as HTMLElement | null)?.blur());
     await act(() => vi.advanceTimersByTimeAsync(4_000));
     expect(row()).toBeUndefined();
+    expect(screen.container.textContent).not.toContain(secret);
+  });
+
+  it("hides a sent prompt's text while later pending reads fail", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    const secret = "Sent prompt words that must leave the screen";
+    const held = { ...draft, text: secret };
+    voice.list.mockResolvedValue({ drafts: [held, second] });
+    voice.mutate.mockResolvedValueOnce({
+      draft: {
+        ...held,
+        revision: held.revision + 1,
+        state: "released",
+        command_id: "fixture-command",
+      },
+      edit_handle: null,
+    });
+    await using screen = await render(
+      <EnvironmentVoiceReview
+        environmentId={environmentId}
+        linkedKey={`voice:${draft.id}`}
+        recentDraftIds={new Set()}
+      />,
+      { router: false },
+    );
+    const row = () =>
+      [...screen.container.querySelectorAll('ul[aria-label^="Pending prompts:"] li')].find((item) =>
+        item.textContent?.includes("Review fixture"),
+      );
+    voice.list.mockRejectedValue({ _tag: "VoiceReviewUnavailableError" });
+    await act(() =>
+      screen.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Send now to Review fixture"]')!
+        .click(),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
+    expect(row()?.textContent).not.toContain(secret);
+    const names = [...row()!.querySelectorAll("[aria-label]")].map((element) =>
+      element.getAttribute("aria-label"),
+    );
+    expect(names.join("\n")).not.toContain(secret);
+    for (const field of screen.container.querySelectorAll("textarea")) {
+      expect(field.value).not.toContain(secret);
+    }
     expect(screen.container.textContent).not.toContain(secret);
   });
 

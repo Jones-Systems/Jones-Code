@@ -136,6 +136,14 @@ class PendingDraftStore {
   >();
   private readonly listeners = new Set<() => void>();
   private listed: ReadonlySet<string> = new Set();
+  /**
+   * Text-free copies of ended drafts whose controllers were dropped, kept until a read reports
+   * the draft at that revision or no longer reports it, so a stale listing cannot revive it.
+   */
+  private ended = new Map<
+    string,
+    { readonly draft: VoiceReviewDraft; readonly outcome: string | null }
+  >();
   private views: ReadonlyMap<string, PendingDraftView> = new Map();
   /** Drafts this tab deleted, newest last, so the detail pane can confirm the deletion. */
   private deletedIds: string[] = [];
@@ -154,12 +162,48 @@ class PendingDraftStore {
       }
     }
     for (const [id, controller] of this.controllers) {
-      if (this.listed.has(id) || controller.actions.hasLocalWork) continue;
+      const { actions } = controller;
+      if (actions.hasLocalWork) continue;
+      // An ended prompt with no local work drops its controller and text even while the last
+      // successful read still lists it; only a text-free copy of the draft remains.
+      const ended = terminalStates.has(actions.draft.state);
+      if (!ended && this.listed.has(id)) continue;
+      if (ended) {
+        this.ended.set(id, {
+          draft: { ...actions.draft, text: null },
+          outcome: actions.outcome,
+        });
+      }
       controller.unsubscribe();
       this.controllers.delete(id);
     }
-    this.views = new Map(
-      [...this.controllers].map(([id, { actions }]) => [
+    this.views = new Map([
+      ...[...this.ended].map(([id, { draft, outcome }]): [string, PendingDraftView] => [
+        id,
+        {
+          draft,
+          text: "",
+          effectiveText: "",
+          instructions: "",
+          workstreamId: null,
+          sendOptions: { kind: "checking" },
+          hasChanges: false,
+          needsSave: false,
+          compositionError: null,
+          canType: false,
+          reviewRequired: false,
+          ownsEdit: false,
+          busy: false,
+          uncertain: false,
+          error: null,
+          outcome,
+          gone: false,
+          observedAt: 0,
+          dirty: false,
+          retained: false,
+        },
+      ]),
+      ...[...this.controllers].map(([id, { actions }]): [string, PendingDraftView] => [
         id,
         {
           draft: actions.draft,
@@ -184,7 +228,7 @@ class PendingDraftStore {
           retained: !this.listed.has(id),
         },
       ]),
-    );
+    ]);
     for (const listener of this.listeners) listener();
   };
   private deleted(id: string) {
@@ -198,13 +242,19 @@ class PendingDraftStore {
     this.listed = new Set(
       drafts.filter((draft) => !terminalStates.has(draft.state)).map(({ id }) => id),
     );
+    const reported = new Map(drafts.map((draft) => [draft.id, draft]));
+    for (const [id, { draft }] of this.ended) {
+      const read = reported.get(id);
+      if (read === undefined || read.revision >= draft.revision) this.ended.delete(id);
+    }
     for (const draft of drafts) {
       const existing = this.controllers.get(draft.id);
       if (existing) {
         existing.actions.receive(draft);
         continue;
       }
-      if (!this.listed.has(draft.id)) continue;
+      // A listing older than an ended draft this tab observed cannot revive it.
+      if (!this.listed.has(draft.id) || this.ended.has(draft.id)) continue;
       const actions = new VoiceReviewActions(draft, this.transport);
       this.controllers.set(draft.id, { actions, unsubscribe: actions.subscribe(this.publish) });
     }
@@ -480,6 +530,15 @@ export function EnvironmentVoiceReview({
     else commitSelection(key);
   };
   const formatTime = usePromptTime();
+  // A released or ended prompt with no local work shows only its text-free draft, never the
+  // text a controller still holds from before the release.
+  const textFree = (id: string) => {
+    const view = views.get(id);
+    return (
+      releasedWaiting.has(id) ||
+      (view !== undefined && !view.dirty && terminalStates.has(view.draft.state))
+    );
+  };
   const rows = (item: PromptItem): PromptRowView => {
     const view = item.draft ? views.get(item.draft.id) : undefined;
     const draft = item.draft!;
@@ -495,7 +554,7 @@ export function EnvironmentVoiceReview({
     const status = releasedWaiting.has(draft.id)
       ? { ...observed, label: RELEASED_WAITING_LABEL }
       : observed;
-    const text = view?.effectiveText ?? draft.text;
+    const text = textFree(draft.id) ? draft.text : (view?.effectiveText ?? draft.text);
     return {
       key: item.key,
       environmentId,
@@ -598,6 +657,7 @@ export function EnvironmentVoiceReview({
                 environmentId={environmentId}
                 active={pane === undefined || pane === "pending"}
                 view={views.get(selectedItem.draft.id)}
+                textFree={textFree(selectedItem.draft.id)}
                 now={now}
                 unavailable={blocked}
                 store={store}
@@ -659,6 +719,7 @@ function PendingPromptDetail({
   environmentId,
   active,
   view,
+  textFree,
   now,
   unavailable,
   store,
@@ -671,6 +732,8 @@ function PendingPromptDetail({
   environmentId: EnvironmentId;
   active: boolean;
   view: PendingDraftView | undefined;
+  /** Show only the item's text-free draft, ignoring any text the controller still holds. */
+  textFree: boolean;
   now: number;
   unavailable: boolean;
   store: PendingDraftStore;
@@ -686,7 +749,7 @@ function PendingPromptDetail({
   const instructionsId = useId();
   const workstreamPickerId = useId();
   const [routingOpen, setRoutingOpen] = useState(false);
-  const draft = newestDraft(view?.draft, item.draft ?? undefined)!;
+  const draft = textFree ? item.draft! : newestDraft(view?.draft, item.draft ?? undefined)!;
   const destination = displayText(draft.routing_target, "Destination not observed yet");
   const ownsEdit = view?.ownsEdit ?? false;
   const editing = ownsEdit && draft.state === "editing";
@@ -739,7 +802,7 @@ function PendingPromptDetail({
         : view.uncertain
           ? "Outcome unknown. Check the current state before acting again."
           : null;
-  const text = view?.text ?? draft.text ?? "";
+  const text = textFree ? (draft.text ?? "") : (view?.text ?? draft.text ?? "");
   const blockedReason =
     reason ?? (view?.reviewRequired ? "Check the current state before acting again." : null);
   const editReason =
@@ -768,7 +831,7 @@ function PendingPromptDetail({
   const pauseReason = blockedReason ?? (pause ? null : resumeIssue);
   const act = (action: PendingReviewAction) => store.act(draft.id, action, availableWorkstreamIds);
   const showDraftActions = (view?.hasChanges ?? false) || ownsEdit;
-  const readonly = unavailable || !view?.canType;
+  const readonly = unavailable || textFree || !view?.canType;
   const routing = routingStateLabel(draft.routing_state, draft.routing_target, draft.dependencies);
   const legacyRouting = sendOptions?.kind === "unsupported";
   const sendDestination = displayText(
@@ -964,7 +1027,7 @@ function PendingPromptDetail({
           </label>
           <Textarea
             id={instructionsId}
-            value={view?.instructions ?? ""}
+            value={textFree ? "" : (view?.instructions ?? "")}
             readOnly={readonly}
             rows={2}
             maxLength={VOICE_REVIEW_TEXT_LIMIT}

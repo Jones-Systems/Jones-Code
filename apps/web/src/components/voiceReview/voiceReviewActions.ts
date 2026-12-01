@@ -43,11 +43,17 @@ export class RegistryCorrectionActions {
       // These failures prove the correction did not apply, so it is not unconfirmed.
       switch (errorTag(error)) {
         case "VoiceReviewNotDispatchedError":
-          this.error = m(
-            msg(
-              "The correction was not sent, so nothing changed. Check the connection and try again.",
-            ),
-          );
+          this.error = invalidPayload(error)
+            ? m(
+                msg(
+                  "This correction could not be sent, so nothing changed. Refresh the workstreams and try again.",
+                ),
+              )
+            : m(
+                msg(
+                  "The correction was not sent, so nothing changed. Check the connection and try again.",
+                ),
+              );
           return null;
         case "VoiceReviewConflictError":
           this.error = m(
@@ -123,9 +129,18 @@ export function voiceReviewError(error: unknown): string {
     case "VoiceReviewConflictError":
       return "This prompt changed. Your unsaved text is preserved; review its current state before acting again.";
     case "VoiceReviewNotDispatchedError":
-      return m(
-        msg("This action was not sent, so nothing changed. Check the connection and try again."),
-      );
+      // A payload that failed local validation would fail again, so the connection is not the cause.
+      return invalidPayload(error)
+        ? m(
+            msg(
+              "This change could not be sent, so nothing changed. Reload the prompt and try again.",
+            ),
+          )
+        : m(
+            msg(
+              "This action was not sent, so nothing changed. Check the connection and try again.",
+            ),
+          );
     default:
       return "The result is uncertain. Check the current prompt state before taking another action.";
   }
@@ -225,6 +240,17 @@ const noWorkstreamIds: ReadonlySet<string> = new Set();
 
 function errorTag(error: unknown) {
   return typeof error === "object" && error !== null && "_tag" in error ? error._tag : null;
+}
+
+/** A request that never left this client because its payload failed local validation. */
+function invalidPayload(error: unknown) {
+  return (
+    errorTag(error) === "VoiceReviewNotDispatchedError" &&
+    typeof error === "object" &&
+    error !== null &&
+    "reason" in error &&
+    error.reason === "invalid-payload"
+  );
 }
 
 function legacyPromptText({ text, instructions }: PendingComposition) {
@@ -335,6 +361,11 @@ export class VoiceReviewActions {
       draft.revision < this.draft.revision
     )
       return false;
+    // Any accepted observation shows the prompt exists, so an earlier "gone" no longer holds.
+    if (this.gone) {
+      this.gone = false;
+      this.error = null;
+    }
     // A revision past the one an unknown outcome was attempted at shows the prompt moved on,
     // so the outcome is settled by this observation, whichever path delivered it.
     const settles = this.unconfirmedRevision !== null && draft.revision > this.unconfirmedRevision;
@@ -646,6 +677,7 @@ export class VoiceReviewActions {
         },
         voiceReviewError,
         () => actionOutcome(action),
+        action,
       );
       return;
     }
@@ -699,6 +731,8 @@ export class VoiceReviewActions {
     run: () => Promise<void>,
     describeError = voiceReviewError,
     describeOutcome: () => string | null = () => null,
+    /** The save-carrying action this runs, so a readback that settles its save can say so. */
+    savingAction: "edit-save" | "send-now" | null = null,
   ) {
     this.busy = true;
     this.error = null;
@@ -709,21 +743,40 @@ export class VoiceReviewActions {
       this.outcome = describeOutcome();
     } catch (error) {
       const wasUncertain = this.uncertain;
+      const savedBefore = this.savedComposition;
       // Read the same draft after an unsuccessful mutation without replaying the attempt.
       try {
         this.receive(await this.transport.get(this.draft.id));
       } catch {
         // Retain the last acknowledged state when readback is unavailable.
       }
-      // A readback past the attempted revision settles the outcome; it does not say whose.
-      this.error =
-        wasUncertain && !this.uncertain && this.error === null
+      const settled = wasUncertain && !this.uncertain && this.error === null;
+      // receive() records a save only when the readback carries this session's saved text.
+      const ownSave =
+        settled &&
+        savingAction !== null &&
+        this.savedComposition !== savedBefore &&
+        !ended.has(this.draft.state);
+      if (ownSave && savingAction === "edit-save") {
+        this.error = null;
+        this.outcome = actionOutcome("edit-save");
+      } else if (ownSave) {
+        // The save's reply was lost, so the send that follows it never ran.
+        this.error = m(
+          msg(
+            "Your changes were saved, but the prompt was not sent. Review its current state before sending again.",
+          ),
+        );
+      } else {
+        // A readback past the attempted revision settles the outcome; it does not say whose.
+        this.error = settled
           ? m(
               msg(
                 "The prompt changed after this action. Review its current state before acting again.",
               ),
             )
           : describeError(error);
+      }
     } finally {
       this.busy = false;
       this.notify();

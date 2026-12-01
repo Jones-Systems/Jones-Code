@@ -24,6 +24,18 @@ function errorTag(error: unknown) {
   return typeof error === "object" && error !== null && "_tag" in error ? error._tag : null;
 }
 
+/** A refusal the server gave for this prompt; an earlier reading no longer stands. */
+function definitiveRefusal(error: unknown) {
+  switch (errorTag(error)) {
+    case "VoiceReviewNotConfiguredError":
+    case "VoiceReviewForbiddenError":
+    case "VoiceReviewNotFoundError":
+      return true;
+    default:
+      return false;
+  }
+}
+
 function diagnosticsError(error: unknown, previous: boolean) {
   switch (errorTag(error)) {
     case "VoiceReviewNotConfiguredError":
@@ -41,7 +53,8 @@ function diagnosticsError(error: unknown, previous: boolean) {
 
 /**
  * Read-only routing diagnostics for one draft, loaded when its disclosure opens. A reading
- * taken at an earlier prompt revision stays on screen, marked as older than the prompt.
+ * taken at an earlier prompt revision stays on screen, marked as older than the prompt, until
+ * the server refuses a refresh.
  */
 export function RoutingDiagnostics({
   draftId,
@@ -82,7 +95,10 @@ export function RoutingDiagnostics({
           if (active) setData(value);
         },
         (cause: unknown) => {
-          if (active) setError({ cause });
+          if (!active) return;
+          // Only a transient failure keeps the previous reading on screen.
+          if (definitiveRefusal(cause)) setData(null);
+          setError({ cause });
         },
       )
       .finally(() => {
@@ -125,7 +141,8 @@ export function RoutingDiagnostics({
           ) : null}
           {data.unavailable.length > 0 ? (
             <ul className="m-0 list-none space-y-1 p-0" aria-label={gt("Not shown")}>
-              {data.unavailable.map((token) => (
+              {/* A repeated token adds nothing and would repeat a key, so each shows once. */}
+              {[...new Set(data.unavailable)].map((token) => (
                 <li key={token} className="wrap-anywhere">
                   {unavailableLabel(token)}
                 </li>
