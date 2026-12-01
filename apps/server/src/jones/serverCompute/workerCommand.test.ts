@@ -32,7 +32,7 @@ it("does not inherit provider credentials, arbitrary loader hooks or broad NODE_
   expect(minimalWorkerEnvironment(input, false, true).ELECTRON_RUN_AS_NODE).toBe("1");
 });
 
-it("applies the CLI compile-cache policy: same cache root, never for SEA or AppImage", () => {
+it("applies the CLI compile-cache policy: same cache root, never for SEA, AppImage or a disabled cache", () => {
   const base = { PATH: "/bin", HOME: "/synthetic", XDG_CACHE_HOME: "/synthetic/xdg" };
   // The child resolves the same directory as the CLI, so the cache root travels with the marker.
   expect(minimalWorkerEnvironment(base, false, false)).toMatchObject({
@@ -40,14 +40,21 @@ it("applies the CLI compile-cache policy: same cache root, never for SEA or AppI
     XDG_CACHE_HOME: "/synthetic/xdg",
   });
   expect(minimalWorkerEnvironment(base, false, true)[COMPILE_CACHE_ENV]).toBe("1");
-  // SEA has no separate modules to cache; AppImage paths change on every launch.
+  // The CLI treats an empty APPIMAGE as unset and caches, so the worker does too.
+  expect(minimalWorkerEnvironment({ ...base, APPIMAGE: "" }, false, false)[COMPILE_CACHE_ENV]).toBe(
+    "1",
+  );
+  // SEA has no separate modules to cache; AppImage paths change on every launch; Node's
+  // NODE_DISABLE_COMPILE_CACHE wins over enableCompileCache, so the CLI never caches with it.
   for (const env of [
     minimalWorkerEnvironment(base, true, false),
     minimalWorkerEnvironment({ ...base, APPIMAGE: "/synthetic/t3.AppImage" }, false, true),
+    minimalWorkerEnvironment({ ...base, NODE_DISABLE_COMPILE_CACHE: "1" }, false, false),
   ]) {
     expect(env[COMPILE_CACHE_ENV]).toBeUndefined();
     expect(env.XDG_CACHE_HOME).toBeUndefined();
     expect(env.APPIMAGE).toBeUndefined();
+    expect(env.NODE_DISABLE_COMPILE_CACHE).toBeUndefined();
   }
 });
 
@@ -79,10 +86,16 @@ async function sourceBuild(entry: string): Promise<string> {
   return stdout;
 }
 
+// Relative path, mtime and inode: a warm start that recompiled and rewrote every entry would keep
+// the names but change these, so equality proves the entries were reused, not regenerated.
 async function cacheEntries(directory: string): Promise<string[]> {
   const found: string[] = [];
-  for (const entry of await NodeFSP.readdir(directory, { recursive: true, withFileTypes: true }))
-    if (entry.isFile()) found.push(entry.name);
+  for (const entry of await NodeFSP.readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = NodePath.join(entry.parentPath, entry.name);
+    const stat = await NodeFSP.stat(path);
+    found.push(`${NodePath.relative(directory, path)} ${stat.mtimeMs} ${stat.ino}`);
+  }
   return found;
 }
 
@@ -117,8 +130,10 @@ it("starts the real compute child from the CLI compile cache and retires each ca
       pids.push(child.pid);
       await child.retire();
     };
+    // Only the runner's PATH: an inherited APPIMAGE or NODE_DISABLE_COMPILE_CACHE would unmark the
+    // child and make this test fail for a reason unrelated to the product.
     const synthetic = (name: string) => ({
-      ...process.env,
+      PATH: process.env.PATH,
       HOME: NodePath.join(scratch, name, "home"),
       XDG_CACHE_HOME: NodePath.join(scratch, name, "cache"),
     });

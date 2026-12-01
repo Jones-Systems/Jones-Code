@@ -94,10 +94,11 @@ export function minimalWorkerEnvironment(
   if (electron) result.ELECTRON_RUN_AS_NODE = "1";
   // SEA treats argv flags as application arguments; NODE_OPTIONS is deliberately replaced, never inherited.
   if (sea) result.NODE_OPTIONS = "--max-old-space-size=256";
-  // Same policy as enableCliCompileCache: SEA has no separate modules, and AppImage paths change
-  // on every launch. The child resolves the CLI's directory, so its cache root travels with it.
+  // Mirror enableCliCompileCache: never for SEA, AppImage, or NODE_DISABLE_COMPILE_CACHE (Node
+  // lets it override enableCompileCache). The child resolves the CLI's plain cache directory, not
+  // the desktop backend's prepared one, so its cache root travels with the marker.
   // NODE_COMPILE_CACHE stays uninherited; V8 rejects entries whose source hash differs.
-  if (!sea && source.APPIMAGE === undefined) {
+  if (!sea && !source.APPIMAGE && !source.NODE_DISABLE_COMPILE_CACHE) {
     result[COMPILE_CACHE_ENV] = "1";
     if (source.XDG_CACHE_HOME) result.XDG_CACHE_HOME = source.XDG_CACHE_HOME;
   }
