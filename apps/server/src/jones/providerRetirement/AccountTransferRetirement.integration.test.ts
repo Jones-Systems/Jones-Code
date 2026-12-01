@@ -211,7 +211,8 @@ const scenario = (
     | "exclusive"
     | "foreign"
     | "pending"
-    | "speed",
+    | "speed"
+    | "source-released",
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -584,6 +585,79 @@ const scenario = (
         return;
       }
       const target = { ...initialSelection, instanceId: instanceId("B") };
+      if (mode === "source-released") {
+        const providerSessionId = sourceThread.providerSessionId!;
+        const runtimeGeneration = sourceThread.runtimeIdentity?.runtimeGeneration;
+        assert.isDefined(runtimeGeneration);
+        const prove = sessions.proveThreadWriterAbsent!;
+        const bystander = ThreadId.make("synthetic-unattached-bystander");
+        // A live runtime stays the writer of what it holds and of every generation it issued.
+        assert.isFalse(yield* prove({ threadId, providerSessionId, runtimeGeneration }));
+        assert.isFalse(yield* prove({ threadId: bystander, providerSessionId, runtimeGeneration }));
+        assert.isFalse(
+          yield* prove({ threadId: bystander, providerSessionId, runtimeGeneration: undefined }),
+        );
+        // It cannot be the writer of a generation an earlier server process issued, unless it
+        // ever attached that thread itself.
+        const earlier = "event:synthetic-earlier-server-process";
+        assert.isTrue(
+          yield* prove({ threadId: bystander, providerSessionId, runtimeGeneration: earlier }),
+        );
+        assert.isFalse(yield* prove({ threadId, providerSessionId, runtimeGeneration: earlier }));
+        // The source runtime ends before any switch, so no retirement receipt is ever retained.
+        yield* sessions.close(providerSessionId);
+        yield* awaitTrace("source producer exit", (traces) =>
+          traces.some(
+            (trace) => trace.method === "synthetic/exit" && trace.processId === sourceProcess,
+          ),
+        );
+        const released = yield* orchestrator.getThreadProjection(threadId);
+        const releasedWriter = released.providerThreads.find((row) => row.id === sourceThread.id)!;
+        assert.equal(releasedWriter.providerSessionId, providerSessionId);
+        assert.isTrue(
+          yield* prove({
+            threadId,
+            providerSessionId,
+            runtimeGeneration: releasedWriter.runtimeIdentity?.runtimeGeneration,
+          }),
+        );
+        const generation = runtimeGeneration!;
+        assert.isNull(
+          yield* sessions.captureThreadRetirement!(runtimeBinding(sourceThread, generation)!),
+        );
+        yield* dispatch("SYNTHETIC_TARGET", target);
+        const finished = yield* awaitProjection(
+          threadId,
+          after,
+          (projection) => projection.runs.length === source.runs.length + 1 && isIdle(projection),
+          "switch after the source runtime ended",
+        );
+        assert.equal(
+          finished.runs.at(-1)?.status,
+          "completed",
+          JSON.stringify(yield* failureState(threadId)),
+        );
+        assert.equal(finished.runs.at(-1)?.providerInstanceId, instanceId("B"));
+        assert.equal(
+          finished.providerThreads.find((row) => row.id === finished.thread.activeProviderThreadId)
+            ?.nativeThreadRef?.nativeId,
+          nativeId,
+        );
+        const traces = yield* readTraces();
+        assert.lengthOf(
+          traces.filter((trace) => trace.method === "thread/start"),
+          1,
+        );
+        assert.isFalse(traces.some((trace) => trace.method === "synthetic/writer-refused"));
+        const successor = traces.filter((trace) => trace.instance === "B");
+        const resumes = successor.filter((trace) => trace.method === "thread/resume");
+        assert.lengthOf(resumes, 1);
+        assert.include(resumes[0], { nativeThreadId: nativeId });
+        const sends = successor.filter((trace) => trace.method === "turn/start");
+        assert.lengthOf(sends, 1);
+        assert.include(sends[0], { nativeThreadId: nativeId, inputMarker: "SYNTHETIC_TARGET" });
+        return;
+      }
       if (idleTransfer) {
         const siblingId = ThreadId.make("synthetic-pooled-sibling");
         yield* create(siblingId);
@@ -1085,6 +1159,9 @@ describe("Codex account transfer with synthetic producers and a shared writer re
     "idle-after-rejected-unsubscribe",
   ] as const)("%s reuses exact idle retirement behind the writer fence", (mode) => scenario(mode));
   it.live("changes Codex speed on the original conversation and producer", () => scenario("speed"));
+  it.live("switches accounts after the source runtime ended without a retirement receipt", () =>
+    scenario("source-released"),
+  );
   it.live.each([
     "selection",
     "direct",
