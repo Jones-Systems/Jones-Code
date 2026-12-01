@@ -267,6 +267,13 @@ honoring those holds. Older renderers receive a withheld publication result
 while a hold applies. Existing Laptop rollout dispositions still govern their
 sources.
 
+A Laptop that a manual install activated publishes only with ordinary-recovery
+proof: its exact launched receipt, the live desktop owner and the same ready
+backend run. When that proof is missing, Laptop evidence carries
+`ordinaryRecoveryUnproved`, a bounded code naming the first failed check, and an
+`unproved` withheld publication message repeats it. The code is diagnostic only
+and grants no proof.
+
 Ordinary automatic activation waits for 30 minutes without client input, at least
 15 minutes since the previous automatic activation, and no work a restart would
 cut. Its time is recorded before dispatch and its final check runs under the

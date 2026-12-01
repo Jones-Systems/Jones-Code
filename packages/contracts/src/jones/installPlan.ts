@@ -332,6 +332,10 @@ export const JonesInstallPlanLaptopEvidence = Schema.Struct({
   activeTree: Schema.optionalKey(JonesSourceSha),
   committedTransactionId: Schema.optionalKey(TrimmedNonEmptyString), // validated resumed journal of the active generation
   ordinaryRecovery: Schema.optionalKey(OrdinaryRecovery),
+  // Diagnostic only: the first ordinary-recovery check that failed. It never grants proof.
+  ordinaryRecoveryUnproved: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/)),
+  ),
   activationBlocked: Schema.Boolean,
   // Native startup verified the active preimage and stage and ruled out ambiguous preparation.
   startupInspectionComplete: Schema.optionalKey(Schema.Literal(true)),
