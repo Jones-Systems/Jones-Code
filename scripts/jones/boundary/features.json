@@ -3817,6 +3817,15 @@
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     },
     {
+      "id": "codex-undecodable-lifecycle",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.test.ts",
+        "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
+        "packages/effect-codex-app-server/src/client.test.ts"
+      ],
+      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+    },
+    {
       "id": "desktop-local-session",
       "tests": [
         "apps/desktop/src/jones/localSession/currentBearerToken.test.ts",
