@@ -36,7 +36,7 @@ export const sourcePins = {
   compiler: {
     "tsconfig.base.json": "68c74b9c2b2295b28221b027a457f3837da638b59d89ee8a88a745cd1c981fe3",
     "apps/web/tsconfig.json": "1e5e5fdefc5fc64d79f19075fb88e23df9695df8bcf4bd31fffd14250d56d5b1",
-    "apps/web/vite.config.ts": "86ed8faf2bccb570930a5ed7a935f527fac16275597f3949c857d1533b262fe0",
+    "apps/web/vite.config.ts": "167b7a1e57cddf25bca03d5b8d6ed4e66c816dc7be017ed9d49dfc73964d3231",
     "scripts/jones/tsrs/typecheck.ts":
       "b9035485249e0e8c48a28554ea9f250de1efadf6e9b74a9c1e99a667d91bfd77",
     "scripts/jones/tsrs/local-mac-capacity.ts":

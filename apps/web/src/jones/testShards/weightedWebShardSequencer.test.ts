@@ -35,9 +35,9 @@ it("partitions the discovered Web manifest once across six independent shards", 
 
   const shards = await partition(discovered);
   expect(shards.flat().sort()).toEqual([...discovered].sort());
-  expect(await partition(discovered.toReversed(), "C:\\different\\checkout\\apps\\web", "\\")).toEqual(
-    shards,
-  );
+  expect(
+    await partition(discovered.toReversed(), "C:\\different\\checkout\\apps\\web", "\\"),
+  ).toEqual(shards);
 
   for (const project of ["browser", "unit"] as const) {
     const belongsToProject = (path: string) => isBrowser(path) === (project === "browser");
