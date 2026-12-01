@@ -584,6 +584,27 @@ export const make = Effect.gen(function* () {
         yield* recoverOne(row).pipe(Effect.ignore);
       return yield* taskFor(row);
     }),
+    /**
+     * Reads back sends whose answer never arrived. Without this an accepted follow-up whose ACK
+     * was lost stays unbound until a restart or until something asks for its status, and its task
+     * shows as starting the whole time. It looks up the exact receipt and never sends again. A
+     * recent send is skipped: its own call is still the one reading the answer.
+     */
+    reconcileUncertain: Effect.fn("RemoteFollowUp.reconcileUncertain")(function* (
+      olderThanMs: number,
+    ) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const bound: Array<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }> = [];
+      for (const row of yield* store.pending) {
+        if (!row.launchStarted || row.launched !== null || row.taskId === null) continue;
+        if (now - Date.parse(row.createdAt) < olderThanMs) continue;
+        yield* recoverOne(row).pipe(Effect.ignore);
+        const task = yield* taskFor(row).pipe(Effect.orElseSucceed(() => undefined));
+        if (task?.remoteChild !== undefined && task.result === null)
+          bound.push({ parentThreadId: row.envelope.request.parentThreadId, taskId: task.id });
+      }
+      return bound;
+    }),
     cancel: Effect.fn("RemoteFollowUp.cancel")(function* (
       taskId: NodeId,
       commandId: CommandId,
