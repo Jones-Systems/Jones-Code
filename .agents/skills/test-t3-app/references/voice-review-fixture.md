@@ -51,7 +51,7 @@ The queue artifact must name the dev server's environment ID, which exists only 
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `reset`      | `true` restores startup: the seed, the clock (re-anchored to now), `current`, no delay and a `fresh` queue. Other keys in the same body apply after it. |
 | `advance_ms` | Moves the broker's clock: the held prompt auto-releases at 150 s and reads Sent 30 s later; text expires after 24 h.                                    |
-| `profile`    | `current`; `legacy` (no inline links, send-options 404); `future` (an unknown literal, an extra links key, a bad entry).                                |
+| `profile`    | `current`; `legacy` (no inline links, send-options 404); `future` (unknown literals, extra keys, a bad recent entry, an unreadable pending draft).      |
 | `delay_ms`   | Delays every broker response. The server aborts at 10 s, so use about 9500 for a slow read and 11000 for a failed one.                                  |
 | `queue`      | `fresh`, `stale` (needs `T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS` under an hour; the fixture exports 15000) or `corrupt`.                                 |
 
