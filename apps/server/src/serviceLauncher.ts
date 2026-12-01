@@ -1633,7 +1633,10 @@ export class Launcher {
     return this.#now() - receivedAt > QUALIFIED_EXCHANGE_FENCE_MS;
   }
 
-  async run(loadState = () => readServiceState(this.#statePath)): Promise<void> {
+  async run(boot?: {
+    readonly loadState: () => Promise<ServiceState>;
+    readonly openLog?: () => Promise<BootServiceLog | undefined>;
+  }): Promise<void> {
     const ownership = Promise.withResolvers<void>();
     // Recovery queues before shutdown, but cannot inspect state until both launcher leases are held.
     this.#enqueue(async () => {
@@ -1657,14 +1660,10 @@ export class Launcher {
         return;
       }
       await withQualifiedRuntimeLock(this.#baseDir, "service-launcher-lock", async () => {
-        // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
-        const platform = process.platform;
-        if (this.#output === undefined && (platform === "linux" || platform === "darwin")) {
-          this.#bootLog = await openManagedBootLog(this.#baseDir, this.#serviceUnit);
-        }
+        this.#bootLog = await boot?.openLog?.();
         let failureLine: string | undefined;
         try {
-          this.#state = await loadState();
+          this.#state = await (boot?.loadState() ?? readServiceState(this.#statePath));
           ownership.resolve();
           await this.#completion.promise;
         } catch (cause) {
@@ -3435,7 +3434,8 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
   const output =
     options.logFile === undefined ? undefined : NodeFS.openSync(options.logFile, "a", 0o600);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
-  const windows = process.platform === "win32";
+  const platform = process.platform;
+  const windows = platform === "win32";
   let logTimer: NodeJS.Timeout | undefined;
   // A failed stderr write (ENOSPC on a redirected log) is emitted asynchronously; without a listener it is fatal.
   process.stderr.on("error", () => undefined);
@@ -3474,18 +3474,25 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       process.stdin.resume();
     }
     try {
-      await launcher.run(async () => {
-        const contents =
-          (await readStateContents(statePath)) ??
-          (await recoverServiceState(baseDir, statePath, serviceUnit));
-        const state = parseServiceState(contents);
-        if (state !== undefined) return state;
-        const legacy = adoptLegacyServiceState(contents);
-        if (legacy === undefined) throw new Error("Service state is invalid or unsupported.");
-        if (!(await runtimeExists(baseDir, legacy.activeVersion))) {
-          throw new Error(`Selected t3@${legacy.activeVersion} runtime is missing or incomplete.`);
-        }
-        return legacy;
+      await launcher.run({
+        ...(output === undefined && (platform === "linux" || platform === "darwin")
+          ? { openLog: () => openManagedBootLog(baseDir, serviceUnit) }
+          : {}),
+        loadState: async () => {
+          const contents =
+            (await readStateContents(statePath)) ??
+            (await recoverServiceState(baseDir, statePath, serviceUnit));
+          const state = parseServiceState(contents);
+          if (state !== undefined) return state;
+          const legacy = adoptLegacyServiceState(contents);
+          if (legacy === undefined) throw new Error("Service state is invalid or unsupported.");
+          if (!(await runtimeExists(baseDir, legacy.activeVersion))) {
+            throw new Error(
+              `Selected t3@${legacy.activeVersion} runtime is missing or incomplete.`,
+            );
+          }
+          return legacy;
+        },
       });
       if (launcher.exitCode !== 0) process.exitCode = launcher.exitCode;
     } finally {
