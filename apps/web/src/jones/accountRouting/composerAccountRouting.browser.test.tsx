@@ -605,7 +605,9 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await expect.element(retry).toBeVisible();
   expect(delivery.requests).toHaveLength(1);
 
-  await retry.click();
+  // The restored timeline has already positioned the recovery row. Keep the
+  // browser click in place so Playwright does not scroll the restored viewport.
+  await retry.click({ scroll: "none" });
   await vi.waitFor(() => expect(delivery.requests).toHaveLength(2));
   const retried = delivery.requests[1]!;
   expect(retried.method).toBe(first.method);
