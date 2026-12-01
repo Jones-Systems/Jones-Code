@@ -306,8 +306,9 @@ const unreachedPort = () =>
  */
 const noOrchestratorPorts: Pick<
   Orchestrator.OrchestratorV2Shape,
-  "remoteSendReceipts" | "followUpCommandOwner"
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 > = {
+  recoverUsageLimitObligations: Effect.void,
   remoteSendReceipts: {
     available: Effect.succeed(false),
     lookup: unreachedPort,

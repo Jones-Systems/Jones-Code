@@ -50,6 +50,7 @@ import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import { makeRuntimeStopMethods } from "../jones/runtime/RuntimeStopSqlite.ts";
+import { makeUsageLimitRecoveryTransaction } from "../jones/usageLimitRecovery/Transaction.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -9392,12 +9393,51 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  const projectFailedRecoveryAttempt = Effect.fnUntraced(function* (input: {
+    threadId: ThreadId;
+    runId: RunId;
+    rootNodeId: NodeId;
+    attemptId: RunAttemptId;
+    at: DateTime.Utc;
+  }) {
+    const { threadId, runId, rootNodeId, attemptId, at } = input;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* store.apply({
+      id: EventId.make(`event:${attemptId}:failed`),
+      type: "run-attempt.updated",
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      occurredAt: at,
+      payload: {
+        id: attemptId,
+        runId,
+        attemptOrdinal: 1,
+        rootNodeId,
+        providerInstanceId,
+        providerThreadId: ProviderThreadId.make(`provider-thread:${runId}`),
+        providerTurnId: null,
+        reason: "initial",
+        status: "failed",
+        startedAt: at,
+        completedAt: at,
+      },
+    });
+  });
+
+  const reconstructLimitRecovery = Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    yield* makeUsageLimitRecoveryTransaction(sql, store).recover();
+  });
+
   it.effect("projects only the latest failed root turn's limit into SQL and memory shells", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
       const threadId = yield* addRolledBackRecoveryCandidate("limit-shell");
       const otherThreadId = yield* addRolledBackRecoveryCandidate("other-limit-shell");
       const original = (yield* store.getThreadProjection(threadId)).runs[0]!;
+      const attemptId = RunAttemptId.make("attempt:limit-shell");
       const now = yield* DateTime.now;
       const limitItem = {
         id: TurnItemId.make("limit-shell:error"),
@@ -9429,7 +9469,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           type: "run.updated",
           threadId,
           occurredAt: now,
-          payload: { ...original, rootNodeId, status },
+          payload: { ...original, rootNodeId, activeAttemptId: attemptId, status },
         });
       const assertSummary = Effect.fnUntraced(function* (
         lastError: string | null,
@@ -9468,6 +9508,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             pendingRuntimeRequest: null,
             limitRecovery: sqlShell.limitRecovery,
             snoozedUntil: sqlShell.snoozedUntil,
+            recoveryGeneration: 1,
           });
         } else assert.isUndefined(candidate);
         assert.isUndefined(candidates.find((row) => row.id === otherThreadId));
@@ -9480,6 +9521,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         payload: limitItem,
       });
       yield* applyRun("failed");
+      assert.isNotNull(original.rootNodeId);
+      yield* projectFailedRecoveryAttempt({
+        threadId,
+        runId: original.id,
+        rootNodeId: original.rootNodeId,
+        attemptId,
+        at: now,
+      });
+      assert.isUndefined(
+        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
+          (row) => row.id === threadId,
+        ),
+      );
+      yield* reconstructLimitRecovery;
       yield* assertSummary("Plan limit reached.", "usage_limit");
       const queuedRunId = RunId.make("run:limit-shell:queued");
       yield* store.apply({
@@ -9838,6 +9893,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const childId = ThreadId.make(`thread:settled-parent-limit:${name}:child`);
         const runId = RunId.make(`run:settled-parent-limit:${name}`);
         const rootNodeId = NodeId.make(`node:settled-parent-limit:${name}`);
+        const attemptId = RunAttemptId.make(`attempt:settled-parent-limit:${name}`);
         yield* createThread(parentId, null, parentState);
         yield* createThread(childId, parentId, null);
         const run = {
@@ -9849,7 +9905,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           providerThreadId: null,
           userMessageId: MessageId.make(`message:settled-parent-limit:${name}`),
           rootNodeId,
-          activeAttemptId: null,
+          activeAttemptId: attemptId,
           status: "failed" as const,
           requestedAt: now,
           startedAt: now,
@@ -9867,6 +9923,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           providerInstanceId,
           occurredAt: now,
           payload: run,
+        });
+        yield* projectFailedRecoveryAttempt({
+          threadId: childId,
+          runId,
+          rootNodeId,
+          attemptId,
+          at: now,
         });
         yield* store.apply({
           id: EventId.make(`event:settled-parent-limit:${name}:error`),
@@ -9904,6 +9967,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const archivedParentChild = yield* addLimitedChild("archived", "archived");
       const deletedParentChild = yield* addLimitedChild("deleted", "deleted");
       const activeParentChild = yield* addLimitedChild("active", null);
+      yield* reconstructLimitRecovery;
       const children = [
         settledParentChild,
         archivedParentChild,
@@ -9951,6 +10015,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           },
         },
       });
+      yield* reconstructLimitRecovery;
       const afterReset = DateTime.add(now, { hours: 2 });
       const resumed = (yield* store.getLimitRecoveryCandidates({
         now: afterReset,
@@ -10169,6 +10234,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const threadId = yield* attachErroredSession("own", failure.message, now);
       const runId = RunId.make("run:projection-session-error-lookup:own");
       const rootNodeId = NodeId.make("node:projection-session-error-lookup:own");
+      const attemptId = RunAttemptId.make("attempt:projection-session-error-lookup:own");
       yield* projectionStore.apply({
         id: EventId.make("event:projection-session-error-lookup:own:run"),
         type: "run.created",
@@ -10187,7 +10253,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           providerThreadId: null,
           userMessageId: MessageId.make("message:projection-session-error-lookup:own"),
           rootNodeId,
-          activeAttemptId: null,
+          activeAttemptId: attemptId,
           status: "failed",
           requestedAt: now,
           startedAt: now,
@@ -10220,9 +10286,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           failure,
         },
       });
+      yield* projectFailedRecoveryAttempt({ threadId, runId, rootNodeId, attemptId, at: now });
       for (let index = 0; index < 24; index++) {
         yield* attachErroredSession(`other-${index}`, "other session failed", later);
       }
+      yield* reconstructLimitRecovery;
 
       const { statements, tracer } = traceSqlStatements();
       const shell = yield* projectionStore.getShellSnapshot().pipe(Effect.withTracer(tracer));

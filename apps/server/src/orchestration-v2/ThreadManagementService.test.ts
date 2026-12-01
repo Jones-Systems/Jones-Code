@@ -50,8 +50,9 @@ const unexpectedCorePort = () =>
   Effect.die(new Error("Unexpected remote command port in thread management fixture."));
 const unusedCorePorts: Pick<
   Orchestrator.OrchestratorV2Shape,
-  "remoteSendReceipts" | "followUpCommandOwner"
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 > = {
+  recoverUsageLimitObligations: Effect.void,
   remoteSendReceipts: {
     available: Effect.succeed(false),
     lookup: unexpectedCorePort,

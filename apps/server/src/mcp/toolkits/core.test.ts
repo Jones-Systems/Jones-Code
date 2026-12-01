@@ -80,7 +80,11 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 const unexpectedCorePort = () =>
   Effect.die(new Error("Unexpected remote command port in this fixture."));
 /** The core's remote command ports; no call in this file reaches a linked peer. */
-const unusedCorePorts: Pick<OrchestratorV2Shape, "remoteSendReceipts" | "followUpCommandOwner"> = {
+const unusedCorePorts: Pick<
+  OrchestratorV2Shape,
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
+> = {
+  recoverUsageLimitObligations: Effect.void,
   remoteSendReceipts: {
     available: Effect.succeed(false),
     lookup: unexpectedCorePort,
