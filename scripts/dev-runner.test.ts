@@ -153,6 +153,55 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
+    it.effect("strips inherited live voice and queue variables and logs names only", () =>
+      Effect.gen(function* () {
+        const names = [
+          "T3CODE_VOICE_REVIEW_BROKER_URL",
+          "T3CODE_VOICE_REVIEW_REVIEWER_TOKEN_FILE",
+          "T3CODE_VOICE_REVIEW_SOURCE_ID",
+          "T3CODE_VOICE_REVIEW_NATIVE_BINDING",
+          "T3CODE_VOICE_REVIEW_ALLOWED_SESSION_IDS",
+          "T3CODE_VOICE_REVIEW_ALLOWED_DPOP_IDENTITIES",
+          "T3CODE_WORK_QUEUE_METADATA_PATH",
+          "T3CODE_WORK_QUEUE_METADATA_QUEUE_ID",
+          "T3CODE_WORK_QUEUE_METADATA_HOST_ID",
+          "T3CODE_WORK_QUEUE_METADATA_ENVIRONMENT_REF",
+          "T3CODE_WORK_QUEUE_METADATA_EXPORTER_INSTANCE_ID",
+          "T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS",
+        ] as const;
+        // Synthetic stand-ins for live values, including a loopback URL and a path that the
+        // fixture rule would accept if the home allowed it.
+        const baseEnv: Record<string, string> = { UNRELATED_SETTING: "kept" };
+        for (const name of names) baseEnv[name] = `synthetic-sentinel-${name}`;
+        baseEnv.T3CODE_VOICE_REVIEW_BROKER_URL = "http://127.0.0.1:1/synthetic-sentinel";
+        const lines: string[] = [];
+
+        const env = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv,
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(
+          Effect.provide(
+            Logger.layer([Logger.make((options) => void lines.push(String(options.message)))]),
+          ),
+        );
+
+        for (const name of names) assert.equal(env[name], undefined, name);
+        assert.equal(env.UNRELATED_SETTING, "kept");
+        const logged = lines.join("\n");
+        for (const name of names) assert.include(logged, name);
+        assert.notInclude(logged, "synthetic-sentinel");
+      }),
+    );
+
     it.effect.each(["dev", "dev:web"] as const)(
       "leaves the client backend URLs unset in %s mode",
       (mode) =>

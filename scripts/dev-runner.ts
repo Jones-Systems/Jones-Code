@@ -24,6 +24,7 @@ import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-mem
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
+import { applyVoiceQueueEnvPolicy } from "./jones/dev-runner/voiceQueueEnv.ts";
 
 Object.assign(process.env, loadRepoEnv());
 
@@ -339,6 +340,11 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   } else {
     delete output.T3CODE_HOME;
   }
+
+  // Live voice-review and work-queue variables must not reach a dev server; only a fixture
+  // rooted in this explicit, non-live home passes. Names are logged, never values.
+  const voiceQueueLogLine = applyVoiceQueueEnvPolicy(output, output.T3CODE_HOME);
+  if (voiceQueueLogLine !== undefined) yield* Effect.logInfo(voiceQueueLogLine);
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
   // Dev-runner servers are never launcher-managed (serviceLauncherClient.ts resolveStartup).
