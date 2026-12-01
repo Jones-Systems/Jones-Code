@@ -39,6 +39,7 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadDispatch from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Store from "./Store.ts";
+import { ScopedTaskStop } from "../remoteDelegation/StopScope.ts";
 import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 import * as Layer from "effect/Layer";
 import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -1525,6 +1526,106 @@ it.effect("partial acknowledgement reserves a held remainder under a fresh key",
       ["acknowledged", "acknowledged", "delivered"],
     );
     assert.isNull(delivered.runs.find((r) => r.id === f.parent.id)!.delegatedCompletion!.delivery);
+  }).pipe(Effect.provide(Fixture.runtime)),
+);
+
+it.effect("a scoped Stop of one held member re-keys the survivor and delivers it once", () =>
+  Effect.gen(function* () {
+    const f = yield* heldTasks(2);
+    const sink = yield* EventSink.EventSinkV2;
+    const offers = yield* Fixture.Offers;
+    const before = yield* f.orchestrator.getThreadProjection(f.threadId);
+    const parent = before.runs.find((r) => r.id === f.parent.id)!;
+    const old = parent.delegatedCompletion!.delivery!;
+    const survivorId = old.taskIds.find((id) => id !== f.taskId)!;
+    const original = before.attempts.find((a) => a.runId === parent.id)!;
+    assert.equal(original.rootNodeId, parent.rootNodeId);
+    // The parent's original attempt spawned the stopped task. A later manual restart
+    // spawned the survivor, so the linked Stop owns only the original attempt's task.
+    const manualRoot = NodeId.make("node:refusal-parent:manual-restart");
+    yield* sink.write({
+      events: [
+        yield* f.event({
+          type: "run-attempt.created",
+          threadId: f.threadId,
+          runId: parent.id,
+          payload: {
+            ...original,
+            id: RunAttemptId.make("attempt:refusal-parent:manual"),
+            attemptOrdinal: original.attemptOrdinal + 1,
+            rootNodeId: manualRoot,
+            reason: "steering_restart",
+          },
+        }),
+        yield* f.event({
+          type: "subagent.updated",
+          threadId: f.threadId,
+          runId: parent.id,
+          nodeId: survivorId,
+          payload: {
+            ...before.subagents.find((t) => t.id === survivorId)!,
+            parentNodeId: manualRoot,
+          },
+        }),
+      ],
+    });
+    assert.deepEqual(
+      (yield* f.read).map((r) => r.state),
+      ["held"],
+    );
+
+    yield* f.orchestrator
+      .dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop:scoped-held-member"),
+        threadId: f.threadId,
+      })
+      .pipe(
+        Effect.provideService(ScopedTaskStop, {
+          kind: "linked",
+          originalRunId: parent.id,
+          verify: () => Effect.succeed(true),
+        }),
+      );
+    const stopped = yield* f.orchestrator.getThreadProjection(f.threadId);
+    assert.deepEqual(
+      stopped.subagents.map((t) => [t.id, t.completionDelivery!.state]),
+      [
+        [f.taskId, "disposed"],
+        [survivorId, "claimed"],
+      ],
+    );
+    const remainder = stopped.runs.find((r) => r.id === parent.id)!.delegatedCompletion!.delivery!;
+    assert.notEqual(remainder.messageId, old.messageId);
+    assert.equal(remainder.generation, old.generation + 1);
+    assert.deepEqual(remainder.taskIds, [survivorId]);
+    assert.deepEqual(
+      (yield* f.read).map((r) => r.state),
+      ["void", "held"],
+    );
+
+    const count = offers.requests.length;
+    yield* f.witness("scoped-stop-survivor");
+    yield* joinRelease(f.threadId);
+    assert.equal(offers.requests.length, count + 1);
+    const delivered = yield* acceptCurrent(f, "scoped-stop-survivor");
+    assert.deepEqual(delivered.taskIds, [survivorId]);
+    yield* f.orchestrator.recoverDelegatedTasks;
+    yield* f.orchestrator.recoverDelegatedTasks;
+    assert.equal(offers.requests.length, count + 1);
+    const final = yield* f.orchestrator.getThreadProjection(f.threadId);
+    assert.deepEqual(
+      final.subagents.map((t) => t.completionDelivery!.state),
+      ["disposed", "delivered"],
+    );
+    assert.lengthOf(
+      final.messages.filter((m) => m.id === delivered.messageId),
+      1,
+    );
+    assert.lengthOf(
+      final.runs.filter((r) => r.userMessageId === delivered.messageId),
+      1,
+    );
   }).pipe(Effect.provide(Fixture.runtime)),
 );
 

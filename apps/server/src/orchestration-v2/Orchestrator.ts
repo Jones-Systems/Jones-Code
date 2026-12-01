@@ -5440,16 +5440,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       deliveryRun?.status === "queued" &&
       deliveryRun.userMessageId === delivery.messageId &&
       delivery.taskIds.some(disposesTask);
-    const retainedDelivery =
+    const keptDelivery =
       keepsResults &&
       delivery != null &&
       (input.stoppedTaskIds === undefined || delivery.taskIds.some((id) => !disposesTask(id)))
-        ? removesQueuedMembers
-          ? { ...delivery, taskIds: delivery.taskIds.filter((id) => !disposesTask(id)) }
-          : delivery
+        ? delivery
         : null;
+    // An unadmitted delivery loses its stopped members as acknowledgement does. A held
+    // start-refusal reservation moves its survivors to a fresh key so the hold follows them.
+    const removesUnadmittedMembers =
+      keptDelivery !== null &&
+      input.stoppedTaskIds !== undefined &&
+      deliveryRun === undefined &&
+      keptDelivery.taskIds.some(disposesTask);
+    const rekeysHeldDelivery =
+      keptDelivery !== null &&
+      removesUnadmittedMembers &&
+      Option.isSome(startRefusals) &&
+      (yield* startRefusals.value
+        .canRekey({
+          threadId: parentRun.threadId,
+          parentRunId: parentRun.id,
+          generation: keptDelivery.generation,
+          messageId: keptDelivery.messageId,
+        })
+        .pipe(mapDispatchError(input.command)));
     const pendingSiblings =
-      input.stoppedTaskIds !== undefined && keepsResults && retainedDelivery === null
+      input.stoppedTaskIds !== undefined && keepsResults && keptDelivery === null
         ? tasks.filter(
             (task) =>
               !disposesTask(task.id) &&
@@ -5458,20 +5475,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           )
         : [];
     const generation = cohort?.nextGeneration ?? 1;
+    const allocateMessageId = Effect.gen(function* () {
+      return yield* idAllocator.allocate
+        .message({
+          threadId: parentRun.threadId,
+          ordinal:
+            (yield* projectionStore
+              .getMessageCount(parentRun.threadId)
+              .pipe(mapDispatchError(input.command))) + 1,
+        })
+        .pipe(mapDispatchError(input.command));
+    });
+    const retainedDelivery =
+      keptDelivery === null
+        ? null
+        : rekeysHeldDelivery
+          ? {
+              generation,
+              messageId: yield* allocateMessageId,
+              taskIds: keptDelivery.taskIds.filter((id) => !disposesTask(id)),
+            }
+          : removesQueuedMembers || removesUnadmittedMembers
+            ? { ...keptDelivery, taskIds: keptDelivery.taskIds.filter((id) => !disposesTask(id)) }
+            : keptDelivery;
     const successor =
       pendingSiblings.length === 0
         ? null
         : {
             generation,
-            messageId: yield* idAllocator.allocate
-              .message({
-                threadId: parentRun.threadId,
-                ordinal:
-                  (yield* projectionStore
-                    .getMessageCount(parentRun.threadId)
-                    .pipe(mapDispatchError(input.command))) + 1,
-              })
-              .pipe(mapDispatchError(input.command)),
+            messageId: yield* allocateMessageId,
             taskIds: pendingSiblings.map((task) => task.id),
           };
     const nextCohort = {
@@ -5481,7 +5513,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : cohort?.disposition === "disposed"
             ? "disposed"
             : input.disposition,
-      nextGeneration: generation + (successor === null ? 0 : 1),
+      nextGeneration: generation + (successor === null && !rekeysHeldDelivery ? 0 : 1),
       delivery: retainedDelivery ?? successor,
     } as const;
     yield* emitEvent({
