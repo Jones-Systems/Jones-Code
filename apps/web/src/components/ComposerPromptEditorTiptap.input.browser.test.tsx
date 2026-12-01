@@ -52,6 +52,7 @@ vi.mock(import("../state/server"), async (original) => {
         { key: "mod+arrowleft", command: "navigation.back", when: "!terminalFocus" },
         { key: "mod+arrowright", command: "navigation.forward", when: "!terminalFocus" },
         { key: "mod+shift+arrowleft", command: "navigation.back", when: "!editableFocus" },
+        { key: "mod+alt+arrowleft", command: "navigation.back", when: "!composerFocus" },
       ]),
     ),
   };
@@ -377,6 +378,10 @@ it("runs consecutive history shortcuts while the macOS composer has focus", asyn
   expect(back).toHaveBeenCalledTimes(2);
   expect(editor.state.selection.from).toBe(1);
   expect(editor.state.selection.to).toBe(3);
+
+  await userEvent.keyboard("{Meta>}{Alt>}{ArrowLeft}{/Alt}{/Meta}");
+
+  expect(back).toHaveBeenCalledTimes(2);
 });
 
 it.each([
