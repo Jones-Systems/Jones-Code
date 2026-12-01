@@ -33,7 +33,13 @@ export const testResultDirectory = "node_modules/.cache/test-cache-reports";
 
 // Cached tasks run in a clean environment, so a variable a test reads must be declared here.
 // Declared variables are part of the cache key: changing one invalidates stored results.
-export const cachedTestEnv = ["JONES_CHECKOUT_TEST_SCRATCH"];
+export const cachedTestEnv = [
+  "JONES_CHECKOUT_TEST_SCRATCH",
+  // Browser gates: HtmlRender isolation cases and the preview companion simulator.
+  "T3CODE_TEST_HEADLESS_SHELL",
+  "JONES_PREVIEW_COMPANION_CHROMIUM",
+  "JONES_PREVIEW_COMPANION_SCRATCH",
+];
 
 export function cachedTestTaskName(files: ReadonlyArray<string>) {
   const key = NodeCrypto.createHash("sha256").update(files.join("\0")).digest("hex");

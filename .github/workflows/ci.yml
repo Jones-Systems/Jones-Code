@@ -1055,6 +1055,24 @@ jobs:
         name: Verify Chromium and repair missing system dependencies
         run: node scripts/jones/ci/chromium-setup.mjs apps/server
 
+      # The browser gate tests launch Chromium with its sandbox. Hosted Ubuntu
+      # restricts unprivileged user namespaces, which that sandbox needs.
+      - &server_browser_userns
+        name: Allow sandboxed Chromium on hosted runners
+        run: |
+          set -euo pipefail
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ] && [ "$(id -u)" != 0 ] \
+            && [ "$(sysctl -n "$key" 2>/dev/null || true)" = 1 ]; then
+            sudo -n sysctl -w "$key=0"
+            test "$(sysctl -n "$key")" = 0
+          fi
+
+      - &server_chromium_path
+        name: Locate the Chromium headless shell
+        id: chromium_path
+        run: echo "path=$(node scripts/jones/ci/chromium-setup.mjs apps/server path)" >> "$GITHUB_OUTPUT"
+
       # Every shard must use the same weights, so a map that fails its digest
       # fails the shard rather than falling back on its own.
       - &server_load_weights
@@ -1156,10 +1174,15 @@ jobs:
           # Private parent for the checkout-ownership SQLite and filesystem cases,
           # which skip without it. Those cases reject scratch under /tmp.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
+          # Browser gates for the HtmlRender isolation cases and the preview
+          # companion simulator, which skip without them.
+          T3CODE_TEST_HEADLESS_SHELL: ${{ steps.chromium_path.outputs.path }}
+          JONES_PREVIEW_COMPANION_CHROMIUM: ${{ steps.chromium_path.outputs.path }}
+          JONES_PREVIEW_COMPANION_SCRATCH: ${{ runner.temp }}/jones-companion-scratch
         run: |
           # pipefail keeps the test command's exit status through the filter.
           set -o pipefail
-          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH" "$JONES_PREVIEW_COMPANION_SCRATCH"
           # The runner's trace writer can crash on surrogate pairs in test output
           # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
           # report and the timings files are written directly by the test run.
@@ -1267,6 +1290,8 @@ jobs:
       - *server_chromium_cache
       - *server_install_chromium
       - *server_verify_chromium
+      - *server_browser_userns
+      - *server_chromium_path
       - *server_load_weights
 
       - name: Select the shard containing the transfer budget test
@@ -1302,11 +1327,15 @@ jobs:
       - name: Run server test tasks serially
         timeout-minutes: 20
         env:
-          # Same private parent as the fresh shard, so every case can be compared.
+          # Same private parent and browser gates as the fresh shard, so every
+          # case can be compared.
           JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
+          T3CODE_TEST_HEADLESS_SHELL: ${{ steps.chromium_path.outputs.path }}
+          JONES_PREVIEW_COMPANION_CHROMIUM: ${{ steps.chromium_path.outputs.path }}
+          JONES_PREVIEW_COMPANION_SCRATCH: ${{ runner.temp }}/jones-companion-scratch
         run: |
           set -o pipefail
-          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
+          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH" "$JONES_PREVIEW_COMPANION_SCRATCH"
           node scripts/jones/ci/server-result-cache.mjs "$JONES_RESULT_CACHE_PHASE" 2>&1 | python3 -u -c '
           import sys
           sys.stdin.reconfigure(errors="backslashreplace")
@@ -1564,6 +1593,7 @@ jobs:
     outputs:
       mobile: ${{ steps.detect.outputs.mobile }}
       enrollment: ${{ steps.detect.outputs.enrollment }}
+      darwin_server: ${{ steps.detect.outputs.darwin_server }}
     steps:
       - name: Detect native changes
         id: detect
@@ -1582,6 +1612,7 @@ jobs:
             echo "$* Running every native job."
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "enrollment=true" >> "$GITHUB_OUTPUT"
+            echo "darwin_server=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -1670,6 +1701,12 @@ jobs:
           # server; the Linux leg runs on every change and covers those.
           detect enrollment "native enrollment sources or runtime configuration" \
             '^apps/server/src/jones/workstreams/enrollment/|^apps/server/src/environment/[Nn]ativeStoreAuthority|^packages/shared/src/nodeSqliteClient|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+
+          # The Darwin-only worktree retirement and zsh idle-prompt cases, plus the
+          # manifests and test configuration that decide how they run. Linux runs
+          # the rest of these files on every server change.
+          detect darwin_server "Darwin server test sources or runtime configuration" \
+            '^apps/server/src/jones/workspaceRetirement/|^apps/server/src/jones/terminal/ShellIdlePrompt|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
@@ -1869,6 +1906,66 @@ jobs:
       QUALIFICATION_ARCHITECTURE: arm64
     steps: *native_enrollment_steps
 
+  # Darwin-only cases skip on Linux, so this job proves they ran and passed:
+  # a skipped case fails it. Only path changes select it, for the scarce runner.
+  jones_darwin_server_tests:
+    name: Jones Darwin Server Tests
+    needs: native_changes
+    # Skip only on an explicit "no", as for the mobile lint.
+    if: ${{ !cancelled() && needs.native_changes.outputs.darwin_server != 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - *server_checkout
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 26.13.1
+          cache: false
+          run-install: true
+
+      - name: Run the Darwin server cases
+        run: |
+          vp test run \
+            apps/server/src/jones/workspaceRetirement/NativeObservation.test.ts \
+            apps/server/src/jones/workspaceRetirement/SettlementEligibility.test.ts \
+            apps/server/src/jones/terminal/ShellIdlePrompt.test.ts \
+            --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/darwin-server.json"
+
+      - name: Require the Darwin cases to pass, not skip
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/darwin-server.json" <<'NODE'
+          import { readFileSync } from "node:fs";
+          const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const cases = report.testResults.flatMap((file) => file.assertionResults);
+          const required = [
+            "owner propose then retire removes a real linked worktree using native Darwin observations",
+            // Every darwinNativeObservationCases title in NativeObservation.testkit.ts.
+            "native Darwin process probe is complete and detects a child cwd",
+            "qualifies zsh startup, builtin command tracking and original configuration in an isolated home",
+          ];
+          let failed = false;
+          for (const title of required) {
+            const statuses = cases.filter((test) => test.title === title).map((test) => test.status);
+            console.log(`${title}: ${statuses.join(", ") || "missing"}`);
+            if (statuses.length === 0 || statuses.some((status) => status !== "passed")) failed = true;
+          }
+          if (failed) {
+            console.error("A required Darwin case did not pass.");
+            process.exit(1);
+          }
+          NODE
+
+      - name: Run the Darwin native observation node tests
+        run: |
+          set -o pipefail
+          node --test --test-concurrency=1 --test-reporter=tap \
+            apps/server/src/jones/workspaceRetirement/NativeObservation.node-test.mjs \
+            | tee "$RUNNER_TEMP/darwin-node-test.tap"
+          grep -qx 'ok [0-9]* - native Darwin process probe is complete and detects a child cwd' "$RUNNER_TEMP/darwin-node-test.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/darwin-node-test.tap"
+
   release_smoke:
     needs: linux_changes
     if: ${{ !cancelled() && needs.linux_changes.outputs.release_smoke != 'false' }}
@@ -1962,6 +2059,7 @@ jobs:
         release_smoke,
         native_enrollment_qualification,
         native_enrollment_qualification_macos,
+        jones_darwin_server_tests,
       ]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
