@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { T, useGT } from "gt-react";
 import type { Duration } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { REVIEW_DURATIONS } from "./ReviewControls";
 
@@ -28,6 +29,7 @@ export function RequestContextMenu({
   onDeny,
   onClose,
 }: RequestContextMenuProps) {
+  const gt = useGT();
   const menuRef = useRef<HTMLDivElement>(null);
   const approveRowRef = useRef<HTMLDivElement>(null);
   const submenuRef = useRef<HTMLDivElement>(null);
@@ -81,21 +83,21 @@ export function RequestContextMenu({
     };
   }, [onClose]);
 
-  const approveLabel = count > 1 ? `Approve all (${count})` : "Approve";
-  const denyLabel = count > 1 ? `Deny all (${count})` : "Deny";
+  const approveLabel = count > 1 ? gt("Approve all ({count})", { count }) : gt("Approve");
+  const denyLabel = count > 1 ? gt("Deny all ({count})", { count }) : gt("Deny");
 
   return createPortal(
     <div
       ref={menuRef}
       role="menu"
-      aria-label="Request actions"
+      aria-label={gt("Request actions")}
       style={{ left: position.left, top: position.top }}
       className="fixed z-50 min-w-44 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg/10 select-none"
       onContextMenu={(event) => event.preventDefault()}
     >
       {count > 1 ? (
         <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
-          {count} requests selected
+          {gt("{count} requests selected", { count })}
         </div>
       ) : null}
       <div
@@ -121,7 +123,7 @@ export function RequestContextMenu({
         </button>
         <button
           type="button"
-          aria-label="Choose approval duration"
+          aria-label={gt("Choose approval duration")}
           aria-haspopup="menu"
           aria-expanded={submenuOpen}
           disabled={!canApprove}
@@ -137,7 +139,7 @@ export function RequestContextMenu({
           <div
             ref={submenuRef}
             role="menu"
-            aria-label="Approval duration"
+            aria-label={gt("Approval duration")}
             className={`absolute top-0 z-50 min-w-40 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg/10 ${
               submenuSide === "right" ? "left-full ml-1" : "right-full mr-1"
             }`}
@@ -167,7 +169,7 @@ export function RequestContextMenu({
                 onClose();
               }}
             >
-              This request only
+              <T>This request only</T>
             </button>
           </div>
         ) : null}

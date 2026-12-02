@@ -1,6 +1,17 @@
 // @effect-diagnostics globalTimers:off - Review controller backoff runs in the client, outside an Effect runtime.
+import { mFallback, msg } from "gt-i18n";
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
 import type { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+
+const CONFLICT_ERROR = mFallback(
+  msg("State changed elsewhere. Review the exact current binding before deciding."),
+);
+const UNKNOWN_OUTCOME_ERROR = mFallback(
+  msg("Outcome unknown. Do not repeat this action; refresh its exact binding."),
+);
+const FEED_UNAVAILABLE_ERROR = mFallback(
+  msg("Receiver result updates are unavailable. Refresh Requests for current evidence."),
+);
 
 export type Duration = 3600 | 86400 | 172800 | 259200 | 604800;
 export type View = "current" | "blocked" | "done" | "unresolved" | "inflight" | "access";
@@ -629,7 +640,7 @@ export function createReviewController(
           ) {
             publish({
               uncertain: new Set([...state.uncertain, key]),
-              error: "State changed elsewhere. Review the exact current binding before deciding.",
+              error: CONFLICT_ERROR,
             });
             const current = await client
               .lookup(item.record.id, item.record.bindingDigest)
@@ -638,7 +649,7 @@ export function createReviewController(
           } else {
             publish({
               uncertain: new Set([...state.uncertain, key]),
-              error: "Outcome unknown. Do not repeat this action; refresh its exact binding.",
+              error: UNKNOWN_OUTCOME_ERROR,
             });
           }
         } finally {
@@ -776,10 +787,7 @@ export function createReviewController(
           try {
             batch = await client.changes(cursor, owner.signal);
             retryDelayMs = feedRetryBaseMs;
-            if (
-              state.error ===
-              "Receiver result updates are unavailable. Refresh Requests for current evidence."
-            ) {
+            if (state.error === FEED_UNAVAILABLE_ERROR) {
               publish({ error: null });
             }
           } catch (error) {
@@ -802,10 +810,7 @@ export function createReviewController(
               await reconcileFeed(owner.signal);
               continue;
             }
-            publish({
-              error:
-                "Receiver result updates are unavailable. Refresh Requests for current evidence.",
-            });
+            publish({ error: FEED_UNAVAILABLE_ERROR });
             const shouldRetry = await waitForAbortOrDelay(retryDelayMs, owner.signal);
             if (!shouldRetry || owner.signal.aborted) break;
             retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);

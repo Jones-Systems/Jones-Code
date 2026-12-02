@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { T, useGT } from "gt-react";
 import type {
   ClearOlderResult,
   Item,
@@ -38,7 +39,9 @@ export function ClearOlderRequestsPopover({
   hasMorePages: boolean;
   onClearOlder: (cutoffMs: number, label: string) => Promise<ClearOlderResult>;
 }) {
+  const gt = useGT();
   const [open, setOpen] = useState(false);
+  const [referenceNowMs, setReferenceNowMs] = useState(0);
   const [amountInput, setAmountInput] = useState("1");
   const [unit, setUnit] = useState<AgeUnit>("hours");
   const [running, setRunning] = useState(false);
@@ -66,7 +69,7 @@ export function ClearOlderRequestsPopover({
   const parsedAmount = Number(amountInput);
   const validAmount = Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : null;
   const thresholdMs = validAmount ? validAmount * UNIT_MS[unit] : null;
-  const cutoffMs = thresholdMs ? Date.now() - thresholdMs : null;
+  const cutoffMs = thresholdMs && referenceNowMs > 0 ? referenceNowMs - thresholdMs : null;
   const loadedMatchCount = cutoffMs
     ? loadedRecords.filter((item) => {
         if (item.record.status !== "held") return false;
@@ -97,17 +100,22 @@ export function ClearOlderRequestsPopover({
         disabled={disabled}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          if (!open) setReferenceNowMs(Date.now());
+          setOpen((prev) => !prev);
+        }}
       >
-        Clear older…
+        <T>Clear older…</T>
       </Button>
       {open ? (
         <div
           role="dialog"
-          aria-label="Clear older requests"
+          aria-label={gt("Clear older requests")}
           className="absolute right-0 top-full z-40 mt-2 w-72 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg/10"
         >
-          <p className="text-xs font-medium">Deny requests older than</p>
+          <p className="text-xs font-medium">
+            <T>Deny requests older than</T>
+          </p>
           <div className="mt-2 flex flex-wrap gap-1">
             {AGE_PRESETS.map((preset) => {
               const active = validAmount === preset.amount && unit === preset.unit;
@@ -132,30 +140,36 @@ export function ClearOlderRequestsPopover({
               type="number"
               min="1"
               step="1"
-              aria-label="Age amount"
+              aria-label={gt("Age amount")}
               disabled={running}
               value={amountInput}
               onChange={(event) => setAmountInput(event.target.value)}
               className="h-8 w-20 rounded-md border bg-background px-2 text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-ring"
             />
             <select
-              aria-label="Age unit"
+              aria-label={gt("Age unit")}
               disabled={running}
               value={unit}
               onChange={(event) => setUnit(event.target.value as AgeUnit)}
               className="h-8 flex-1 rounded-md border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <option value="minutes">minutes</option>
-              <option value="hours">hours</option>
-              <option value="days">days</option>
+              <option value="minutes">{gt("minutes")}</option>
+              <option value="hours">{gt("hours")}</option>
+              <option value="days">{gt("days")}</option>
             </select>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {validAmount
               ? hasMorePages
-                ? `${loadedMatchCount} loaded ${loadedMatchCount === 1 ? "request" : "requests"} match; older unloaded pages will also be checked.`
-                : `${loadedMatchCount} held ${loadedMatchCount === 1 ? "request" : "requests"} older than ${label}.`
-              : "Enter a positive age."}
+                ? gt(
+                    "{count, plural, one {{count} loaded request matches} other {{count} loaded requests match}}; older unloaded pages will also be checked.",
+                    { count: loadedMatchCount },
+                  )
+                : gt(
+                    "{count, plural, one {{count} held request} other {{count} held requests}} older than {label}.",
+                    { count: loadedMatchCount, label },
+                  )
+              : gt("Enter a positive age.")}
           </p>
           <div className="mt-3 flex justify-end gap-2">
             <Button
@@ -164,7 +178,7 @@ export function ClearOlderRequestsPopover({
               disabled={running}
               onClick={() => setOpen(false)}
             >
-              Cancel
+              <T>Cancel</T>
             </Button>
             <Button
               size="compact"
@@ -172,7 +186,7 @@ export function ClearOlderRequestsPopover({
               disabled={!validAmount || running || (!hasMorePages && loadedMatchCount === 0)}
               onClick={handleConfirm}
             >
-              {running ? "Denying…" : "Deny older"}
+              {running ? gt("Denying…") : gt("Deny older")}
             </Button>
           </div>
         </div>

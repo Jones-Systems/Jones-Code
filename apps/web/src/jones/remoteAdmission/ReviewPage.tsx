@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Link, useLinkProps } from "@tanstack/react-router";
+import { T, useGT, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -73,6 +74,7 @@ export function ReviewPage({
   label: string;
   search?: RequestsSearch | undefined;
 }) {
+  const gt = useGT();
   const state = useReview(environmentId);
   const { page, capabilities, controller } = state;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -233,7 +235,9 @@ export function ReviewPage({
       parts.push(`${result.failed} failed`);
     }
     if (parts.length > 0) return `${parts.join(" · ")}.`;
-    return `No eligible requests to ${verb === "Approved" ? "approve" : "deny"}.`;
+    return verb === "Approved"
+      ? gt("No eligible requests to approve.")
+      : gt("No eligible requests to deny.");
   };
   const runBulkDecision = async (
     targets: readonly Item[],
@@ -257,7 +261,7 @@ export function ReviewPage({
     setSelectedKeys(new Set());
     setSelectionAnchorKey(null);
     if (result.matched === 0) {
-      setBulkStatus(`No held requests older than ${ageLabel}.`);
+      setBulkStatus(gt("No held requests older than {ageLabel}.", { ageLabel }));
     } else {
       setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
     }
@@ -382,7 +386,7 @@ export function ReviewPage({
               void controller.load();
             }}
           >
-            Refresh
+            <T>Refresh</T>
           </Button>
         </div>
       </div>
@@ -431,7 +435,9 @@ export function ReviewPage({
           {selectedKeys.size > 1 ? (
             <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-1.5 text-xs">
               <span className="text-muted-foreground">
-                {selectedKeys.size} requests selected · Right-click for bulk actions
+                <T>
+                  <Var>{selectedKeys.size}</Var> requests selected · Right-click for bulk actions
+                </T>
               </span>
               <Button
                 size="compact"
@@ -441,7 +447,7 @@ export function ReviewPage({
                   setSelectionAnchorKey(null);
                 }}
               >
-                Clear
+                <T>Clear</T>
               </Button>
             </div>
           ) : null}
