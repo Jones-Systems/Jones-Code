@@ -1,13 +1,20 @@
 import "~/index.css";
 import { useAtomValue } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
+} from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { PersonalWorkstreamsState } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type { Context } from "effect";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { useRef } from "react";
 import { expect, it, vi } from "vite-plus/test";
@@ -17,24 +24,35 @@ import {
   threadContextDropTargetProps,
   useThreadContextDrop,
 } from "~/components/chat/threadContextDrag";
-import { toastManager } from "~/components/ui/toast";
+import { environmentCatalog } from "~/connection/catalog";
+import { ToastProvider, toastManager } from "~/components/ui/toast";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useThreadTitleDrag } from "~/jones/threadTitleDrag/threadTitleDrag";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { readEnvironmentSupportsPinning } from "~/state/entities";
+import {
+  readEnvironmentSupportsActiveReorder,
+  readEnvironmentSupportsGuardedActiveReorder,
+  readEnvironmentSupportsPinning,
+  readThreadShells,
+} from "~/state/entities";
 import { usePersonalWorkstreams } from "~/state/workstreamsPersonal";
 import { useUiStateStore } from "~/uiStateStore";
 import {
   dispatchedCommands,
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  refreshFakeServerConfig,
   refreshFakeShell,
+  rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
+import { DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS } from "../environmentFilters/model";
+import { sidebarEnvironmentFiltersAtom } from "../environmentFilters/state";
+import { showPersonalPositionWaiting } from "./personalNotifications";
 import { personalGroupCollapsedKey } from "./personalSidebarOrder";
 import { personalThreadExpandedKey, personalThreadLimitKey } from "./personalThreadWindow";
 
@@ -68,9 +86,18 @@ vi.mock(import("./personalThreadPlacement"), async (original) => {
   };
 });
 
+// Code-split route chunks otherwise transform inside the first test's timeout.
+const warm = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+await Promise.all(
+  warm
+    .matchRoutes(`/${ENVIRONMENT_ID}/warm-up`)
+    .map((match) => warm.loadRouteChunk(warm.looseRoutesById[match.routeId]!)),
+);
+
 const at = "2026-03-17T19:12:28.000Z";
 const woke = { lastSnoozeWakeAt: DateTime.makeUnsafe("2026-03-18T00:00:00Z") };
 const individuallySnoozed = { snoozedUntil: DateTime.makeUnsafe("2098-01-01T00:00:00Z") };
+const secondEnvironment = EnvironmentId.make("environment-render-second");
 const outsideProject = ProjectId.make("outside-project");
 const makeThread = (id: string, fields: Partial<FakeThread> = {}): FakeThread => ({
   ...threadWithHistory(id, 0),
@@ -209,20 +236,28 @@ async function withSidebar(
     folders = false,
     snoozed = false,
     workstreamsReady = true,
+    guardedActiveThreadReorder = true,
+    secondaryThreads,
+    holdCommand,
   }: {
     threads: FakeThread[];
     assignments: Readonly<Record<string, string>>;
     folders?: boolean;
     snoozed?: boolean;
     workstreamsReady?: boolean;
+    guardedActiveThreadReorder?: boolean;
+    secondaryThreads?: readonly FakeThread[];
+    holdCommand?: (command: ReturnType<typeof dispatchedCommands>[number]) => boolean;
   },
   inspect: (fixture: {
     assign: ReturnType<typeof vi.fn>;
     finishDrop: () => Promise<boolean>;
-    replaySavedOrder: () => Promise<void>;
+    /** Replays the first `accepted` active writes (all by default) into the shell. */
+    replaySavedOrder: (accepted?: number) => Promise<void>;
     wakeAlpha: () => Promise<void>;
     wakeThread: (id: string) => Promise<void>;
     retitle: (id: string) => Promise<void>;
+    unpinSavedThread: (id: string) => Promise<void>;
     enableWorkstreams: () => Promise<void>;
     remount: () => Promise<void>;
   }) => Promise<void>,
@@ -263,13 +298,17 @@ async function withSidebar(
       },
     ],
     assignmentsByThreadKey: new Map(
-      threads.flatMap(({ id }) => {
+      [
+        ...threads.map(({ id }) => ({ environmentId: ENVIRONMENT_ID, id })),
+        ...(secondaryThreads ?? []).map(({ id }) => ({ environmentId: secondEnvironment, id })),
+      ].flatMap((thread) => {
+        const { id } = thread;
         const workstreamId = assignments[id];
         return workstreamId === undefined
           ? []
           : [
               [
-                personalThreadKey({ environmentId: ENVIRONMENT_ID, id }),
+                personalThreadKey(thread),
                 { threadId: id, workstreamId, revision: 1, updatedAt: at },
               ] as const,
             ];
@@ -318,8 +357,15 @@ async function withSidebar(
   });
   using _environment = installFakeEnvironment(threads, {
     activeThreadReorder: true,
+    guardedActiveThreadReorder,
     pinnedThreadReorder: true,
     extraProjects: [{ id: outsideProject, title: "outside" }],
+    ...(holdCommand ? { holdCommand } : {}),
+    ...(secondaryThreads
+      ? {
+          secondary: { environmentId: secondEnvironment, label: "Mini", threads: secondaryThreads },
+        }
+      : {}),
   });
   placements.length = 0;
   const finishDrop = async () => {
@@ -342,16 +388,51 @@ async function withSidebar(
     const screen = await render(<AppRoot router={router} />, { router: false });
     await refreshFakeShell();
     await expect.element(page.getByLabelText(/^Filter threads by project/)).toBeVisible();
+    await refreshFakeServerConfig();
     await refreshFakeShell();
     return screen;
   };
   let screen = await mount();
   try {
+    if (secondaryThreads) {
+      const connectionId = "fixture-secondary";
+      const label = "Mini";
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- The browser fixture uses the mounted app's Atom registry.
+      await Effect.runPromise(
+        environmentCatalog.register.run(
+          appAtomRegistry,
+          new BearerConnectionRegistration({
+            target: new BearerConnectionTarget({
+              environmentId: secondEnvironment,
+              connectionId,
+              label,
+            }),
+            profile: new BearerConnectionProfile({
+              environmentId: secondEnvironment,
+              connectionId,
+              label,
+              httpBaseUrl: window.location.origin,
+              wsBaseUrl: window.location.origin.replace(/^http/, "ws"),
+            }),
+            credential: new BearerConnectionCredential({ token: "synthetic-browser-fixture" }),
+          }),
+        ),
+      );
+      await vi.waitFor(() =>
+        expect(
+          readThreadShells().some(({ environmentId }) => environmentId === secondEnvironment),
+        ).toBe(true),
+      );
+    }
     await inspect({
       assign,
       finishDrop,
-      replaySavedOrder: async () => {
-        const keys = new Map(activeWrites().map(({ threadId, orderKey }) => [threadId, orderKey]));
+      replaySavedOrder: async (accepted) => {
+        const keys = new Map(
+          activeWrites()
+            .slice(0, accepted)
+            .map(({ threadId, orderKey }) => [threadId, orderKey]),
+        );
         const unpinned = new Set(unpins().map(({ threadId }) => threadId));
         for (const [index, thread] of threads.entries()) {
           threads[index] = {
@@ -375,6 +456,11 @@ async function withSidebar(
       wakeThread: async (id) => {
         const index = threads.findIndex((thread) => thread.id === id);
         threads[index] = { ...threads[index]!, snoozedUntil: null, ...woke };
+        await refreshFakeShell();
+      },
+      unpinSavedThread: async (id) => {
+        const index = threads.findIndex((thread) => thread.id === id);
+        threads[index] = { ...threads[index]!, pinnedAt: null };
         await refreshFakeShell();
       },
       retitle: async (id) => {
@@ -401,6 +487,10 @@ async function withSidebar(
       },
     });
   } finally {
+    if (secondaryThreads) {
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Remove the fixture from the mounted app's Atom registry.
+      await Effect.runPromise(environmentCatalog.remove.run(appAtomRegistry, secondEnvironment));
+    }
     toastManager.close();
     await screen[Symbol.asyncDispose]();
     vi.mocked(usePersonalWorkstreams).mockReset();
@@ -439,6 +529,153 @@ it("reorders a woken snoozed-group member in Unassigned and restores its saved m
         alpha: rows("alpha"),
         unassigned: rows(null),
       }).toEqual({ assignments: [["w2", "beta"]], alpha: ["w1"], unassigned: ["a1"] });
+    },
+  );
+});
+
+it("preserves Alpha's stationary order when the excluded environment is revealed and reloaded", async () => {
+  const setMiniVisible = (visible: boolean) =>
+    appAtomRegistry.set(sidebarEnvironmentFiltersAtom, {
+      ...DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS,
+      Mini: visible,
+    });
+  setMiniVisible(false);
+  try {
+    await withSidebar(
+      {
+        threads: [
+          makeThread("a1", { activeOrderKey: "m" }),
+          makeThread("a2", { activeOrderKey: "m" }),
+          makeThread("u1", { activeOrderKey: "t" }),
+        ],
+        secondaryThreads: [makeThread("a3", { activeOrderKey: "n" })],
+        assignments: { a1: "alpha", a2: "alpha", a3: "alpha" },
+      },
+      async ({ assign, finishDrop, replaySavedOrder, remount }) => {
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2"]));
+        expect(await dropAt(row("u1"), row("a1"), true)).toBe(true);
+        const placed = await finishDrop();
+        if (placed) {
+          await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "u1", "a2"]));
+          expect(activeWrites().every(({ threadId }) => threadId !== "a3")).toBe(true);
+        } else {
+          expect(assign).not.toHaveBeenCalled();
+          expect(unpins()).toEqual([]);
+          expect(activeWrites()).toEqual([]);
+          await expect.element(positionNotice()).toBeVisible();
+        }
+        await replaySavedOrder();
+        await act(() => setMiniVisible(true));
+        const expected = placed ? ["a1", "u1", "a2", "a3"] : ["a1", "a2", "a3"];
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(expected));
+        await remount();
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(expected));
+      },
+    );
+  } finally {
+    setMiniVisible(true);
+  }
+});
+
+it("places after A1 without reversing the source row of a continuation in an excluded environment", async () => {
+  const previousFilters = appAtomRegistry.get(sidebarEnvironmentFiltersAtom);
+  appAtomRegistry.set(sidebarEnvironmentFiltersAtom, {
+    ...DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS,
+    Mini: false,
+  });
+  try {
+    const continuation = makeThread("continued");
+    await withSidebar(
+      {
+        threads: [
+          makeThread("a1", { activeOrderKey: "m" }),
+          makeThread("a2", { activeOrderKey: "m" }),
+          makeThread("a3", { activeOrderKey: "m" }),
+          makeThread("source", {
+            activeOrderKey: "m",
+            handoff: {
+              state: "departed",
+              environmentId: secondEnvironment,
+              handoffId: "placement-handoff",
+              label: "Mini",
+              threadId: continuation.id,
+            },
+          }),
+        ],
+        secondaryThreads: [continuation],
+        assignments: { a1: "alpha", a2: "alpha", a3: "alpha", source: "alpha" },
+      },
+      async ({ finishDrop, replaySavedOrder, remount }) => {
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3", "source"]));
+        expect(rows(null)).not.toContain(continuation.id);
+        expect(await dropAt(row("a3"), row("a1"), true)).toBe(true);
+        expect(await finishDrop()).toBe(true);
+        await replaySavedOrder();
+        await remount();
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3", "a2", "source"]));
+      },
+    );
+  } finally {
+    appAtomRegistry.set(sidebarEnvironmentFiltersAtom, previousFilters);
+  }
+});
+
+it("shows a second placement waiting notice after the first expires", async () => {
+  await using _screen = await render(<ToastProvider timeout={1_000} />);
+  const notice = page.getByText("Still waiting to confirm the thread position", { exact: true });
+  try {
+    await act(showPersonalPositionWaiting);
+    await expect.element(notice).toBeVisible();
+    await expect.element(notice, { timeout: 5_000 }).not.toBeInTheDocument();
+    await act(showPersonalPositionWaiting);
+    await expect.element(notice, { timeout: 2_000 }).toBeVisible();
+  } finally {
+    await act(() => toastManager.close());
+  }
+});
+
+it("places against the rendered active rows and preserves saved order when an assigned pin is unpinned", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("a1", { activeOrderKey: "m" }),
+        makeThread("a2", { activeOrderKey: "t" }),
+        makeThread("p", { activeOrderKey: "q", pinnedAt: DateTime.makeUnsafe(at) }),
+        makeThread("u1", { activeOrderKey: "z" }),
+      ],
+      assignments: { a1: "alpha", a2: "alpha", p: "alpha" },
+    },
+    async ({ finishDrop, replaySavedOrder, unpinSavedThread, remount }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "p"]));
+      expect(await dropAt(row("u1"), row("a1"), true)).toBe(true);
+      expect(await finishDrop()).toBe(true);
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "u1", "a2", "p"]));
+      expect(activeWrites().map(({ threadId }) => threadId)).toEqual(["u1"]);
+      await replaySavedOrder();
+      await unpinSavedThread("p");
+      await remount();
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "p", "u1", "a2"]));
+    },
+  );
+});
+
+it("refuses a multi-row tie split when the older server advertises only active reorder", async () => {
+  await withSidebar(
+    {
+      threads: ["a1", "a2", "a3"].map((id) => makeThread(id, { activeOrderKey: "c" })),
+      assignments: { a1: "alpha", a2: "alpha", a3: "alpha" },
+      guardedActiveThreadReorder: false,
+    },
+    async ({ finishDrop }) => {
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3"]));
+      expect(readEnvironmentSupportsActiveReorder(ENVIRONMENT_ID)).toBe(true);
+      await vi.waitFor(() =>
+        expect(readEnvironmentSupportsGuardedActiveReorder(ENVIRONMENT_ID)).toBe(false),
+      );
+      expect(await dropAt(row("a3"), row("a1"), true)).toBe(true);
+      expect(await finishDrop()).toBe(false);
+      expect(activeWrites()).toEqual([]);
+      expect(rows("alpha")).toEqual(["a1", "a2", "a3"]);
     },
   );
 });
@@ -487,6 +724,59 @@ it("rejects a tied-key drop that would invert the project-filtered Alpha members
     },
   );
 });
+
+it.each([
+  { held: 3, outcome: "reject" },
+  { held: 2, outcome: "hold" },
+] as const)(
+  "keeps every partial save of a three-write tie split in the old or new order ($outcome write $held)",
+  async ({ held, outcome }) => {
+    let reorders = 0;
+    await withSidebar(
+      {
+        threads: ["a1", "a2", "a3"].map((id) => makeThread(id, { activeOrderKey: "c" })),
+        assignments: { a1: "alpha", a2: "alpha", a3: "alpha" },
+        holdCommand: (command) => command.type === "thread.active.reorder" && ++reorders === held,
+      },
+      async ({ finishDrop, replaySavedOrder }) => {
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3"]));
+        expect(await dropAt(row("a3"), row("a1"), true)).toBe(true);
+        await vi.waitFor(() => expect(activeWrites()).toHaveLength(held));
+        const writes = () => activeWrites().map(({ threadId, orderKey }) => [threadId, orderKey]);
+        if (outcome === "hold") {
+          try {
+            expect(writes()).toEqual([
+              ["a2", "tn"],
+              ["a3", "nb"],
+            ]);
+            // The first write landed and the second is in flight.
+            expect([
+              ["a1", "a2", "a3"],
+              ["a1", "a3", "a2"],
+            ]).toContainEqual(rows("alpha"));
+          } finally {
+            // Settle the held write even on failure, so its pending order does not leak onward.
+            await rejectPendingCommand("Synthetic held write released");
+          }
+          expect(await finishDrop()).toBe(false);
+          return;
+        }
+        await rejectPendingCommand("Synthetic third write rejected");
+        expect(await finishDrop()).toBe(false);
+        await expect
+          .element(page.getByText("Thread position may not have been saved", { exact: true }))
+          .toBeVisible();
+        expect(writes()).toEqual([
+          ["a2", "tn"],
+          ["a3", "nb"],
+          ["a1", "gn"],
+        ]);
+        await replaySavedOrder(2);
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3", "a2"]));
+      },
+    );
+  },
+);
 
 it.each([
   "same project",
@@ -721,20 +1011,21 @@ it.each(shelfBoundaries)(
           notices: positionNotice().elements().length,
         }).toEqual({ gapCleared: true, assignments: 0, unpins: 0, writes: 0, notices: 0 });
 
-        const gap = await previewDropAt(pin, anchor, true);
-        expect(gap).not.toBeNull();
+        // Before a1 is not a2's natural slot, so only an honored release writes its key.
+        const gap = await previewDropAt(pin, anchor);
+        expect(gap?.nextElementSibling).toBe(anchor);
         const release = boundary === "outside viewport" ? "pointerup" : "pointermove";
         await act(() => {
           press(document, release, gap!, 0.5, 0);
-          if (release === "pointermove") press(document, "pointerup", anchor, 0.8);
+          if (release === "pointermove") press(document, "pointerup", anchor, 0.2);
         });
         expect(await finishDrop()).toBe(true);
         expect(assign).toHaveBeenCalledOnce();
         expect(unpins()).toHaveLength(1);
-        expect(activeWrites()).toEqual([]);
+        expect(activeWrites().map(({ threadId }) => threadId)).toEqual(["a2"]);
         expect(insertion()).toBeNull();
         await replaySavedOrder();
-        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3"]));
+        await vi.waitFor(() => expect(rows("alpha")).toEqual(["a2", "a1", "a3"]));
       },
     );
   },
@@ -843,18 +1134,22 @@ it("keeps a pin-shelf drag alive through a shell refresh before the drop", async
       ],
       assignments: { a1: "alpha", a3: "alpha" },
     },
-    async ({ assign, finishDrop, retitle }) => {
+    async ({ assign, finishDrop, replaySavedOrder, retitle }) => {
       await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
       await beginDrag(row("a2", true));
       await retitle("a1");
       expect(dragLive()).toBe(true);
       const anchor = row("a1");
-      await act(() => press(document, "pointermove", anchor, 0.8));
+      await act(() => press(document, "pointermove", anchor, 0.2));
       const gap = insertion();
-      await act(() => press(document, "pointerup", gap ?? anchor, gap ? 0.5 : 0.8));
+      expect(gap?.nextElementSibling).toBe(anchor);
+      await act(() => press(document, "pointerup", gap!, 0.5));
       expect(await finishDrop()).toBe(true);
       expect(assign).toHaveBeenCalledOnce();
       expect(unpins()).toHaveLength(1);
+      expect(activeWrites().map(({ threadId }) => threadId)).toEqual(["a2"]);
+      await replaySavedOrder();
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a2", "a1", "a3"]));
     },
   );
 });
@@ -936,13 +1231,13 @@ it("still places a pinned thread on a Workstream from its chat title", async () 
       await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
       await using screen = await render(<PinnedChatTitle />, { router: false });
       const source = screen.container.querySelector("button")!;
-      expect(await dropAt(source, row("a1"), true)).toBe(true);
+      expect(await dropAt(source, row("a1"))).toBe(true);
       expect(await finishDrop()).toBe(true);
       expect(assign.mock.calls.map(([thread, id]) => [thread.id, id])).toEqual([["a2", "alpha"]]);
       expect(unpins().map(({ threadId }) => threadId)).toEqual(["a2"]);
-      expect(activeWrites()).toEqual([]);
+      expect(activeWrites().map(({ threadId }) => threadId)).toEqual(["a2"]);
       await replaySavedOrder();
-      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3"]));
+      await vi.waitFor(() => expect(rows("alpha")).toEqual(["a2", "a1", "a3"]));
     },
   );
 });

@@ -88,6 +88,62 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const grepHit = (lineContent: string): GrepResult => ({
+  items: [
+    {
+      relativePath: "src/notes.ts",
+      fileName: "notes.ts",
+      gitStatus: "unmodified",
+      size: lineContent.length,
+      modified: 0,
+      isBinary: false,
+      totalFrecencyScore: 0,
+      accessFrecencyScore: 0,
+      modificationFrecencyScore: 0,
+      lineNumber: 1,
+      col: 0,
+      byteOffset: 0,
+      lineContent,
+      matchRanges: [],
+    },
+  ],
+  totalMatched: 1,
+  totalFilesSearched: 1,
+  totalFiles: 1,
+  filteredFileCount: 1,
+  nextCursor: null,
+});
+
+/** A content finder whose grep answers with one line, `label`, standing in for one index build. */
+function contentFinder(label: string) {
+  const destroy = vi.fn();
+  const waitForIndexReady = vi.fn<FileFinder["waitForIndexReady"]>(async () => ({
+    ok: true as const,
+    value: true,
+  }));
+  const scanFiles = vi.fn(() => ({ ok: true as const, value: undefined }));
+  const progress = { isScanning: false, isWarmupComplete: true };
+  const finder = asyncFinder({
+    destroy,
+    waitForIndexReady,
+    scanFiles,
+    grep: vi.fn(() => ({ ok: true as const, value: grepHit(label) })),
+    getScanProgress: () => ({ ok: true as const, value: { ...progress } }),
+  } as unknown as FileFinder);
+  return { finder, destroy, waitForIndexReady, scanFiles, progress };
+}
+
+const searchLines = (runtime: NativeRuntime.WorkspaceSearchIndex["Service"]) =>
+  runtime
+    .searchContents({
+      query: "notes",
+      limit: 5,
+      caseSensitive: true,
+      wholeWord: false,
+      useRegex: false,
+    })
+    .pipe(Effect.map((result) => result.matches.map((match) => match.lineContent)));
+
 it.each([
   { timeout: 40, readyAt: 15, checks: [0, 5, 15], ready: true },
   { timeout: 132, readyAt: Infinity, checks: [0, 5, 15, 35, 75, 125, 132], ready: false },
@@ -448,28 +504,29 @@ it.effect.each(["paths", "content"] as const)(
             ready.resolve({ ok: true, value: true });
           }),
         );
-        const waitForIndexReady = vi.fn<FileFinder["waitForIndexReady"]>(async () => ({
-          ok: true,
-          value: true,
-        }));
-        const scanFiles = vi.fn(() => ({ ok: true as const, value: undefined }));
-        const finder = { destroy: vi.fn(), waitForIndexReady, scanFiles } as unknown as FileFinder;
-        vi.spyOn(FileFinder, "create").mockReturnValueOnce({
-          ok: true,
-          value: asyncFinder(finder),
-        });
+        const incumbent = contentFinder("old");
+        const replacement = contentFinder("new");
+        const create = vi
+          .spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: incumbent.finder })
+          .mockReturnValueOnce({ ok: true, value: replacement.finder });
         const index = yield* WorkspaceSearchIndex.make("/workspace/project", variant);
-        waitForIndexReady.mockImplementationOnce(() => {
+        // A content refresh warms a replacement; a path refresh rescans the one finder.
+        const refreshed = variant === "content" ? replacement : incumbent;
+        refreshed.waitForIndexReady.mockImplementationOnce(() => {
           started.resolve();
           return ready.promise;
         });
 
         const refreshing = yield* index.refresh().pipe(Effect.forkChild);
         yield* Effect.promise(() => started.promise);
-        expect(scanFiles).toHaveBeenCalledTimes(1);
+        expect(incumbent.scanFiles).toHaveBeenCalledTimes(variant === "content" ? 0 : 1);
+        expect(create).toHaveBeenCalledTimes(variant === "content" ? 2 : 1);
         expect(refreshing.pollUnsafe()).toBeUndefined();
         ready.resolve({ ok: true, value: true });
         yield* Fiber.join(refreshing);
+        expect(incumbent.destroy).toHaveBeenCalledTimes(variant === "content" ? 1 : 0);
+        expect(replacement.destroy).not.toHaveBeenCalled();
       }),
     ),
 );
@@ -670,77 +727,77 @@ it.effect("passes the supported qualification log option only when explicitly su
   ),
 );
 
-it.effect.each(["scan-failure", "false-readiness"] as const)(
-  "strict content refresh fails honestly on %s",
+it.effect.each(["create-failure", "false-readiness"] as const)(
+  "strict content refresh fails honestly on %s and keeps the previous index",
   (mode) =>
     withNativeServices(
       Effect.gen(function* () {
-        const scanFiles = vi.fn(() =>
-          mode === "scan-failure"
-            ? { ok: false as const, error: "scan refused" }
-            : { ok: true as const, value: undefined },
-        );
-        const waitForIndexReady = vi.fn<FileFinder["waitForIndexReady"]>(async () => ({
-          ok: true,
-          value: true,
-        }));
-        const finder = { destroy: vi.fn(), waitForIndexReady, scanFiles } as unknown as FileFinder;
-        vi.spyOn(FileFinder, "create").mockReturnValueOnce({
-          ok: true,
-          value: asyncFinder(finder),
-        });
+        const incumbent = contentFinder("old");
+        const replacement = contentFinder("new");
+        replacement.waitForIndexReady.mockResolvedValueOnce({ ok: true, value: false });
+        vi.spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: incumbent.finder })
+          .mockReturnValueOnce(
+            mode === "create-failure"
+              ? { ok: false, error: "scan refused" }
+              : { ok: true, value: replacement.finder },
+          );
         const runtime = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
-        waitForIndexReady.mockResolvedValueOnce({ ok: true, value: false });
         const result = yield* runtime.refreshContent().pipe(Effect.result);
         expect(result).toMatchObject({
           _tag: "Failure",
           failure: {
             _tag:
-              mode === "scan-failure"
+              mode === "create-failure"
                 ? "WorkspaceSearchIndexRefreshFailed"
                 : "WorkspaceSearchIndexScanTimedOut",
           },
         });
-        expect(scanFiles).toHaveBeenCalledTimes(1);
-        expect(waitForIndexReady.mock.calls).toEqual(mode === "scan-failure" ? [] : [[15000]]);
+        expect(replacement.waitForIndexReady.mock.calls).toEqual(
+          mode === "create-failure" ? [] : [[15000]],
+        );
+        // The failed attempt is retired; the previous index was never touched.
+        expect(replacement.destroy).toHaveBeenCalledTimes(mode === "create-failure" ? 0 : 1);
+        expect(incumbent.destroy).not.toHaveBeenCalled();
+        expect(yield* searchLines(runtime)).toEqual(["old"]);
       }),
     ),
 );
 
-it.effect("strict content cancellation retains the finder until native readiness settles", () =>
-  withNativeServices(
-    Effect.gen(function* () {
-      const entered = Promise.withResolvers<void>();
-      const ready = Promise.withResolvers<Awaited<ReturnType<FileFinder["waitForIndexReady"]>>>();
-      const destroy = vi.fn();
-      const waitForIndexReady = vi.fn<FileFinder["waitForIndexReady"]>(async () => ({
-        ok: true,
-        value: true,
-      }));
-      const finder = {
-        destroy,
-        waitForIndexReady,
-        scanFiles: vi.fn(() => ({ ok: true, value: undefined })),
-      } as unknown as FileFinder;
-      vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: asyncFinder(finder) });
-      yield* Effect.gen(function* () {
-        const runtime = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
-        waitForIndexReady.mockImplementationOnce(() => {
-          entered.resolve();
-          return ready.promise;
-        });
-        const work = yield* runtime.refreshContent().pipe(Effect.forkChild);
-        yield* Effect.promise(() => entered.promise);
-        const cancellation = yield* Fiber.interrupt(work).pipe(Effect.forkChild);
-        yield* Effect.yieldNow;
-        expect(cancellation.pollUnsafe()).toBeUndefined();
-        expect(destroy).not.toHaveBeenCalled();
-        ready.resolve({ ok: true, value: true });
-        yield* Fiber.join(cancellation);
-        expect(work.pollUnsafe()).toMatchObject({ _tag: "Failure" });
-      }).pipe(Effect.ensuring(Effect.sync(() => ready.resolve({ ok: true, value: true }))));
-    }),
-  ),
+it.effect(
+  "strict content cancellation retains the replacement until native readiness settles",
+  () =>
+    withNativeServices(
+      Effect.gen(function* () {
+        const entered = Promise.withResolvers<void>();
+        const ready = Promise.withResolvers<Awaited<ReturnType<FileFinder["waitForIndexReady"]>>>();
+        const incumbent = contentFinder("old");
+        const replacement = contentFinder("new");
+        vi.spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: incumbent.finder })
+          .mockReturnValueOnce({ ok: true, value: replacement.finder });
+        yield* Effect.gen(function* () {
+          const runtime = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
+          replacement.waitForIndexReady.mockImplementationOnce(() => {
+            entered.resolve();
+            return ready.promise;
+          });
+          const work = yield* runtime.refreshContent().pipe(Effect.forkChild);
+          yield* Effect.promise(() => entered.promise);
+          const cancellation = yield* Fiber.interrupt(work).pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          expect(cancellation.pollUnsafe()).toBeUndefined();
+          expect(replacement.destroy).not.toHaveBeenCalled();
+          ready.resolve({ ok: true, value: true });
+          yield* Fiber.join(cancellation);
+          expect(work.pollUnsafe()).toMatchObject({ _tag: "Failure" });
+          // A cancelled attempt never promotes: the previous index stays, the replacement goes.
+          expect(replacement.destroy).toHaveBeenCalledTimes(1);
+          expect(incumbent.destroy).not.toHaveBeenCalled();
+          expect(yield* searchLines(runtime)).toEqual(["old"]);
+        }).pipe(Effect.ensuring(Effect.sync(() => ready.resolve({ ok: true, value: true }))));
+      }),
+    ),
 );
 
 it.effect("strict real native scans expose successive versions of the same physical file", () =>
@@ -788,39 +845,115 @@ it.effect("strict real native scans expose successive versions of the same physi
 );
 
 it.effect(
-  "strict refresh cancellation retains its finder while the native restart is pending",
+  "strict content refresh keeps answering from the previous index until the replacement is ready",
   () =>
     withNativeServices(
       Effect.gen(function* () {
         const entered = Promise.withResolvers<void>();
-        const restarted = Promise.withResolvers<Awaited<ReturnType<FileFinder["reindexAsync"]>>>();
-        const destroy = vi.fn();
-        const finder = asyncFinder({
-          destroy,
-          waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
-        } as unknown as FileFinder);
-        const reindex = vi.fn<FileFinder["reindexAsync"]>((newPath) => {
-          expect(newPath).toBe("/workspace/project");
-          entered.resolve();
-          return restarted.promise;
-        });
-        finder.reindexAsync = reindex;
-        vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: finder });
+        const ready = Promise.withResolvers<Awaited<ReturnType<FileFinder["waitForIndexReady"]>>>();
+        const grepEntered = Promise.withResolvers<void>();
+        const pendingGrep = Promise.withResolvers<Awaited<ReturnType<FileFinder["grepAsync"]>>>();
+        const incumbent = contentFinder("old");
+        const replacement = contentFinder("new");
+        vi.spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: incumbent.finder })
+          .mockReturnValueOnce({ ok: true, value: replacement.finder });
         yield* Effect.gen(function* () {
           const runtime = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
-          const work = yield* runtime.refreshContent().pipe(Effect.forkChild);
+          replacement.waitForIndexReady.mockImplementationOnce(() => {
+            entered.resolve();
+            return ready.promise;
+          });
+          const refreshing = yield* runtime.refreshContent().pipe(Effect.forkChild);
           yield* Effect.promise(() => entered.promise);
-          const cancellation = yield* Fiber.interrupt(work).pipe(Effect.forkChild);
-          yield* Effect.yieldNow;
-          expect(cancellation.pollUnsafe()).toBeUndefined();
-          expect(destroy).not.toHaveBeenCalled();
-          restarted.resolve({ ok: true, value: undefined });
-          yield* Fiber.join(cancellation);
-          expect(work.pollUnsafe()).toMatchObject({ _tag: "Failure" });
-          expect(reindex).toHaveBeenCalledTimes(1);
+          // While the replacement warms, the previous index keeps answering in full.
+          expect(yield* searchLines(runtime)).toEqual(["old"]);
+          expect(yield* searchLines(runtime)).toEqual(["old"]);
+          expect(replacement.finder.grep).not.toHaveBeenCalled();
+
+          // A search already inside the previous finder when it is replaced finishes on it.
+          const grep = incumbent.finder.grepAsync;
+          incumbent.finder.grepAsync = vi.fn(() => {
+            grepEntered.resolve();
+            return pendingGrep.promise;
+          });
+          const inFlight = yield* searchLines(runtime).pipe(Effect.forkChild);
+          yield* Effect.promise(() => grepEntered.promise);
+          incumbent.finder.grepAsync = grep;
+
+          ready.resolve({ ok: true, value: true });
+          yield* Fiber.join(refreshing);
+          expect(yield* searchLines(runtime)).toEqual(["new"]);
+          expect(incumbent.destroy).not.toHaveBeenCalled();
+          pendingGrep.resolve({ ok: true, value: grepHit("old") });
+          expect(yield* Fiber.join(inFlight)).toEqual(["old"]);
+          yield* Effect.promise(() => Promise.resolve());
+          expect(incumbent.destroy).toHaveBeenCalledTimes(1);
+          expect(replacement.destroy).not.toHaveBeenCalled();
         }).pipe(
-          Effect.ensuring(Effect.sync(() => restarted.resolve({ ok: true, value: undefined }))),
+          Effect.ensuring(
+            Effect.sync(() => {
+              ready.resolve({ ok: true, value: true });
+              pendingGrep.resolve({ ok: true, value: grepHit("old") });
+            }),
+          ),
         );
+      }),
+    ),
+);
+
+it.effect.each(["search", "passive refresh"] as const)(
+  "a tolerated refresh timeout keeps warming the replacement and a later %s adopts it",
+  (adopter) =>
+    withNativeServices(
+      Effect.gen(function* () {
+        const incumbent = contentFinder("old");
+        const replacement = contentFinder("new");
+        replacement.waitForIndexReady.mockResolvedValueOnce({ ok: true, value: false });
+        replacement.progress.isScanning = true;
+        replacement.progress.isWarmupComplete = false;
+        vi.spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: incumbent.finder })
+          .mockReturnValueOnce({ ok: true, value: replacement.finder });
+        const runtime = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
+        yield* runtime.refresh();
+        // The timeout is tolerated, and nothing is promoted or destroyed while it still warms.
+        expect(yield* searchLines(runtime)).toEqual(["old"]);
+        yield* runtime.refresh("passive");
+        expect(incumbent.destroy).not.toHaveBeenCalled();
+        expect(replacement.destroy).not.toHaveBeenCalled();
+
+        replacement.progress.isScanning = false;
+        replacement.progress.isWarmupComplete = true;
+        if (adopter === "passive refresh") yield* runtime.refresh("passive");
+        expect(yield* searchLines(runtime)).toEqual(["new"]);
+        expect(incumbent.destroy).toHaveBeenCalledTimes(1);
+        expect(replacement.destroy).not.toHaveBeenCalled();
+      }),
+    ),
+);
+
+it.effect(
+  "a newer strict refresh retires a still-warming replacement before starting its own",
+  () =>
+    withNativeServices(
+      Effect.gen(function* () {
+        const incumbent = contentFinder("old");
+        const stale = contentFinder("stale");
+        const fresh = contentFinder("fresh");
+        stale.waitForIndexReady.mockResolvedValueOnce({ ok: true, value: false });
+        stale.progress.isScanning = true;
+        vi.spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: incumbent.finder })
+          .mockReturnValueOnce({ ok: true, value: stale.finder })
+          .mockReturnValueOnce({ ok: true, value: fresh.finder });
+        const runtime = yield* WorkspaceSearchIndex.make("/workspace/project", "content");
+        yield* runtime.refresh();
+        // A write made after the stale attempt began needs a build that started after it.
+        yield* runtime.refreshContent();
+        expect(stale.destroy).toHaveBeenCalledTimes(1);
+        expect(incumbent.destroy).toHaveBeenCalledTimes(1);
+        expect(yield* searchLines(runtime)).toEqual(["fresh"]);
       }),
     ),
 );

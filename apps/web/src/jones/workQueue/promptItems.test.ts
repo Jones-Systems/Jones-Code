@@ -172,6 +172,23 @@ describe("Prompts item model", () => {
     }
   });
 
+  it("degrades duplicate delivery IDs to an invalid receipt without attributing handoff", () => {
+    const result = buildPromptItems({
+      drafts: [],
+      recent: [voice([delivery("same", "request"), delivery("same", "sibling")])],
+      snapshot: snapshot([queueItem({ native_handoff: proof })]),
+      nativeEnvironmentId: "native-env",
+    });
+    expect(result.sent).toMatchObject([{ key: queueItemKey("request"), origin: "queue" }]);
+    expect(result.queued).toMatchObject([
+      {
+        key: "voice:released-1",
+        destinations: [],
+        entry: { queue_delivery_links: { status: "unavailable", reason: "invalid_receipt" } },
+      },
+    ]);
+  });
+
   it("does not attach voice text when the queue source is bound to another environment", () => {
     const sample = snapshot([queueItem({ native_handoff: proof })]);
     const result = buildPromptItems({

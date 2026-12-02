@@ -136,6 +136,7 @@ export class PeerLinks extends Context.Service<
     /** An address that answers as the linked peer, with its token, ready to call. */
     readonly resolve: (
       environmentId: EnvironmentId,
+      options?: { readonly recordLinkMetadata: false },
     ) => Effect.Effect<ResolvedPeerLink, PeerLinkError>;
     /** Records the outcome of a call, so listing shows whether the peer answered last time. */
     readonly recordOutcome: (
@@ -786,7 +787,7 @@ const make = Effect.gen(function* () {
   );
 
   const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
-    function* (environmentId) {
+    function* (environmentId, options) {
       const notLinked = new PeerLinkError({
         reason: "unknown_link",
         message: `This environment is not linked to ${environmentId}. t3_environment_links lists the linked ones.`,
@@ -849,7 +850,10 @@ const make = Effect.gen(function* () {
           message: `${link.label} runs a T3 Code version that cannot keep a linked agent's limits. Update it, then link again.`,
         });
       }
-      const labeled = yield* withLabel(link, generation, peer.label);
+      const labeled =
+        options?.recordLinkMetadata === false
+          ? { ...link, label: peer.label }
+          : yield* withLabel(link, generation, peer.label);
       yield* requireCurrent;
       return {
         link: labeled,

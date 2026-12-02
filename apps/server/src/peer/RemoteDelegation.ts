@@ -4,9 +4,12 @@ import type {
   NodeId,
   OrchestratorMcpFailure,
   OrchestratorMcpDelegateTaskInput,
+  OrchestratorMcpDelegateTaskLookupInput,
+  OrchestratorMcpDelegateTaskLookupResult,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadRun,
+  OrchestratorMcpRemoteWaitReason,
   OrchestrationV2Subagent,
   OrchestratorMcpTaskCancelResult,
 } from "@t3tools/contracts";
@@ -21,6 +24,13 @@ type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 export class RemoteDelegation extends Context.Service<
   RemoteDelegation,
   {
+    readonly lookup: (
+      scope: ThreadScope,
+      input: OrchestratorMcpDelegateTaskLookupInput,
+    ) => Effect.Effect<OrchestratorMcpDelegateTaskLookupResult>;
+    readonly unboundWaitReason: (
+      task: OrchestrationV2Subagent,
+    ) => Effect.Effect<OrchestratorMcpRemoteWaitReason | undefined>;
     readonly observe: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
@@ -38,7 +48,10 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
-    ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
+    ) => Effect.Effect<
+      OrchestratorMcpDelegateTaskLookupInput & { readonly taskId: NodeId },
+      OrchestratorMcpFailure
+    >;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
      * one of this thread's tasks that has its result: like a follow-up to a

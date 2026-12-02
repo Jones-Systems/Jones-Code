@@ -618,15 +618,32 @@ const make = Effect.gen(function* () {
           });
         const current = yield* policy();
         if (!invocation.client) return yield* handler(params, invocation);
-        const keyed = typeof params.clientRequestId === "string";
+        const client = invocation.client;
+        // An answer occupies one slot per authenticated caller and destination
+        // question. The admission digest binds the answer bytes to that slot.
+        const answerKey =
+          client.linked &&
+          operation === "t3_pending_request" &&
+          params.action === "respond" &&
+          typeof params.threadId === "string" &&
+          typeof params.requestId === "string" &&
+          params.answers !== undefined
+            ? stable({
+                originEnvironmentId: client.remoteOrigin?.environmentId,
+                originThreadId: client.remoteOrigin?.thread?.threadId,
+                destinationThreadId: params.threadId,
+                requestId: params.requestId,
+              })
+            : undefined;
+        const requestedKey =
+          answerKey ??
+          (typeof params.clientRequestId === "string" ? params.clientRequestId : undefined);
+        const keyed = requestedKey !== undefined;
         const key = admissionRequestKey(
           invocation.requestNamespace,
           operation,
-          typeof params.clientRequestId === "string"
-            ? params.clientRequestId
-            : NodeCrypto.randomUUID(),
+          requestedKey ?? NodeCrypto.randomUUID(),
         );
-        const client = invocation.client;
         const delegatedOrigin =
           operation === "t3_thread_launch" ? delegatedPeerOrigin(invocation) : undefined;
         const delegation = params.delegatedFrom;
@@ -686,7 +703,7 @@ const make = Effect.gen(function* () {
             ? (yield* sql`SELECT 1 FROM jones_remote_managed_scopes WHERE destination_thread_id=${params.threadId} LIMIT 1`)
                 .length > 0
             : false;
-        if (!current.enabled && previous === null && !managed)
+        if (!current.enabled && previous === null && !managed && answerKey === undefined)
           return yield* handler(params, invocation);
         const resolveTarget = targets.get(operation);
         if (!resolveTarget) return yield* intakeError("target_unavailable");

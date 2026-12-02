@@ -1,10 +1,12 @@
 import {
   type OrchestrationV2Command,
   type MessageId,
-  type ThreadId,
+  ThreadId,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import type * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import type * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
@@ -19,6 +21,22 @@ const invalidReplay = () =>
     code: "orchestration_error",
     message: "The recorded command outcome cannot be reconstructed. Retry the same key unchanged.",
   });
+
+/** Keep new batch IDs within the Preview and peer limits while replaying prior oversized IDs. */
+export const batchThreadId = Effect.fn("jones.mcp.batchThreadId")(function* (
+  digest: Digest.Digest["Service"],
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "getCommandReceipt">,
+  commandId: ReplayCommand["commandId"],
+  previousId: ThreadId,
+) {
+  if (previousId.length < 128) return previousId;
+  const receipt = yield* threads.getCommandReceipt(commandId).pipe(Effect.mapError(invalidReplay));
+  if (Option.isSome(receipt) && receipt.value.threadId === previousId) return previousId;
+  const key = yield* digest
+    .digest(Digest.sha256, new TextEncoder().encode(commandId))
+    .pipe(Effect.orDie);
+  return ThreadId.make(`thread:mcp:sha256:${Hex.encode(key)}`);
+});
 
 /** Read errors and rejected receipts never authorize a fresh admission. */
 export const acceptedReplay = Effect.fn("jones.mcp.acceptedReplay")(function* (

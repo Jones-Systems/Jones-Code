@@ -14,6 +14,8 @@ import { toastManager } from "../../components/ui/toast";
 import { m } from "../../i18n/messages";
 import { showPersonalAssignment, showPersonalFailure } from "./personalNotifications";
 
+import type { PlacementWrite } from "./personalPlacementOperation";
+
 type AssignableThread = PersonalThreadRef & Partial<Pick<EnvironmentThreadShell, "pinnedAt">>;
 
 export async function assignPersonalThreads<T extends AssignableThread>(input: {
@@ -23,20 +25,25 @@ export async function assignPersonalThreads<T extends AssignableThread>(input: {
   canOperate: () => boolean;
   alreadyAssigned?: (thread: T) => boolean;
   afterAssign?: (thread: T) => Promise<boolean>;
+  write?: PlacementWrite;
 }): Promise<boolean> {
   const { controller, threads, id, canOperate, alreadyAssigned, afterAssign } = input;
+  const write = input.write ?? ((operation) => operation());
   let completed = 0;
   for (const thread of threads) {
     if (!canOperate() || !controller.canAssign(thread)) break;
     try {
       if (!alreadyAssigned?.(thread)) {
-        const result = await controller.assign(thread, id);
+        const result = await write(() => controller.assign(thread, id));
+        if (result === undefined) return false;
         if (!result.ok) {
           showPersonalFailure(result.failure);
           continue;
         }
       }
-      if (!afterAssign || (await afterAssign(thread))) completed++;
+      const confirmed = afterAssign ? await write(() => afterAssign(thread)) : true;
+      if (confirmed === undefined) return false;
+      if (confirmed) completed++;
     } catch {
       showPersonalFailure({
         action: id === null ? "unassign" : "assign",

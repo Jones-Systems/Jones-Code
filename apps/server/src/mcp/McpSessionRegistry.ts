@@ -132,6 +132,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
+        registryIssued: true,
         requestNamespace: providerSessionId,
         thread: {
           threadId: ThreadId.make(request.threadId),

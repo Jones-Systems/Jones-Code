@@ -14,6 +14,7 @@ const reactTests = [
   "src/features/workstreams/Controls.operations.test.tsx",
   "src/jones/updates/actionJournal.test.ts",
   "src/jones/updates/JonesUpdateControls.test.tsx",
+  "src/jones/updates/SettingsEnvironmentDetailRouteScreen.test.tsx",
   "src/jones/descendantApproval/DescendantApprovalCard.test.tsx",
   "src/jones/descendantApproval/PendingApprovalStack.test.tsx",
   "src/features/threads/git/GitBranchesSheet.test.tsx",

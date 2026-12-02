@@ -115,6 +115,10 @@
       "types": "./src/jones/desktopThreadMonitor.ts",
       "import": "./src/jones/desktopThreadMonitor.ts"
     },
+    "./jones/activeThreadExpectedPosition": {
+      "types": "./src/jones/activeThreadExpectedPosition.ts",
+      "import": "./src/jones/activeThreadExpectedPosition.ts"
+    },
     "./jones/guardedThreadSettlement": {
       "types": "./src/jones/guardedThreadSettlement.ts",
       "import": "./src/jones/guardedThreadSettlement.ts"

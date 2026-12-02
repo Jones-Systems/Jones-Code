@@ -5,6 +5,7 @@ import {
   MessageId,
   NodeId,
   OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendReceiptLookupInput,
   ProviderDriverKind,
   RunId,
   type OrchestrationV2Subagent,
@@ -17,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Links from "../../peer/PeerLinks.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
@@ -29,13 +31,24 @@ import {
 import * as Store from "./IntentStore.ts";
 import { layerMemory as layer } from "../../persistence/Sqlite.ts";
 import * as FollowUp from "./FollowUp.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import {
+  commandIdFor,
+  makeRemoteSendReceiptStore,
+  messageIdFor,
+} from "../orchestration/RemoteSendReceiptStore.ts";
 
 // Real production mechanism + released SQLite ledger. Only the authoritative
 // core/peer ports are fakes: these do not qualify native locking or socket behavior.
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+const decodeReceiptRequest = Schema.decodeUnknownEffect(
+  OrchestratorMcpThreadSendReceiptLookupInput,
+);
 const fixture = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* Store.makeFollowUps;
+  const receiverReceipts = makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql));
+  const receiverNamespace = "client:peer-link-session";
   const base = parentFixture();
   const destination = EnvironmentId.make("destination");
   const oldTask: OrchestrationV2Subagent = {
@@ -53,6 +66,7 @@ const fixture = Effect.gen(function* () {
   let generation = "link-generation-1";
   let locked = false;
   let authenticated = true;
+  let activeCaller = base.scope;
   let supported = true;
   let offeredFeatures: Record<string, string> | undefined;
   let receipt: typeof FollowUp.FollowUpReceipt.Type | undefined;
@@ -102,7 +116,8 @@ const fixture = Effect.gen(function* () {
         assert.isTrue(locked);
         if (
           !authenticated ||
-          scope.thread.providerSessionId !== base.scope.thread!.providerSessionId ||
+          scope.requestNamespace !== activeCaller.requestNamespace ||
+          scope.thread.providerSessionId !== activeCaller.thread!.providerSessionId ||
           !runs.some((run) => run.id === runId && Threads.isActiveRun(run))
         )
           return yield* new OrchestratorMcpFailure({
@@ -212,12 +227,14 @@ const fixture = Effect.gen(function* () {
                 : {}),
           };
         else if (input.tool === "t3_thread_send_receipt_lookup") {
+          const request = yield* decodeReceiptRequest(input.arguments).pipe(Effect.orDie);
           result = receipt ?? {
             version: FollowUp.receiptVersion,
             environmentId: destination,
-            ...input.arguments,
-            outcome: "unknown",
-            sent: null,
+            ...request,
+            ...(yield* receiverReceipts
+              .lookup({ ...request, originNamespace: receiverNamespace })
+              .pipe(Effect.orDie)),
           };
         } else if (input.tool === "t3_remote_admission_cancel") {
           withdrawals++;
@@ -244,9 +261,23 @@ const fixture = Effect.gen(function* () {
       Effect.provideService(Links.PeerLinks, linkService),
       Effect.provideService(Peers.PeerMcpClient, peerService),
     );
-    return withOwner
+    const service = withOwner
       ? effect.pipe(Effect.provideService(FollowUp.FollowUpCommandOwner, commandOwner))
       : effect;
+    return service.pipe(
+      Effect.map((followUp) => ({
+        ...followUp,
+        prepareForwarded: followUp.prepare,
+        prepare: (input: Parameters<typeof followUp.prepare>[0]) =>
+          followUp.prepare(input).pipe(
+            Effect.map((prepared) => {
+              if (prepared !== undefined && "replayedSend" in prepared)
+                throw new Error("Expected a follow-up intent, got a replayed direct send");
+              return prepared;
+            }),
+          ),
+      })),
+    );
   };
   const service = yield* make();
   const capture: Store.FollowUpEnvelope["send"] = {
@@ -299,6 +330,25 @@ const fixture = Effect.gen(function* () {
     sql,
     input,
     oldTask,
+    setChildFinished: (finished: boolean) => {
+      tasks = [finished ? oldTask : { ...oldTask, status: "running", result: null }];
+    },
+    recordDirectReceipt: (clientRequestId: string, requestDigest: string) => {
+      const messageId = messageIdFor(receiverNamespace, clientRequestId);
+      return sql.withTransaction(
+        receiverReceipts.record(
+          {
+            commandId: commandIdFor(receiverNamespace, clientRequestId),
+            originNamespace: receiverNamespace,
+            clientRequestId,
+            requestDigest,
+            threadId: sent.threadId,
+            messageId,
+          },
+          { ...sent, messageId },
+        ),
+      );
+    },
     sent,
     network,
     make,
@@ -322,6 +372,28 @@ const fixture = Effect.gen(function* () {
     },
     authenticate: (value: boolean) => {
       authenticated = value;
+    },
+    renewCredential: () => {
+      activeCaller = {
+        ...activeCaller,
+        registryIssued: true,
+        requestNamespace: "renewed-parent-session",
+        thread: { ...activeCaller.thread!, providerSessionId: "renewed-mcp-parent" },
+      };
+      return activeCaller;
+    },
+    completeTask: (taskId: NodeId) => {
+      tasks = tasks.map((task) =>
+        task.id === taskId
+          ? {
+              ...task,
+              status: "completed",
+              result: "Follow-up finished",
+              completedAt: base.now,
+              updatedAt: DateTime.add(base.now, { seconds: 1 }),
+            }
+          : task,
+      );
     },
     replaceLink: () => {
       generation = "replacement-generation";
@@ -416,6 +488,108 @@ it.effect(
         "Failure",
       );
       assert.equal(f.counts().sends, 0);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a pre-upgrade direct send receipt replays after the child finishes", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const clientRequestId = "thread-scoped-forwarded-key";
+    const requestDigest = "b".repeat(64);
+    const retry = {
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId },
+      },
+      directSend: { requestDigest, legacyFollowUpKey: "credential-scoped-forwarded-key" },
+    };
+    f.setChildFinished(false);
+    const accepted = yield* f.recordDirectReceipt(clientRequestId, requestDigest);
+    assert.isFalse(yield* f.store.directSendRecorded(f.input.environmentId, clientRequestId));
+    f.setChildFinished(true);
+
+    const service = yield* f.make();
+    const replayed = yield* service.prepareForwarded(retry);
+    assert.deepEqual(replayed, { replayedSend: accepted });
+    assert.deepEqual(f.tasks(), [f.oldTask]);
+    assert.deepEqual(yield* f.store.pending, []);
+    assert.equal(f.counts().sends, 0);
+    assert.isTrue(yield* f.store.directSendRecorded(f.input.environmentId, clientRequestId));
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a persisted follow-up retains its original wire key", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const original = (yield* f.service.prepare(f.input))!;
+    const replayed = yield* (yield* f.make()).prepare({
+      ...f.input,
+      capture: {
+        ...f.input.capture,
+        arguments: { ...f.input.capture.arguments, clientRequestId: "thread-scoped-forwarded-key" },
+      },
+      directSend: {
+        requestDigest: "b".repeat(64),
+        legacyFollowUpKey: String(f.input.capture.arguments.clientRequestId),
+      },
+    });
+    assert.deepEqual(replayed, original);
+    assert.deepEqual(f.readCalls, []);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a completed follow-up replays across credential renewal without blocking a fresh key",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const initial = {
+        ...f.input,
+        scope: { ...f.input.scope, registryIssued: true as const },
+        directSend: { requestDigest: "b".repeat(64), legacyFollowUpKey: "old-credential-key" },
+      };
+      const intent = (yield* f.service.prepare(initial))!;
+      const first = yield* f.service.send(intent, () =>
+        Effect.gen(function* () {
+          const accepted = yield* f
+            .recordDirectReceipt(
+              String(initial.capture.arguments.clientRequestId),
+              initial.requestDigest,
+            )
+            .pipe(Effect.orDie);
+          return yield* f.network(accepted);
+        }),
+      );
+      f.completeTask(intent.taskId!);
+
+      const retry = {
+        ...initial,
+        scope: f.renewCredential(),
+        directSend: { ...initial.directSend, legacyFollowUpKey: "renewed-credential-key" },
+      };
+      const service = yield* f.make();
+      const replay = yield* service.prepare(retry).pipe(
+        Effect.flatMap((prepared) => service.send(prepared!, () => f.network(first))),
+        Effect.result,
+      );
+      const fresh = (yield* service.prepare({
+        ...retry,
+        capture: {
+          ...retry.capture,
+          arguments: { ...retry.capture.arguments, clientRequestId: "fresh-stable-key" },
+        },
+        directSend: { ...retry.directSend, legacyFollowUpKey: "fresh-credential-key" },
+      }))!;
+      const next = yield* service.send(fresh, () =>
+        f.network({ ...f.sent, runId: RunId.make("fresh-remote-run") }),
+      );
+
+      assert.deepInclude(replay, { _tag: "Success", success: first });
+      assert.notEqual(next.taskId, first.taskId);
+      assert.equal(f.tasks().length, 3);
+      assert.equal(f.counts().sends, 2);
+      assert.deepEqual(yield* f.store.pending, []);
     }).pipe(Effect.provide(layer)),
 );
 
@@ -1047,5 +1221,72 @@ it.effect("one advertised version never admits SEND; both exact versions are man
       assert.isFalse((yield* f.store.get(intent.commandId))?.launchStarted);
       assert.equal(f.counts().sends, 0);
     }
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reads back an unanswered SEND while the server stays up, binds it, and never sends again",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      yield* f.service
+        .send(intent, () =>
+          f
+            .network()
+            .pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost ACK" }),
+                ),
+              ),
+            ),
+        )
+        .pipe(Effect.result);
+      assert.isNull((yield* f.store.get(intent.commandId))?.launched);
+      f.receipt(intent, "accepted");
+      const lookups = () =>
+        f.readCalls.filter((call) => call.tool === "t3_thread_send_receipt_lookup").length;
+      const before = lookups();
+      // Its own call may still be reading the answer: a recent send is left alone.
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), []);
+      assert.equal(lookups(), before);
+      yield* TestClock.adjust(120_000);
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), [
+        { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+      ]);
+      assert.equal(
+        f.tasks().find((task) => task.id === intent.taskId)?.remoteChild?.runId,
+        f.sent.runId,
+      );
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+      // Bound, it is no longer uncertain; and nothing was sent a second time.
+      assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+      assert.equal(f.counts().sends, 1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("leaves a SEND with no receipt pending and unsent on every reconciliation", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const intent = (yield* f.service.prepare(f.input))!;
+    yield* f.service
+      .send(intent, () =>
+        f
+          .network()
+          .pipe(
+            Effect.andThen(
+              Effect.fail(
+                new OrchestratorMcpFailure({ code: "orchestration_error", message: "lost ACK" }),
+              ),
+            ),
+          ),
+      )
+      .pipe(Effect.result);
+    f.receipt(intent, "unknown");
+    assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+    assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+    assert.equal((yield* f.store.get(intent.commandId))?.status, "pending");
+    assert.equal(f.counts().sends, 1);
   }).pipe(Effect.provide(layer)),
 );

@@ -332,12 +332,13 @@ describe("personal thread pointer placement", () => {
               reorder={async () => {}}
               placeThread={(thread, destinationId, neighbor, after, unpin) =>
                 placePersonalThread({
-                  thread,
+                  // Sidebar.tsx places the live shell; the dragged copy predates the saved createdAt.
+                  thread: savedRows.find((entry) => entry.id === thread.id) ?? thread,
                   destinationId,
                   neighbor,
                   after,
                   state,
-                  savedOrder: { state, readRoster: () => rows },
+                  savedOrder: { state, readRoster: () => savedRows },
                   activeThreads: visible,
                   orderRoster: rows,
                   // Raw stored keys: the planner keys every planned member by its sort key.
@@ -346,6 +347,7 @@ describe("personal thread pointer placement", () => {
                   ),
                   reorderableKeys: new Set(rows.map(shellKey)),
                   allowReorder: true,
+                  supportsExpectedPosition: () => true,
                   controller,
                   canOperate: () => true,
                   unpin,
@@ -360,6 +362,9 @@ describe("personal thread pointer placement", () => {
                       siblings: alphaOrder().filter((id) => id !== moved.id),
                     });
                     return true;
+                  },
+                  live: {
+                    state: () => registry.get(controller.state),
                   },
                   onAssignmentFailure: (failure) => {
                     throw new Error(failure.reason);
@@ -695,6 +700,8 @@ describe("personal thread pointer placement", () => {
     await using screen = await render(setup.ui(), { container: container() });
     const at = point(row(screen.container, last), 0.8);
     await start(row(screen.container, source), at);
+    // The drag started, so the missing gap is the reorder gate rather than a press that never lifted.
+    expect(document.querySelector("[data-personal-thread-drag]")).not.toBeNull();
     expect(insertion()).toBeNull();
     await act(() => pointer(document, "pointerup", at, 0));
     expect(setup.placeThread).not.toHaveBeenCalled();

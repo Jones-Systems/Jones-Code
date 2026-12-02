@@ -196,6 +196,7 @@ it.layer(layerDescriptorHost)("ServerEnvironmentLive", (it) => {
       );
       expect(served.jonesSource).toBeDefined();
       expect(served.capabilities.workstreamsPersonalHttp).toEqual({ version: 1 });
+      expect(served.capabilities.voiceReview).toEqual({ version: 1 });
       const maximal: ExecutionEnvironmentDescriptor = {
         ...served,
         label: "Synthetic environment label of typical hostname size",

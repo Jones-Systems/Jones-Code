@@ -1,6 +1,7 @@
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import { resolveSource } from "../jones/conversationWorkspace/SourceBroker.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
@@ -11,6 +12,7 @@ import {
   type GitCommandError,
   type TaskFolderError,
   MessageId,
+  type Project,
   ProjectId,
   ThreadId,
   WorktreeMcpFailure,
@@ -176,6 +178,15 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // Jones: a deleted project root is recreated before the handoff runs Git in it.
+  const ensureProjectRoot = (threadId: ThreadId, project: Project) =>
+    ProjectRootRecovery.ensureProjectRoot({
+      projectId: project.id,
+      runId: `worktree-handoff:${threadId}`,
+      workspaceRoot: project.workspaceRoot,
+      repositoryRemoteUrl: project.repositoryIdentity?.locator.remoteUrl ?? null,
+    }).pipe(Effect.asVoid);
+
   const readDefaultStartFromOrigin = (projectId: ProjectId) =>
     serverSettings.getSettings.pipe(
       Effect.map(
@@ -223,6 +234,7 @@ export const make = Effect.gen(function* () {
     }
 
     const project = yield* loadProject(scope, projection.thread.projectId);
+    yield* ensureProjectRoot(scope.thread.threadId, project);
     const projectCwd = project.workspaceRoot;
     // The agent asks, so its thread's modes decide what of the project's own code runs for it:
     // as they are when each piece is about to run, since the fetch in between can take a while.
@@ -631,6 +643,7 @@ export const make = Effect.gen(function* () {
         "operation_failed",
         "Task folder handoff is held because this handoff receipt only covers one checkout.",
       );
+    yield* ensureProjectRoot(threadId, project);
     yield* beforeWrite;
     let commit = previous?.commit;
     let baseRef = previous?.baseRef;

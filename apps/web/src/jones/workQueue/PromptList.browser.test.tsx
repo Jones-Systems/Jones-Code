@@ -86,33 +86,50 @@ describe("prompt master-detail list", () => {
     ),
   ];
 
-  it("keeps the focused rows in place and disables a prompt that leaves the stage", async () => {
-    await using _fixture = await setupFixture();
-    await act(() =>
-      root.rerender(
-        <Harness groups={[{ key: "all", label: "All", rows: [row("a"), row("b")] }]} />,
-      ),
-    );
-    const first = buttons()[0]!;
-    await act(() => first.focus());
-    await act(() =>
-      root.rerender(
-        <Harness
-          groups={[
-            { key: "all", label: "All", rows: [row("c"), row("b", { preview: "New preview" })] },
-          ]}
-        />,
-      ),
-    );
-    expect(buttons()[0]).toBe(first);
-    expect(first.getAttribute("aria-disabled")).toBe("true");
-    expect(first.textContent).toContain("Moved · refresh for current state");
-    expect(buttons()[1]!.textContent).toContain("New preview");
-    await act(() => first.click());
-    expect(first.getAttribute("aria-current")).toBeNull();
-    await act(() => first.blur());
-    expect(buttons()[0]!.textContent).toContain("Destination c");
-  });
+  it.each(["keyboard", "pointer"] as const)(
+    "holds the row position without its former text or accessible name under %s",
+    async (mode) => {
+      await using _fixture = await setupFixture();
+      await act(() =>
+        root.rerender(
+          <Harness groups={[{ key: "all", label: "All", rows: [row("a"), row("b")] }]} />,
+        ),
+      );
+      const first = buttons()[0]!;
+      await act(() => {
+        if (mode === "keyboard") first.focus();
+        else first.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      });
+      await act(() =>
+        root.rerender(
+          <Harness
+            groups={[
+              { key: "all", label: "All", rows: [row("c"), row("b", { preview: "New preview" })] },
+            ]}
+          />,
+        ),
+      );
+      expect(buttons()[0]).toBe(first);
+      expect(first.getAttribute("aria-disabled")).toBe("true");
+      expect(first.textContent).toBe("Moved · refresh for current state");
+      await expect
+        .element(page.elementLocator(first))
+        .toHaveAccessibleName("Moved · refresh for current state");
+      expect(container.textContent).not.toContain("Preview a");
+      expect(container.textContent).not.toContain("Destination a");
+      expect(buttons()[1]!.textContent).toContain("New preview");
+      await act(() => first.click());
+      expect(first.getAttribute("aria-current")).toBeNull();
+      await act(() => {
+        first.blur();
+        if (mode === "pointer")
+          first.dispatchEvent(
+            new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body }),
+          );
+      });
+      expect(buttons()[0]!.textContent).toContain("Destination c");
+    },
+  );
 
   it("shows compact rows and opens the detail inline under the selected row on narrow screens", async () => {
     await using _fixture = await setupFixture();
@@ -182,7 +199,7 @@ describe("prompt master-detail list", () => {
             {
               key: "b",
               label: "No workstream",
-              rows: [row("b", { gone: true }), row("c", { destinationCount: 2 })],
+              rows: [{ key: "b", gone: true }, row("c", { destinationCount: 2 })],
             },
           ]}
         />,

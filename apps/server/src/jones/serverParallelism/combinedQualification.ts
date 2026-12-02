@@ -12,6 +12,7 @@ import type { SqliteReaderObservation } from "@t3tools/shared/jones/sqliteReader
 import { observeSafely } from "./observations.ts";
 import type { DiagnosticCpu, DiagnosticEvent, DiagnosticSink } from "./diagnosticObservation.ts";
 import type { ComputeObservation } from "./observations.ts";
+import { writerCoverage, type WriterPacing } from "./writerPacing.ts";
 
 const writerTiming = NodeDiagnosticsChannel.channel("jones:server-parallelism:writer-timing");
 
@@ -56,7 +57,11 @@ export function summarizeComputeObservations(observations: readonly ComputeObser
   );
 }
 
-/** Real reader scheduler and writer run while caller drives native work. */
+/**
+ * Real reader scheduler and writer run while caller drives native work. With
+ * `pacing`, each writer transaction waits for the caller's compute progress, so
+ * writer latency covers the compute span; the wait itself is not timed.
+ */
 export async function combinedReaderWriterWindow(
   filename: string,
   count: 2 | 3,
@@ -64,6 +69,7 @@ export async function combinedReaderWriterWindow(
   compute: () => Promise<void>,
   computeObservations?: () => readonly ComputeObservation[],
   diagnostic?: DiagnosticSink,
+  pacing?: WriterPacing,
 ) {
   const emit = (
     event: Extract<DiagnosticEvent, { kind: "combined" }>["event"],
@@ -89,6 +95,17 @@ export async function combinedReaderWriterWindow(
   const observations: SqliteReaderObservation[] = [];
   const writerMs: number[] = [],
     controlMs: number[] = [];
+  let computeSpan: { start: number; end: number } | undefined;
+  let writerSpan: { start: number; end: number } | undefined;
+  const pacedCompute = async () => {
+    const start = performance.now();
+    try {
+      await compute();
+    } finally {
+      computeSpan = { start, end: performance.now() };
+      pacing?.finish();
+    }
+  };
   const traceWriter = writerTiming.hasSubscribers;
   const databaseName = traceWriter ? NodePath.basename(filename) : undefined;
   emit("database-begin");
@@ -118,7 +135,7 @@ export async function combinedReaderWriterWindow(
         emit("sql-load-begin");
         yield* Effect.all(
           [
-            Effect.promise(compute),
+            Effect.promise(pacedCompute),
             Effect.forEach(
               Array.from({ length: acquisitions }),
               (_, index) =>
@@ -145,6 +162,7 @@ export async function combinedReaderWriterWindow(
               Array.from({ length: acquisitions }),
               (_, index) =>
                 Effect.gen(function* () {
+                  if (pacing) yield* Effect.promise(() => pacing.until(index));
                   const start = performance.now();
                   if (traceWriter) writerTiming.publish({ databaseName, index, start });
                   emit("writer-begin", index, undefined, start);
@@ -154,6 +172,7 @@ export async function combinedReaderWriterWindow(
                   const end = performance.now();
                   if (traceWriter) writerTiming.publish({ databaseName, index, end });
                   writerMs.push(end - start);
+                  writerSpan = { start: writerSpan?.start ?? start, end };
                   emit("writer-end", index, undefined, end);
                   yield* Effect.yieldNow;
                 }),
@@ -206,6 +225,16 @@ export async function combinedReaderWriterWindow(
       observations.filter((event) => event.phase === "lease").map((event) => event.durationMs),
     ),
     writer: percentiles(writerMs),
+    // Raw samples for the report-only pooled writer form; percentiles above still gate.
+    writerSamplesMs: writerMs,
+    writerPacing: pacing
+      ? {
+          paced: true as const,
+          // Compute requests the pacing gate saw; zero means writers were released only at the end.
+          computeProgress: pacing.progress(),
+          ...writerCoverage(computeSpan, writerSpan),
+        }
+      : { paced: false as const },
     control: percentiles(controlMs),
     readerObservations: observations,
     computeObservations: computeEvents,

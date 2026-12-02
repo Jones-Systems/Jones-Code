@@ -1,5 +1,14 @@
 import { observationInFlight } from "../jones/pullRequestWatch/checkObservation.ts";
-import { threadHasWaitingGoal, watchAwaitsChecks } from "../jones/pullRequestWatch/goalWait.ts";
+import {
+  checkWaitEndsWithoutGoal,
+  threadHasWaitingGoal,
+  watchAwaitsChecks,
+} from "../jones/pullRequestWatch/goalWait.ts";
+import {
+  makeRateLimitNotices,
+  rateLimitNoticeMessage,
+  rateLimitRetryAt,
+} from "../jones/pullRequestWatch/rateLimitNotice.ts";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
@@ -300,6 +309,12 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => reportEnd(lifeKey(target), lifeOf(target), reason));
 
   const readFailures = new Map<string, number>();
+  // Jones: a rate-limited read changes nothing, so a waiting thread is told the watch is delayed.
+  const rateLimitNotices = makeRateLimitNotices();
+  const rateLimited = (group: WatchGroup, cause: Cause.Cause<unknown>) =>
+    Effect.map(Clock.currentTimeMillis, (now) =>
+      rateLimitNotices.paused(group.key, now, rateLimitRetryAt(cause)),
+    );
   /** The last sweep's groups, whose pull requests get host change feeds. */
   let currentGroups: ReadonlyArray<WatchGroup> = [];
   // A pass reads watches and records new ones, so passes must not overlap.
@@ -579,12 +594,15 @@ export const make = Effect.gen(function* () {
         });
   };
 
-  const goalMayBeWaiting = ({ thread, watch }: WatchTarget) =>
-    watchAwaitsChecks(watch)
-      ? projections
-          .getThreadRecords(thread.id, ["providerThreads"])
-          .pipe(Effect.map(threadHasWaitingGoal))
-      : Effect.succeed(false);
+  // Jones: a thread without a native goal waits on the watch's promise to wake it just the same.
+  const checkWaitMayEnd = ({ thread, watch }: WatchTarget, now: number) =>
+    checkWaitEndsWithoutGoal(watch, now)
+      ? Effect.succeed(true)
+      : watchAwaitsChecks(watch)
+        ? projections
+            .getThreadRecords(thread.id, ["providerThreads"])
+            .pipe(Effect.map(threadHasWaitingGoal))
+        : Effect.succeed(false);
 
   // Read a merged snapshot once so the wake can include the host's merge evidence.
   const endsWithoutRead = ({ thread }: WatchTarget): WatchEndReason | undefined =>
@@ -633,7 +651,7 @@ export const make = Effect.gen(function* () {
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : providerFailureReason(cause) === "rate-limited"
-              ? Effect.succeed("paused")
+              ? Effect.as(rateLimited(group, cause), "paused" as const)
               : Effect.logDebug("pull request watch fingerprint failed", {
                   pullRequest: group.key,
                   cause,
@@ -681,7 +699,7 @@ export const make = Effect.gen(function* () {
         return;
       }
       const reason = providerFailureReason(detailRead.cause);
-      if (reason === "rate-limited") return;
+      if (reason === "rate-limited") return yield* rateLimited(group, detailRead.cause);
       // Transport and host failures can outlast the failure limit; keep the watch for recovery.
       if (reason === "failed") {
         readFailures.delete(group.key);
@@ -698,6 +716,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.failCause(detailRead.cause);
     }
     readFailures.delete(group.key);
+    rateLimitNotices.resumed(group.key);
     const detail = detailRead.value;
     for (const target of group.targets) {
       const life = lifeOf(target);
@@ -764,7 +783,7 @@ export const make = Effect.gen(function* () {
         const report =
           evaluated.changes.length === 0 &&
           evaluated.next.checksPending === false &&
-          (yield* goalMayBeWaiting(target))
+          (yield* checkWaitMayEnd(target, now))
             ? { ...evaluated, changes: [{ kind: "checks-settled" as const }] }
             : evaluated;
         if (report.changes.length > 0) {
@@ -841,6 +860,7 @@ export const make = Effect.gen(function* () {
       for (const cache of [readFailures, lastReads, threadTails]) {
         for (const key of cache.keys()) if (!byPullRequest.has(key)) cache.delete(key);
       }
+      rateLimitNotices.retain(byPullRequest);
     }
     yield* Effect.forEach(
       ending,
@@ -894,6 +914,28 @@ export const make = Effect.gen(function* () {
         ),
       { concurrency: "unbounded", discard: true },
     );
+    const now = yield* Clock.currentTimeMillis;
+    for (const group of groups) {
+      // Only a watch waiting on checks is stuck behind the pause; comments can wait for the reset.
+      const waiting = group.targets.filter((target) => watchAwaitsChecks(target.watch));
+      const due = rateLimitNotices.due(group.key, waiting.map(watchKey), now);
+      if (due === undefined) continue;
+      for (const target of waiting) {
+        if (!due.watches.has(watchKey(target))) continue;
+        yield* hold({
+          groupKey: group.key,
+          target,
+          next: target.watch,
+          wake: rateLimitNoticeMessage({
+            number: target.link.number,
+            url: target.link.url,
+            since: due.since,
+            retryAt: due.retryAt,
+            now,
+          }),
+        });
+      }
+    }
     yield* sendHeld;
   }, passes.withPermit);
 

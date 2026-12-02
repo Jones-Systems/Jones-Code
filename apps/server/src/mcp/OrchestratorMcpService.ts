@@ -1,3 +1,4 @@
+import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "../jones/remoteDelegation/LaunchLookup.ts";
 import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
 import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
 import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngress.ts";
@@ -7,8 +8,11 @@ import * as LinkedThreads from "../jones/linkedThreads/LinkedThreads.ts";
 import { remoteAdmissionFeatures } from "../jones/mcp/remoteAdmissionFeatures.ts";
 import * as DelegatedTaskWorkspace from "../jones/mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { refuseUnsolicitedSupervision } from "../jones/mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
+import { callerKeyNamespace, callerKeyScope } from "../jones/mcp/callerKeyNamespace.ts";
+import { resolveDelegateCommandId } from "../jones/mcp/delegateTaskKey.ts";
 import {
   acceptedReplay,
+  batchThreadId,
   recordedCreation,
   recordedDelegation,
   recordedMessage,
@@ -32,7 +36,11 @@ import {
   formatLinkedMessageOrigin,
 } from "../jones/peerTransport/LinkedMessageOrigin.ts";
 import { composeAgentMessage } from "../jones/mcp/agentMessageHeader.ts";
-import { blockingQuestions } from "../jones/remoteDelegation/BlockingQuestions.ts";
+import {
+  blockingQuestions,
+  observedQuestionCount,
+  observedWaitReason,
+} from "../jones/remoteDelegation/BlockingQuestions.ts";
 // Remote observations attribute results after the original run, unlike local restart chains.
 import { latestTerminalResultRun as latestRemoteTaskResultRun } from "../jones/remoteDelegation/ChildProgress.ts";
 import * as ObservationSupport from "../jones/remoteDelegation/ObservationSupport.ts";
@@ -62,15 +70,15 @@ import {
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
   type OrchestratorMcpCapabilitiesInput,
-  type OrchestratorMcpCapabilitiesResult,
   REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
   REMOTE_TASK_SEND_SETTLEMENT_VERSION,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
   type OrchestratorMcpCreatedThread,
-  type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateTaskResult,
+  type OrchestratorMcpDelegateTaskLookupInput,
+  type OrchestratorMcpDelegateTaskLookupResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
@@ -123,6 +131,11 @@ import {
   withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import {
+  withAccountLaunchBinding,
+  type AutoLaunchWorkspace,
+} from "../jones/accountRouting/accountBinding.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -145,7 +158,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import type { OrchestratorV2DispatchResult } from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -188,12 +200,21 @@ import {
 import * as Metrics from "../observability/Metrics.ts";
 import {
   interactionModeRank,
+  agentModePickProblem,
   refuseAgentModePick,
   resolveInteractionMode,
   resolveRuntimeMode,
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
+import {
+  checkAutoAccountRuntimeCeiling,
+  existingAccountRoutingWorkspaceRequired,
+  localAccountRoutingRequired,
+  makeMcpAutoAccountSelector,
+  type CapabilitiesResult,
+  type DelegateTaskInput,
+} from "../jones/mcp/accountRouting.ts";
 import { assertTargetWithinLimits, isLiveCallerShell, threadNotFound } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -239,11 +260,15 @@ export interface OrchestratorMcpServiceShape {
   readonly capabilities: (
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
-  ) => Effect.Effect<OrchestratorMcpCapabilitiesResult, OrchestratorMcpFailure>;
+  ) => Effect.Effect<CapabilitiesResult, OrchestratorMcpFailure>;
   readonly delegateTask: (
     scope: McpInvocationScope,
-    input: OrchestratorMcpDelegateTaskInput,
+    input: DelegateTaskInput,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly lookupDelegatedTask: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpDelegateTaskLookupInput,
+  ) => Effect.Effect<OrchestratorMcpDelegateTaskLookupResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
     taskId: NodeId,
@@ -687,6 +712,7 @@ function isTerminalTaskStatus(
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
+    result.waitReason !== undefined ||
     result.hasPendingQuestion ||
     result.pendingApproval !== null ||
     isTerminalTaskStatus(result.status)
@@ -1487,6 +1513,7 @@ function timelineItemsWithinBudget(
 }
 
 const make = Effect.gen(function* () {
+  const digest = yield* Digest.Digest;
   const dependencySql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const resultDependencies = Option.isSome(dependencySql)
     ? makeDependencyStore(dependencySql.value, makeJonesTablePresence(dependencySql.value))
@@ -1503,6 +1530,8 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const autoAccountRouter = yield* makeMcpAutoAccountSelector;
+  const delegatedTaskLanes = yield* KeyedLock.make<CommandId>();
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1845,6 +1874,7 @@ const make = Effect.gen(function* () {
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly projectId?: ProjectId;
+    readonly inheritOptions?: false;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -1949,6 +1979,7 @@ const make = Effect.gen(function* () {
     });
 
     const inheritsOptions =
+      input.inheritOptions !== false &&
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
@@ -1978,6 +2009,110 @@ const make = Effect.gen(function* () {
       supportedRuntimeModes: provider.supportedRuntimeModes,
     };
   });
+
+  const resolveAutoDelegatedTarget = Effect.fn("OrchestratorMcpService.resolveAutoDelegatedTarget")(
+    function* (
+      input: Parameters<typeof resolveTargetRechecking>[0],
+      runtimeMode: RuntimeMode,
+      interactionMode: ProviderInteractionMode,
+      expectedWorkspace: AutoLaunchWorkspace,
+    ) {
+      const { target: requested, parent, projectId = parent.thread.projectId, cwd } = input;
+      if (requested?.providerInstanceId === undefined || requested.model === undefined) {
+        return yield* failure(
+          "invalid_request",
+          "Auto account routing requires target.providerInstanceId and target.model.",
+        );
+      }
+      const modelSelection: ModelSelection = {
+        instanceId: requested.providerInstanceId,
+        model: requested.model,
+        ...(requested.options === undefined ? {} : { options: requested.options }),
+      };
+      const representative = input.providers.find(
+        (provider) => provider.instanceId === modelSelection.instanceId,
+      );
+      if (
+        representative !== undefined &&
+        requested.driverKind !== undefined &&
+        representative.driver !== requested.driverKind
+      ) {
+        return yield* failure(
+          "invalid_request",
+          `Provider instance ${modelSelection.instanceId} uses driver ${representative.driver}, not ${requested.driverKind}.`,
+        );
+      }
+      const orchestrationCapable = yield* loadOrchestrationCapableInstanceIds();
+      const {
+        modelSelection: selection,
+        provider,
+        binding,
+        workspace,
+      } = yield* autoAccountRouter.select({
+        projectId,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+        expectedWorkspace,
+        ...(cwd === undefined ? {} : { cwd }),
+        selectionForCandidate: (provider) => {
+          const base = { ...modelSelection, instanceId: provider.instanceId };
+          const inherited = parent.thread.modelSelection;
+          const model = advertisedModel(provider, base.model);
+          if (
+            provider.instanceId !== inherited.instanceId ||
+            (model?.slug ?? base.model) !==
+              (advertisedModel(provider, inherited.model)?.slug ?? inherited.model) ||
+            requested.options?.length === 0
+          )
+            return base;
+          const descriptors = model?.capabilities?.optionDescriptors;
+          const options = knownOptions(
+            withLegacyUltracodeEffort(descriptors, inherited.options),
+            descriptors,
+          );
+          if (options === undefined) return base;
+          const overrides = new Set(requested.options?.map(({ id }) => id));
+          return {
+            ...base,
+            options: [
+              ...options.filter(({ id }) => !overrides.has(id)),
+              ...(requested.options ?? []),
+            ],
+          };
+        },
+        candidateAllowed: (provider, selection) => {
+          const { instanceId } = provider;
+          if (providerConstraints(provider, orchestrationCapable.has(instanceId)).length > 0)
+            return false;
+          const model = advertisedModel(provider, modelSelection.model);
+          return (
+            agentModePickProblem({
+              callerRuntimeMode: parent.thread.runtimeMode,
+              descriptors: model?.capabilities?.optionDescriptors ?? [],
+              picked: selection.options,
+              held:
+                parent.thread.modelSelection.instanceId === instanceId
+                  ? parent.thread.modelSelection.options
+                  : undefined,
+            }) === undefined
+          );
+        },
+      });
+      const target = yield* resolveTarget({
+        ...input,
+        inheritOptions: false,
+        providers: [provider],
+        target: {
+          ...requested,
+          providerInstanceId: selection.instanceId,
+          model: selection.model,
+          options: selection.options,
+        },
+      });
+      return { ...target, binding, workspace };
+    },
+  );
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
@@ -2418,9 +2553,7 @@ const make = Effect.gen(function* () {
     if (refreshRemoteProgress && !awaitingAdmission) {
       const observed = yield* remoteDelegation.observe(scope, task).pipe(Effect.result);
       if (observed._tag === "Failure") {
-        if (!terminal) return yield* observed.failure;
         unableToRefresh = true;
-        observation = undefined;
       } else {
         observation = observed.success.observation;
         latestSummary = observed.success.latestTerminalSummary;
@@ -2460,6 +2593,9 @@ const make = Effect.gen(function* () {
           ),
         );
     }
+    const waitReason = awaitingAdmission
+      ? yield* remoteDelegation.unboundWaitReason(task)
+      : observedWaitReason(observation);
     return {
       taskId: task.id,
       childThreadId: null,
@@ -2491,13 +2627,17 @@ const make = Effect.gen(function* () {
             ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
             : null,
       latestTerminalSummary:
-        observation === undefined ? (terminal ? task.result : null) : latestSummary,
+        latestSummary ??
+        (terminal &&
+        (observation?.childProgress === undefined ||
+          observation.childProgress.latestTerminalRunId === task.remoteChild?.runId)
+          ? task.result
+          : null),
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.
-      hasPendingQuestion:
-        (task.result === null && task.status === "waiting") ||
-        (observation?.blockingQuestions.requests.length ?? 0) > 0,
+      hasPendingQuestion: observedQuestionCount(observation?.blockingQuestions) > 0,
+      ...(waitReason === undefined ? {} : { waitReason }),
       pendingApproval: null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
@@ -3218,6 +3358,9 @@ const make = Effect.gen(function* () {
         features: {
           ...(yield* remoteAdmissionFeatures),
           appOwnedSubagents: true,
+          ...(autoAccountRouter.available && scope.client?.linked !== true
+            ? { accountAutoRouting: true as const }
+            : {}),
           asyncPolling: true,
           cancellation: true,
           batchThreadCreation: true,
@@ -3230,6 +3373,7 @@ const make = Effect.gen(function* () {
           remoteTaskSendSettlementVersion: REMOTE_TASK_SEND_SETTLEMENT_VERSION,
           delegatedTaskStopVersion: DELEGATED_TASK_STOP_VERSION,
           delegatedLaunchCancellationVersion: DELEGATED_LAUNCH_CANCELLATION_VERSION,
+          delegatedLaunchLookupVersion: DELEGATED_LAUNCH_LOOKUP_VERSION,
           ...(yield* sendIngress.capabilities(scope)),
           ...(resultDependencies === undefined ||
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))
@@ -3249,15 +3393,29 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        if (input.accountRouting !== undefined) return yield* localAccountRoutingRequired();
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
+        const delegationLookup = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
-        return yield* input.mode === "wait"
-          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-          : readTask(scope, taskId, false, true);
+        const { taskId } = delegationLookup;
+        return yield* (
+          input.mode === "wait"
+            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+            : readTask(scope, taskId, false, true)
+        ).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                ...error,
+                code: error.code,
+                message: error.message,
+                delegationLookup,
+              }),
+          ),
+        );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       if (
@@ -3285,170 +3443,256 @@ const make = Effect.gen(function* () {
         );
       }
       const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({
-        scope,
-        requestKey: key,
-        operation: "delegate-task",
-      });
-      const replay = yield* acceptedReplay(threadManagement, {
-        type: "delegated_task.request",
-        commandId,
+      // Jones: one key namespace per thread, with a read-only fallback to older task ids.
+      const commandId = yield* resolveDelegateCommandId(threadManagement, {
+        primary: stableCommandId({
+          scope: callerKeyScope(scope),
+          requestKey: key,
+          operation: "delegate-task",
+        }),
         parentThreadId: scope.thread.threadId,
-        parentRunId: parentRun.id,
-        parentNodeId: parentRun.rootNodeId,
-        task: input.task,
-        modelSelection: parent.thread.modelSelection,
-        runtimeMode:
-          input.runtimeMode === undefined || input.runtimeMode === "inherit"
-            ? parent.thread.runtimeMode
-            : input.runtimeMode,
-        interactionMode:
-          input.interactionMode === undefined || input.interactionMode === "inherit"
-            ? parent.thread.interactionMode
-            : input.interactionMode,
-        createdBy: "agent",
-        creationSource: "mcp",
+        clientRequestId: scope.registryIssued ? input.clientRequestId : undefined,
       });
-      let dispatch: Effect.Effect<OrchestratorV2DispatchResult, OrchestratorMcpFailure>;
-      if (replay !== undefined) {
-        const { task } = yield* recordedDelegation(replay, scope.thread.threadId);
-        yield* loadTargetThread(scope, task.childThreadId!);
-        dispatch = Effect.succeed(replay);
-      } else {
-        yield* refuseUnsolicitedSupervision(parent.thread, input);
-        const providers = yield* loadProviders;
-        const childProject = yield* DelegatedTaskWorkspace.resolveDelegatedTaskProject({
-          request: input,
-          parentProjectId: parent.thread.projectId,
-          loadProject: requireProject,
-        });
-        let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
-          yield* DelegatedTaskWorkspace.resolveExplicitDelegatedTaskWorkspace({
-            request: input,
-            project: requireProject(childProject.projectId),
-            git: gitDriver,
-            launches: threadLaunch,
-          });
-        const cwd =
-          workspaceStrategy?.type === "existing_worktree"
-            ? workspaceStrategy.worktreePath
-            : workspaceStrategy?.type === "worktree"
-              ? (yield* requireProject(childProject.projectId)).workspaceRoot
-              : yield* parentWorkspaceCwd(parent);
-        const target = yield* resolveTargetRechecking({
-          parent,
-          target: input.target,
-          providers,
-          projectId: childProject.projectId,
-          cwd,
-        });
-        const runtimeMode = yield* resolveRuntimeMode(
-          parent.thread.runtimeMode,
-          input.runtimeMode,
-          target,
-        );
-        const interactionMode = yield* resolveInteractionMode(
-          parent.thread.interactionMode,
-          input.interactionMode,
-        );
-        if (input.isolation === "worktree") {
-          const project = yield* requireProject(parent.thread.projectId);
-          const conversations = yield* Effect.serviceOption(ConversationPolicy.ConversationPolicy);
-          const conversation = Option.isSome(conversations)
-            ? yield* conversations.value
-                .lookup(parent.thread.id)
-                .pipe(
-                  Effect.mapError(() =>
-                    failure("invalid_request", "Unable to read the parent conversation binding."),
-                  ),
-                )
-            : null;
-          const recorded =
-            conversation !== null &&
-            conversation.state !== "attached" &&
-            Option.isSome(conversations)
-              ? yield* conversations.value
-                  .snapshot(parent.thread.id)
-                  .pipe(
-                    Effect.mapError(() =>
-                      failure("invalid_request", "Unable to read the parent source commit."),
-                    ),
-                  )
-              : null;
-          if (recorded === null && (yield* threadLaunch.isNonGitProject(project.id))) {
-            // A plain project folder leaves each repository on its default branch.
-            workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
-          } else {
-            const base =
-              recorded === null
-                ? yield* gitDriver
-                    .resolveCommit({
-                      cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-                      revision: "HEAD",
-                    })
-                    .pipe(
-                      Effect.mapError(() =>
-                        failure("invalid_request", "Unable to resolve the parent checkout commit."),
-                      ),
-                    )
-                : { commitSha: recorded.commit };
-            // Worktree preparation resolves the base from the project root.
-            if (parent.thread.worktreePath !== null) {
-              yield* gitDriver
-                .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-                .pipe(
-                  Effect.mapError(() =>
-                    failure(
-                      "invalid_request",
-                      `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                    ),
-                  ),
-                );
-            }
-            // Other repositories can match the parent's branch while it points at
-            // the checked-out commit. A recorded snapshot keeps its exact commit.
-            const branch = parent.thread.branch;
-            const branchAtBase =
-              recorded === null &&
-              branch !== null &&
-              (yield* gitDriver
-                .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-                .pipe(
-                  Effect.map((resolved) => resolved.commitSha === base.commitSha),
-                  Effect.orElseSucceed(() => false),
-                ));
-            workspaceStrategy = {
-              type: "worktree",
-              baseRef: branchAtBase ? branch : base.commitSha,
-              startFromOrigin: false,
-            };
-          }
-        }
-        // ThreadManagementService.dispatch is the chokepoint for this command
-        // type's own enablement check, using the same command id and its
-        // receipt-replay exemption, so no separate assert runs here.
-        dispatch = threadManagement
-          .dispatch({
+      const parentNodeId = parentRun.rootNodeId;
+      const prepareDispatch = Effect.fn("OrchestratorMcpService.prepareDelegateDispatch")(
+        function* () {
+          const replay = yield* acceptedReplay(threadManagement, {
             type: "delegated_task.request",
-            createdBy: "agent",
-            creationSource: "mcp",
             commandId,
             parentThreadId: scope.thread.threadId,
             parentRunId: parentRun.id,
-            parentNodeId: parentRun.rootNodeId,
-            task: taskPrompt(input),
-            ...(title === undefined ? {} : { title }),
-            modelSelection: target.modelSelection,
-            runtimeMode,
-            interactionMode,
-            ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-            ...(childProject.commandProjectId === undefined
-              ? {}
-              : { projectId: childProject.commandProjectId }),
-            // awaitTask upgrades a blocking delegation's wake when its wait ends early.
-            completionWake: input.mode === "wait" ? "settled_only" : "always",
-          })
-          .pipe(
+            parentNodeId,
+            task: input.task,
+            modelSelection: parent.thread.modelSelection,
+            runtimeMode:
+              input.runtimeMode === undefined || input.runtimeMode === "inherit"
+                ? parent.thread.runtimeMode
+                : input.runtimeMode,
+            interactionMode:
+              input.interactionMode === undefined || input.interactionMode === "inherit"
+                ? parent.thread.interactionMode
+                : input.interactionMode,
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          if (replay !== undefined) {
+            const { task } = yield* recordedDelegation(replay, scope.thread.threadId);
+            yield* loadTargetThread(scope, task.childThreadId!);
+            return { dispatch: Effect.succeed(replay), accountWorkspace: undefined };
+          }
+          yield* refuseUnsolicitedSupervision(parent.thread, input);
+          if (
+            input.accountRouting !== undefined &&
+            (input.isolation === "worktree" || input.workspaceStrategy?.type === "worktree")
+          )
+            return yield* existingAccountRoutingWorkspaceRequired();
+          const providers = yield* loadProviders;
+          const childProject = yield* DelegatedTaskWorkspace.resolveDelegatedTaskProject({
+            request: input,
+            parentProjectId: parent.thread.projectId,
+            loadProject: requireProject,
+          });
+          const autoProject =
+            input.accountRouting === undefined
+              ? undefined
+              : yield* requireProject(childProject.projectId);
+          let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
+            yield* DelegatedTaskWorkspace.resolveExplicitDelegatedTaskWorkspace({
+              request: input,
+              project:
+                autoProject === undefined
+                  ? requireProject(childProject.projectId)
+                  : Effect.succeed(autoProject),
+              git: gitDriver,
+              launches: threadLaunch,
+            });
+          const expectedWorkspace =
+            autoProject === undefined
+              ? undefined
+              : {
+                  projectRoot: autoProject.workspaceRoot,
+                  worktreePath:
+                    workspaceStrategy?.type === "existing_worktree"
+                      ? workspaceStrategy.worktreePath
+                      : parent.thread.worktreePath,
+                };
+          const cwd =
+            expectedWorkspace !== undefined
+              ? (expectedWorkspace.worktreePath ?? expectedWorkspace.projectRoot)
+              : workspaceStrategy?.type === "existing_worktree"
+                ? workspaceStrategy.worktreePath
+                : workspaceStrategy?.type === "worktree"
+                  ? (yield* requireProject(childProject.projectId)).workspaceRoot
+                  : yield* parentWorkspaceCwd(parent);
+          if (input.isolation === "worktree") {
+            const project = yield* requireProject(parent.thread.projectId);
+            const conversations = yield* Effect.serviceOption(
+              ConversationPolicy.ConversationPolicy,
+            );
+            const conversation = Option.isSome(conversations)
+              ? yield* conversations.value
+                  .lookup(parent.thread.id)
+                  .pipe(
+                    Effect.mapError(() =>
+                      failure("invalid_request", "Unable to read the parent conversation binding."),
+                    ),
+                  )
+              : null;
+            const recorded =
+              conversation !== null &&
+              conversation.state !== "attached" &&
+              Option.isSome(conversations)
+                ? yield* conversations.value
+                    .snapshot(parent.thread.id)
+                    .pipe(
+                      Effect.mapError(() =>
+                        failure("invalid_request", "Unable to read the parent source commit."),
+                      ),
+                    )
+                : null;
+            if (recorded === null && (yield* threadLaunch.isNonGitProject(project.id))) {
+              // A plain project folder leaves each repository on its default branch.
+              workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
+            } else {
+              const base =
+                recorded === null
+                  ? yield* gitDriver
+                      .resolveCommit({
+                        cwd: parent.thread.worktreePath ?? project.workspaceRoot,
+                        revision: "HEAD",
+                      })
+                      .pipe(
+                        Effect.mapError(() =>
+                          failure(
+                            "invalid_request",
+                            "Unable to resolve the parent checkout commit.",
+                          ),
+                        ),
+                      )
+                  : { commitSha: recorded.commit };
+              // Worktree preparation resolves the base from the project root.
+              if (parent.thread.worktreePath !== null) {
+                yield* gitDriver
+                  .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
+                  .pipe(
+                    Effect.mapError(() =>
+                      failure(
+                        "invalid_request",
+                        `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
+                      ),
+                    ),
+                  );
+              }
+              // Other repositories can match the parent's branch while it points at
+              // the checked-out commit. A recorded snapshot keeps its exact commit.
+              const branch = parent.thread.branch;
+              const branchAtBase =
+                recorded === null &&
+                branch !== null &&
+                (yield* gitDriver
+                  .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
+                  .pipe(
+                    Effect.map((resolved) => resolved.commitSha === base.commitSha),
+                    Effect.orElseSucceed(() => false),
+                  ));
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: branchAtBase ? branch : base.commitSha,
+                startFromOrigin: false,
+              };
+            }
+          }
+          const interactionMode = yield* resolveInteractionMode(
+            parent.thread.interactionMode,
+            input.interactionMode,
+          );
+          const targetInput = {
+            parent,
+            target: input.target,
+            providers,
+            projectId: childProject.projectId,
+            cwd,
+          };
+          let autoRuntimeMode;
+          if (input.accountRouting !== undefined) {
+            autoRuntimeMode = yield* resolveRuntimeMode(
+              parent.thread.runtimeMode,
+              input.runtimeMode,
+            );
+            yield* checkAutoAccountRuntimeCeiling(autoRuntimeMode, scope.runtimeModeCeiling);
+            if (workspaceStrategy === undefined) {
+              const conversations = yield* Effect.serviceOption(
+                ConversationPolicy.ConversationPolicy,
+              );
+              const binding = Option.isSome(conversations)
+                ? yield* conversations.value
+                    .lookup(parent.thread.id)
+                    .pipe(Effect.mapError(() => existingAccountRoutingWorkspaceRequired()))
+                : null;
+              if (binding !== null && binding.state !== "attached")
+                return yield* existingAccountRoutingWorkspaceRequired();
+            }
+          }
+          const autoTarget =
+            autoRuntimeMode === undefined || expectedWorkspace === undefined
+              ? undefined
+              : yield* resolveAutoDelegatedTarget(
+                  targetInput,
+                  autoRuntimeMode,
+                  interactionMode,
+                  expectedWorkspace,
+                );
+          const target = autoTarget ?? (yield* resolveTargetRechecking(targetInput));
+          const runtimeMode = yield* resolveRuntimeMode(
+            parent.thread.runtimeMode,
+            autoRuntimeMode ?? input.runtimeMode,
+            target,
+          );
+          // ThreadManagementService.dispatch is the chokepoint for this command
+          // type's own enablement check, using the same command id and its
+          // receipt-replay exemption, so no separate assert runs here.
+          const accountWorkspace =
+            autoTarget === undefined
+              ? undefined
+              : {
+                  ...autoTarget.workspace,
+                  ...(workspaceStrategy === undefined
+                    ? { parentWorktreePath: parent.thread.worktreePath }
+                    : {}),
+                };
+          if (
+            workspaceStrategy?.type === "existing_worktree" &&
+            accountWorkspace?.worktreePath != null
+          )
+            workspaceStrategy = {
+              ...workspaceStrategy,
+              worktreePath: accountWorkspace.worktreePath,
+            };
+          const dispatch = withAccountLaunchBinding(
+            threadManagement.dispatch({
+              type: "delegated_task.request",
+              createdBy: "agent",
+              creationSource: "mcp",
+              commandId,
+              parentThreadId: scope.thread.threadId,
+              parentRunId: parentRun.id,
+              parentNodeId,
+              task: taskPrompt(input),
+              ...(title === undefined ? {} : { title }),
+              modelSelection: target.modelSelection,
+              runtimeMode,
+              interactionMode,
+              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              ...(childProject.commandProjectId === undefined
+                ? {}
+                : { projectId: childProject.commandProjectId }),
+              // awaitTask upgrades a blocking delegation's wake when its wait ends early.
+              completionWake: input.mode === "wait" ? "settled_only" : "always",
+            }),
+            commandId,
+            autoTarget?.binding,
+            accountWorkspace,
+          ).pipe(
             Effect.mapError((error) =>
               error._tag === "ThreadManagementProviderInstanceDisabledError"
                 ? threadManagementFailure(error)
@@ -3458,46 +3702,61 @@ const make = Effect.gen(function* () {
                   ),
             ),
           );
-      }
-      // The command commits the child's preparing run, which only this call
-      // prepares, so a caller that goes away must not stop it in between.
+          return { dispatch, accountWorkspace };
+        },
+      );
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const result = yield* dispatch;
-          const taskEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "subagent.updated" &&
-              stored.event.payload.origin === "app_owned",
+          const taskId = yield* delegatedTaskLanes.withLock(
+            commandId,
+            Effect.gen(function* () {
+              const { dispatch, accountWorkspace } = yield* restore(prepareDispatch());
+              // Keep the commit, preparation and wait handoff under the same interrupt mask.
+              const result = yield* dispatch;
+              const taskEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "subagent.updated" &&
+                  stored.event.payload.origin === "app_owned",
+              );
+              if (taskEvent?.event.type !== "subagent.updated") {
+                return yield* failure(
+                  "orchestration_error",
+                  "Delegated task command did not produce a task projection.",
+                );
+              }
+              const taskId = taskEvent.event.payload.id;
+              const childThreadId = taskEvent.event.payload.childThreadId;
+              const childRunEvent = result.storedEvents.find(
+                (stored) =>
+                  stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+              );
+              if (
+                childThreadId !== null &&
+                childRunEvent?.event.type === "run.created" &&
+                childRunEvent.event.payload.workspacePreparation !== undefined
+              ) {
+                yield* threadLaunch.prepareRun({
+                  commandId,
+                  threadId: childThreadId,
+                  runId: childRunEvent.event.payload.id,
+                  ...(accountWorkspace === undefined ? {} : { accountWorkspace }),
+                });
+              }
+              return taskId;
+            }),
           );
-          if (taskEvent?.event.type !== "subagent.updated") {
-            return yield* failure(
-              "orchestration_error",
-              "Delegated task command did not produce a task projection.",
-            );
-          }
-          const taskId = taskEvent.event.payload.id;
-          const childThreadId = taskEvent.event.payload.childThreadId;
-          const childRunEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "run.created" && stored.event.threadId === childThreadId,
-          );
-          if (
-            childThreadId !== null &&
-            childRunEvent?.event.type === "run.created" &&
-            childRunEvent.event.payload.workspacePreparation !== undefined
-          ) {
-            yield* threadLaunch.prepareRun({
-              commandId,
-              threadId: childThreadId,
-              runId: childRunEvent.event.payload.id,
-            });
-          }
           return yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
         }),
       );
     }),
+    lookupDelegatedTask: Effect.fn("OrchestratorMcpService.lookupDelegatedTask")(
+      function* (callerScope, input) {
+        const scope = yield* requireThreadScope(callerScope, "t3_delegate_task_lookup");
+        return yield* remoteDelegation.lookup(scope, input);
+      },
+    ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);
@@ -3737,21 +3996,24 @@ const make = Effect.gen(function* () {
         }
         const parentNodeId = parentRun.rootNodeId;
         const key = yield* requestKey(input.clientRequestId);
+        // Jones: created threads are keyed by the calling thread, not its credential.
+        const keyScope = callerKeyScope(scope);
         const created = yield* Effect.forEach(
           input.threads,
           (request, index) =>
             Effect.gen(function* () {
               const commandId = stableCommandId({
-                scope,
+                scope: keyScope,
                 requestKey: key,
                 operation: "create-thread",
                 index,
               });
-              const threadId = stableThreadId({
-                scope,
-                requestKey: key,
-                index,
-              });
+              const threadId = yield* batchThreadId(
+                digest,
+                threadManagement,
+                commandId,
+                stableThreadId({ scope: keyScope, requestKey: key, index }),
+              );
               const createCommand = {
                 type: "thread.create" as const,
                 createdBy: "agent" as const,
@@ -3821,7 +4083,7 @@ const make = Effect.gen(function* () {
                       : {
                           initialMessage: {
                             senderThreadId: scope.thread.threadId,
-                            messageId: stableMessageId({ scope, requestKey: key, index }),
+                            messageId: stableMessageId({ scope: keyScope, requestKey: key, index }),
                             text: request.prompt,
                             attachments: [],
                           },
@@ -3849,7 +4111,7 @@ const make = Effect.gen(function* () {
                 );
               yield* loadTargetThread(scope, threadId);
               const resolvedModelSelection = binding.modelSelection;
-              const messageId = stableMessageId({ scope, requestKey: key, index });
+              const messageId = stableMessageId({ scope: keyScope, requestKey: key, index });
               if (
                 request.prompt !== undefined &&
                 !creation.storedEvents.some(({ event }) => event.type === "run.created")
@@ -3859,7 +4121,7 @@ const make = Effect.gen(function* () {
                   createdBy: "agent" as const,
                   creationSource: "mcp" as const,
                   commandId: stableCommandId({
-                    scope,
+                    scope: keyScope,
                     requestKey: key,
                     operation: "dispatch-thread",
                     index,
@@ -3982,7 +4244,7 @@ const make = Effect.gen(function* () {
                 .dispatch({
                   type: "thread.created.record",
                   commandId: stableCommandId({
-                    scope,
+                    scope: keyScope,
                     requestKey: key,
                     operation: "record-created-thread",
                     index,
@@ -4388,7 +4650,7 @@ const make = Effect.gen(function* () {
     lookupSendReceipt: sendIngress.lookup,
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const key = yield* requestKey(input.clientRequestId);
-      const { commandId, messageId } = threadSendIdentity(scope.requestNamespace, key);
+      const { commandId, messageId } = threadSendIdentity(callerKeyNamespace(scope), key);
       const operation = Effect.gen(function* () {
         const waiterGeneration =
           scope.thread &&

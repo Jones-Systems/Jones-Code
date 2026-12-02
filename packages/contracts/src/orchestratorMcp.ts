@@ -246,9 +246,29 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const remoteWaitRequest = {
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  runId: RunId,
+  requestId: RuntimeRequestId,
+};
+
+export const OrchestratorMcpRemoteWaitReason = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("admission"), environmentId: EnvironmentId }),
+  Schema.Struct({ kind: Schema.Literal("reconciliation"), environmentId: EnvironmentId }),
+  Schema.Struct({ kind: Schema.Literal("user_question"), ...remoteWaitRequest }),
+  Schema.Struct({
+    kind: Schema.Literal("permission_approval"),
+    ...remoteWaitRequest,
+    action: Schema.Literal("receiving_owner_must_approve"),
+  }),
+]);
+export type OrchestratorMcpRemoteWaitReason = typeof OrchestratorMcpRemoteWaitReason.Type;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   nativeSession: Schema.optional(DelegatedTaskNativeSession),
   remoteObservation: Schema.optional(RemoteTaskObservation),
+  waitReason: Schema.optionalKey(OrchestratorMcpRemoteWaitReason),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
@@ -295,6 +315,28 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   taskId: NodeId,
 });
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;
+
+export const OrchestratorMcpDelegateTaskLookupInput = Schema.Struct({
+  clientRequestId: OrchestratorMcpClientRequestId,
+  environmentId: EnvironmentId,
+});
+export type OrchestratorMcpDelegateTaskLookupInput =
+  typeof OrchestratorMcpDelegateTaskLookupInput.Type;
+
+export const OrchestratorMcpDelegateTaskLookupResult = Schema.Struct({
+  outcome: Schema.Literals(["confirmed", "known_no_effect", "unknown"]),
+  localTask: Schema.NullOr(
+    Schema.Struct({
+      taskId: NodeId,
+      terminalStatus: Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus),
+    }),
+  ),
+  receiverThreadId: Schema.NullOr(ThreadId),
+  receiverRunId: Schema.NullOr(RunId),
+  stopDuty: Schema.Literals(["owed", "none", "unknown"]),
+});
+export type OrchestratorMcpDelegateTaskLookupResult =
+  typeof OrchestratorMcpDelegateTaskLookupResult.Type;
 
 export const OrchestratorMcpTaskCancelInput = Schema.Struct({
   taskId: NodeId,
@@ -970,6 +1012,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     remoteTaskSendSettlementVersion: Schema.optional(Schema.String),
     delegatedTaskStopVersion: Schema.optional(Schema.String),
     delegatedLaunchCancellationVersion: Schema.optional(Schema.String),
+    delegatedLaunchLookupVersion: Schema.optionalKey(Schema.String),
     remoteAdmissionObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionPeerStatusVersion: Schema.optional(Schema.String),
     remoteAdmissionRetryObservationVersion: Schema.optional(Schema.String),
@@ -1308,6 +1351,9 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
     ]),
     message: Schema.String,
     dependency: Schema.optionalKey(ThreadResultDependencyBinding),
+    delegationLookup: Schema.optionalKey(
+      Schema.Struct({ ...OrchestratorMcpDelegateTaskLookupInput.fields, taskId: NodeId }),
+    ),
     remoteAdmission: Schema.optionalKey(
       Schema.Struct({
         id: Schema.NonEmptyString,

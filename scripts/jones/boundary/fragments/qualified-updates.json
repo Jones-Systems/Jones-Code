@@ -25,6 +25,7 @@
     "apps/desktop/src/jones/updates/previewUpdateTarget.ts",
     "apps/desktop/src/jones/updates/preloadInstall.test.ts",
     "apps/mobile/src/jones/updates/JonesUpdateControls.tsx",
+    "apps/mobile/src/jones/updates/SettingsEnvironmentDetailRouteScreen.test.tsx",
     "apps/mobile/src/jones/updates/jonesUpdates.ts",
     "apps/server/src/jones/cloud/launcherCapability.test.ts",
     "apps/server/src/jones/cloud/launcherCapability.ts",

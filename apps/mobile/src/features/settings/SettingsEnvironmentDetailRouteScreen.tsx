@@ -108,7 +108,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const busy = !connected || pending !== null || running || providerBusy;
   const disabled = !allowed || busy;
   const version = config?.environment.serverVersion;
-  const checkedRelease = release?.fromVersion === version ? release : null;
+  const checkedRelease = !isJonesEnvironment && release?.fromVersion === version ? release : null;
   const capabilities = config?.environment.capabilities;
   const buildRef = (value: string) => mobileJonesBuildRef(value, config?.environment, jonesState);
   const buildDescription = (value: string) => mobileJonesBuildDescription(buildRef(value));
@@ -138,13 +138,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
 
   function requestServerUpdate() {
     const targetVersion = checkedRelease?.targetVersion;
-    if (
-      isJonesEnvironment ||
-      disabled ||
-      !targetVersion ||
-      !capabilities ||
-      !supportsEnvironmentUpdate(capabilities)
-    )
+    if (disabled || !targetVersion || !capabilities || !supportsEnvironmentUpdate(capabilities))
       return;
     Dialog.alert(
       `Update ${environment?.environmentLabel ?? "environment"}?`,
@@ -165,6 +159,11 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 )
               )
                 return;
+              const currentJonesState = appAtomRegistry.get(jonesUpdates.value(environmentId));
+              const currentJonesSource = appAtomRegistry.get(
+                serverEnvironment.configValueAtom(environmentId),
+              )?.environment.jonesSource;
+              if (currentJonesState !== null || currentJonesSource !== undefined) return;
               const result = await updateServer({
                 environmentId,
                 input: { targetVersion },
@@ -342,7 +341,6 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     />
                   )}
                   {checkedRelease?.targetVersion &&
-                  !isJonesEnvironment &&
                   !updatesDenial &&
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow

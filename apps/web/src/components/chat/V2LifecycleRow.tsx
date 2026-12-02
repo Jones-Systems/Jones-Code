@@ -1,4 +1,5 @@
 import { ProviderAccountGlyph } from "../../jones/composer/ProviderShortcutIcon";
+import { SubagentEnvironmentBadge } from "../../jones/remoteAgentLineage/SubagentEnvironmentBadge";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { subagentAccountDisplayName } from "../../jones/subagents/accountDisplayName";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -261,6 +262,7 @@ function SubagentAvatar({
   accentColor,
   showBadge,
   anyInstanceBadge,
+  environmentBadge,
   status,
   className,
 }: {
@@ -271,6 +273,7 @@ function SubagentAvatar({
   accentColor?: string | undefined;
   showBadge: boolean;
   anyInstanceBadge: boolean;
+  environmentBadge?: ReactNode;
   status?: OrchestrationV2TurnItem["status"] | undefined;
   className?: string;
 }) {
@@ -307,11 +310,12 @@ function SubagentAvatar({
         <span
           className={cn(
             "absolute -right-px size-2 rounded-full ring-2 ring-background",
-            anyInstanceBadge ? "-top-px" : "-bottom-px",
+            anyInstanceBadge || environmentBadge !== undefined ? "-top-px" : "-bottom-px",
             subagentStatusVisual(status).dotClass,
           )}
         />
       ) : null}
+      {environmentBadge}
     </span>
   );
 }
@@ -382,6 +386,7 @@ export function EnvironmentSubagentAvatar({
       accentColor={accentColor}
       showBadge={showBadge}
       anyInstanceBadge={anyInstanceBadge}
+      environmentBadge={<SubagentEnvironmentBadge environmentId={environmentId} remote={remote} />}
     />
   );
 }

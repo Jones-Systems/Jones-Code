@@ -68,6 +68,11 @@ export class LinkedThreads extends Context.Service<
       actor: LinkActor,
       input: LinkedThreadsListInput,
     ) => Effect.Effect<LinkedThreadsListResult, LinkedThreadsError>;
+    readonly findContinuation: (
+      actor: LinkActor,
+      from: ThreadEndpointRef,
+      to: ThreadEndpointRef,
+    ) => Effect.Effect<LinkedThreadMutationResult["link"] | null, LinkedThreadsError>;
     readonly link: (
       actor: LinkActor,
       input: LinkInput,
@@ -103,6 +108,23 @@ const make = Effect.gen(function* () {
         message: "The thread link was not found.",
       });
     return row;
+  });
+  const findContinuation = Effect.fn("LinkedThreads.findContinuation")(function* (
+    actor: LinkActor,
+    from: ThreadEndpointRef,
+    to: ThreadEndpointRef,
+  ) {
+    yield* authorize(actor, here, [from, to], { read: true });
+    const row = yield* Repository.read(linkedThreadIdentity("continuation", from, to).linkId);
+    if (row === undefined || row.removed_at !== null) return null;
+    const link = yield* Effect.try({ try: () => project(row), catch: Repository.storageFailure });
+    if (
+      link.kind !== "continuation" ||
+      !sameEndpoint(link.from, from) ||
+      !sameEndpoint(link.to, to)
+    )
+      return yield* Repository.storageFailure();
+    return link;
   });
   const rowFor = (
     kind: Repository.LinkRow["kind"],
@@ -500,6 +522,9 @@ const make = Effect.gen(function* () {
     ),
     list: Effect.fn("LinkedThreads.list")((actor: LinkActor, input: LinkedThreadsListInput) =>
       provide(list(actor, input)),
+    ),
+    findContinuation: Effect.fn("LinkedThreads.findContinuation")((actor, from, to) =>
+      provide(findContinuation(actor, from, to)),
     ),
     link: Effect.fn("LinkedThreads.link")((actor: LinkActor, input: LinkInput) =>
       provide(link(actor, input)),

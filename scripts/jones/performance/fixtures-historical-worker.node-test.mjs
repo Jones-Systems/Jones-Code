@@ -26,6 +26,7 @@ import {
   assertSyntheticDatabaseSource,
   sourceParentEnvironment,
   syntheticDatabaseSource,
+  syntheticSourcePins,
 } from "./sources.mjs";
 
 function historicalTest(name, ...args) {
@@ -1283,17 +1284,26 @@ historicalTest(
   },
 );
 
-historicalTest(
+NodeTest.test(
   "source binding keeps pinned names and rejects substituted descriptors",
-  async () => {
-    await withInvocation(async ({ outer }) => {
-      const environment = { [sourceParentEnvironment]: outer };
-      const source = syntheticDatabaseSource(oldSource.sourceRevision, environment);
-      NodeAssert.equal(source.worktreePath, NodePath.join(outer, "baseline"));
-      NodeAssert.equal(source.repository, oldSource.repository);
-      NodeAssert.equal(source.sourceRevision, oldSource.sourceRevision);
+  async (t) => {
+    const parent = await NodeFSP.realpath(NodePath.dirname(worktree));
+    const outer = await NodeFSP.mkdtemp(NodePath.join(parent, ".historical-source-binding-"));
+    t.after(() => NodeFSP.rmdir(outer));
+    const environment = { [sourceParentEnvironment]: outer };
+    NodeAssert.deepEqual(
+      syntheticSourcePins.map(({ directory }) => directory),
+      ["baseline", "live-baseline"],
+    );
+    for (const pin of syntheticSourcePins) {
+      const source = syntheticDatabaseSource(pin.sourceRevision, environment);
+      NodeAssert.deepEqual(source, {
+        worktreePath: NodePath.join(outer, pin.directory),
+        repository: "Jones-Systems/Jones-Code",
+        sourceRevision: pin.sourceRevision,
+      });
       for (const changed of [
-        { ...source, worktreePath: oldSource.worktreePath },
+        { ...source, worktreePath: worktree },
         { ...source, sourceRevision: "0000000000000000000000000000000000000000" },
         { ...source, repository: "other/repository" },
         { ...source, extra: true },
@@ -1301,7 +1311,7 @@ historicalTest(
         NodeAssert.throws(() => assertSyntheticDatabaseSource(changed, environment), {
           code: "invalid_source",
         });
-    });
+    }
   },
 );
 

@@ -1,3 +1,4 @@
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   readEnvironmentSupportsSettlement,
@@ -5,6 +6,7 @@ import {
   readEnvironmentSupportsPinning,
   readEnvironmentSupportsPinReorder,
   readEnvironmentSupportsActiveReorder,
+  readEnvironmentSupportsGuardedActiveReorder,
   readEnvironmentSupportsVisitedTracking,
 } from "../state/entities";
 import { useMarkThreadUnread } from "../jones/threadReadDwell/useMarkThreadUnread";
@@ -942,8 +944,16 @@ export function useThreadActions() {
     });
   };
 
-  const reorderActiveThread = async (target: ScopedThreadRef, orderKey: string) => {
-    if (!readEnvironmentSupportsActiveReorder(target.environmentId)) {
+  const reorderActiveThread = async (
+    target: ScopedThreadRef,
+    orderKey: string,
+    expectedPosition?: ActiveThreadExpectedPosition,
+  ) => {
+    if (
+      !readEnvironmentSupportsActiveReorder(target.environmentId) ||
+      (expectedPosition !== undefined &&
+        !readEnvironmentSupportsGuardedActiveReorder(target.environmentId))
+    ) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadActiveReorderUnsupportedError({
@@ -955,7 +965,11 @@ export function useThreadActions() {
     }
     return reorderActiveThreadMutation({
       environmentId: target.environmentId,
-      input: { threadId: target.threadId, orderKey },
+      input: {
+        threadId: target.threadId,
+        orderKey,
+        ...(expectedPosition === undefined ? {} : { expectedPosition }),
+      },
     });
   };
 

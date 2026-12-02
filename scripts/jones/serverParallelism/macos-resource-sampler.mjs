@@ -1,4 +1,9 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as Effect from "effect/Effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { processResourceSample } from "../../../apps/server/src/jones/serverParallelism/resourceSamples.ts";
 
 const deadlineMs = 2_000;
@@ -175,4 +180,19 @@ export async function startMacResourceSampler(executable, args = []) {
     close,
     observer: () => ({ method: "macos-proc-info", ...observer }),
   };
+}
+
+/** CI compiles the helpers into the runner's TMPDIR; only a runner-owned regular file qualifies. */
+export async function runnerMacHelper(name) {
+  if (Effect.runSync(HostProcess.Platform) !== "darwin")
+    throw new Error("The resource helper requires macOS");
+  const executable = NodePath.join(NodeOS.tmpdir(), name);
+  const stat = await NodeFSP.lstat(executable);
+  if (
+    !stat.isFile() ||
+    stat.uid !== Effect.runSync(HostProcess.UserId) ||
+    (stat.mode & 0o022) !== 0
+  )
+    throw new Error("The resource helper must be a runner-owned regular file");
+  return executable;
 }

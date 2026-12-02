@@ -270,8 +270,34 @@ export class NativeGenerationEvidence {
 
   async stopAndDrain() {
     this.accepting = false;
-    await Promise.all(this.pending);
+    const pending = [...this.pending];
+    const settled = await Promise.allSettled(pending);
+    const failures = settled.flatMap((result) =>
+      result.status === "rejected" ? [result.reason as unknown] : [],
+    );
+    if (failures.length > 1) throw new AggregateError(failures, "Evidence checkpoints failed");
+    if (failures.length === 1) throw failures[0];
   }
+}
+
+export async function finalizeNativeGenerationEvidence(
+  evidence: NativeGenerationEvidence,
+  shutdown: () => Promise<void>,
+): Promise<void> {
+  const failures: unknown[] = [];
+  try {
+    await evidence.stopAndDrain();
+  } catch (cause) {
+    failures.push(cause);
+  } finally {
+    try {
+      await shutdown();
+    } catch (cause) {
+      failures.push(cause);
+    }
+  }
+  if (failures.length > 1) throw new AggregateError(failures, "Evidence drain and shutdown failed");
+  if (failures.length === 1) throw failures[0];
 }
 
 /** Serialize whole-cohort resource reads with changes to the captured worker population. */
