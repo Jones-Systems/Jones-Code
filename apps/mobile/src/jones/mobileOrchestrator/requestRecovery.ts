@@ -1,0 +1,122 @@
+import {
+  derivePendingThreadRequests,
+  type ThreadPendingUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
+import type {
+  MessageId,
+  OrchestrationV2ThreadProjection,
+  RuntimeRequestId,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
+
+import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
+import { readOrchestratorRequest } from "./draft";
+
+export function isUnknownOrchestratorDelivery(message: QueuedThreadMessage): boolean {
+  return (
+    message.fromOrchestrator === true &&
+    message.issuance?.state !== "unissued" &&
+    queuedThreadDeliveryStatus(message) === "unknown"
+  );
+}
+
+export function uncertainDispatcherResend(requestId: string, text: string): string {
+  return (
+    // oxlint-disable-next-line t3code/no-em-dash-copy -- preserve the exact resend wording in the routing protocol
+    `Attempting to resend this message — not sure if it was already received (original request ${requestId}). Check whether it was already routed before acting:\n\n` +
+    text
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n")
+  );
+}
+
+type RecoveryProjection = Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems"> & {
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
+  readonly messages: ReadonlyArray<
+    Pick<
+      OrchestrationV2ThreadProjection["messages"][number],
+      "id" | "threadId" | "role" | "creationSource" | "text"
+    >
+  >;
+  readonly runs: ReadonlyArray<
+    Pick<OrchestrationV2ThreadProjection["runs"][number], "id" | "userMessageId">
+  >;
+};
+
+export interface DispatcherClarification {
+  readonly messageId: MessageId;
+  readonly routingRequestId: string;
+  readonly requestId: RuntimeRequestId;
+  readonly questionId: string | null;
+  readonly question: string | undefined;
+  readonly text: string;
+}
+
+/** Pending questions can outlive their run and may belong to an older submission. */
+export function dispatcherClarifications(
+  projection: RecoveryProjection | undefined,
+): ReadonlyArray<DispatcherClarification> {
+  if (!projection) return [];
+  const messages = new Map(projection.messages.map((message) => [message.id, message]));
+  const runs = new Map(projection.runs.map((run) => [run.id, run]));
+  const items = new Map(
+    projection.turnItems.flatMap((item) =>
+      item.type === "user_input_request" ? [[item.requestId, item] as const] : [],
+    ),
+  );
+  return derivePendingThreadRequests(projection).userInputs.flatMap((input) => {
+    const item = items.get(input.requestId);
+    const run = item?.runId ? runs.get(item.runId) : undefined;
+    const message = run?.userMessageId ? messages.get(run.userMessageId) : undefined;
+    if (
+      item?.threadId !== projection.thread.id ||
+      message?.threadId !== projection.thread.id ||
+      message.role !== "user" ||
+      message.creationSource !== "mobile"
+    ) {
+      return [];
+    }
+    const request = readOrchestratorRequest(message.text);
+    if (!request) return [];
+    return [
+      {
+        messageId: message.id,
+        routingRequestId: request.id,
+        requestId: input.requestId,
+        questionId: dispatcherFreeTextQuestionId(input),
+        question: input.questions.length === 1 ? input.questions[0]?.question : undefined,
+        text: request.text,
+      },
+    ];
+  });
+}
+
+export function dispatcherFreeTextQuestionId(input: ThreadPendingUserInput): string | null {
+  const question = input.questions.length === 1 ? input.questions[0] : undefined;
+  return input.responseCapability !== "not_resumable" &&
+    question?.allowCustomAnswer === true &&
+    !question.multiSelect &&
+    question.options.length === 0
+    ? question.id
+    : null;
+}
+
+export function clarificationDraftKey(
+  target: ScopedThreadRef,
+  requestId: RuntimeRequestId,
+): string {
+  return `${target.environmentId}:orchestrator-clarification:${JSON.stringify([target.threadId, requestId])}`;
+}
+
+export function dispatcherContinuation(
+  clarification: DispatcherClarification,
+  text: string,
+): string {
+  return (
+    `Continuation of mobile routing request ${clarification.routingRequestId} (original message ${clarification.messageId}, clarification ${clarification.requestId}). ` +
+    "Use the completed owner message below. Check whether the original request was already routed before acting.\n\n" +
+    text
+  );
+}

@@ -471,6 +471,12 @@ export interface ComposerDraft {
     readonly attachmentIds?: ReadonlyArray<string>;
   };
   readonly lastOrchestratorRecoveryId?: MessageId;
+  readonly orchestratorFailure?: {
+    readonly messageId: MessageId;
+    readonly text: string;
+    readonly reason: string;
+    readonly attachmentIds?: ReadonlyArray<string>;
+  };
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -561,6 +567,14 @@ const ComposerDraftSchema = Schema.Struct({
     }),
   ),
   lastOrchestratorRecoveryId: Schema.optional(MessageId),
+  orchestratorFailure: Schema.optional(
+    Schema.Struct({
+      messageId: MessageId,
+      text: Schema.String,
+      reason: Schema.String,
+      attachmentIds: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -777,7 +791,8 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.workspaceSelection === undefined &&
     draft.importedHistoryCorrelation === undefined &&
     draft.orchestratorSubmission === undefined &&
-    draft.lastOrchestratorRecoveryId === undefined
+    draft.lastOrchestratorRecoveryId === undefined &&
+    draft.orchestratorFailure === undefined
   );
 }
 
@@ -1793,6 +1808,7 @@ export function recoverOrchestratorSubmission(
   messageId: MessageId,
   text: string,
   attachments: ReadonlyArray<DraftComposerAttachment> = [],
+  reason?: string,
 ): void {
   updateComposerDrafts((current) => {
     const draft = normalizeDraft(current[draftKey]);
@@ -1806,8 +1822,53 @@ export function recoverOrchestratorSubmission(
       text: prependDraftText(text, draft.text),
       attachments: restored.length === 0 ? draft.attachments : [...draft.attachments, ...restored],
       lastOrchestratorRecoveryId: messageId,
+      ...(reason === undefined
+        ? {}
+        : {
+            orchestratorFailure: {
+              messageId,
+              text,
+              reason,
+              ...(restored.length > 0 ? { attachmentIds: restored.map(({ id }) => id) } : {}),
+            },
+          }),
     });
   });
+}
+
+export function dismissOrchestratorFailure(
+  draftKey: string,
+  messageId: MessageId,
+  clearContent = false,
+): void {
+  let removed: ReadonlyArray<DraftComposerAttachment> = [];
+  updateComposerDrafts((current) => {
+    const draft = current[draftKey];
+    if (draft?.orchestratorFailure?.messageId !== messageId) return current;
+    const failure = draft.orchestratorFailure;
+    if (!clearContent) {
+      return withComposerDraft(current, draftKey, { ...draft, orchestratorFailure: undefined });
+    }
+    if (draft.orchestratorSubmission) return current;
+    abortComposerDraftOperations(draftKey);
+    markComposerDraftReset(draftKey);
+    const prefix = failure.text + "\n\n";
+    const text = !failure.text
+      ? draft.text
+      : draft.text.startsWith(prefix)
+        ? draft.text.slice(prefix.length)
+        : "";
+    const restoredIds = new Set(failure.attachmentIds);
+    removed = draft.attachments.filter((attachment) => restoredIds.has(attachment.id));
+    return withComposerDraft(current, draftKey, {
+      ...draft,
+      text,
+      context: referencedComposerContext(text, draft.context),
+      attachments: draft.attachments.filter((attachment) => !restoredIds.has(attachment.id)),
+      orchestratorFailure: undefined,
+    });
+  });
+  scheduleUnusedComposerAttachmentCleanup(removed);
 }
 
 export function setComposerDraftText(draftKey: string, value: string): void {

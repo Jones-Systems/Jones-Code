@@ -1,5 +1,9 @@
 import { dispatcherBlockReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
-import { orchestratorDraftKey, recoverOrchestratorDraft } from "../jones/mobileOrchestrator/draft";
+import {
+  orchestratorDraftKey,
+  orchestratorRecoveryDraftKey,
+  recoverOrchestratorDraft,
+} from "../jones/mobileOrchestrator/draft";
 import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -581,6 +585,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           queuedMessage.messageId,
           recoverOrchestratorDraft(queuedMessage.text),
           queuedMessage.attachments,
+          message,
         );
         yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
         if (!canTransfer()) return "deferred" as const;
@@ -1871,6 +1876,11 @@ export function createThreadOutboxDelivery(): {
               yield* storage("finalize-orchestrator-draft", head.messageId, async () => {
                 await waitForComposerDraftsLoaded();
                 finishOrchestratorSubmission(draftKey, head.messageId, true);
+                finishOrchestratorSubmission(
+                  orchestratorRecoveryDraftKey(head),
+                  head.messageId,
+                  true,
+                );
                 await flushComposerDrafts();
               }).pipe(Effect.catch(() => retryDelivery));
               if (

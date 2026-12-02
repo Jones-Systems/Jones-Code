@@ -755,6 +755,7 @@ describe("queued task operation access", () => {
         queued.messageId,
         prompt,
         queued.attachments,
+        expect.any(String),
       );
       expect(state.start).not.toHaveBeenCalled();
       expect(remaining()).toEqual([]);

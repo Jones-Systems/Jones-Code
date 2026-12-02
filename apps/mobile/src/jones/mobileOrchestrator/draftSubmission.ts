@@ -1,10 +1,13 @@
 import { scopedThreadKey } from "../../lib/scopedEntities";
+import { cloudOutboxArchiveFencesAtom } from "../accountRouting/cloudOutboxFence";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   enqueueThreadOutboxMessage,
   threadOutboxManager,
+  threadOutboxRevision,
   type QueuedThreadMessage,
 } from "../../state/thread-outbox";
+import { removeThreadOutboxMessage } from "../../state/thread-outbox-removal";
 import {
   composerDraftsAtom,
   finishOrchestratorSubmission,
@@ -13,11 +16,49 @@ import {
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
 import {
+  dispatchingQueuedMessageIdsAtom,
   editingQueuedMessageIdsAtom,
   holdEditingQueuedMessage,
   releaseEditingQueuedMessage,
 } from "../../state/use-thread-outbox";
 import { readOrchestratorDraftKey } from "./draft";
+import { isUnknownOrchestratorDelivery } from "./requestRecovery";
+
+export function isCurrentUnknownOrchestratorMessage(
+  message: QueuedThreadMessage,
+  revision: number,
+): boolean {
+  const key = scopedThreadKey(message.environmentId, message.threadId);
+  const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  return (
+    queued[key]?.includes(message) === true &&
+    threadOutboxRevision(message.messageId) === revision &&
+    !appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId) &&
+    !appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] &&
+    isUnknownOrchestratorDelivery(message)
+  );
+}
+
+/** The published row and its receipt must still match when removal becomes durable. */
+export async function removeUnknownOrchestratorMessage(
+  message: QueuedThreadMessage,
+  revision: number,
+): Promise<boolean> {
+  if (
+    appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId] ||
+    !isCurrentUnknownOrchestratorMessage(message, revision)
+  ) {
+    return false;
+  }
+  holdEditingQueuedMessage(message.messageId);
+  try {
+    return await removeThreadOutboxMessage(message, revision, () =>
+      isCurrentUnknownOrchestratorMessage(message, revision),
+    );
+  } finally {
+    releaseEditingQueuedMessage(message.messageId);
+  }
+}
 
 export async function storeOrchestratorRequest(
   draftKey: string,

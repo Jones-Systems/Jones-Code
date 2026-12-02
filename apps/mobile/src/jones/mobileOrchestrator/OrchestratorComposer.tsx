@@ -72,12 +72,17 @@ import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
+import { threadOutboxRevision, type QueuedThreadMessage } from "../../state/thread-outbox";
 import { environmentThreadShells } from "../../state/threads";
 import {
+  clearComposerDraft,
   composerDraftsLoadedAtom,
+  dismissOrchestratorFailure,
+  flushComposerDrafts,
   getComposerDraftSnapshot,
   insertComposerDraftText,
   rememberComposerDraftSelection,
+  recoverOrchestratorSubmission,
   removeComposerDraftAttachment,
   setComposerDraftText,
   updateComposerDraftSettings,
@@ -87,7 +92,10 @@ import {
   useComposerDraftSettings,
 } from "../../state/use-composer-drafts";
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
-import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
+import {
+  dispatchingQueuedMessageIdsAtom,
+  useThreadOutboxMessages,
+} from "../../state/use-thread-outbox";
 import { isQuickModelOption, QuickModelOption } from "../modelOptions/QuickModelOptions";
 import {
   composerKeyboardLift,
@@ -99,12 +107,22 @@ import { dispatcherBlockReason } from "./dispatcherAvailability";
 import {
   orchestratorDraftKey,
   orchestratorOptionsKey,
+  orchestratorRecoveryDraftKey,
   orchestratorRequest,
+  readOrchestratorRequest,
+  recoverOrchestratorDraft,
   UNASSIGNED_ORCHESTRATOR_DRAFT,
 } from "./draft";
-import { storeOrchestratorRequest } from "./draftSubmission";
+import {
+  isCurrentUnknownOrchestratorMessage,
+  removeUnknownOrchestratorMessage,
+  storeOrchestratorRequest,
+} from "./draftSubmission";
+import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
 import { attachOrchestratorPastedImages } from "./pastedImages";
 import { orchestratorThreadRef } from "./queues";
+import { isUnknownOrchestratorDelivery, uncertainDispatcherResend } from "./requestRecovery";
+import { useDispatcherClarification } from "./useDispatcherClarification";
 
 export function OrchestratorComposer(props: {
   readonly thread: EnvironmentThreadShell | undefined;
@@ -127,9 +145,25 @@ export function OrchestratorComposer(props: {
   const navigation = useNavigation();
   const target = props.thread;
   const environmentId = target?.environmentId ?? null;
-  const draftKey = props.savedTarget
+  const dispatcherDraftKey = props.savedTarget
     ? orchestratorDraftKey(props.savedTarget)
     : UNASSIGNED_ORCHESTRATOR_DRAFT;
+  const recoveryDraftKey = target
+    ? orchestratorRecoveryDraftKey(orchestratorThreadRef(target))
+    : null;
+  const recoveryDraft = useComposerDraft(recoveryDraftKey);
+  const continuingUnknown =
+    recoveryDraftKey !== null &&
+    (recoveryDraft.text !== "" ||
+      recoveryDraft.attachments.length > 0 ||
+      recoveryDraft.orchestratorSubmission !== undefined);
+  const clarification = useDispatcherClarification(
+    target ? { environmentId: target.environmentId, threadId: target.id } : null,
+    !props.hidden,
+  );
+  const draftKey =
+    clarification.draftKey ?? (continuingUnknown ? recoveryDraftKey : dispatcherDraftKey);
+  const { orchestratorFailure } = useComposerDraft(dispatcherDraftKey);
   const {
     text,
     attachments: draftAttachments,
@@ -185,12 +219,20 @@ export function OrchestratorComposer(props: {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState<MessageId | null>(null);
+  const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<string>>(() => new Set());
   const threadKey = props.savedTarget
     ? scopedThreadKey(props.savedTarget.environmentId, props.savedTarget.threadId)
     : null;
   const outbox = useThreadOutboxMessages();
-  const pending = threadKey ? outbox[threadKey]?.filter((message) => message.fromOrchestrator) : [];
-  const deliveryError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[draftKey]);
+  const pending =
+    (threadKey ? outbox[threadKey] : undefined)?.filter((message) => message.fromOrchestrator) ??
+    [];
+  const unknown = pending.filter(isUnknownOrchestratorDelivery);
+  const dispatching = useAtomValue(dispatchingQueuedMessageIdsAtom);
+  const deliveryError = useAtomValue(
+    threadComposerErrorsAtom,
+    (errors) => errors[dispatcherDraftKey],
+  );
   const editorSelection = useComposerDraftSelection(draftKey, text);
   const rememberSelection = (selection: { start: number; end: number }) =>
     rememberComposerDraftSelection(draftKey, getComposerDraftSnapshot(draftKey).text, selection);
@@ -218,6 +260,7 @@ export function OrchestratorComposer(props: {
     target && selection ? dispatcherBlockReason(target, selection, config) : null;
   const canQueue =
     target !== undefined && canOperate && config != null && !admissionBlock && !modelUnavailable;
+  const canSubmit = clarification.active ? canOperate && !offline : canQueue;
   const limitedRouting = target && config && !config.environment.capabilities?.workstreamsPersonal;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(attachments, (attachment) =>
@@ -238,10 +281,12 @@ export function OrchestratorComposer(props: {
       )
     : null;
   // An image still being prepared is not content yet; Send enables once it joins the draft.
-  const hasContent = text.trim() !== "" || attachments.length > 0;
+  const hasContent = clarification.active
+    ? text.trim() !== "" && text.trim() !== clarification.active.text.trim()
+    : text.trim() !== "" || attachments.length > 0;
   const sendDisabled =
     draftBlocked ||
-    !canQueue ||
+    !canSubmit ||
     voice.blocksSubmission ||
     !hasContent ||
     attachmentBlockReason !== null;
@@ -270,6 +315,13 @@ export function OrchestratorComposer(props: {
       } satisfies ExistingThreadSettingsRouteParams),
     );
   };
+  const openDispatcher = () => {
+    if (!target) return;
+    Keyboard.dismiss();
+    navigation.dispatch(
+      StackActions.push("ThreadInspectorFullscreen", orchestratorThreadRef(target)),
+    );
+  };
   const chooseThread = () => {
     Keyboard.dismiss();
     setFeedback(null);
@@ -277,76 +329,161 @@ export function OrchestratorComposer(props: {
     props.onChooseThread();
   };
 
-  const send = async () => {
-    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue || !target) return;
-    if (attachmentBlockReason !== null) return;
-    // Sending now would leave a still-converting pasted image out of the request, so wait for it.
-    if (nativeImageSubmit.deferSend()) return;
+  const runComposerAction = async (action: () => Promise<void>, error: string) => {
+    if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setFeedback(null);
-    const saveMessage = async () => {
-      await inputRef.current?.flushPendingInput();
-      const snapshot = getComposerDraftSnapshot(draftKey);
-      const draft = snapshot.text;
-      if (!draft.trim() && snapshot.attachments.length === 0) return;
+    try {
+      await action();
+    } catch {
+      setFeedback(error);
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  };
 
-      const current = appAtomRegistry.get(
-        environmentThreadShells.threadShellAtom({
-          environmentId: target.environmentId,
-          threadId: target.id,
-        }),
+  const queueMessage = async (
+    key: string,
+    original?: { readonly message: QueuedThreadMessage; readonly revision: number },
+  ) => {
+    if (!target) return;
+    const snapshot = getComposerDraftSnapshot(key);
+    const draft = snapshot.text;
+    if (!draft.trim() && snapshot.attachments.length === 0) return;
+
+    const current = appAtomRegistry.get(
+      environmentThreadShells.threadShellAtom({
+        environmentId: target.environmentId,
+        threadId: target.id,
+      }),
+    );
+    if (!current || !readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) {
+      setFeedback(gt("The routing thread is unavailable. Your draft is still here."));
+      return;
+    }
+
+    const currentSelection = options.modelSelection ?? current.modelSelection;
+    const currentBlock = dispatcherBlockReason(current, currentSelection, config);
+    if (currentBlock) {
+      setFeedback(messages(currentBlock));
+      return;
+    }
+    if (isModelSelectionUnavailable(config, currentSelection, current.projectId)) {
+      setFeedback(
+        describeUnavailableModelSelection(config, currentSelection, current.projectId).detail,
       );
-      if (!current || !readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) {
-        setFeedback(gt("The routing thread is unavailable. Your draft is still here."));
-        return;
-      }
+      return;
+    }
 
-      const currentSelection = options.modelSelection ?? current.modelSelection;
-      const currentBlock = dispatcherBlockReason(current, currentSelection, config);
-      if (currentBlock) {
-        setFeedback(messages(currentBlock));
-        return;
-      }
-      if (isModelSelectionUnavailable(config, currentSelection, current.projectId)) {
+    const metadata = makeQueuedMessageMetadata();
+    const request = orchestratorRequest(draft, metadata.commandId);
+    if (request.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+      setFeedback(gt("This request is too long to send. Shorten it and try again."));
+      return;
+    }
+    if (original) {
+      // Keep the replacement draft durable before giving up the original row or its files.
+      await flushComposerDrafts();
+      if (!(await removeUnknownOrchestratorMessage(original.message, original.revision))) {
         setFeedback(
-          describeUnavailableModelSelection(config, currentSelection, current.projectId).detail,
+          gt("Delivery changed while this message was open. Review your draft before sending."),
         );
         return;
       }
-
-      const metadata = makeQueuedMessageMetadata();
-      const request = orchestratorRequest(draft.trim(), metadata.commandId);
-      if (request.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
-        setFeedback(gt("This request is too long to send. Shorten it and try again."));
+      clearThreadComposerError(dispatcherDraftKey, original.message.messageId);
+    }
+    const messageId = MessageId.make(metadata.messageId);
+    await storeOrchestratorRequest(key, draft, {
+      environmentId: target.environmentId,
+      threadId: target.id,
+      messageId,
+      commandId: CommandId.make(metadata.commandId),
+      text: request,
+      attachments: snapshot.attachments,
+      fromOrchestrator: true,
+      ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
+      modelSelectionExplicit: options.modelSelection !== undefined,
+      ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
+      dispatchMode: "queue",
+      createdAt: metadata.createdAt,
+    });
+    if (key === recoveryDraftKey) {
+      const remaining = getComposerDraftSnapshot(key);
+      if (!remaining.text && remaining.attachments.length === 0) clearComposerDraft(key);
+    } else if (snapshot.orchestratorFailure) {
+      dismissOrchestratorFailure(key, snapshot.orchestratorFailure.messageId);
+      clearThreadComposerError(key, snapshot.orchestratorFailure.messageId);
+    } else if (deliveryError?.messageId == null) {
+      clearThreadComposerError(key);
+    }
+    setLastSubmitted(messageId);
+  };
+  const send = async () => {
+    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canSubmit || !target) return;
+    if (attachmentBlockReason !== null || nativeImageSubmit.deferSend()) return;
+    await runComposerAction(async () => {
+      await inputRef.current?.flushPendingInput();
+      if (clarification.active) {
+        const result = await clarification.submit(getComposerDraftSnapshot(draftKey).text);
+        if (result === "unavailable") {
+          setFeedback(
+            gt("This question is no longer available here. Open the dispatcher to check it."),
+          );
+        } else if (result === "failed") {
+          setFeedback(gt("Could not submit the clarification. Your reply is still here."));
+        } else if (result === "too-long") {
+          setFeedback(gt("This reply is too long. Shorten it and try again."));
+        }
         return;
       }
-      const messageId = MessageId.make(metadata.messageId);
-      clearThreadComposerError(draftKey);
-      await storeOrchestratorRequest(draftKey, draft, {
-        environmentId: target.environmentId,
-        threadId: target.id,
-        messageId,
-        commandId: CommandId.make(metadata.commandId),
-        text: request,
-        attachments: snapshot.attachments,
-        fromOrchestrator: true,
-        ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
-        modelSelectionExplicit: options.modelSelection !== undefined,
-        ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
-        dispatchMode: "queue",
-        createdAt: metadata.createdAt,
+      const original = continuingUnknown
+        ? unknown.find((message) => message.messageId === recoveryDraft.lastOrchestratorRecoveryId)
+        : undefined;
+      await queueMessage(
+        draftKey,
+        original && {
+          message: original,
+          revision: threadOutboxRevision(original.messageId),
+        },
+      );
+    }, gt("Could not save the message. Your draft is still here."));
+  };
+  const recoverUnknown = (
+    message: QueuedThreadMessage,
+    revision: number,
+    action: "resend" | "add" | "clear",
+  ) => {
+    if (!recoveryDraftKey || !isCurrentUnknownOrchestratorMessage(message, revision)) return;
+    void runComposerAction(async () => {
+      if (action === "clear") {
+        if (await removeUnknownOrchestratorMessage(message, revision)) {
+          clearThreadComposerError(dispatcherDraftKey, message.messageId);
+        } else {
+          setFeedback(gt("Delivery changed before this message could be cleared."));
+        }
+        return;
+      }
+      await inputRef.current?.flushPendingInput();
+      if (!isCurrentUnknownOrchestratorMessage(message, revision)) {
+        setFeedback(gt("Delivery changed before this message could be recovered."));
+        return;
+      }
+      const original = readOrchestratorRequest(message.text);
+      const replacement = uncertainDispatcherResend(
+        original?.id ?? message.commandId,
+        original?.text ?? message.text,
+      );
+      const text = action === "add" ? replacement + "\n\n" : replacement;
+      recoverOrchestratorSubmission(recoveryDraftKey, message.messageId, text, message.attachments);
+      rememberComposerDraftSelection(recoveryDraftKey, text, {
+        start: text.length,
+        end: text.length,
       });
-      setLastSubmitted(messageId);
-    };
-    await saveMessage()
-      .catch(() => {
-        setFeedback(gt("Could not save the message. Your draft is still here."));
-      })
-      .finally(() => {
-        inFlight.current = false;
-        setSaving(false);
-      });
+      await flushComposerDrafts();
+      if (action === "resend") await queueMessage(recoveryDraftKey, { message, revision });
+    }, gt("Could not recover this message. Check the draft and try again."));
   };
   const nativeImageSubmit = useSubmitAfterNativeImages({
     draftKey,
@@ -358,18 +495,24 @@ export function OrchestratorComposer(props: {
   const attachmentsLocked = saving || draftBlocked;
   const notice = feedback ? (
     <Notice message={feedback} tone="danger" />
-  ) : deliveryError ? (
+  ) : deliveryError &&
+    orchestratorFailure?.messageId !== deliveryError.messageId &&
+    !unknown.some((message) => message.messageId === deliveryError.messageId) ? (
     <Notice
       message={deliveryError.message}
       tone="danger"
-      onDismiss={() => clearThreadComposerError(draftKey)}
+      onDismiss={() => clearThreadComposerError(dispatcherDraftKey)}
     />
   ) : orchestratorSubmission ? (
     <Notice message={gt("Recovering the saved request…")} />
-  ) : (pending?.length ?? 0) > 0 ? (
+  ) : pending.length > unknown.length ? (
     <Notice message={gt("Waiting to reach the dispatcher.")} />
   ) : null;
-  const quickOptions = selection && optionsKey ? descriptors.filter(isQuickModelOption) : [];
+  const quickOptions =
+    selection && optionsKey && !clarification.active ? descriptors.filter(isQuickModelOption) : [];
+  const recoveryBlocked = saving || draftBlocked || voice.blocksSubmission || pendingImageCount > 0;
+  const dismissNotice = (key: string) =>
+    setDismissedNotices((current) => new Set([...current, key]));
 
   return (
     <View className="flex-1">
@@ -403,14 +546,7 @@ export function OrchestratorComposer(props: {
                         label={gt("Open dispatcher")}
                         tone="text"
                         size="compact"
-                        onPress={() =>
-                          navigation.dispatch(
-                            StackActions.push(
-                              "ThreadInspectorFullscreen",
-                              orchestratorThreadRef(target),
-                            ),
-                          )
-                        }
+                        onPress={openDispatcher}
                       />
                     ) : null}
                   </View>
@@ -471,7 +607,109 @@ export function OrchestratorComposer(props: {
                 />
               ) : null}
               {props.children}
-              {target ? (
+              {!clarification.active && !continuingUnknown ? (
+                <>
+                  {clarification.pending.map((request) => {
+                    const noticeKey = JSON.stringify([
+                      threadKey,
+                      "clarification",
+                      request.requestId,
+                    ]);
+                    if (dismissedNotices.has(noticeKey)) return null;
+                    return (
+                      <OrchestratorRecoveryNotice
+                        key={noticeKey}
+                        title={gt("Delivered · Needs clarification")}
+                        text={request.text}
+                        detail={request.question}
+                        actions={[
+                          {
+                            label: gt("Add to message"),
+                            disabled: recoveryBlocked || !request.questionId,
+                            onPress: () =>
+                              void runComposerAction(async () => {
+                                await inputRef.current?.flushPendingInput();
+                                clarification.begin(request);
+                              }, gt("Could not open the clarification.")),
+                          },
+                          { label: gt("Open dispatcher"), onPress: openDispatcher },
+                        ]}
+                        onDismiss={() => dismissNotice(noticeKey)}
+                      />
+                    );
+                  })}
+                  {orchestratorFailure ? (
+                    <OrchestratorRecoveryNotice
+                      key={orchestratorFailure.messageId}
+                      title={gt("Send failed · Draft recovered")}
+                      text={orchestratorFailure.text}
+                      detail={orchestratorFailure.reason}
+                      actions={[
+                        {
+                          label: gt("Edit recovered draft"),
+                          disabled: recoveryBlocked,
+                          onPress: () => inputRef.current?.focus(),
+                        },
+                        {
+                          label: gt("Clear message"),
+                          disabled: recoveryBlocked,
+                          onPress: () => {
+                            if (inFlight.current) return;
+                            dismissOrchestratorFailure(
+                              dispatcherDraftKey,
+                              orchestratorFailure.messageId,
+                              true,
+                            );
+                            clearThreadComposerError(
+                              dispatcherDraftKey,
+                              orchestratorFailure.messageId,
+                            );
+                          },
+                        },
+                      ]}
+                      onDismiss={() => {
+                        dismissOrchestratorFailure(
+                          dispatcherDraftKey,
+                          orchestratorFailure.messageId,
+                        );
+                        clearThreadComposerError(dispatcherDraftKey, orchestratorFailure.messageId);
+                      }}
+                    />
+                  ) : null}
+                  {unknown.map((message) => {
+                    const noticeKey = JSON.stringify([threadKey, "delivery", message.messageId]);
+                    if (dismissedNotices.has(noticeKey)) return null;
+                    const revision = threadOutboxRevision(message.messageId);
+                    const disabled = recoveryBlocked || dispatching[message.messageId] === true;
+                    return (
+                      <OrchestratorRecoveryNotice
+                        key={noticeKey}
+                        title={gt("Delivery unknown")}
+                        text={recoverOrchestratorDraft(message.text)}
+                        actions={[
+                          {
+                            label: gt("Resend"),
+                            disabled: disabled || !canQueue,
+                            onPress: () => recoverUnknown(message, revision, "resend"),
+                          },
+                          {
+                            label: gt("Add to message"),
+                            disabled,
+                            onPress: () => recoverUnknown(message, revision, "add"),
+                          },
+                          {
+                            label: gt("Clear message"),
+                            disabled,
+                            onPress: () => recoverUnknown(message, revision, "clear"),
+                          },
+                        ]}
+                        onDismiss={() => dismissNotice(noticeKey)}
+                      />
+                    );
+                  })}
+                </>
+              ) : null}
+              {target && !clarification.active ? (
                 <DispatcherReceipt thread={target} latestSubmitted={lastSubmitted} />
               ) : null}
             </View>
@@ -479,6 +717,31 @@ export function OrchestratorComposer(props: {
         )}
         <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
+          {clarification.active || continuingUnknown ? (
+            <View className="flex-row items-center justify-between gap-2">
+              <Text className="flex-1 text-sm text-foreground-muted">
+                {clarification.active
+                  ? gt("Completing your message")
+                  : gt("Editing an unconfirmed message")}
+              </Text>
+              <Button
+                label={clarification.active ? gt("Back to composer") : gt("Discard this draft")}
+                tone="text"
+                size="compact"
+                disabled={recoveryBlocked}
+                onPress={() =>
+                  void runComposerAction(async () => {
+                    if (clarification.active) {
+                      await inputRef.current?.flushPendingInput();
+                      clarification.cancel();
+                    } else if (recoveryDraftKey) {
+                      clearComposerDraft(recoveryDraftKey);
+                    }
+                  }, gt("Could not close this draft."))
+                }
+              />
+            </View>
+          ) : null}
           {/* The composer grows upward from the keyboard; the surface's top-anchored height
               animation would swing it the wrong way. */}
           <ComposerSurface
@@ -514,14 +777,14 @@ export function OrchestratorComposer(props: {
                 />
                 <Text className="text-xs text-foreground-muted">
                   {attachmentBlockReason ??
-                    gt(
-                      "The dispatcher receives these images. Requests it forwards may carry only text.",
-                    )}
+                    gt("The dispatcher can give the destination a reference to these images.")}
                 </Text>
               </View>
             ) : null}
             <ComposerEditor
+              key={draftKey}
               ref={inputRef}
+              autoFocus={clarification.active !== null || continuingUnknown}
               multiline
               value={text}
               onChangeText={(value) => setComposerDraftText(draftKey, value)}
@@ -537,17 +800,27 @@ export function OrchestratorComposer(props: {
                   end: paste.selection.start + paste.text.length,
                 });
               }}
-              onPasteImages={(uris) => {
-                if (inFlight.current || draftBlocked) return;
-                setPendingImageCount((count) => count + uris.length);
-                void nativeImageSubmit
-                  .pasteImages(uris)
-                  .finally(() => setPendingImageCount((count) => count - uris.length));
-              }}
-              onPasteImagesPending={(delta) => setPendingImageCount((count) => count + delta)}
+              onPasteImages={
+                clarification.active
+                  ? undefined
+                  : (uris) => {
+                      if (inFlight.current || draftBlocked) return;
+                      setPendingImageCount((count) => count + uris.length);
+                      void nativeImageSubmit
+                        .pasteImages(uris)
+                        .finally(() => setPendingImageCount((count) => count - uris.length));
+                    }
+              }
+              onPasteImagesPending={
+                clarification.active
+                  ? undefined
+                  : (delta) => setPendingImageCount((count) => count + delta)
+              }
               readResetGeneration={readResetGeneration}
               readOnly={saving || draftBlocked || voice.freezesEditor}
-              placeholder={gt("What should I route?")}
+              placeholder={
+                clarification.active ? gt("Finish your message") : gt("What should I route?")
+              }
               enterBehavior="newline"
               contentInsetVertical={8}
               style={{ height: editorHeight }}
@@ -581,7 +854,7 @@ export function OrchestratorComposer(props: {
               // One fixed-height row: a long model name truncates instead of wrapping the controls.
               <View className="h-11 flex-row items-center">
                 <View className="min-w-0 flex-1 items-start">
-                  {target ? (
+                  {target && !clarification.active ? (
                     <ComposerInlineControl
                       label={modelLabel}
                       accessibilityLabel={gt("Choose dispatcher model")}

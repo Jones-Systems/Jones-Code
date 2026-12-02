@@ -9,13 +9,17 @@ export function orchestratorDraftKey(target: OrchestratorDraftTarget): string {
   return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId]);
 }
 
+export function orchestratorRecoveryDraftKey(target: OrchestratorDraftTarget): string {
+  return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId, "recovery"]);
+}
+
 export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
   if (!key.startsWith(SCOPED_DRAFT_PREFIX)) return null;
   try {
     const pair: unknown = JSON.parse(key.slice(SCOPED_DRAFT_PREFIX.length));
     if (
       !Array.isArray(pair) ||
-      pair.length !== 2 ||
+      (pair.length !== 2 && !(pair.length === 3 && pair[2] === "recovery")) ||
       typeof pair[0] !== "string" ||
       pair[0] === "" ||
       typeof pair[1] !== "string" ||
@@ -43,6 +47,9 @@ export function orchestratorRequest(text: string, requestId: string): string {
     "Reuse threads via t3_thread_send with their existing settings and expectedThreadCreatedAt when available. " +
     "For new work, use t3_thread_launch with Gemini Mode and a Gemini/Antigravity model verified in the destination catalog. " +
     "Ask here if the route is ambiguous or Gemini is unavailable. " +
+    "If the iPhone message seems cut off, incomplete, or materially ambiguous, ask one free-text question with t3_request_user_response (omit choices) and wait for the owner. " +
+    "If a destination needs a pasted image, give it the dispatcher thread ID, the message ID, and a brief image description so it can inspect the original without copying it. " +
+    "For an uncertain resend or continuation, reconcile routing under the original request ID before acting. If it was routed, report that receipt. If still unknown, ask before routing. " +
     "Use clientRequestId <request-id>:<action> for each operation. Reconcile unknown delivery before retrying. " +
     "Reply with one sentence stating the outcome and linking the destination when known, then these exact bullets with live values:\n" +
     "- **Destination:** Thread and environment\n" +
