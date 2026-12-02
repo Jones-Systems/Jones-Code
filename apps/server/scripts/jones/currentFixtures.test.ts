@@ -277,6 +277,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 177, name: "DirectRemoteChildSends" },
           { id: 178, name: "RemoteAdmissionQuestionAnswers" },
           { id: 179, name: "ThreadLinkMirrorRevision" },
+          { id: 180, name: "PeerLinkSourceReadGrants" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
