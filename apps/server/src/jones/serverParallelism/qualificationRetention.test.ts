@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ComputeChild, SlotResult } from "../serverCompute/processSlot.ts";
 import type { Bootstrap, Request } from "../serverCompute/protocol.ts";
+import { ComputeSupervisor } from "../serverCompute/supervisor.ts";
+import { NativeGenerationEvidence } from "./nativeGenerationEvidence.ts";
 import type { ComputeObservation } from "./observations.ts";
 import type { NativePoolObservation } from "./resourceSamples.ts";
 import type { WriterPacing } from "./writerPacing.ts";
@@ -324,6 +326,7 @@ function milestoneController() {
       return queue.map((item) => item.milestone.kind);
     },
     wait: async (ms: number, signal: AbortSignal) => {
+      if (ms === 10 && signal.aborted) return;
       if (signal.aborted) throw new Error("aborted");
       if (ms === 3_000) {
         await edge({ kind: "stable-wait", ordinal: ++stableWaits }, signal);
@@ -898,6 +901,48 @@ it("observes startup rejection before the replacement-pool milestone without adv
     expect(owned.clock.samplerAborted).toBe(true);
     if (failure) throw combined;
   }
+});
+
+it("preserves the normal-path drain failure when finalizer shutdown fails", async () => {
+  const owned = fixture();
+  const signal = new AbortController();
+  const drainFailure = new Error("normal evidence drain failed");
+  const shutdownFailure = new Error("finalizer shutdown failed");
+  const stopAndDrain = NativeGenerationEvidence.prototype.stopAndDrain;
+  const drain = vi
+    .spyOn(NativeGenerationEvidence.prototype, "stopAndDrain")
+    .mockImplementationOnce(async function (this: NativeGenerationEvidence) {
+      await stopAndDrain.call(this);
+      throw drainFailure;
+    });
+  const shutdownPool = ComputeSupervisor.prototype.shutdown;
+  const shutdown = vi.spyOn(ComputeSupervisor.prototype, "shutdown");
+  shutdown.mockImplementation(async function (this: ComputeSupervisor) {
+    await shutdownPool.call(this);
+    throw shutdownFailure;
+  });
+  const driver = observed(
+    runNativeQualification({
+      count: 2,
+      directory: "/synthetic/shutdown-failure",
+      command: { file: "/synthetic/node", args: [], env: {}, build: "a".repeat(64) },
+      signal: signal.signal,
+      sample: owned.clock.sample,
+    }),
+  );
+  const controlling = observed(owned.clock.run(driver, () => {}));
+  cleanupFixture = () => owned.finish(driver, controlling, signal);
+  const outcome = await controlling;
+  const finish = owned.finish(driver, controlling, signal);
+  if (outcome.kind !== "rejected") {
+    await finish;
+    throw new Error("Expected qualification to reject at shutdown");
+  }
+  await expect(finish).rejects.toMatchObject({ errors: [outcome.cause] });
+  expect(drain).toHaveBeenCalledTimes(2);
+  expect(shutdown).toHaveBeenCalledTimes(1);
+  expect(outcome.cause).toBeInstanceOf(AggregateError);
+  expect(outcome.cause).toMatchObject({ errors: [drainFailure, shutdownFailure] });
 });
 
 it("latches independent stream overflow and preserves order after later phases", () => {

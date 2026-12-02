@@ -280,12 +280,9 @@ async function cliScratch(t) {
   return NodeFSP.realpath(scratch);
 }
 
-NodeTest.test("qualify.mjs passes capped churn windows to the native harness", async (t) => {
-  const scratch = await cliScratch(t);
+async function qualifyCli(scratch, harness, baselinePath) {
   const manifestPath = NodePath.join(scratch, "manifest.json");
-  const baselinePath = NodePath.join(scratch, "baseline.json");
   const output = NodePath.join(scratch, "native.json");
-  const reference = baseline({ capped: [1_234, 2_345] });
   await NodeFSP.writeFile(
     manifestPath,
     JSON.stringify({
@@ -296,17 +293,13 @@ NodeTest.test("qualify.mjs passes capped churn windows to the native harness", a
       build: "b".repeat(64),
     }),
   );
-  await NodeFSP.writeFile(baselinePath, JSON.stringify(reference));
   const overrides = {
-    "nativeQualification.ts": asModule(`export async function runNativeQualification(options) {
-      options.onShutdown();
-      return { predicates: ${JSON.stringify(allNativePass)}, observedChurn: options.baselineChurn };
-    }`),
+    "nativeQualification.ts": asModule(harness),
     "workerCommand.ts": asModule("export const minimalWorkerEnvironment = () => ({});"),
   };
   const result = cli(
     "./qualify.mjs",
-    [manifestPath, output, binding.profile, baselinePath],
+    [manifestPath, output, binding.profile, ...(baselinePath ? [baselinePath] : [])],
     {
       TMPDIR: scratch,
       JONES_SP_SOURCE_SHA: source,
@@ -322,11 +315,57 @@ NodeTest.test("qualify.mjs passes capped churn windows to the native harness", a
     } });
   `,
   );
-  NodeAssert.equal(result.status, 0, result.stderr);
+  NodeAssert.ifError(result.error);
   const receipt = JSON.parse(await NodeFSP.readFile(output, "utf8"));
+  return { result, receipt };
+}
+
+NodeTest.test("qualify.mjs passes capped churn windows to the native harness", async (t) => {
+  const scratch = await cliScratch(t);
+  const baselinePath = NodePath.join(scratch, "baseline.json");
+  const reference = baseline({ capped: [1_234, 2_345] });
+  await NodeFSP.writeFile(baselinePath, JSON.stringify(reference));
+  const { result, receipt } = await qualifyCli(
+    scratch,
+    `export async function runNativeQualification(options) {
+      options.onShutdown();
+      return { predicates: ${JSON.stringify(allNativePass)}, observedChurn: options.baselineChurn };
+    }`,
+    baselinePath,
+  );
+  NodeAssert.equal(result.status, 0, result.stderr);
   NodeAssert.equal(receipt.baselineUsable, true);
   NodeAssert.deepEqual(receipt.observedChurn, reference.cappedChurnWindows);
 });
+
+NodeTest.test(
+  "qualify.mjs preserves nested errors and causes in the failure receipt",
+  async (t) => {
+    const { result, receipt } = await qualifyCli(
+      await cliScratch(t),
+      `export async function runNativeQualification() {
+      throw new AggregateError([
+        new Error("evidence drain failed"),
+        new AggregateError([
+          new Error("captured exit unavailable", { cause: new Error("observer disconnected") }),
+        ], "shutdown failed"),
+      ], "qualification failed");
+    }`,
+    );
+    NodeAssert.equal(result.status, 1, result.stderr);
+    NodeAssert.equal(receipt.outcome, "failed");
+    NodeAssert.equal(
+      receipt.error,
+      [
+        "AggregateError: qualification failed",
+        "  - Error: evidence drain failed",
+        "  - AggregateError: shutdown failed",
+        "    - Error: captured exit unavailable",
+        "      Caused by: Error: observer disconnected",
+      ].join("\n"),
+    );
+  },
+);
 
 // Synthetic children leave the real CLI's command, evidence and retirement fan-in in place.
 function mockCiCommands(
@@ -434,11 +473,29 @@ async function ciReceipt(t, scope, overrides = {}) {
   return { result, receipt };
 }
 
+async function assertMatrixTallies(matrices) {
+  NodeAssert.deepEqual(
+    matrices.map(({ name }) => name),
+    ["calibration-matrix-laptop", "calibration-matrix-vps"],
+  );
+  for (const entry of matrices) {
+    const matrix = JSON.parse(await NodeFSP.readFile(entry.path, "utf8"));
+    NodeAssert.equal(entry.name, `calibration-matrix-${matrix.profile}`);
+    for (const field of ["usableBaselines", "expectedPairings", "predicates", "forms"])
+      NodeAssert.deepEqual(entry[field], matrix[field], `${entry.name} ${field}`);
+    NodeAssert.equal("pairings" in entry, false);
+  }
+}
+
 NodeTest.test(
   "calibration CI records incomplete churn evidence without a definitive recommendation",
   async (t) => {
     const { result, receipt } = await ciReceipt(t, "calibration", { missingChurn: true });
+    await assertMatrixTallies(receipt.matrices);
     NodeAssert.equal(receipt.matrices[0].complete, false);
+    NodeAssert.equal(receipt.matrices[0].predicates.churnThroughput.unknown, 10);
+    NodeAssert.equal(receipt.matrices[0].forms.churnDuration.everyWindow.unknown, 10);
+    NodeAssert.equal(receipt.matrices[1].predicates.churnThroughput.unknown, 0);
     NodeAssert.deepEqual(receipt.matrices[0].recommendation.churnDuration, {
       result: "inconclusive",
       form: null,
@@ -466,6 +523,7 @@ NodeTest.test(
     const { result, receipt } = await ciReceipt(t, "calibration");
     NodeAssert.equal(result.status, 0, result.stderr);
     NodeAssert.equal(receipt.outcome, "recorded");
+    await assertMatrixTallies(receipt.matrices);
     NodeAssert.equal(receipt.reports.length, 12);
     NodeAssert.ok(receipt.reports.every((report) => report.cleanupProved));
     NodeAssert.equal(receipt.predicates?.cleanupProved, true);

@@ -545,6 +545,10 @@ try {
         name,
         path,
         complete: matrix.complete === true,
+        usableBaselines: matrix.usableBaselines,
+        expectedPairings: matrix.expectedPairings,
+        predicates: matrix.predicates,
+        forms: matrix.forms,
         recommendation: matrix.recommendation ?? null,
       });
     }
