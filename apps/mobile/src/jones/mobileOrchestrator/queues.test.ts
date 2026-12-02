@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -48,11 +49,12 @@ describe("mobile Orchestrator queues", () => {
     const earlier = thread("earlier", 1_000, { lastVisitedAt: at(0) });
     const latest = thread("latest", 500);
     const legacy = thread("legacy-unknown-end", null);
+    const nearlyAnHourOld = thread("nearly-an-hour-old", 59 * 60 * 1000 + 59_000);
     const expired = thread("expired", FINISHED_WINDOW_MS);
     const queued = thread("queued", 100);
-    const ts = [earlier, latest, legacy, expired, queued];
+    const ts = [earlier, latest, legacy, expired, queued, nearlyAnHourOld];
     const queue = (time: number) => orchestratorQueues(ts, time, (row) => row === queued).done;
-    expect(queue(now)).toEqual([latest, earlier]);
+    expect(queue(now)).toEqual([latest, earlier, nearlyAnHourOld]);
     expect(queue(now + FINISHED_WINDOW_MS - 1_000)).toEqual([latest]);
   });
 
@@ -71,6 +73,30 @@ describe("mobile Orchestrator queues", () => {
       () => false,
     );
     expect(result.input).toEqual([descendant, approval, question]);
+    expect(result.done).toEqual([]);
+  });
+
+  it("keeps an active dispatcher question visible and sorts by when the question was asked", () => {
+    const olderQuestion = thread("older-question", null, {
+      updatedAt: at(0),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("older"),
+        kind: "user_input",
+        createdAt: at(3_000),
+      },
+    });
+    const dispatcher = thread("dispatcher", null, {
+      status: "waiting",
+      activeRunId: RunId.make("dispatching"),
+      updatedAt: at(1_000),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("routing-question"),
+        kind: "user_input",
+        createdAt: at(1_000),
+      },
+    });
+    const result = orchestratorQueues([olderQuestion, dispatcher], now, () => false);
+    expect(result.input).toEqual([dispatcher, olderQuestion]);
     expect(result.done).toEqual([]);
   });
 
