@@ -192,7 +192,7 @@ export async function makeDisclosure(git: Git, root: string, denied: readonly st
     return new Set(eligible.filter((path) => !ignoredPaths.has(path)));
   }
 
-  return { excludes, filter, state: (path: string) => fileState(root, path) };
+  return { excludes, filter, ignored, state: (path: string) => fileState(root, path) };
 }
 
 export type Disclosure = Awaited<ReturnType<typeof makeDisclosure>>;

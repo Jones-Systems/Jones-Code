@@ -6,6 +6,7 @@ import type {
   WorkReadResult,
   WorkStatusInput,
   WorkStatusResult,
+  WorkspaceSnapshotInput,
 } from "@t3tools/contracts/jones/workspaceInspection";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,8 +18,9 @@ import * as ServerConfig from "../../config.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
 import { protectedRoots } from "./disclosure.ts";
-import { makeGit } from "./git.ts";
+import { makeBoundedGit } from "./git.ts";
 import { diff, InspectionInputError, read, status } from "./inspect.ts";
+import { exportSnapshot, type SnapshotPackage } from "./snapshotExport.ts";
 import { type ExcludedCheckout, resolveWorktrees, type ThreadCheckout } from "./worktrees.ts";
 
 const MAX_THREADS = 128;
@@ -63,6 +65,10 @@ export class WorkspaceInspection extends Context.Service<
       scope: McpInvocationScope,
       input: WorkReadInput,
     ) => Effect.Effect<WorkReadResult, OrchestratorMcpFailure>;
+    readonly exportSnapshot: (
+      scope: McpInvocationScope,
+      input: WorkspaceSnapshotInput,
+    ) => Effect.Effect<SnapshotPackage, OrchestratorMcpFailure>;
   }
 >()("t3/jones/workspaceInspection/WorkspaceInspection") {}
 
@@ -174,11 +180,12 @@ const make = Effect.gen(function* () {
     scope: McpInvocationScope,
     input: WorkStatusInput,
     action: (
-      git: ReturnType<typeof makeGit>,
+      git: ReturnType<typeof makeBoundedGit>,
       resolved: Awaited<ReturnType<typeof resolveWorktrees>>,
       blocked: readonly string[],
       owner: Effect.Success<ReturnType<typeof ownership>>,
     ) => Promise<A>,
+    budgetMs = REQUEST_MS,
   ) =>
     gate.withPermits(1)(
       Effect.gen(function* () {
@@ -187,8 +194,8 @@ const make = Effect.gen(function* () {
         const owner = yield* ownership(scope, input.threadId);
         const result = yield* Effect.tryPromise({
           try: async (signal) => {
-            const deadline = performance.now() + REQUEST_MS;
-            const git = makeGit(deadline, signal);
+            const deadline = performance.now() + budgetMs;
+            const git = makeBoundedGit(deadline, signal, budgetMs === REQUEST_MS ? 2500 : 45_000);
             const blocked = await protectedRoots(protectedPaths);
             const resolved = await resolveWorktrees(
               git,
@@ -203,7 +210,7 @@ const make = Effect.gen(function* () {
             cause instanceof InspectionInputError ? invalid(cause.message) : unavailable(),
         }).pipe(
           Effect.timeoutOrElse({
-            duration: "12 seconds",
+            duration: budgetMs,
             orElse: () => Effect.fail(unavailable()),
           }),
         );
@@ -271,6 +278,30 @@ const make = Effect.gen(function* () {
         read(git, checkout(resolved, input.checkoutId), input, blocked),
       ),
     ),
+    exportSnapshot: Effect.fn("WorkspaceInspection.exportSnapshot")(function* (scope, input) {
+      if (scope.client?.linked !== true)
+        return yield* denied("Snapshot export requires an opted-in inbound peer link.");
+      return yield* run(
+        scope,
+        input,
+        (git, resolved, blocked) => {
+          const target = resolved.checkouts.find(
+            (item) =>
+              (input.checkoutId === undefined || item.checkoutId === input.checkoutId) &&
+              (input.worktreePath === undefined || item.root === input.worktreePath) &&
+              (input.checkoutId !== undefined ||
+                input.worktreePath !== undefined ||
+                item.threadIds.includes(input.threadId)),
+          );
+          if (target === undefined)
+            throw new InspectionInputError(
+              "This checkout is unavailable for the requested thread. Refresh t3_work_status.",
+            );
+          return exportSnapshot(git, target, blocked, input.includeWorkingTree ?? true);
+        },
+        90_000,
+      );
+    }),
   });
 });
 

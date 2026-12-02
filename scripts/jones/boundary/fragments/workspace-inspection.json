@@ -19,10 +19,6 @@
     },
     {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
-      "to": "apps/server/src/jones/workspaceInspection/WorkspaceInspection.ts"
-    },
-    {
-      "from": "apps/server/src/mcp/McpHttpServer.ts",
       "to": "apps/server/src/jones/workspaceInspection/tools.ts"
     },
     {
