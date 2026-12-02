@@ -360,7 +360,8 @@ export const admitOriginWake = Effect.fn("OriginStore.admitWake")(function* (
 ) {
   const store = makeOriginStore(sql);
   const row = yield* store.get(input.observationKey);
-  if (!row || row.state !== "resolved") return yield* originConflict();
+  if (!row || row.state !== "resolved" || !intent(row).registered || row.result_json === null)
+    return yield* originConflict();
   const binding = returnBinding(row);
   if (
     binding.originThreadId !== input.waiterThreadId ||

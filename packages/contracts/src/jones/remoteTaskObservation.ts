@@ -12,9 +12,8 @@ export const RemoteTaskSendProof = Schema.Struct({
 });
 export type RemoteTaskSendProof = typeof RemoteTaskSendProof.Type;
 
-const RemoteQuestionRequests = Schema.Array(
-  Schema.Struct({ requestId: RuntimeRequestId, runId: RunId }),
-).check(Schema.isMaxLength(64));
+const RemoteQuestionRequest = Schema.Struct({ requestId: RuntimeRequestId, runId: RunId });
+const RemoteQuestionRequests = Schema.Array(RemoteQuestionRequest).check(Schema.isMaxLength(64));
 
 /**
  * What a remote task needs from its delegating thread besides answers to live questions. A peer
@@ -36,6 +35,7 @@ export type RemoteTaskAttention = typeof RemoteTaskAttention.Type;
 export const RemoteBlockingQuestions = Schema.Struct({
   resumeToken: Schema.String.check(Schema.isMaxLength(16_384)),
   requests: RemoteQuestionRequests,
+  permissionApproval: Schema.optionalKey(RemoteQuestionRequest),
   attention: Schema.optional(RemoteTaskAttention),
 });
 export type RemoteBlockingQuestions = typeof RemoteBlockingQuestions.Type;

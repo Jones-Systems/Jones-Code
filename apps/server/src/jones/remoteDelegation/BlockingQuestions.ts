@@ -1,9 +1,13 @@
+import { ProviderRequestKind } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import type {
+  OrchestratorMcpRemoteWaitReason,
   OrchestrationV2AppThread,
   OrchestrationV2ProviderThread,
   OrchestrationV2ThreadProjection,
   RemoteBlockingQuestions,
   RemoteTaskAttention,
+  RemoteTaskObservation,
   RunId,
 } from "@t3tools/contracts";
 
@@ -14,6 +18,7 @@ type GoalAttention = NonNullable<RemoteTaskAttention["goal"]>;
 const TERMINAL_RUN_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
 const REQUEST_LIMIT = 64;
 const TOKEN_LIMIT = 16_384;
+const isApproval = Schema.is(ProviderRequestKind);
 
 export const runtimeRequestRun = (
   records: Pick<OrchestrationV2ThreadProjection, "nodes" | "runs">,
@@ -63,12 +68,23 @@ export const blockingQuestions = (
 ): RemoteBlockingQuestions | undefined => {
   const requests: Array<Request> = [];
   const asked: Array<Request> = [];
+  const approvals: Array<Request> = [];
   for (const request of records.runtimeRequests) {
-    if (request.kind !== "user_input" || request.status !== "pending") continue;
+    if (request.status !== "pending") continue;
     const mode = request.responseCapability.type;
     if (mode !== "live" && mode !== "message") continue;
     const runId = runtimeRequestRun(records, request);
     if (ownedRunIds !== undefined && (runId == null || !ownedRunIds.has(runId))) continue;
+    if (request.kind !== "user_input") {
+      if (
+        mode === "live" &&
+        isApproval(request.kind) &&
+        runId != null &&
+        records.runs.some((run) => run.id === runId && !TERMINAL_RUN_STATUSES.includes(run.status))
+      )
+        approvals.push({ requestId: request.id, runId });
+      continue;
+    }
     if (mode === "message") {
       // Attention is advisory. One it cannot attribute or fit is left out, never a failed read.
       if (runId != null && asked.length < REQUEST_LIMIT)
@@ -81,6 +97,7 @@ export const blockingQuestions = (
   const byId = (a: Request, b: Request) => a.requestId.localeCompare(b.requestId);
   requests.sort(byId);
   asked.sort(byId);
+  const permissionApproval = approvals.sort(byId)[0];
   const liveToken = JSON.stringify(requests);
   if (liveToken.length > TOKEN_LIMIT) return undefined;
   // Without message requests the token is the one earlier peers computed, so an upgrade on either
@@ -88,8 +105,14 @@ export const blockingQuestions = (
   const askedToken = JSON.stringify({ requests, messageRequests: asked });
   const messageRequests = askedToken.length > TOKEN_LIMIT ? [] : asked;
   const goal = stoppedGoal(records, ownedRunIds);
+  const baseToken = messageRequests.length === 0 ? liveToken : askedToken;
+  const approvalToken = JSON.stringify({ baseToken, permissionApproval });
   return {
-    resumeToken: messageRequests.length === 0 ? liveToken : askedToken,
+    resumeToken:
+      permissionApproval !== undefined && approvalToken.length <= TOKEN_LIMIT
+        ? approvalToken
+        : baseToken,
+    ...(permissionApproval === undefined ? {} : { permissionApproval }),
     requests,
     ...(messageRequests.length === 0 && goal === undefined
       ? {}
@@ -106,8 +129,27 @@ export const questionsChanged = (
   resumeToken: string | undefined,
 ) =>
   resumeToken === undefined
-    ? observedQuestionCount(questions) > 0
+    ? observedQuestionCount(questions) > 0 || questions.permissionApproval !== undefined
     : questions.resumeToken !== resumeToken;
+
+export function observedWaitReason(
+  observation: RemoteTaskObservation | undefined,
+): OrchestratorMcpRemoteWaitReason | undefined {
+  if (observation === undefined) return undefined;
+  const { environmentId, threadId, blockingQuestions: questions } = observation;
+  const question = questions.requests[0] ?? questions.attention?.messageRequests[0];
+  if (question !== undefined)
+    return { kind: "user_question", environmentId, threadId, ...question };
+  if (questions.permissionApproval !== undefined)
+    return {
+      kind: "permission_approval",
+      environmentId,
+      threadId,
+      ...questions.permissionApproval,
+      action: "receiving_owner_must_approve",
+    };
+  return undefined;
+}
 
 export const GOAL_STOP: Record<GoalAttention["status"], string> = {
   paused: "is paused",

@@ -118,6 +118,7 @@ function fixture(
   sendError?: OrchestratorMcpFailure,
   options: {
     runtimeMode?: RuntimeMode;
+    originTitle?: () => string;
     send?: Orchestrator.OrchestratorMcpService["Service"]["sendToThread"];
     forwarding?: Forwarding.PeerForwarding["Service"]["call"];
     links?: Links.LinkedThreads["Service"];
@@ -138,7 +139,12 @@ function fixture(
     }),
     Layer.mock(Threads.ThreadManagementService)({
       getThreadShell: (id) =>
-        Effect.succeed(liveThreadShell(id, { runtimeMode: options.runtimeMode ?? "full-access" })),
+        Effect.sync(() => {
+          const shell = liveThreadShell(id, { runtimeMode: options.runtimeMode ?? "full-access" });
+          return id === origin && options.originTitle !== undefined
+            ? { ...shell, title: options.originTitle() }
+            : shell;
+        }),
     }),
     Layer.mock(PeerLinks.PeerLinks)({
       enabled: Effect.succeed(true),
@@ -448,6 +454,96 @@ it.effect(
         expect(result.link?.acceptance ?? null).toBe(delivery === "rejected" ? null : "offered");
       }).pipe(Effect.provide(f.layer));
     return check(rejected, "rejected").pipe(Effect.andThen(check(unknown, "unknown")));
+  },
+);
+
+it.effect.each(["held", "denied", "cancelled"] as const)(
+  "preserves a linked existing-target handoff admission in state %s",
+  (status) => {
+    const away = EnvironmentId.make("away");
+    const remoteAdmission = { id: "admission", bindingDigest: "b".repeat(64), status };
+    const f = fixture(undefined, {
+      forwarding: () =>
+        Effect.fail(
+          new OrchestratorMcpFailure({
+            code: status === "held" ? "remote_admission_pending" : "remote_admission_denied",
+            message: "Receiver decision.",
+            remoteAdmission,
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const result = yield* (yield* Handoff.ThreadHandoff).execute(
+        {
+          ...input,
+          to: { type: "existing", environmentId: away, threadId: target },
+        },
+        gate,
+      );
+      expect(result).toMatchObject({
+        delivery: status === "held" ? "not_sent" : "rejected",
+        remoteAdmission,
+        link: null,
+      });
+      expect(f.linkIds.size).toBe(0);
+    }).pipe(Effect.provide(f.layer));
+  },
+);
+
+it.effect.each(["denied", "cancelled"] as const)(
+  "records no continuation when a renamed origin retries an existing-target handoff after %s",
+  (status) => {
+    const away = EnvironmentId.make("away");
+    const request = {
+      ...input,
+      to: { type: "existing" as const, environmentId: away, threadId: target },
+    };
+    const conflict = "The same request key was used with different content.";
+    const remoteAdmission = { id: "admission", bindingDigest: "b".repeat(64), status };
+    const decodeSend = Schema.decodeUnknownSync(OrchestratorMcpThreadSendInput);
+    const sends: (typeof OrchestratorMcpThreadSendInput.Type)[] = [];
+    let title = "Original origin";
+    const f = fixture(undefined, {
+      originTitle: () => title,
+      forwarding: (_scope, tool, _environmentId, args) => {
+        if (tool.name !== "t3_thread_send")
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "capability_denied", message: "No mirror." }),
+          );
+        const send = decodeSend(args);
+        const original = sends[0];
+        sends.push(send);
+        return Effect.fail(
+          new OrchestratorMcpFailure(
+            original !== undefined &&
+              send.clientRequestId === original.clientRequestId &&
+              send.message !== original.message
+              ? { code: "request_conflict", message: conflict }
+              : {
+                  code: "remote_admission_denied",
+                  message: "Receiver closed the request.",
+                  remoteAdmission,
+                },
+          ),
+        );
+      },
+    });
+    return Effect.gen(function* () {
+      const handoffs = yield* Handoff.ThreadHandoff;
+      expect(yield* handoffs.execute(request, gate)).toMatchObject({
+        delivery: "rejected",
+        remoteAdmission,
+        link: null,
+      });
+      title = "Renamed origin";
+      const retry = yield* handoffs.execute(request, gate);
+      expect(sends).toHaveLength(2);
+      expect(sends[1]?.clientRequestId).toBe(sends[0]?.clientRequestId);
+      expect(sends[0]?.message).toContain("Original origin");
+      expect(sends[1]?.message).toContain("Renamed origin");
+      expect(f.linkIds.size).toBe(0);
+      expect(retry).toMatchObject({ delivery: "rejected", detail: conflict, link: null });
+    }).pipe(Effect.provide(f.layer));
   },
 );
 

@@ -1,5 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import {
+  EnvironmentId,
+  ThreadId,
   NodeId,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
@@ -13,6 +15,7 @@ import {
   blockingQuestions,
   goalStopNote,
   observedQuestionCount,
+  observedWaitReason,
   questionsChanged,
 } from "./BlockingQuestions.ts";
 
@@ -149,4 +152,35 @@ it("does not report a goal that is working, waiting to resume, or still in its t
   ).toBeUndefined();
   expect(blockingQuestions(withGoal({ status: "blocked" }, "running"))?.attention).toBeUndefined();
   expect(goalStopNote(blockingQuestions(withGoal({ status: "active" })))).toBe("");
+});
+
+it("attributes a native permission approval to the receiver without exposing it as a question", () => {
+  const approval = {
+    ...request,
+    kind: "permission" as const,
+    id: RuntimeRequestId.make("permission"),
+  };
+  const blocking = blockingQuestions(records([approval]))!;
+  expect(observedQuestionCount(blocking)).toBe(0);
+  expect(questionsChanged(blocking, undefined)).toBe(true);
+  expect(questionsChanged(blocking, blocking.resumeToken)).toBe(false);
+  const environmentId = EnvironmentId.make("remote");
+  const threadId = ThreadId.make("thread:remote");
+  expect(
+    observedWaitReason({
+      schemaVersion: "t3.remote-task-observation/v1",
+      environmentId,
+      threadId,
+      originalRunId: runId,
+      blockingQuestions: blocking,
+    }),
+  ).toEqual({
+    kind: "permission_approval",
+    environmentId,
+    threadId,
+    runId,
+    requestId: approval.id,
+    action: "receiving_owner_must_approve",
+  });
+  expect(blockingQuestions(records([approval]), new Set())?.permissionApproval).toBeUndefined();
 });

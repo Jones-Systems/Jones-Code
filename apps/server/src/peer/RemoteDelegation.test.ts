@@ -763,6 +763,17 @@ const boxToolkitLayer = (thread: BoxThread) => {
   const layerLaunchCancellation = McpHttpServer.toolkitRegistration(
     LaunchCancellation.toolkit,
     Access.toLayer(LaunchCancellation.toolkit, {
+      t3_delegated_launch_lookup: Access.reads(({ projectId }) =>
+        Effect.gen(function* () {
+          const threadId = yield* Ref.get(thread.launched);
+          return {
+            state: threadId === null ? "unknown" : "created",
+            projectId,
+            threadId,
+            runId: threadId !== null && !(yield* Ref.get(thread.runless)) ? runId : null,
+          } as const;
+        }),
+      ),
       t3_delegated_launch_cancel: Access.writes(
         ({ projectId }) =>
           Effect.gen(function* () {
@@ -1983,9 +1994,10 @@ it.effect("follows an open task again after the laptop restarts", () =>
       >([]);
       const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
       // The laptop before the restart delegates, then goes away.
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
       const delegated = yield* Effect.scoped(
         Effect.gen(function* () {
-          const before = yield* makeLaptop(database, offers);
+          const before = yield* makeLaptop(database, offers, linking);
           yield* linkTo(before.links, b, "full-access");
           yield* seedParent(before);
           return yield* delegateToBox(before);
@@ -1996,9 +2008,7 @@ it.effect("follows an open task again after the laptop restarts", () =>
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
 
-      const after = yield* makeLaptop(database, offers);
-      // The link lives in the laptop's own store, so it needs linking again here.
-      yield* linkTo(after.links, b, "full-access");
+      const after = yield* makeLaptop(database, offers, linking);
       yield* after.remote.start();
       const task = yield* taskResult(after, delegated.taskId);
       expect(task).toMatchObject({ status: "completed", result: "Finished while you were away." });
@@ -3742,7 +3752,7 @@ it.effect(
         expect(originalTask).toMatchObject({
           id: delegated.taskId,
           threadId: parentThreadId,
-          status: "running",
+          status: "waiting",
           result: null,
         });
         expect(originalTask?.remoteChild).toBeUndefined();
@@ -3761,6 +3771,23 @@ it.effect(
             launch: { clientRequestId: "delegate:thread:laptop-parent:suite-on-box" },
           },
           launched: { threadId: yield* Ref.get(thread.launched), runId: null },
+        });
+        const lookup = yield* a.call("t3_delegate_task_lookup", {
+          clientRequestId: "suite-on-box",
+          environmentId: box.environmentId,
+        });
+        expect(lookup.structuredContent).toEqual({
+          outcome: "confirmed",
+          localTask: { taskId: delegated.taskId, terminalStatus: null },
+          receiverThreadId: originalIntent.launched.threadId,
+          receiverRunId: null,
+          stopDuty: "none",
+        });
+        expect(
+          (yield* a.call("task_status", { taskId: delegated.taskId })).structuredContent,
+        ).toMatchObject({
+          hasPendingQuestion: false,
+          waitReason: { kind: "reconciliation", environmentId: box.environmentId },
         });
         const originalCalls = yield* Ref.get(thread.launchCalls);
         expect(originalCalls).toHaveLength(1);
@@ -4282,7 +4309,7 @@ it.effect(
 );
 
 it.effect.each(["unsupported", "unavailable", "mismatched"] as const)(
-  "task_status leaves terminal delivery unacknowledged when fresh progress is %s",
+  "task_status retains stored progress and leaves terminal delivery unacknowledged when fresh progress is %s",
   (failure) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -4324,8 +4351,18 @@ it.effect.each(["unsupported", "unavailable", "mismatched"] as const)(
         expect(status.structuredContent).toMatchObject({
           status: "completed",
           summary: "Original completed result.",
+          latestTerminalRunId: boxRunId,
+          remoteObservation: {
+            environmentId: box.environmentId,
+            threadId: delegated.remoteChild.threadId,
+            originalRunId: boxRunId,
+            childProgress: {
+              hasPendingChildRuns: false,
+              latestTerminalRunId: boxRunId,
+              latestTerminalStatus: "completed",
+            },
+          },
         });
-        expect(status.structuredContent).not.toHaveProperty("remoteObservation");
         const after = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === delegated.taskId,
         )!;
@@ -4373,9 +4410,10 @@ it.effect("retries the startup open-task scan after a defect", () =>
         ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
       >([]);
       const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
       const delegated = yield* Effect.scoped(
         Effect.gen(function* () {
-          const before = yield* makeLaptop(database, offers);
+          const before = yield* makeLaptop(database, offers, linking);
           yield* linkTo(before.links, b, "full-access");
           yield* seedParent(before);
           return yield* delegateToBox(before);
@@ -4388,7 +4426,7 @@ it.effect("retries the startup open-task scan after a defect", () =>
       const after = yield* makeLaptop(
         database,
         offers,
-        undefined,
+        linking,
         undefined,
         undefined,
         undefined,
@@ -4402,7 +4440,6 @@ it.effect("retries the startup open-task scan after a defect", () =>
             }),
         },
       );
-      yield* linkTo(after.links, b, "full-access");
       yield* after.remote.start();
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({
         status: "completed",
@@ -4556,9 +4593,10 @@ it.effect.each(["completed", "failed"] as const)(
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
         const delegated = yield* Effect.scoped(
           Effect.gen(function* () {
-            const before = yield* makeLaptop(database, offers);
+            const before = yield* makeLaptop(database, offers, linking);
             yield* linkTo(before.links, b, "full-access");
             yield* seedParent(before);
             return yield* delegateToBox(before);
@@ -4574,7 +4612,7 @@ it.effect.each(["completed", "failed"] as const)(
         const after = yield* makeLaptop(
           database,
           offers,
-          undefined,
+          linking,
           undefined,
           (read) => {
             const { remoteObservation: _, ...legacy } = read;
@@ -4588,7 +4626,6 @@ it.effect.each(["completed", "failed"] as const)(
               }),
             ),
         );
-        yield* linkTo(after.links, b, "full-access");
         yield* after.remote.start();
         const completed = yield* taskResult(after, delegated.taskId).pipe(
           Effect.timeout(Duration.seconds(3)),
@@ -4840,7 +4877,7 @@ it.effect(
         const task = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === delegated.taskId,
         );
-        expect(task?.status).toBe("running");
+        expect(task?.status).toBe("waiting");
         expect(task?.result).toBeNull();
         expect(task?.remoteChild).toBeUndefined();
         expect(yield* Ref.get(thread.waitedFor)).toEqual([]);
@@ -4959,7 +4996,8 @@ it.effect.each(["pass", "hold", "hold-cancel", "hold-stop"] as const)(
           const status = yield* a.call("task_status", { taskId: delegated.taskId });
           expect(status.structuredContent).toMatchObject({
             status: "running",
-            hasPendingQuestion: true,
+            hasPendingQuestion: false,
+            waitReason: { kind: "admission", environmentId: box.environmentId },
             summary: "Awaiting owner approval in Box.",
           });
           const projection = yield* a.orchestrator.getThreadProjection(parentThreadId);

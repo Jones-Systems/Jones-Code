@@ -180,16 +180,25 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
         Effect.map((parent) => ({ parent, task: remoteTask(parent.subagents, taskId) })),
         Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.void }),
       );
-  const readRemoteTaskObservation = (parentThreadId: ThreadId, taskId: NodeId) =>
+  const readRemoteTaskObservation = (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    { requireOpen = false }: { readonly requireOpen?: boolean } = {},
+  ) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
           const task = (yield* readTask(parentThreadId, taskId))?.task;
-          if (task === undefined || !isOpen(task)) return undefined;
+          if (task === undefined) return undefined;
+          const open = isOpen(task);
+          if (requireOpen && !open) return undefined;
           const row = yield* readRow(parentThreadId, taskId);
           if (row === undefined) return undefined;
           const observation = yield* decodeObservation(row.observation_json);
-          return matches(task, observation) ? observation : undefined;
+          if (!matches(task, observation)) return undefined;
+          if (open) return observation;
+          if (observation.childProgress === undefined) return undefined;
+          return { ...observation, blockingQuestions: { resumeToken: "[]", requests: [] } };
         }),
       )
       .pipe(Effect.mapError(failed));

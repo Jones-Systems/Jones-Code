@@ -115,6 +115,7 @@ export const make = Effect.gen(function* () {
     readOnly: boolean,
     expectedGeneration?: string,
     handoffFingerprintInput?: string,
+    recordLinkMetadata?: false,
   ) {
     const waiterGeneration =
       scope.thread &&
@@ -509,6 +510,8 @@ export const make = Effect.gen(function* () {
       toolName === "t3_thread_links" ||
       toolName === "t3_thread_request_observe" ||
       (toolName === "t3_thread_wait" && args.remoteTaskSend !== undefined) ||
+      (toolName === "t3_pending_request" && args.action === "respond") ||
+      toolName === "t3_delegated_launch_lookup" ||
       toolName === "t3_delegated_launch_cancel" ||
       toolName === "t3_delegated_task_stop"
     )
@@ -599,6 +602,7 @@ export const make = Effect.gen(function* () {
               environmentId,
               tool: toolName,
               ...(generation === undefined ? {} : { expectedGeneration: generation }),
+              ...(recordLinkMetadata === false ? { recordLinkMetadata } : {}),
               arguments: args,
               limits,
               ...(origin === undefined ? {} : { origin }),
