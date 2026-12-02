@@ -163,25 +163,28 @@ const boxThreadsWith = (
         if (shell === null) return yield* Effect.die(`The box has no thread ${input.threadId}`);
         const capture = yield* SendCommit;
         const threadCreatedAt = capture?.expectedThreadCreatedAt;
-        return yield* receipts.accept(
+        yield* Ref.update(seen, (current) => ({ ...current, sends: [...current.sends, input] }));
+        const result = yield* receipts.accept(
           shell.createdAt,
           { runId: boxRun, status: "running", delivery: "started" },
-          Ref.update(seen, (current) => ({
-            ...current,
-            sends: [...current.sends, input],
-            sendProofs:
-              capture === undefined || threadCreatedAt === undefined
-                ? current.sendProofs
-                : [
-                    ...current.sendProofs,
-                    {
-                      clientRequestId: capture.clientRequestId,
-                      requestDigest: capture.requestDigest,
-                      threadCreatedAt,
-                    },
-                  ],
-          })).pipe(Effect.as({ run: run("running"), delivery: "started" } as never)),
+          capture === undefined || threadCreatedAt === undefined
+            ? Effect.void
+            : Ref.update(seen, (current) => ({
+                ...current,
+                sendProofs: [
+                  ...current.sendProofs,
+                  {
+                    clientRequestId: capture.clientRequestId,
+                    requestDigest: capture.requestDigest,
+                    threadCreatedAt,
+                  },
+                ],
+              })),
         );
+        return {
+          run: { id: result.runId, status: result.status },
+          delivery: result.delivery,
+        } as never;
       }),
     dispatch: (command) =>
       Ref.update(seen, (current) => ({

@@ -6,6 +6,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
 import {
   decodeReturnBinding,
+  decodeLaunchResult,
   encodeIntent,
   encodeLaunchResult,
   intent,
@@ -31,9 +33,6 @@ import {
 } from "./OriginStore.ts";
 
 const encodeGrant = Schema.encodeSync(Schema.fromJsonString(Review.RemoteAdmissionGrant));
-const decodeLaunchResult = Schema.decodeEffect(
-  Schema.fromJsonString(Review.RemoteAdmissionLaunchResult),
-);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 export const FALLBACK_MS = 600_000;
@@ -95,7 +94,7 @@ const make = Effect.gen(function* () {
     const binding = returnBinding(row);
     const messageId = MessageId.make(yield* random.uuidV4());
     const summary = `Linked launch result: ${result.outcome}`;
-    const detail = `Data from linked environment ${row.peer_environment_id}. Creation: ${result.stages.creation}; availability: ${result.stages.availability}; initial message: ${result.stages.initialMessage}; provider: ${result.stages.providerProgress}. Admission: ${row.admission_id ?? "unavailable"}. Confirmed created thread: ${result.stages.creation === "confirmed" ? (result.threadId ?? "unavailable") : "unconfirmed"}.`;
+    const detail = `Data from linked environment ${row.peer_environment_id}. ${Delivery.launchResultDetail(result)} Admission: ${row.admission_id ?? "unavailable"}. Confirmed created thread: ${result.stages.creation === "confirmed" ? (result.threadId ?? "unavailable") : "unconfirmed"}.`;
     yield* orchestrator
       .dispatch({
         type: "message.dispatch",
@@ -165,7 +164,7 @@ const make = Effect.gen(function* () {
     peer: Bindings.OriginPeerBinding,
     row: ObservationRow,
   ) {
-    if (delivery.isSending(row.observation_key)) return;
+    if (delivery.isSending(row.observation_key) || intent(row).legacyWire) return;
     if (row.kind === "retry" && !(yield* registerRetry(peer, row))) return;
     if (row.state === "intent" || row.state === "pending") {
       const observed =
@@ -178,15 +177,31 @@ const make = Effect.gen(function* () {
               Review.RemoteAdmissionObservation,
             );
       if (!(yield* current(peer))) return;
-      if (observed.admission)
-        yield* sql`UPDATE jones_remote_origin_observations SET admission_id = COALESCE(admission_id,${observed.admission.id}) WHERE observation_key = ${row.observation_key}`;
-      if (observed.result)
-        yield* store.resolve(
-          row.observation_key,
-          observed.result,
-          observed.admission?.id ?? null,
-          yield* now,
+      // Unknown evidence while the receiver can still make progress is provisional.
+      const resolved =
+        observed.result?.outcome === "unknown" &&
+        (observed.admission === null ||
+          ["evaluating", "held", "passed", "approved", "dispatching"].includes(
+            observed.admission.status,
+          ))
+          ? undefined
+          : observed.result;
+      if (observed.admission || resolved) {
+        const timestamp = yield* now;
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            if (observed.admission)
+              yield* store.observeAdmission(row.observation_key, observed.admission, timestamp);
+            if (resolved)
+              yield* store.resolve(
+                row.observation_key,
+                resolved,
+                observed.admission?.id ?? null,
+                timestamp,
+              );
+          }),
         );
+      }
     }
     const fresh = yield* store.get(row.observation_key);
     if (!fresh) return;
@@ -194,10 +209,14 @@ const make = Effect.gen(function* () {
     const committed = yield* store.get(row.observation_key);
     if (
       !committed ||
+      !intent(committed).registered ||
+      committed.link_generation !== peer.generation ||
+      committed.session_id !== peer.receiverSessionId ||
       intent(committed).acknowledged ||
       !["delivered", "suppressed"].includes(committed.state)
     )
       return;
+    if (!(yield* current(peer))) return;
     const disposition = committed.state === "delivered" ? "delivered" : "suppressed";
     if (committed.kind === "recovered_notice")
       yield* call(
@@ -225,6 +244,17 @@ const make = Effect.gen(function* () {
         store.updateIntent(committed.observation_key, { acknowledged: true }, yield* now),
       );
   });
+  // Individual admission/observation failures do not own the peer's delivery loop.
+  const isolateRow = <E>(row: ObservationRow, effect: Effect.Effect<void, E>) =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logDebug("Origin launch observation row deferred.", {
+              observationKey: row.observation_key,
+            }),
+      ),
+    );
   const discover = Effect.fn("OriginCoordinator.discover")(function* (
     peer: Bindings.OriginPeerBinding,
     status: Review.RemoteAdmissionPeerStatus,
@@ -245,19 +275,26 @@ const make = Effect.gen(function* () {
         (row) =>
           row.kind === "launch" &&
           row.admission_id === null &&
+          !intent(row).legacyWire &&
           !delivery.isSending(row.observation_key),
       )) {
-        const observed = yield* call(
-          peer,
-          "t3_remote_admission_observe",
-          { clientRequestId: root.client_request_id },
-          Review.RemoteAdmissionObservation,
-        );
         if (!(yield* current(peer))) return;
-        if (observed.admission) {
-          yield* sql`UPDATE jones_remote_origin_observations SET admission_id = ${observed.admission.id} WHERE observation_key = ${root.observation_key} AND admission_id IS NULL`;
-          root.admission_id = observed.admission.id;
-        }
+        yield* isolateRow(
+          root,
+          Effect.gen(function* () {
+            const observed = yield* call(
+              peer,
+              "t3_remote_admission_observe",
+              { clientRequestId: root.client_request_id },
+              Review.RemoteAdmissionObservation,
+            );
+            if (!(yield* current(peer)) || observed.admission === null) return;
+            yield* sql.withTransaction(
+              store.observeAdmission(root.observation_key, observed.admission, yield* now),
+            );
+            root.admission_id = observed.admission.id;
+          }),
+        );
       }
     }
     for (const attempt of status.attempts) {
@@ -267,39 +304,44 @@ const make = Effect.gen(function* () {
       const existing = yield* store.get(key);
       // The register reply can be lost after the receiver advanced. Reconcile
       // our existing durable identity instead of waiting for "prepared" again.
-      if (attempt.state !== "prepared" && (!existing || intent(existing).registered)) continue;
+      // Existing retry rows have already had their registration attempt this pass.
+      if (existing || attempt.state !== "prepared") continue;
       const root = rows.find(
         (row) => row.kind === "launch" && row.admission_id === attempt.rootAdmissionId,
       );
       const predecessor = rows.find((row) => row.admission_id === attempt.predecessorAdmissionId);
       if (!root || !predecessor || !(yield* store.anchor(root.root_observation_key))) continue;
       const timestamp = yield* now;
-      const row = yield* sql.withTransaction(
-        store.prepareInTransaction({
-          ...root,
-          observation_key: key,
-          kind: "retry",
-          root_observation_key: root.root_observation_key,
-          predecessor_observation_key: predecessor.observation_key,
-          client_request_id: attempt.attemptId,
-          receiver_namespace: `admission-retry:${attempt.predecessorAdmissionId}`,
-          admission_id: attempt.childAdmissionId,
-          attempt_id: attempt.attemptId,
-          result_json: null,
-          state: "intent",
-          created_at: timestamp,
-          updated_at: timestamp,
-          terminal_at: null,
-          intent_json: encodeIntent({
-            phase: "prepared",
-            fingerprint: attempt.attemptId,
-            registered: false,
-            acknowledged: false,
-            limits: intent(root).limits ?? Bindings.protocolLimits,
-          }),
+      const row: ObservationRow = {
+        ...root,
+        observation_key: key,
+        kind: "retry",
+        root_observation_key: root.root_observation_key,
+        predecessor_observation_key: predecessor.observation_key,
+        client_request_id: attempt.attemptId,
+        receiver_namespace: `admission-retry:${attempt.predecessorAdmissionId}`,
+        admission_id: attempt.childAdmissionId,
+        attempt_id: attempt.attemptId,
+        result_json: null,
+        state: "intent",
+        created_at: timestamp,
+        updated_at: timestamp,
+        terminal_at: null,
+        intent_json: encodeIntent({
+          phase: "prepared",
+          fingerprint: attempt.attemptId,
+          registered: false,
+          acknowledged: false,
+          limits: intent(root).limits ?? Bindings.protocolLimits,
         }),
+      };
+      yield* isolateRow(
+        row,
+        sql.withTransaction(store.prepareInTransaction(row)).pipe(
+          Effect.flatMap((prepared) => registerRetry(peer, prepared)),
+          Effect.asVoid,
+        ),
       );
-      yield* registerRetry(peer, row);
     }
     for (const notice of status.notices) {
       if (!(yield* current(peer))) return;
@@ -347,21 +389,25 @@ const make = Effect.gen(function* () {
           terminal_at: null,
         }),
       );
-      if (!intent(row).registered) {
-        yield* call(
-          peer,
-          "t3_remote_admission_notice_register",
-          {
-            receiverEnvironmentId: peer.environmentId,
-            admissionId: notice.admissionId,
-            recoveredRevision: notice.recoveredRevision,
-            observationKey: key,
-          },
-          Review.RemoteAdmissionNoticeRegisterResult,
+      if (!intent(row).registered)
+        yield* isolateRow(
+          row,
+          Effect.gen(function* () {
+            yield* call(
+              peer,
+              "t3_remote_admission_notice_register",
+              {
+                receiverEnvironmentId: peer.environmentId,
+                admissionId: notice.admissionId,
+                recoveredRevision: notice.recoveredRevision,
+                observationKey: key,
+              },
+              Review.RemoteAdmissionNoticeRegisterResult,
+            );
+            if (yield* current(peer))
+              yield* sql.withTransaction(store.updateIntent(key, { registered: true }, timestamp));
+          }),
         );
-        if (yield* current(peer))
-          yield* sql.withTransaction(store.updateIntent(key, { registered: true }, timestamp));
-      }
     }
   });
   const run = Effect.fn("OriginCoordinator.run")(function* (
@@ -433,7 +479,8 @@ const make = Effect.gen(function* () {
       // Resume registration from local durable intent before discovery (including
       // a long poll). A lost accepted reply must not depend on re-listing a child.
       for (const row of rows) {
-        if (row.kind === "retry" && !intent(row).registered) yield* follow(peer, row);
+        if (row.kind === "retry" && !intent(row).registered)
+          yield* isolateRow(row, follow(peer, row));
       }
       if (projection) {
         const status = yield* call(
@@ -488,7 +535,8 @@ const make = Effect.gen(function* () {
       relevant ||= pendingRows.some((row) => ["intent", "pending", "resolved"].includes(row.state));
       for (const row of pendingRows) {
         if (!(yield* current(peer))) return;
-        yield* follow(peer, row);
+        if (row.kind !== "retry" || intent(row).registered)
+          yield* isolateRow(row, follow(peer, row));
       }
       if (!relevant) return;
       yield* Effect.race(Effect.sleep(longPoll ? 1_000 : FALLBACK_MS), Queue.take(wakeup));
@@ -497,13 +545,19 @@ const make = Effect.gen(function* () {
   const reconcile = Effect.fn("OriginCoordinator.reconcile")(
     function* () {
       if (!(yield* store.available)) return;
+      const retained = yield* store.list();
+      // A committed result already belongs to its original waiter. Its local
+      // delivery survives an expired or replaced link, even before peer discovery.
+      for (const row of retained) {
+        if (row.state === "resolved") yield* isolateRow(row, wake(row));
+      }
       for (const peer of yield* bindings.relevant()) {
-        const retained = yield* store.list();
         for (const row of retained) {
           if (
             row.peer_environment_id !== peer.environmentId ||
             row.link_generation === peer.generation ||
             !["intent", "pending"].includes(row.state) ||
+            intent(row).legacyWire ||
             delivery.isSending(row.observation_key)
           )
             continue;
@@ -527,7 +581,7 @@ const make = Effect.gen(function* () {
             timestamp,
           );
           const resolved = yield* store.get(row.observation_key);
-          if (resolved) yield* wake(resolved);
+          if (resolved) yield* isolateRow(resolved, wake(resolved));
         }
         const old = running.get(peer.environmentId);
         if (old?.generation === peer.generation) {

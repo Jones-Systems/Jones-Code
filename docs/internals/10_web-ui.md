@@ -90,3 +90,12 @@ that calls no hook. Lint misses some bailouts, notably `try` with `finally` and
 compiles every file and fails on any skip. Async handlers rarely need `try`: an
 atom command settles into a result, so cleanup can follow the `await`. `useStableCallback` still
 marks handlers that leave a large component, as described above.
+
+## Thread order keys across client versions
+
+Rows without a stored active order key sort by a key implied from their creation time. Clients
+from before that change sort keyless rows first and cannot place a thread between two keys of the
+`"0"` tier that implied keys use, so they can show a newer client's placement in a different
+order. Their next move in that lane rewrites it in their own view, and both views then converge.
+Do not tighten the reorder request schema or avoid `"0"`-tier keys to prevent this: no current
+client produces an invalid key, and either change risks decoding stored commands.

@@ -12,11 +12,31 @@ export const RemoteTaskSendProof = Schema.Struct({
 });
 export type RemoteTaskSendProof = typeof RemoteTaskSendProof.Type;
 
+const RemoteQuestionRequest = Schema.Struct({ requestId: RuntimeRequestId, runId: RunId });
+const RemoteQuestionRequests = Schema.Array(RemoteQuestionRequest).check(Schema.isMaxLength(64));
+
+/**
+ * What a remote task needs from its delegating thread besides answers to live questions. A peer
+ * that predates this field omits it, and one that predates it ignores it on decode.
+ */
+export const RemoteTaskAttention = Schema.Struct({
+  /** Pending questions the task asked without suspending its turn. */
+  messageRequests: RemoteQuestionRequests,
+  /** A native goal that stopped and will not continue on its own; `runId` is its last run. */
+  goal: Schema.optional(
+    Schema.Struct({
+      status: Schema.Literals(["paused", "blocked", "usage_limited", "budget_limited"]),
+      runId: RunId,
+    }),
+  ),
+});
+export type RemoteTaskAttention = typeof RemoteTaskAttention.Type;
+
 export const RemoteBlockingQuestions = Schema.Struct({
   resumeToken: Schema.String.check(Schema.isMaxLength(16_384)),
-  requests: Schema.Array(Schema.Struct({ requestId: RuntimeRequestId, runId: RunId })).check(
-    Schema.isMaxLength(64),
-  ),
+  requests: RemoteQuestionRequests,
+  permissionApproval: Schema.optionalKey(RemoteQuestionRequest),
+  attention: Schema.optional(RemoteTaskAttention),
 });
 export type RemoteBlockingQuestions = typeof RemoteBlockingQuestions.Type;
 

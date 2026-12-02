@@ -29,6 +29,7 @@ import {
 import {
   NativeGenerationEvidence,
   PopulationSampling,
+  finalizeNativeGenerationEvidence,
   type EvidenceGeneration,
 } from "./nativeGenerationEvidence.ts";
 import { observeSafely } from "./observations.ts";
@@ -66,6 +67,15 @@ import {
   percentiles,
   summarizeComputeObservations,
 } from "./combinedQualification.ts";
+import {
+  comparativePredicates,
+  comparisonForms,
+  splitComparativePredicates,
+  type ComparisonChurnWindow,
+} from "./qualificationComparison.ts";
+import { makeWriterPacing } from "./writerPacing.ts";
+import { syncFixture } from "./fixtureSync.ts";
+import { observerDuty } from "./observerSymmetry.ts";
 
 export interface NativeQualificationOptions {
   readonly count: 2 | 3;
@@ -77,11 +87,9 @@ export interface NativeQualificationOptions {
   readonly baselineWriterP99Ms?: number;
   readonly baselineWriterP95Ms?: number;
   readonly baselineLoopP99Ms?: number;
-  readonly baselineChurn?: readonly {
-    readonly workingSet: number;
-    readonly durationMs: number;
-    readonly latency: { readonly p99: number | null };
-  }[];
+  readonly baselineChurn?: readonly ComparisonChurnWindow[];
+  /** Baseline per-window writer samples; only the report-only pooled form reads them. */
+  readonly baselineWriterSamplesMs?: readonly (readonly number[] | undefined)[];
   readonly diagnostic?: {
     readonly mode: ObserverMode;
     readonly sink: DiagnosticSink;
@@ -726,7 +734,13 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
     }
   })();
   let shutdownProved = false;
-  try {
+  const shutdown = async () => {
+    if (shutdownProved) return;
+    await supervisor.shutdown();
+    shutdownProved = true;
+    options.onShutdown?.();
+  };
+  const measure = async () => {
     // All 8N keys are synthetic and bounded. The first 4N stay resident together.
     for (let key = 0; key < 8 * count; key++) {
       const cwd = NodePath.join(directory, `workspace-${key}`);
@@ -739,6 +753,8 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         await NodeFSP.writeFile(NodePath.join(cwd, `file-${file}.txt`), content);
       keys.push(supervisor.register({ cwd, variant: qualificationVariant(key) }));
     }
+    // The baseline flushes its fixture at the same point, before any measured window.
+    const fixtureSync = await syncFixture(directory);
     const qualifyGeneration = (handle: LogicalFinderHandle) =>
       generationEvidence.qualify(handle, phase, async () => {
         const result = await supervisor.run(
@@ -835,6 +851,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
       const observationStart = observations.length;
       try {
         await phaseCheckpoint();
+        const pacing = makeWriterPacing(count);
         const result = await combinedReaderWriterWindow(
           NodePath.join(directory, `combined-${window}.sqlite`),
           count,
@@ -851,8 +868,10 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
               // Continuous useful work on every child; all resident keys participate.
               await Promise.all(
                 Array.from({ length: count }, async (_, lane) => {
-                  for (let round = 0; round < acquisitions; round++)
+                  for (let round = 0; round < acquisitions; round++) {
                     await request(cohorts[lane]![round % 4]!);
+                    pacing.advance();
+                  }
                 }),
               );
             } finally {
@@ -867,6 +886,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           },
           () => observations.slice(observationStart),
           options.diagnostic ? (event) => diagnosticSink({ ...event, phase }) : undefined,
+          pacing,
         );
         await phaseCheckpoint();
         windowsResult.push({
@@ -898,8 +918,10 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         beforeReopens = coldReopens;
       await phaseCheckpoint();
       const latency: number[] = [],
+        passDurationsMs: number[] = [],
         failures: Record<string, number> = {};
       for (let round = 0; round < 3; round++) {
+        const passStarted = performance.now();
         for (const handle of keys.slice(0, workingSet)) {
           const begin = performance.now();
           try {
@@ -927,12 +949,16 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         }
         // Hot sibling traffic through surviving cached facades after rotation.
         for (const hot of keys.slice(0, count)) await request(hot);
+        passDurationsMs.push(performance.now() - passStarted);
       }
       await phaseCheckpoint();
       churnWindows.push({
         workingSet,
         durationMs: performance.now() - started,
         latency: percentiles(latency),
+        // Raw material for the report-only statistic forms (comparisonForms).
+        latencySamplesMs: latency,
+        passDurationsMs,
         failures,
         rotations: rotations - beforeRotations,
         demandReopens: coldReopens - beforeReopens,
@@ -945,9 +971,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
     setPhase("shutdown");
     await phaseCheckpoint();
     await generationEvidence.stopAndDrain();
-    await supervisor.shutdown();
-    shutdownProved = true;
-    options.onShutdown?.();
+    await shutdown();
     await sampleResources();
     stopped = true;
     samplingController.abort();
@@ -1032,23 +1056,16 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           window.loop.p99 <= 50 &&
           window.loop.max <= 100,
       );
-    const writerTarget =
-      options.baselineWriterP99Ms === undefined
-        ? "unknown"
-        : windowsResult.every(
-            (window) =>
-              (window.writer.p99 ?? Infinity) <= Math.max(50, 1.2 * options.baselineWriterP99Ms!),
-          );
-    const writerP95Target =
-      options.baselineWriterP95Ms === undefined
-        ? "unknown"
-        : windowsResult.every(
-            (window) => (window.writer.p95 ?? Infinity) <= 1.1 * options.baselineWriterP95Ms!,
-          );
-    const loopComparison =
-      options.baselineLoopP99Ms === undefined
-        ? "unknown"
-        : windowsResult.every((window) => window.loop.p99 <= options.baselineLoopP99Ms!);
+    const comparisonBaseline = {
+      writerP99Ms: options.baselineWriterP99Ms,
+      writerP95Ms: options.baselineWriterP95Ms,
+      loopP99Ms: options.baselineLoopP99Ms,
+      churn: options.baselineChurn,
+      writerSamplesMs: options.baselineWriterSamplesMs,
+    };
+    const comparison = splitComparativePredicates(
+      comparativePredicates(windowsResult, churnWindows, comparisonBaseline),
+    );
     const lifecycleSamples = observations.flatMap((event) =>
       "counts" in event ? [event.counts] : [],
     );
@@ -1091,21 +1108,6 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
       lifecycleBounds,
       observationComplete: !samplerFailure && retentionComplete && generationEvidenceComplete,
     });
-    const churnThroughput =
-      options.baselineChurn?.length === 2
-        ? churnWindows.every((window) => {
-            const baseline = options.baselineChurn!.find(
-              (item) => item.workingSet === window.workingSet,
-            );
-            return (
-              baseline &&
-              Number.isFinite(baseline.durationMs) &&
-              baseline.durationMs > 0 &&
-              window.durationMs <= 1.1 * baseline.durationMs &&
-              (window.latency.p99 ?? Infinity) <= 1.1 * (baseline.latency.p99 ?? 0)
-            );
-          })
-        : "unknown";
     return {
       ...(options.diagnostic
         ? {
@@ -1149,6 +1151,8 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         count,
       },
       cohortMapping,
+      fixtureSync,
+      observerDuty: observerDuty(resources),
       productiveOverlapSamples,
       executions,
       resourceCoverage,
@@ -1168,9 +1172,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
         productiveOverlap: productiveOverlapSamples > 0,
         serializedNegativeControl,
         normalTargets,
-        writerTarget,
-        writerP95Target,
-        loopComparison,
+        ...comparison.gating,
         shutdownProved,
         lifecycleBounds,
         guardianResourcesObserved: observations.some((event) => event.phase === "resources")
@@ -1185,12 +1187,16 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           retentionComplete &&
           generationEvidenceComplete &&
           windowsResult.every((window) => !window.observationLimitReached),
-        // Resource ceilings and throughput regression need exact-host interpretation against baseline.
+        // Resource ceilings need exact-host interpretation.
         generationEvidenceComplete,
         aggregateResourceBudget: threadBudget.predicate,
         childRssWithinBudget,
-        churnThroughput,
       },
+      // Reported beside the gate; a failure here alone does not fail qualification.
+      informationalPredicates: comparison.informational,
+      // Report-only statistic forms beside the gating predicates (owner decisions D1/D3).
+      comparisonForms: comparisonForms(windowsResult, churnWindows, comparisonBaseline),
+      writerPooled: percentiles(windowsResult.flatMap((window) => window.writerSamplesMs)),
       observations,
       computePhases: summarizeComputeObservations(observations),
       guardianRss: observations.filter((event) => event.phase === "resources"),
@@ -1209,31 +1215,36 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           : []),
       ],
     };
+  };
+
+  const [measurement] = await Promise.allSettled([measure()]);
+  const failures = new Set<unknown>();
+  if (measurement.status === "rejected") failures.add(measurement.reason);
+  clearTimeout(deadline);
+  controller.abort();
+  options.signal?.removeEventListener("abort", abort);
+  await finalizeNativeGenerationEvidence(generationEvidence, shutdown).catch((cause: unknown) => {
+    failures.add(cause);
+  });
+  // Keep sampling throughout teardown. An uncertain retirement throws and
+  // cannot produce a successful complete report.
+  stopped = true;
+  samplingController.abort();
+  try {
+    await sampler;
+    await resourceTail;
+    // Drain only reads already admitted by the full collector, after workload/retirement.
+    if (options.diagnostic) await Promise.all(pendingDiagnosticReads);
+  } catch (cause) {
+    failures.add(cause);
   } finally {
-    clearTimeout(deadline);
-    controller.abort();
-    options.signal?.removeEventListener("abort", abort);
-    try {
-      // The OS pool collectors are independently bounded. Drain already admitted
-      // reads before normal teardown, including the final generation's receipt.
-      await generationEvidence.stopAndDrain();
-      if (!shutdownProved) {
-        await supervisor.shutdown();
-        options.onShutdown?.();
-      }
-    } finally {
-      // Keep sampling throughout teardown. An uncertain retirement throws and
-      // cannot produce a successful complete report.
-      stopped = true;
-      samplingController.abort();
-      await sampler;
-      await resourceTail;
-      // Drain only reads already admitted by the full collector, after workload/retirement.
-      if (options.diagnostic) await Promise.all(pendingDiagnosticReads);
-      monitor.disable();
-      finishPhase();
-    }
-    // Fixture removal is the invoking harness owner's duty after reading the report.
-    // Uncertain retirement must preserve the journal and fixture for reconciliation.
+    monitor.disable();
+    finishPhase();
   }
+  // Fixture removal is the invoking harness owner's duty after reading the report.
+  // Uncertain retirement must preserve the journal and fixture for reconciliation.
+  if (failures.size > 1)
+    throw new AggregateError(failures, "Native qualification and teardown failed");
+  if (measurement.status === "fulfilled" && failures.size === 0) return measurement.value;
+  throw failures.values().next().value;
 }

@@ -1,0 +1,88 @@
+import type { ServerConfigIssue } from "@t3tools/contracts";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+
+/**
+ * What is wrong with settings.json, as clients and refused saves describe it. Only the path and
+ * the failure class are kept: never the file's contents, which can hold credentials.
+ */
+export type SettingsFileProblem =
+  | { readonly kind: "malformed"; readonly reason: "invalid-json" | "invalid-settings" }
+  | { readonly kind: "unreadable"; readonly code: string };
+
+const parsesAsJson = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
+
+/** A file the server decoded but did not trust: broken JSON, or JSON the settings schema rejects. */
+export const malformedReason = (raw: string): "invalid-json" | "invalid-settings" =>
+  Exit.isSuccess(parsesAsJson(raw)) ? "invalid-settings" : "invalid-json";
+
+/** The errno code (EACCES, EISDIR, ...) when the platform kept one, else its normalized tag. */
+export const readFailureCode = (cause: unknown): string => {
+  const reason = PlatformError.isPlatformError(cause) ? cause.reason : cause;
+  const native = Predicate.hasProperty(reason, "cause") ? reason.cause : undefined;
+  if (Predicate.hasProperty(native, "code") && typeof native.code === "string") {
+    if (/^E[A-Z0-9]+$/.test(native.code)) return native.code;
+  }
+  if (Predicate.hasProperty(reason, "_tag") && typeof reason._tag === "string") return reason._tag;
+  return "Unknown";
+};
+
+export const settingsFileIssue = (
+  problem: SettingsFileProblem,
+  settingsPath: string,
+): ServerConfigIssue =>
+  problem.kind === "unreadable"
+    ? {
+        kind: "settings.unreadable",
+        message: `Settings file ${settingsPath} cannot be read (${problem.code}). Settings cannot be loaded or saved until it can be read.`,
+      }
+    : {
+        kind: "settings.malformed",
+        message:
+          problem.reason === "invalid-json"
+            ? `Settings file ${settingsPath} is not valid JSON. The server is using safe defaults and will not save settings until the file is fixed or removed.`
+            : `Settings file ${settingsPath} does not match the settings format. The server is using safe defaults and will not save settings until the file is fixed or removed.`,
+      };
+
+/**
+ * The settings file's state as of the last load. The settings service records every load
+ * outcome here; the file watcher's reload is what clears a problem once the file is fixed.
+ */
+export const makeSettingsFileHealth = (settingsPath: string) => {
+  let problem: SettingsFileProblem | null = null;
+  return {
+    /** A load that read the file (or found none); `decodeCause` is set when it was not trusted. */
+    recordRead: (raw: string | undefined, decodeCause: unknown) =>
+      Effect.sync(() => {
+        problem =
+          raw === undefined || decodeCause === undefined
+            ? null
+            : { kind: "malformed", reason: malformedReason(raw) };
+      }),
+    /**
+     * A file that vanished between the existence check and the read (a replace in progress) is
+     * not unreadable; the next load sees the replacement, so the state is left as it was.
+     */
+    recordReadFailure: (cause: unknown) =>
+      Effect.sync(() => {
+        const code = readFailureCode(cause);
+        if (code === "ENOENT" || code === "NotFound") return;
+        problem = { kind: "unreadable", code };
+      }),
+    /** The parse failure a refused save names, when the file is malformed. */
+    get malformedReason() {
+      return problem?.kind === "malformed" ? problem.reason : undefined;
+    },
+    get unreadable() {
+      return problem?.kind === "unreadable";
+    },
+    issues: Effect.sync((): ReadonlyArray<ServerConfigIssue> =>
+      problem === null ? [] : [settingsFileIssue(problem, settingsPath)],
+    ),
+  };
+};
+export type SettingsFileHealth = ReturnType<typeof makeSettingsFileHealth>;

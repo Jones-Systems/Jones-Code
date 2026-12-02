@@ -169,6 +169,7 @@ export interface ThreadComposerProps {
   readonly environmentId: EnvironmentId;
   readonly projectCwd: string | null;
   readonly sendBlockedReason?: string | null;
+  readonly automaticAccountLabel?: string | undefined;
   readonly interactionLocked?: boolean;
   readonly draftKey?: string;
   readonly queuedEdit?: {
@@ -594,7 +595,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       return;
     }
     if (sent.value === null) return;
-    if (isSkillReloadCommand(draftAtSend.text) && props.projectCwd) {
+    if (
+      draftAtSend.automaticAccountModel === undefined &&
+      isSkillReloadCommand(draftAtSend.text) &&
+      props.projectCwd
+    ) {
       void refreshProviders({
         environmentId: props.environmentId,
         input: {
@@ -718,6 +723,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       <ComposerModelControl
         size={usesLargeControls ? "large" : "regular"}
         modelOption={currentModelOption}
+        automaticAccountLabel={props.automaticAccountLabel}
         selection={currentModelSelection}
         provider={selectedProviderStatus?.driver}
         reportedSelection={props.reportedModelSelection}

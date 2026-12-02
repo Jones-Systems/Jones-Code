@@ -32,6 +32,9 @@ import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as Links from "./LinkedThreads.ts";
 import { actorFromCaller } from "./authorization.ts";
 import { mirrorLink, mirrorFailureState } from "./mirror.ts";
+import { isOriginLaunchReplay } from "../remoteAdmissionOrigin/OriginDelivery.ts";
+import { isDefiniteLaunchRefusal } from "../remoteAdmissionOrigin/OriginStore.ts";
+import { canonicalJson } from "../remoteDelegation/shared.ts";
 
 const SendTool = Tool.make("t3_thread_send", {
   parameters: OrchestratorMcpThreadSendInput,
@@ -78,6 +81,7 @@ const make = Effect.gen(function* () {
       });
     const actor = actorFromCaller(caller);
     const here = scope.environmentId;
+    const from = { environmentId: here, threadId: caller.caller.id };
     const destinationEnvironmentId = input.to.environmentId ?? here;
     const remote = destinationEnvironmentId !== here;
     const descriptor = yield* environment.getDescriptor;
@@ -165,6 +169,7 @@ const make = Effect.gen(function* () {
         mirror: { state: "local", environmentId: null },
         delivery: "not_sent",
       };
+    let admission: ThreadHandoffToolResult["remoteAdmission"];
     let delivery: ThreadHandoffToolResult["delivery"] = "unknown";
     let launch: ThreadHandoffToolResult["launch"];
     let detail: string | undefined;
@@ -187,23 +192,37 @@ const make = Effect.gen(function* () {
               ProjectToolkit.tools.t3_thread_launch,
               destinationEnvironmentId,
               request,
+              {
+                handoffFingerprintInput: canonicalJson({
+                  ...input,
+                  sourceRefs: handoff.sourceRefs,
+                }),
+              },
             )
           : launches.launch(request, gate)
       ).pipe(Effect.result);
-      if (result._tag === "Failure")
+      if (result._tag === "Failure") {
+        const failure = result.failure;
+        const rejected = isDefiniteLaunchRefusal(failure.code) || failure.code === "launch_fenced";
         return {
           handoff,
           handoffText: initialText,
           destination: null,
           link: null,
           mirror: {
-            state: remote ? mirrorFailureState(result.failure) : "local",
+            state: remote ? mirrorFailureState(failure) : "local",
             environmentId: remote ? destinationEnvironmentId : null,
           },
-          delivery: mirrorFailureState(result.failure) === "unavailable" ? "rejected" : "unknown",
+          delivery: rejected ? "rejected" : "unknown",
           detail:
-            "The launch did not return a confirmed destination. Retry only with this same key and request.",
+            rejected || failure.code === "request_conflict"
+              ? failure.message
+              : `${failure.message} The launch destination is unconfirmed. Retry only with this same key and request.`,
+          ...(failure.remoteAdmission === undefined
+            ? {}
+            : { remoteAdmission: failure.remoteAdmission }),
         };
+      }
       destination = { environmentId: destinationEnvironmentId, threadId: result.success.threadId };
       const initial =
         "initialMessage" in result.success ? result.success.initialMessage : undefined;
@@ -233,6 +252,27 @@ const make = Effect.gen(function* () {
           title: request.title,
         },
       };
+      if (remote && isOriginLaunchReplay(result.success)) {
+        const existing = yield* links
+          .findContinuation(actor, from, destination)
+          .pipe(Effect.result);
+        const link = existing._tag === "Success" ? existing.success : null;
+        const originalHandoff = link?.handoff ?? handoff;
+        return {
+          handoff: originalHandoff,
+          handoffText: renderThreadHandoff({
+            handoff: originalHandoff,
+            linkId: link?.linkId ?? null,
+            message: input.message,
+          }),
+          destination,
+          link,
+          mirror: { state: link?.reverse ?? "unknown", environmentId: destinationEnvironmentId },
+          delivery,
+          launch,
+          ...(existing._tag === "Failure" ? { detail: existing.failure.message } : {}),
+        };
+      }
     } else if (destination !== null) {
       const request = {
         threadId: destination.threadId,
@@ -245,30 +285,45 @@ const make = Effect.gen(function* () {
           : gate.continueWithin(destinationModes, orchestrator.sendToThread(scope, request))
       ).pipe(Effect.result);
       if (result._tag === "Failure") {
-        delivery = [
-          "capability_denied",
-          "invalid_request",
-          "thread_not_found",
-          "target_required",
-          "thread_not_sendable",
-        ].includes(result.failure.code)
-          ? "rejected"
-          : "unknown";
-        detail = "The receiver did not confirm message acceptance.";
+        const { code, remoteAdmission, message } = result.failure;
+        if (
+          code === "request_conflict" ||
+          (code === "remote_admission_denied" &&
+            (remoteAdmission?.status === "denied" || remoteAdmission?.status === "cancelled"))
+        ) {
+          delivery = "rejected";
+          detail = message;
+        } else if (code === "remote_admission_pending" && remoteAdmission?.status === "held") {
+          delivery = "not_sent";
+          detail = "The receiving owner’s decision is pending.";
+        } else {
+          delivery = [
+            "capability_denied",
+            "invalid_request",
+            "thread_not_found",
+            "target_required",
+            "thread_not_sendable",
+          ].includes(code)
+            ? "rejected"
+            : "unknown";
+          detail = "The receiver did not confirm message acceptance.";
+        }
+        if (delivery === "rejected" || delivery === "not_sent")
+          return {
+            handoff,
+            handoffText: initialText,
+            destination,
+            link: null,
+            mirror: {
+              state: remote ? "unavailable" : "local",
+              environmentId: remote ? destinationEnvironmentId : null,
+            },
+            delivery,
+            detail,
+            ...(remoteAdmission === undefined ? {} : { remoteAdmission }),
+          };
+        admission = remoteAdmission;
       } else delivery = result.success.delivery === "queued" ? "queued" : "accepted";
-      if (delivery === "rejected")
-        return {
-          handoff,
-          handoffText: initialText,
-          destination,
-          link: null,
-          mirror: {
-            state: remote ? "unavailable" : "local",
-            environmentId: remote ? destinationEnvironmentId : null,
-          },
-          delivery,
-          ...(detail === undefined ? {} : { detail }),
-        };
     }
     if (destination === null)
       return yield* new OrchestratorMcpFailure({
@@ -278,7 +333,7 @@ const make = Effect.gen(function* () {
     const recorded = yield* links
       .link(actor, {
         kind: "continuation",
-        from: { environmentId: here, threadId: caller.caller.id },
+        from,
         to: destination,
         basis: "handoff",
         handoff,
@@ -298,6 +353,7 @@ const make = Effect.gen(function* () {
           environmentId: remote ? destinationEnvironmentId : null,
         },
         delivery,
+        ...(admission === undefined ? {} : { remoteAdmission: admission }),
         ...(launch === undefined ? {} : { launch }),
         detail: `Delivery was ${delivery}; the continuation was not recorded: ${recorded.failure.message}`,
       };
@@ -331,6 +387,7 @@ const make = Effect.gen(function* () {
       link,
       mirror,
       delivery,
+      ...(admission === undefined ? {} : { remoteAdmission: admission }),
       ...(launch === undefined ? {} : { launch }),
       ...(detail === undefined ? {} : { detail }),
     };

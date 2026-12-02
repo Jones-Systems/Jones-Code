@@ -176,7 +176,7 @@ export function makeDelegatedLaunchEvidence(
       case "rejected":
         return { state: "shell", threadId } as const;
       case "conflict":
-        return { state: "unknown" } as const;
+        return { state: "unknown", threadId } as const;
     }
   });
 }

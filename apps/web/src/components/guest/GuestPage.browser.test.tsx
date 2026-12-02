@@ -333,15 +333,21 @@ describe("GuestPage", () => {
     const container = document.createElement("div");
     container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
     await using screen = await render(<GuestPage />, { container });
-    await expect.element(screen.getByText("Reply 11")).toBeInTheDocument();
     const scroller = () =>
       screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-    const expectAtEnd = () =>
+    const expectAtEnd = (rendered: () => Element | null) =>
       vi.waitFor(() => {
+        const content = rendered();
+        expect(content).toBeInTheDocument();
         const node = scroller();
+        const viewport = node.getBoundingClientRect();
+        const row = content?.closest("[data-timeline-row-id]") ?? content;
+        const contentBottom = row!.getBoundingClientRect().bottom;
+        expect(contentBottom).toBeGreaterThan(viewport.top);
+        expect(contentBottom - viewport.bottom).toBeLessThan(2);
         expect(node.scrollHeight - node.scrollTop - node.clientHeight).toBeLessThan(2);
       });
-    await expectAtEnd();
+    await expectAtEnd(() => screen.getByText("Reply 11", { exact: true }).query());
 
     // A new reply streams in at the end.
     send(
@@ -357,8 +363,7 @@ describe("GuestPage", () => {
         },
       }),
     );
-    await expect.element(screen.getByText("Newest reply")).toBeInTheDocument();
-    await expectAtEnd();
+    await expectAtEnd(() => screen.getByText("Newest reply", { exact: true }).query());
 
     // The guest reads back a little, then sends: their message comes into view anyway, as the
     // owner's own send does.
@@ -378,8 +383,7 @@ describe("GuestPage", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Message" }), waiting.text);
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     send({ type: "view", view: { ...view, messages: [waiting] } });
-    await expect.element(screen.getByText(waiting.text)).toBeInTheDocument();
-    await expectAtEnd();
+    await expectAtEnd(() => screen.getByText(waiting.text, { exact: true }).query());
 
     // The owner sends it: the run ends, the message becomes a row, and a new run's reply grows.
     const sent = { ...waiting, status: "sent" as const };
@@ -406,23 +410,19 @@ describe("GuestPage", () => {
         },
       }),
     );
-    await expectAtEnd();
+    await expectAtEnd(() => scroller().querySelector('[data-message-id="guest-row"]'));
     for (const [index, words] of [10, 40, 120].entries()) {
+      const paragraph = "Checking the logout flow now. ".repeat(words);
       send(
         threadEvent(6 + index, {
           type: "turn-item.updated",
           payload: {
-            ...reply(
-              "logout-reply",
-              31,
-              `Logout reply\n\n${"Checking the logout flow now. ".repeat(words)}`,
-              "run-2",
-            ),
+            ...reply("logout-reply", 31, `Logout reply\n\n${paragraph}`, "run-2"),
             streaming: true,
           },
         }),
       );
-      await expectAtEnd();
+      await expectAtEnd(() => screen.getByText(paragraph.trimEnd(), { exact: true }).query());
       await expect.element(screen.getByText("Logout reply")).toBeInTheDocument();
     }
   });

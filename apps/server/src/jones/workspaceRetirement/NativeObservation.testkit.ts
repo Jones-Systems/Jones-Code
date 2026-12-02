@@ -23,6 +23,39 @@ async function fixture(run: (value: { base: string }) => Promise<void>) {
   }
 }
 
+const launchdListing = (labels: readonly string[]) =>
+  `domain = {\n\tservices = {${labels.map((label) => `\n\t\t0 0 ${label}`).join("")}\n\t}\n}\n`;
+const serviceTarget = "/fixture/checkout";
+const consumerService = `service = {\n working directory = ${serviceTarget}\n}\n`;
+const outsideService = "service = {\n working directory = /outside\n}\n";
+
+async function launchdSequence(
+  steps: readonly (readonly [
+    target: string,
+    output: string | readonly string[] | number | Error,
+  ])[],
+) {
+  const calls: string[][] = [];
+  const result = await nativeServices(serviceTarget, "darwin", {
+    uid: () => 501,
+    command: async (file, args) => {
+      const step = steps[calls.length];
+      calls.push([file, ...args]);
+      NodeAssert.ok(step, "unexpected launchd call");
+      const output = step[1];
+      if (output instanceof Error) throw output;
+      if (typeof output === "number")
+        throw Object.assign(new Error("controlled launchd exit"), { code: output });
+      return typeof output === "string" ? output : launchdListing(output);
+    },
+  });
+  NodeAssert.deepEqual(
+    calls,
+    steps.map(([target]) => ["/bin/launchctl", "print", target]),
+  );
+  return result;
+}
+
 export const nativeObservationCases: Record<string, () => Promise<void>> = {
   "native Linux process adapter carries the captured anchor through ordinary observations and verification":
     async () => {
@@ -109,6 +142,202 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
       });
       NodeAssert.equal(unavailable.status, "unavailable");
       NodeAssert.equal(unavailable.paths.length, 0);
+    },
+  "Darwin service coverage confirms vanished labels against a fresh listing": async () => {
+    for (const [refreshed, code, expectedStatus, expectedReads] of [
+      [["fixture.consumer"], 113, "complete", 2],
+      [["fixture.consumer", "fixture.transient"], 113, "partial", 2],
+      [["fixture.consumer", "fixture.new"], 113, "partial", 2],
+      [["fixture.consumer"], 1, "partial", 1],
+    ] as const) {
+      let domainReads = 0;
+      const result = await nativeServices("/fixture/checkout", "darwin", {
+        uid: () => 501,
+        command: async (_file, args) => {
+          switch (args[1]) {
+            case "user/501":
+              return launchdListing(
+                domainReads++ === 0 ? ["fixture.consumer", "fixture.transient"] : refreshed,
+              );
+            case "gui/501":
+              return launchdListing([]);
+            case "user/501/fixture.consumer":
+              return "consumer = {\n working directory = /fixture/checkout\n}\n";
+            case "user/501/fixture.transient":
+              throw Object.assign(new Error("controlled launchd lookup failure"), { code });
+            default:
+              throw new Error("unexpected launchd target");
+          }
+        },
+      });
+      NodeAssert.equal(result.status, expectedStatus, JSON.stringify(result.limits));
+      NodeAssert.equal(domainReads, expectedReads);
+      NodeAssert.deepEqual(result.paths, ["/fixture/checkout"]);
+    }
+  },
+  "Darwin service refresh detects a replacement definition under a surviving label": async () => {
+    const result = await launchdSequence([
+      ["user/501", ["first", "second", "consumer"]],
+      ["user/501/first", 113],
+      ["user/501/second", outsideService],
+      ["user/501/consumer", outsideService],
+      ["user/501", ["second", "consumer"]],
+      ["user/501/second", 113],
+      ["user/501/consumer", outsideService],
+      ["user/501", ["consumer"]],
+      ["user/501/consumer", consumerService],
+    ]);
+    NodeAssert.equal(result.status, "partial", JSON.stringify(result.limits));
+    NodeAssert.deepEqual(result.paths, [serviceTarget]);
+    NodeAssert.equal(
+      result.limits[0],
+      "launchd_user_survivor_read: launchd_service_definition_changed",
+    );
+  },
+  "Darwin service coverage reconciles two successive disappearances and retains earlier path evidence":
+    async () => {
+      const result = await launchdSequence([
+        ["user/501", ["first", "second", "survivor", "consumer"]],
+        ["user/501/first", 113],
+        ["user/501/second", outsideService],
+        ["user/501/survivor", outsideService],
+        ["user/501/consumer", consumerService],
+        ["user/501", ["second", "survivor"]],
+        ["user/501/second", 113],
+        ["user/501/survivor", outsideService],
+        ["user/501", ["survivor"]],
+        ["user/501/survivor", outsideService],
+        ["gui/501", ["first", "second"]],
+        ["gui/501/first", 113],
+        ["gui/501/second", outsideService],
+        ["gui/501", ["second"]],
+        ["gui/501/second", 113],
+        ["gui/501", []],
+      ]);
+      NodeAssert.equal(result.status, "complete", JSON.stringify(result.limits));
+      NodeAssert.deepEqual(result.paths, [serviceTarget]);
+    },
+  "Darwin service coverage holds when a label reappears after being dropped from a listing":
+    async () => {
+      const result = await launchdSequence([
+        ["user/501", ["first", "second", "consumer"]],
+        ["user/501/first", 113],
+        ["user/501/second", outsideService],
+        ["user/501/consumer", consumerService],
+        ["user/501", ["second", "consumer"]],
+        ["user/501/second", 113],
+        ["user/501/consumer", consumerService],
+        ["user/501", ["first", "consumer"]],
+      ]);
+      NodeAssert.equal(result.status, "partial");
+      NodeAssert.equal(
+        result.limits[0],
+        "launchd_user_refresh_listing: launchd_service_inventory_changed",
+      );
+      NodeAssert.deepEqual(result.paths, [serviceTarget]);
+    },
+  "Darwin service coverage holds on domain-level 113 including during a refresh": async () => {
+    const initial = await launchdSequence([
+      ["user/501", []],
+      ["gui/501", 113],
+    ]);
+    NodeAssert.equal(initial.status, "unavailable");
+    NodeAssert.equal(initial.limits[0], "launchd_gui_initial_listing: launchd_readback_exit_113");
+    const refreshed = await launchdSequence([
+      ["user/501", ["consumer", "transient"]],
+      ["user/501/consumer", consumerService],
+      ["user/501/transient", 113],
+      ["user/501", 113],
+    ]);
+    NodeAssert.equal(refreshed.status, "partial");
+    NodeAssert.equal(
+      refreshed.limits[0],
+      "launchd_user_refresh_listing: launchd_readback_exit_113",
+    );
+    NodeAssert.deepEqual(refreshed.paths, [serviceTarget]);
+  },
+  "Darwin service coverage holds at the refresh cap without a third refresh listing": async () => {
+    const result = await launchdSequence([
+      ["user/501", []],
+      ["gui/501", ["first", "second", "third", "consumer"]],
+      ["gui/501/first", 113],
+      ["gui/501/second", outsideService],
+      ["gui/501/third", outsideService],
+      ["gui/501/consumer", consumerService],
+      ["gui/501", ["second", "third", "consumer"]],
+      ["gui/501/second", 113],
+      ["gui/501/third", outsideService],
+      ["gui/501/consumer", consumerService],
+      ["gui/501", ["third", "consumer"]],
+      ["gui/501/third", 113],
+      ["gui/501/consumer", consumerService],
+    ]);
+    NodeAssert.equal(result.status, "partial");
+    NodeAssert.equal(result.limits[0], "launchd_gui_survivor_read: launchd_service_refresh_limit");
+    NodeAssert.deepEqual(result.paths, [serviceTarget]);
+  },
+  "Darwin service coverage never reconciles a string exit code or a terminated read": async () => {
+    for (const [failure, reason] of [
+      [{ code: "113" }, "native_service_manager_readback_unavailable"],
+      [{ code: 113, killed: true }, "launchd_readback_terminated"],
+      [{ code: 113, signal: "SIGTERM" }, "launchd_readback_terminated"],
+    ] as const) {
+      const result = await launchdSequence([
+        ["user/501", ["consumer", "transient"]],
+        ["user/501/consumer", consumerService],
+        ["user/501/transient", Object.assign(new Error("private service"), failure)],
+      ]);
+      NodeAssert.equal(result.status, "partial");
+      NodeAssert.equal(result.limits[0], `launchd_user_service_read: ${reason}`);
+      NodeAssert.deepEqual(result.paths, [serviceTarget]);
+    }
+  },
+  "Darwin service coverage shares a deadline across user reconciliation and the GUI listing":
+    async () => {
+      const now = Object.getOwnPropertyDescriptor(performance, "now");
+      let elapsed = 0;
+      const reads: Array<[string | undefined, number]> = [];
+      try {
+        Object.defineProperty(performance, "now", { configurable: true, value: () => elapsed });
+        const result = await nativeServices(serviceTarget, "darwin", {
+          uid: () => 501,
+          command: async (_file, args, remaining) => {
+            reads.push([args[1], remaining]);
+            switch (reads.length) {
+              case 1:
+                return launchdListing(["consumer", "transient"]);
+              case 2:
+                return consumerService;
+              case 3:
+                throw Object.assign(new Error("controlled launchd exit"), { code: 113 });
+              case 4:
+                elapsed = 4900;
+                return launchdListing([]);
+              case 5:
+                elapsed = 5001;
+                return launchdListing([]);
+              default:
+                throw new Error("unexpected launchd read");
+            }
+          },
+        });
+        NodeAssert.deepEqual(reads, [
+          ["user/501", 5000],
+          ["user/501/consumer", 5000],
+          ["user/501/transient", 5000],
+          ["user/501", 5000],
+          ["gui/501", 100],
+        ]);
+        NodeAssert.equal(result.status, "partial");
+        NodeAssert.equal(
+          result.limits[0],
+          "launchd_gui_initial_listing: native_service_probe_budget_exceeded",
+        );
+        NodeAssert.deepEqual(result.paths, [serviceTarget]);
+      } finally {
+        if (now) Object.defineProperty(performance, "now", now);
+        else Reflect.deleteProperty(performance, "now");
+      }
     },
   "Git subprocess boundary accepts fractional budgets and rejects expired budgets": async () =>
     fixture(async ({ base }) => {

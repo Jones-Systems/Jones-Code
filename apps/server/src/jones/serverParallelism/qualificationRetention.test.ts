@@ -3,8 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { ComputeChild, SlotResult } from "../serverCompute/processSlot.ts";
 import type { Bootstrap, Request } from "../serverCompute/protocol.ts";
+import { ComputeSupervisor } from "../serverCompute/supervisor.ts";
+import { NativeGenerationEvidence } from "./nativeGenerationEvidence.ts";
 import type { ComputeObservation } from "./observations.ts";
 import type { NativePoolObservation } from "./resourceSamples.ts";
+import type { WriterPacing } from "./writerPacing.ts";
 import { processResourceSample } from "./resourceSamples.ts";
 import {
   qualificationRetentionComplete,
@@ -39,6 +42,9 @@ vi.mock("node:fs/promises", () => ({
   },
   rename: async () => {},
   rm: async () => {},
+}));
+vi.mock("./fixtureSync.ts", () => ({
+  syncFixture: async () => ({ method: "syncfs", durationMs: 0 }),
 }));
 vi.mock("node:perf_hooks", () => ({
   monitorEventLoopDelay: () => ({ enable() {}, disable() {}, percentile: () => 0, max: 0 }),
@@ -86,11 +92,21 @@ vi.mock("./combinedQualification.ts", async (original) => {
       acquisitions: number,
       compute: () => Promise<void>,
       observations: () => readonly ComputeObservation[],
+      _diagnostic?: unknown,
+      pacing?: WriterPacing,
     ) => {
-      await compute();
+      try {
+        await compute();
+      } finally {
+        pacing?.finish();
+      }
       return {
         readerQueue: actual.percentiles(Array.from({ length: 2 * acquisitions }, () => 1)),
         writer: actual.percentiles([1]),
+        // As the real window reports it: compute requests the pacing gate observed.
+        writerPacing: pacing
+          ? { paced: true as const, computeProgress: pacing.progress() }
+          : { paced: false as const },
         control: actual.percentiles([1]),
         computeObservations: observations(),
         observationLimitReached: external.readerWindowIncomplete,
@@ -310,6 +326,7 @@ function milestoneController() {
       return queue.map((item) => item.milestone.kind);
     },
     wait: async (ms: number, signal: AbortSignal) => {
+      if (ms === 10 && signal.aborted) return;
       if (signal.aborted) throw new Error("aborted");
       if (ms === 3_000) {
         await edge({ kind: "stable-wait", ordinal: ++stableWaits }, signal);
@@ -747,6 +764,12 @@ it.each([
             window.observationLimitReached === case_.readerLimit,
         ),
       ).toBe(true);
+      // Writers are paced by every candidate compute request, not released only at the end.
+      expect(
+        report.windows.map((window) =>
+          window.writerPacing.paced ? window.writerPacing.computeProgress : null,
+        ),
+      ).toEqual(Array.from({ length: case_.windows }, () => case_.count * case_.acquisitions));
       expect(report.churnWindows.map((window) => window.workingSet)).toEqual([
         4 * case_.count + 1,
         8 * case_.count,
@@ -878,6 +901,48 @@ it("observes startup rejection before the replacement-pool milestone without adv
     expect(owned.clock.samplerAborted).toBe(true);
     if (failure) throw combined;
   }
+});
+
+it("preserves the normal-path drain failure when finalizer shutdown fails", async () => {
+  const owned = fixture();
+  const signal = new AbortController();
+  const drainFailure = new Error("normal evidence drain failed");
+  const shutdownFailure = new Error("finalizer shutdown failed");
+  const stopAndDrain = NativeGenerationEvidence.prototype.stopAndDrain;
+  const drain = vi
+    .spyOn(NativeGenerationEvidence.prototype, "stopAndDrain")
+    .mockImplementationOnce(async function (this: NativeGenerationEvidence) {
+      await stopAndDrain.call(this);
+      throw drainFailure;
+    });
+  const shutdownPool = ComputeSupervisor.prototype.shutdown;
+  const shutdown = vi.spyOn(ComputeSupervisor.prototype, "shutdown");
+  shutdown.mockImplementation(async function (this: ComputeSupervisor) {
+    await shutdownPool.call(this);
+    throw shutdownFailure;
+  });
+  const driver = observed(
+    runNativeQualification({
+      count: 2,
+      directory: "/synthetic/shutdown-failure",
+      command: { file: "/synthetic/node", args: [], env: {}, build: "a".repeat(64) },
+      signal: signal.signal,
+      sample: owned.clock.sample,
+    }),
+  );
+  const controlling = observed(owned.clock.run(driver, () => {}));
+  cleanupFixture = () => owned.finish(driver, controlling, signal);
+  const outcome = await controlling;
+  const finish = owned.finish(driver, controlling, signal);
+  if (outcome.kind !== "rejected") {
+    await finish;
+    throw new Error("Expected qualification to reject at shutdown");
+  }
+  await expect(finish).rejects.toMatchObject({ errors: [outcome.cause] });
+  expect(drain).toHaveBeenCalledTimes(2);
+  expect(shutdown).toHaveBeenCalledTimes(1);
+  expect(outcome.cause).toBeInstanceOf(AggregateError);
+  expect(outcome.cause).toMatchObject({ errors: [drainFailure, shutdownFailure] });
 });
 
 it("latches independent stream overflow and preserves order after later phases", () => {

@@ -1,0 +1,30 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "settings-file-health",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/settingsHealth/SettingsFileHealth.ts",
+    "apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts",
+    "packages/client-runtime/src/jones/settingsFileIssues.ts",
+    "packages/client-runtime/src/jones/settingsFileIssues.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/serverSettings.ts",
+      "to": "apps/server/src/jones/settingsHealth/SettingsFileHealth.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/serverConfigProjection.ts",
+      "to": "packages/client-runtime/src/jones/settingsFileIssues.ts"
+    },
+    {
+      "from": "packages/contracts/src/server.ts",
+      "to": "packages/contracts/src/jones/settingsHealth.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/settingsHealth.ts"
+    }
+  ]
+}

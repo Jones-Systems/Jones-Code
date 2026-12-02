@@ -125,6 +125,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   /** Bearer HTTP list/assign for personal Workstreams; a later version stays decodable. */
   workstreamsPersonalHttp: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
+  /**
+   * The voice prompt review routes exist on this server. The descriptor is unauthenticated, so this
+   * says only that; whether review is configured or this caller may use it is learned from the
+   * routes. Absent means unknown: older servers serve the routes without it.
+   */
+  voiceReview: Schema.optionalKey(Schema.Struct({ version: PositiveInt })),
   queuedSteerBatch: Schema.optionalKey(QueuedSteerBatchCapability),
   workQueueMetadata: Schema.optionalKey(Schema.Boolean),
   settlementOrigins: Schema.optionalKey(SettlementOriginsCapability),
@@ -202,6 +208,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   providerWorkspaceSnapshotsOnDemand: Schema.optionalKey(Schema.Boolean),
   /** Honors `modelCatalogOnly`; older servers drop the field and probe every provider. */
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
+  /** Supports usage-aware native account selection on fresh launches. */
+  accountAutoRouting: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Boolean),
   /** An enrolled adapter can explicitly read one configured, canonically validated saved report. */
   savedTokenAccounting: Schema.optionalKey(Schema.Boolean),
@@ -209,6 +217,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPinning: Schema.optionalKey(Schema.Boolean),
   threadPinReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
+  threadActiveReorderExpectedPosition: Schema.optionalKey(Schema.Boolean),
   workMode: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),

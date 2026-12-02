@@ -633,17 +633,6 @@ export class ComputeSupervisor {
           }
         },
       );
-      slot.state = "ready";
-      this.counts();
-      this.observe({
-        phase: "startup",
-        operation: "open",
-        slotId: slot.id,
-        generation: slot.generation,
-        durationMs: performance.now() - started,
-        queueDepth: this.queue.length,
-        outcome: "ok",
-      });
     } catch (cause) {
       this.observe({
         phase: "startup",
@@ -680,6 +669,22 @@ export class ComputeSupervisor {
       if (this.blocked !== undefined) throw computeFailure("retirement-unknown", this.blocked);
       throw cause;
     }
+    if (this.stopped) {
+      // Shutdown may have exhausted its grace before this handle became available.
+      await this.retire(slot);
+      return;
+    }
+    slot.state = "ready";
+    this.counts();
+    this.observe({
+      phase: "startup",
+      operation: "open",
+      slotId: slot.id,
+      generation: slot.generation,
+      durationMs: performance.now() - started,
+      queueDepth: this.queue.length,
+      outcome: "ok",
+    });
   }
   private async request(
     slot: Slot,

@@ -559,6 +559,7 @@ describe("bounded binary previews", () => {
   );
 
   it("reauthorizes a failed image when retry is clicked", async () => {
+    await import("./PreviewImageContent");
     const image =
       'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
     refresh
@@ -578,12 +579,16 @@ describe("bounded binary previews", () => {
         "Unable to load image.",
       ),
     );
+    expect(refresh).toHaveBeenCalledTimes(1);
     await act(() =>
       screen.container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click(),
     );
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("img")?.getAttribute("src")).toBe(image),
-    );
+    const renewedImage = await vi.waitFor(() => {
+      const preview = screen.container.querySelector("img");
+      expect(preview?.getAttribute("src")).toBe(image);
+      return preview!;
+    });
+    await renewedImage.decode();
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 

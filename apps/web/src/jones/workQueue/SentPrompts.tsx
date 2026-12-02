@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useGT } from "gt-react";
 import { usePromptTime } from "./PromptRow";
 
 export interface ConfirmedSentPrompt {
@@ -24,6 +25,8 @@ export type SentPromptsState =
       status: "ready";
       /** Confirmed handoffs shown, after entries with incomplete receipts are dropped. */
       count: number;
+      /** Rows confirmed by an earlier sample in this tab that this sample no longer lists. */
+      remembered?: number;
       omitted: boolean;
       observation?: { sampledAt: number; coverage: "complete" | "partial"; stale: boolean };
     };
@@ -40,6 +43,7 @@ export function SentPrompts({
   children?: ReactNode;
 }) {
   const formatTime = usePromptTime();
+  const gt = useGT();
   if (state.status === "unavailable") {
     return (
       <p className="text-sm text-muted-foreground">
@@ -77,6 +81,14 @@ export function SentPrompts({
           {state.observation
             ? "No confirmed handoffs in this sample; other sent prompts may be unavailable."
             : "No sent prompts observed."}
+        </p>
+      ) : null}
+      {state.remembered ? (
+        <p className="text-sm text-muted-foreground">
+          {gt(
+            "{count, plural, =1 {1 prompt was confirmed handed off earlier and is no longer in the queue sample. It is not counted as confirmed here.} other {{count} prompts were confirmed handed off earlier and are no longer in the queue sample. They are not counted as confirmed here.}}",
+            { count: state.remembered },
+          )}
         </p>
       ) : null}
       {children}

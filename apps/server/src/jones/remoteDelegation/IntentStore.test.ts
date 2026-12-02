@@ -6,6 +6,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Store from "./IntentStore.ts";
 import type { LinkedMessageOrigin } from "../peerTransport/LinkedMessageOrigin.ts";
 import { commandId, envelope, layer } from "./RemoteDelegation.testkit.ts";
+import { canonicalJson } from "./shared.ts";
 
 it.effect("persists the exact intent before dispatch and recovers it through a new store", () =>
   Effect.gen(function* () {
@@ -353,4 +354,154 @@ it.effect(
         [present, omitted],
       );
     }).pipe(Effect.provide(layer)),
+);
+
+// The same parent thread and key after its credential was re-issued: a new command id and namespace.
+const reissuedId = CommandId.make("remote:intent:reissued");
+const reissued = (
+  id: CommandId = reissuedId,
+  parentThreadId = envelope.request.parentThreadId,
+): Store.IntentEnvelope => ({
+  ...envelope,
+  scope: {
+    ...envelope.scope,
+    requestNamespace: "provider:source:session-2",
+    thread: { ...envelope.scope.thread, threadId: parentThreadId, providerSessionId: "session-2" },
+  },
+  launch: { ...envelope.launch, clientRequestId: `delegate:${parentThreadId}:exact-key` },
+  request: { ...envelope.request, commandId: id, parentThreadId },
+});
+const delegateRequest = { task: "Inspect fixture", clientRequestId: "exact-key" };
+
+it.effect("finds an intent by caller thread and delegate key across request namespaces", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    const found = yield* store.findByCallerKey(
+      envelope.request.parentThreadId,
+      envelope.launch.clientRequestId!,
+      delegateRequest,
+    );
+    assert.equal(found?.commandId, commandId);
+    assert.equal(found?.envelope.scope.requestNamespace, envelope.scope.requestNamespace);
+    assert.isUndefined(
+      yield* store.findByCallerKey(
+        envelope.request.parentThreadId,
+        "delegate:parent:other-key",
+        delegateRequest,
+      ),
+    );
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "prepare returns the existing intent when the same thread and key arrive under a new command id",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* Store.make;
+      const original = yield* store.prepare(commandId, delegateRequest, envelope);
+      const replayed = yield* store.prepare(
+        reissuedId,
+        delegateRequest,
+        reissued(),
+        envelope.launch.clientRequestId,
+      );
+      assert.equal(replayed.commandId, commandId);
+      assert.equal(replayed.createdAt, original.createdAt);
+      assert.deepEqual(replayed.envelope, envelope);
+      assert.isUndefined(yield* store.get(reissuedId));
+      assert.equal((yield* store.pending).length, 1);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("does not match generated launch keys without a caller key", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    const separate = yield* store.prepare(reissuedId, delegateRequest, reissued());
+    assert.equal(separate.commandId, reissuedId);
+    assert.equal((yield* store.pending).length, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("ignores follow-up rows and other threads' keys", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    const followUps = yield* Store.makeFollowUps;
+    const followUpId = CommandId.make("remote:followup:same-key");
+    const followUp = followUpEnvelope(followUpId);
+    // A follow-up row carrying the same wire key is not a launch intent.
+    yield* followUps.prepare(followUpId, delegateRequest, {
+      ...followUp,
+      send: {
+        ...followUp.send,
+        arguments: { ...followUp.send.arguments, clientRequestId: envelope.launch.clientRequestId },
+      },
+    });
+    assert.isUndefined(
+      yield* store.findByCallerKey(
+        envelope.request.parentThreadId,
+        envelope.launch.clientRequestId!,
+        delegateRequest,
+      ),
+    );
+    const other = ThreadId.make("other-parent");
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    assert.isUndefined(
+      yield* store.findByCallerKey(other, `delegate:${other}:exact-key`, delegateRequest),
+    );
+    const otherEnvelope = reissued(reissuedId, other);
+    const separate = yield* store.prepare(
+      reissuedId,
+      delegateRequest,
+      otherEnvelope,
+      otherEnvelope.launch.clientRequestId,
+    );
+    assert.equal(separate.commandId, reissuedId);
+    assert.equal((yield* store.pending).length, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("refuses the same key with a different request across namespaces", () =>
+  Effect.gen(function* () {
+    const store = yield* Store.make;
+    yield* store.prepare(commandId, delegateRequest, envelope);
+    const changed = { ...delegateRequest, task: "Delete fixture" };
+    const found = yield* store
+      .findByCallerKey(envelope.request.parentThreadId, envelope.launch.clientRequestId!, changed)
+      .pipe(Effect.flip);
+    assert.equal(found.code, "invalid_request");
+    const prepared = yield* store
+      .prepare(reissuedId, changed, reissued(), envelope.launch.clientRequestId)
+      .pipe(Effect.flip);
+    assert.equal(prepared.code, "invalid_request");
+    assert.isUndefined(yield* store.get(reissuedId));
+  }).pipe(Effect.provide(layer)),
+);
+
+// B4: before the thread's key found an existing intent, each credential recorded its own row;
+// the earliest of them is the original and must keep winning.
+it.effect("B4: the earliest of two legacy intents for one thread and key wins", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const store = yield* Store.make;
+    const later = CommandId.make("remote:intent:a-later");
+    const earlier = CommandId.make("remote:intent:z-earlier");
+    for (const [id, createdAt] of [
+      [later, "2026-01-02T00:00:00.000Z"],
+      [earlier, "2026-01-01T00:00:00.000Z"],
+    ] as const)
+      yield* sql`INSERT INTO jones_remote_delegation_intents
+        (command_id, request_json, envelope_json, status, created_at)
+        VALUES (${id}, ${canonicalJson(delegateRequest)}, ${JSON.stringify(reissued(id))}, 'pending', ${createdAt})`;
+    const launchKey = reissued().launch.clientRequestId!;
+    const found = yield* store.findByCallerKey(
+      envelope.request.parentThreadId,
+      launchKey,
+      delegateRequest,
+    );
+    assert.equal(found?.commandId, earlier);
+    const prepared = yield* store.prepare(reissuedId, delegateRequest, reissued(), launchKey);
+    assert.equal(prepared.commandId, earlier);
+  }).pipe(Effect.provide(layer)),
 );

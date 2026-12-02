@@ -67,7 +67,12 @@ describe("Prompt Workstream provenance", () => {
 describe("Sent Workstream membership", () => {
   const environmentId = EnvironmentId.make("mini");
   const threadId = ThreadId.make("thread-1");
-  const source = { environmentId, hostId: "host", expiresAt: 100 };
+  const source = {
+    environmentId,
+    hostId: "host",
+    expiry: { wallMs: 100, monotonicMs: 100 },
+    serverExpiresAt: 100,
+  };
   const destination = {
     ...prompt.destinations[0]!,
     targetHostId: source.hostId,

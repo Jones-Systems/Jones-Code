@@ -1,7 +1,9 @@
 import * as Schema from "effect/Schema";
-import { RunId, ThreadId } from "../baseSchemas.ts";
+import { ProjectId, RunId, ThreadId } from "../baseSchemas.ts";
+import { ModelSelection } from "../modelSelection.ts";
 import { OrchestrationV2RunStatus } from "../orchestrationV2.ts";
 import { OrchestratorMcpClientRequestId } from "../orchestratorMcp.ts";
+import { LinkedThreadOriginLink } from "./linkedThreads.ts";
 
 export const ClientLaunchDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 export const InitialMessageState = Schema.Literals([
@@ -18,6 +20,20 @@ export const PreparationState = Schema.Literals([
   "unscheduled",
   "unknown_effect",
 ]);
+export const ClientLaunchSuccess = Schema.Struct({
+  originLink: Schema.optionalKey(LinkedThreadOriginLink),
+  threadId: ThreadId,
+  link: Schema.optional(Schema.String),
+  projectId: ProjectId,
+  modelSelection: ModelSelection,
+  runId: Schema.NullOr(RunId),
+  status: Schema.NullOr(OrchestrationV2RunStatus),
+  replayed: Schema.optional(Schema.Boolean),
+  requestDigest: Schema.optional(ClientLaunchDigest),
+  initialMessage: Schema.optional(InitialMessageState),
+  preparation: Schema.optional(PreparationState),
+});
+export type ClientLaunchSuccess = typeof ClientLaunchSuccess.Type;
 export const ClientLaunchKey = Schema.Struct({ clientRequestId: OrchestratorMcpClientRequestId });
 export const ClientLaunchLookup = Schema.Struct({
   clientRequestId: OrchestratorMcpClientRequestId,

@@ -7,6 +7,7 @@ import {
   assignmentStateLabel,
   assignmentSummary,
   blockedReasonLabel,
+  deliveryOmissionCopy,
   destinationAssignment,
   destinationNeedsAttention,
   draftStateLabel,
@@ -21,6 +22,8 @@ import {
   textStateLabel,
   turnNeedsAttention,
   turnStateLabel,
+  voiceProbeFailure,
+  voiceProbeMessage,
 } from "./promptPresentation";
 
 const draft = (overrides: Partial<VoiceReviewDraft> = {}): VoiceReviewDraft => ({
@@ -91,6 +94,36 @@ const handoff = (providerState?: "pending" | "running" | "error") => ({
   sourceLabel: null,
   workstreams: [],
   ...(providerState ? { providerState } : {}),
+});
+
+it("reports a split handoff total only when all siblings are accounted for", () => {
+  const entry = voiceReviewRecentFixture.entries[0]!;
+  const deliveries = Array.from({ length: 2 }, (_, index) => ({
+    delivery_id: `delivery-${index}`,
+    queue_request_id: `request-${index}`,
+    payload_sha256: "a".repeat(64),
+    destination: { backend: "t3", instance: "env", thread_id: "thread", project_id: null },
+  }));
+  const sent = item({
+    stage: "sent",
+    origin: "voice",
+    entry: { ...entry, queue_delivery_links: { status: "ready", reason: null, deliveries } },
+  });
+  expect(itemStatus(sent).label).toBe("1 handed off · total unknown");
+  expect(
+    itemStatus({
+      ...sent,
+      entry: {
+        ...entry,
+        queue_delivery_links: {
+          status: "ready",
+          reason: null,
+          deliveries,
+          unlinked_delivery_count: 0,
+        },
+      },
+    }).label,
+  ).toBe("1 of 2 handed off");
 });
 
 describe("pending draft status", () => {
@@ -316,5 +349,105 @@ describe("item status and progress", () => {
     ]);
     expect(sent[1]!.detail).toBe("Review hold ended");
     expect(sent[5]!.detail).toBe("Turn not started");
+  });
+});
+
+describe("remembered handoffs, omissions and source checks", () => {
+  const remembered = item({
+    stage: "sent",
+    origin: "voice",
+    confirmation: "remembered",
+    time: 1500,
+    timeKind: "handoff",
+    destinations: [
+      destination({ key: "a", queueItem: null, handoff: null, rememberedSentAt: 1500 }),
+      destination({ key: "b", queueItem: null, handoff: null, rememberedSentAt: 900 }),
+      destination({ key: "c", queueItem: null, handoff: null, rememberedSentAt: null }),
+    ],
+  });
+  it("uses each remembered destination's own handoff time and never the row's", () => {
+    const times = remembered.destinations.map(
+      (target) => promptProgressSteps(remembered, target)[4]!.time,
+    );
+    expect(times).toEqual([1500, 900, null]);
+  });
+  it("says a remembered row left the queue sample instead of that intake was not observed", () => {
+    const queued = (row: PromptItem) => promptProgressSteps(row, row.destinations[0]!)[3]!;
+    expect(queued(remembered)).toMatchObject({
+      status: "not_observed",
+      detail: "No longer in the queue sample",
+    });
+    expect(queued({ ...remembered, confirmation: "current" })).toMatchObject({
+      detail: "Queue intake not observed",
+    });
+  });
+  it("labels a remembered handoff without claiming a current receipt", () => {
+    expect(itemStatus(remembered)).toMatchObject({
+      label: "Handed off · confirmed earlier, no longer in the queue sample",
+      tone: "neutral",
+    });
+    expect(itemStatus(remembered).explanation).toContain("no receipt");
+    const steps = promptProgressSteps(remembered, remembered.destinations[0]!);
+    expect(steps[4]).toMatchObject({
+      status: "observed",
+      detail: "Confirmed by an earlier sample · no longer in the queue sample",
+      time: 1500,
+    });
+    expect(steps[5]!.status).toBe("not_observed");
+  });
+  it("labels the three delivery omissions and keeps today's copy otherwise", () => {
+    const entry = voiceReviewRecentFixture.entries[0]!;
+    const queued = (
+      queue_delivery_omission?: "none" | "no_command" | "text_retention" | "unknown",
+    ) =>
+      itemStatus(
+        item({
+          origin: "voice",
+          entry:
+            queue_delivery_omission === undefined ? entry : { ...entry, queue_delivery_omission },
+          destinations: [],
+        }),
+      ).label;
+    expect(queued("text_retention")).toBe("Released · delivery details not shown");
+    expect(queued("no_command")).toBe("Released · no queue command reported");
+    for (const value of ["unknown", "none", undefined] as const)
+      expect(queued(value)).toBe("Released · queue intake not observed");
+    expect(deliveryOmissionCopy("text_retention").detail).toBe(
+      "Delivery details aren't shown because this prompt's text is no longer kept on the voice source.",
+    );
+    expect(deliveryOmissionCopy("unknown").detail).toBe(
+      "Delivery details aren't available from this server version.",
+    );
+    expect(deliveryOmissionCopy("none")).toEqual({ status: null, detail: null });
+    expect(deliveryOmissionCopy(undefined)).toEqual({ status: null, detail: null });
+    // The retention copy never claims links were deleted, will not return, or were not delivered.
+    for (const text of Object.values(deliveryOmissionCopy("text_retention")))
+      expect(text).not.toMatch(/deleted|never|not delivered|will not/i);
+  });
+  it("hedges source-check copy when the capability flag is absent", () => {
+    expect(voiceProbeFailure({ _tag: "VoiceReviewNotConfiguredError" })).toBe("not_configured");
+    for (const _tag of [
+      "VoiceReviewUnavailableError",
+      "RemoteEnvironmentAuthTimeoutError",
+      "RemoteEnvironmentAuthFetchError",
+    ])
+      expect(voiceProbeFailure({ _tag })).toBe("not_responding");
+    expect(voiceProbeFailure({ _tag: "VoiceReviewForbiddenError" })).toBe("other");
+    expect(voiceProbeFailure(new Error("x"))).toBe("other");
+    expect(voiceProbeMessage("not_configured", "VPS", false)).toBe(
+      "Prompt review is not set up on VPS.",
+    );
+    expect(voiceProbeMessage("not_responding", "VPS", true)).toBe(
+      "Prompt review on VPS is not responding. Retry sources.",
+    );
+    expect(voiceProbeMessage("other", "VPS", false)).toBe(
+      "Prompt review could not be reached on VPS. Its server may predate prompt review.",
+    );
+    expect(voiceProbeMessage("other", "VPS", true)).toBe(
+      "Prompt review could not be checked on VPS. Retry sources.",
+    );
+    for (const failure of ["not_configured", "not_responding", "other"] as const)
+      for (const flagged of [true, false])
+        expect(voiceProbeMessage(failure, "VPS", flagged)).not.toMatch(/not supported/i);
   });
 });

@@ -4,7 +4,7 @@ import {
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
 } from "../orchestratorMcp.ts";
-import { RemoteChildProgress } from "./remoteTaskObservation.ts";
+import { RemoteBlockingQuestions, RemoteChildProgress } from "./remoteTaskObservation.ts";
 
 const compiledDecodeSync1 = Schema.decodeSync(OrchestratorMcpThreadWaitInput);
 
@@ -61,5 +61,27 @@ it("rejects progress that invents a terminal status without a matching run", () 
       latestTerminalRunId: "run:child",
       latestTerminalStatus: null,
     }),
+  ).toThrow();
+});
+
+it("carries attention as an addition older peers omit and ignore", () => {
+  const withoutAttention = { resumeToken: "resume", requests: [] };
+  const attention = {
+    messageRequests: [{ requestId: "request:asked", runId: "run:remote" }],
+    goal: { status: "blocked", runId: "run:remote" },
+  };
+  const decode = Schema.decodeUnknownSync(RemoteBlockingQuestions);
+  expect(decode(withoutAttention).attention).toBeUndefined();
+  expect(decode({ ...withoutAttention, attention }).attention).toEqual(attention);
+  // The shape a peer built before this field decodes with: the unknown key is dropped.
+  const earlier = Schema.decodeUnknownSync(
+    Schema.Struct({
+      resumeToken: RemoteBlockingQuestions.fields.resumeToken,
+      requests: RemoteBlockingQuestions.fields.requests,
+    }),
+  );
+  expect(earlier({ ...withoutAttention, attention })).toEqual(withoutAttention);
+  expect(() =>
+    decode({ ...withoutAttention, attention: { ...attention, goal: { status: "active" } } }),
   ).toThrow();
 });

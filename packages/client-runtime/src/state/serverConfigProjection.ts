@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import { replaceIssues } from "../jones/settingsFileIssues.ts";
 
 export interface ServerConfigProjection {
   readonly config: ServerConfig;
@@ -148,7 +149,7 @@ export function applyServerConfigProjection(
         config: {
           ...projection.config,
           keybindings: event.payload.keybindings,
-          issues: event.payload.issues,
+          issues: replaceIssues(projection.config.issues, event.payload.issues, "keybindings"),
         },
         latestEvent: event,
         source: "live",
@@ -173,11 +174,15 @@ export function applyServerConfigProjection(
     case "settingsUpdated":
       return Option.map(current, (projection) => {
         const settings = reuseUnchanged(projection.config.settings, event.payload.settings);
+        const issues =
+          event.payload.settingsIssues === undefined
+            ? projection.config.issues
+            : replaceIssues(projection.config.issues, event.payload.settingsIssues, "settings");
         return {
           config:
-            settings === projection.config.settings
+            settings === projection.config.settings && issues === projection.config.issues
               ? projection.config
-              : { ...projection.config, settings },
+              : { ...projection.config, settings, issues },
           latestEvent: event,
           source: "live",
         };

@@ -96,7 +96,7 @@ function fixture() {
           .map((entry) => (
             <li
               key={personalThreadKey(entry)}
-              data-thread-item={personalThreadKey(entry)}
+              data-thread-item={scopedThreadKey(scopeThreadRef(entry.environmentId, entry.id))}
               className="h-12"
             >
               {entry.title}
@@ -314,11 +314,7 @@ describe("personal thread pointer placement", () => {
               {rows
                 .filter((thread) => thread.pinnedAt != null)
                 .map((thread) => (
-                  <li
-                    key={thread.id}
-                    data-thread-item={personalThreadKey(thread)}
-                    style={{ height: 73 }}
-                  >
+                  <li key={thread.id} data-thread-item={shellKey(thread)} style={{ height: 73 }}>
                     {thread.title}
                   </li>
                 ))}
@@ -336,18 +332,22 @@ describe("personal thread pointer placement", () => {
               reorder={async () => {}}
               placeThread={(thread, destinationId, neighbor, after, unpin) =>
                 placePersonalThread({
-                  thread,
+                  // Sidebar.tsx places the live shell; the dragged copy predates the saved createdAt.
+                  thread: savedRows.find((entry) => entry.id === thread.id) ?? thread,
                   destinationId,
                   neighbor,
                   after,
                   state,
+                  savedOrder: { state, readRoster: () => savedRows },
                   activeThreads: visible,
                   orderRoster: rows,
+                  // Raw stored keys: the planner keys every planned member by its sort key.
                   activeKeysById: new Map(
                     rows.map((entry) => [shellKey(entry), entry.activeOrderKey]),
                   ),
                   reorderableKeys: new Set(rows.map(shellKey)),
                   allowReorder: true,
+                  supportsExpectedPosition: () => true,
                   controller,
                   canOperate: () => true,
                   unpin,
@@ -363,8 +363,14 @@ describe("personal thread pointer placement", () => {
                     });
                     return true;
                   },
+                  live: {
+                    state: () => registry.get(controller.state),
+                  },
                   onAssignmentFailure: (failure) => {
                     throw new Error(failure.reason);
+                  },
+                  onPositionRejected: () => {
+                    throw new Error("Unexpected position rejection in the saved-order fixture");
                   },
                   onPositionFailure: (_saved, cause) => {
                     throw cause;
@@ -443,14 +449,7 @@ describe("personal thread pointer placement", () => {
         return;
       }
       const expected = pinned ? [hidden, first, moved, last] : [moved, ...stationary];
-      if (pinned)
-        expect(trace).toEqual([
-          "assign",
-          "unpin",
-          "unpinned",
-          "reorder last=n",
-          "reorder source=h",
-        ]);
+      if (pinned) expect(trace).toEqual(["assign", "unpin", "unpinned", "reorder source=0zrknj"]);
       for (const write of acknowledged) {
         expect(write.siblings, `after ${write.id}=${write.key}`).toEqual(
           stationary.map(({ id }) => id),
@@ -458,11 +457,7 @@ describe("personal thread pointer placement", () => {
       }
       expect(alphaOrder()).toEqual(expected.map(({ id }) => id));
       if (!pinned && !sameGroup)
-        expect(acknowledged.map(({ id, key }) => [id, key])).toEqual([
-          [last.id, "g"],
-          [first.id, "d"],
-          [moved.id, "c"],
-        ]);
+        expect(acknowledged.map(({ id, key }) => [id, key])).toEqual([[moved.id, "0n"]]);
       expect(
         [
           ...section(screen.container, "Drag Alpha").querySelectorAll<HTMLElement>(
@@ -705,6 +700,8 @@ describe("personal thread pointer placement", () => {
     await using screen = await render(setup.ui(), { container: container() });
     const at = point(row(screen.container, last), 0.8);
     await start(row(screen.container, source), at);
+    // The drag started, so the missing gap is the reorder gate rather than a press that never lifted.
+    expect(document.querySelector("[data-personal-thread-drag]")).not.toBeNull();
     expect(insertion()).toBeNull();
     await act(() => pointer(document, "pointerup", at, 0));
     expect(setup.placeThread).not.toHaveBeenCalled();

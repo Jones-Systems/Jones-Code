@@ -77,6 +77,7 @@ async function setup(
     loseManualClosureReply?: boolean;
     recoveryHistory?: boolean;
     bindAfterMount?: boolean;
+    now?: () => number;
   } = {},
 ) {
   let desktop = initialDesktop();
@@ -91,6 +92,7 @@ async function setup(
     },
     record: (action, input) => calls.push({ action, input }),
     ...(options.recoveryHistory ? { recoveryHistory: true } : {}),
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
   const bridge = {
     installPlan: async (request: Parameters<typeof fixture.request>[0]) => {
@@ -124,8 +126,7 @@ async function setup(
   const services = fixture.services(bridge);
   let refused: JonesOperationReceipt | undefined;
   let released: JonesOperationReceipt | undefined;
-  let readObserved!: () => void;
-  const receiptRead = new Promise<void>((resolve) => (readObserved = resolve));
+  let receiptRead = false;
   const startController = () =>
     startInstallPlanController(
       {
@@ -180,7 +181,7 @@ async function setup(
             throw new Error("Fixture lost the recovery response.");
           }
           if (command.action === "operationRead" && "receipts" in result) {
-            readObserved();
+            receiptRead = true;
             return {
               ...(command.input.inspectCleanup === undefined
                 ? {}
@@ -242,7 +243,7 @@ async function setup(
     screen,
     calls,
     controller,
-    receiptRead,
+    hasReadReceipt: () => receiptRead,
     desktop: () => desktop,
     publish,
     async stageLaptop() {
@@ -285,6 +286,7 @@ const visibleDone = (screen: Screen) =>
 const click = async (screen: Screen, name: string) => {
   await button(screen, name).click();
 };
+const RECEIPT_WAIT_MS = 5_000;
 
 // These use real browser interactions and the real pure model/runner against scripted receipts.
 // They cannot qualify native installs, host worker exit, Electron IPC or publication.
@@ -810,19 +812,12 @@ describe("Install status receipt fixture", () => {
   it("keeps a busy refusal historical, checks it read-only, and retries only on an explicit new action", async () => {
     await using world = await setup({ refuseFirstDownload: true });
     const { screen, fixture, calls } = world;
-    const receiptAt = (phase: JonesOperationReceipt["phase"]) => {
-      const matches = () =>
-        fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase === phase;
-      if (matches()) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const unsubscribe = fixture.onInstallPlan(() => {
-          if (matches()) {
-            unsubscribe();
-            resolve();
-          }
-        });
-      });
-    };
+    const receiptAt = (phase: JonesOperationReceipt["phase"]) =>
+      expect
+        .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase, {
+          timeout: RECEIPT_WAIT_MS,
+        })
+        .toBe(phase);
     await click(screen, "Edit");
     await screen.getByRole("checkbox", { name: "Include Mini" }).click();
     await click(screen, "Done");
@@ -830,7 +825,7 @@ describe("Install status receipt fixture", () => {
     await world.stageLaptop();
     await click(screen, "Install on Laptop");
     await world.commitLaptop();
-    await act(() => receiptAt("refused"));
+    await receiptAt("refused");
     await click(screen, "Mini update details");
     expect(screen.container.textContent).toContain("Download request did not start");
     expect(screen.container.textContent).toContain("Retry download");
@@ -844,12 +839,12 @@ describe("Install status receipt fixture", () => {
     const sent = () => calls.filter((call) => call.action === "fixture-host-operationStart");
     expect(sent()).toHaveLength(1);
     await click(screen, "Refresh now");
-    await act(() => world.receiptRead);
+    await expect.poll(world.hasReadReceipt, { timeout: RECEIPT_WAIT_MS }).toBe(true);
     expect(calls.filter((call) => call.action === "fixture-host-operationRead")).toHaveLength(1);
     expect(sent()).toHaveLength(1);
     expect(fixture.snapshot().current!.devices[0]!.operations).toHaveLength(1);
     await click(screen, "Retry download");
-    await act(() => receiptAt("running"));
+    await receiptAt("running");
     const operations = fixture.snapshot().current!.devices[0]!.operations;
     expect(operations).toHaveLength(2);
     expect(operations[0]!.receipt).toEqual(original.receipt);
@@ -1267,7 +1262,9 @@ describe("Install status receipt fixture", () => {
   );
 
   it("offers Retry install for a refused VPS install and reviews the same stage with a fresh ID", async () => {
-    await using world = await setup({ refuseFirstInstall: true });
+    // Cross a millisecond boundary on every read to exercise receipt timestamp ordering.
+    let now = Date.parse("2026-10-23T10:00:00.000Z");
+    await using world = await setup({ refuseFirstInstall: true, now: () => now++ });
     const { screen, fixture, controller, calls } = world;
     await click(screen, "Edit");
     await screen.getByRole("checkbox", { name: "Include VPS" }).click();
@@ -1304,6 +1301,7 @@ describe("Install status receipt fixture", () => {
     const retry = operations()!.at(-1)!;
     expect(retry.operationId).not.toBe(refused.operationId);
     expect(retry.receipt?.action).toEqual(refused.receipt?.action);
+    expect(retry.receipt!.acceptedAt).toBe(retry.receipt!.updatedAt);
     expect(calls.filter(({ action }) => action === "fixture-host-operationStart")).toHaveLength(
       startCount + 1,
     );

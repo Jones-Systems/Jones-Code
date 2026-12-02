@@ -225,6 +225,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
   readonly available: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolveAvailable"]>;
 }) {
   const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+  const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
   const services = Layer.mergeAll(
     layerUnusedConfigRpcServices,
     Layer.mock(ExternalLauncher.ExternalLauncher)({
@@ -271,7 +272,9 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
         ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
             discard: true,
           })
-        : Effect.void,
+        : response._tag === "Exit"
+          ? Queue.offer(exits, response.exit as Exit.Exit<unknown, unknown>)
+          : Effect.void,
   }).pipe(
     Effect.provide(
       layerWsRpc(
@@ -298,6 +301,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
   });
   return {
     responses,
+    exits,
     acknowledge: server.write(0, { _tag: "Ack", requestId }),
     interrupt: server.write(0, { _tag: "Interrupt", requestId, interruptors: [] }),
   };
@@ -3804,6 +3808,55 @@ it.effect(
       for (const probe of probes) assert.isTrue(yield* Deferred.isDone(probe.interrupted));
       assert.equal(yield* Queue.size(rpc.responses), 0);
     }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+const immediateDiscoveries = {
+  editors: Effect.succeed([]),
+  targets: Effect.succeed([]),
+  available: Effect.succeed([]),
+  endpoints: Effect.succeed([]),
+} as const;
+
+it.live(
+  "sends a new subscriber the last settings and the issue while settings.json is unreadable",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfigModule.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* fileSystem.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+      yield* settings.start;
+      yield* settings.getSettings;
+      const changes = yield* settings.subscribeChanges;
+      yield* fileSystem.remove(config.settingsPath);
+      yield* fileSystem.makeDirectory(config.settingsPath);
+      // The watcher re-sends the last settings once it sees the file become unreadable.
+      yield* changes.pipe(Stream.runHead);
+
+      const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries);
+      const snapshot = yield* Queue.take(rpc.responses);
+      assert.equal(snapshot.type, "snapshot");
+      if (snapshot.type !== "snapshot") return yield* Effect.die("Missing snapshot");
+      assert.equal(snapshot.config.settings.responseStreamingMode, "turn");
+      assert.deepEqual(
+        snapshot.config.issues.map((issue) => issue.kind),
+        ["settings.unreadable"],
+      );
+      yield* rpc.interrupt;
+    }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+it.live("still refuses the config snapshot when settings.json was never readable", () =>
+  Effect.gen(function* () {
+    const config = yield* ServerConfigModule.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    yield* fileSystem.makeDirectory(config.settingsPath);
+
+    const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries);
+    const exit = yield* Queue.take(rpc.exits);
+    assert.isTrue(Exit.isFailure(exit));
+    assert.equal(yield* Queue.size(rpc.responses), 0);
+  }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
 );
 
 it.effect(

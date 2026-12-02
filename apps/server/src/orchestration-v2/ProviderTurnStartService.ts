@@ -1825,7 +1825,7 @@ export const layer: Layer.Layer<
       const rootNotice =
         rootProject === undefined
           ? null
-          : yield* ProjectRootRecovery.beforeTurn({
+          : yield* ProjectRootRecovery.ensureProjectRoot({
               projectId: rootProject.id,
               runId,
               workspaceRoot: rootProject.workspaceRoot,
@@ -2484,10 +2484,15 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const resolvedRuntimePolicy =
-        conversationTurn === null
-          ? resolvedPolicy.success
-          : { ...resolvedPolicy.success, cwd: conversationTurn.binding.path };
+      const autoAccountDigest = yield* (
+        eventSink.readAutoAccountBinding?.(input.threadId, run.modelSelection.instanceId) ??
+        Effect.undefined
+      );
+      const resolvedRuntimePolicy = {
+        ...resolvedPolicy.success,
+        ...(conversationTurn === null ? {} : { cwd: conversationTurn.binding.path }),
+        ...(autoAccountDigest === undefined ? {} : { autoAccountDigest }),
+      };
       const revalidatePreparedCheckout = () =>
         capturedAdmission.revalidateCheckout?.(resolvedRuntimePolicy.cwd) ?? Effect.void;
       yield* revalidatePreparedCheckout();
@@ -4525,6 +4530,8 @@ export const layer: Layer.Layer<
                     inject: (history: ProviderAdapter.ProviderAdapterV2HistoricalContext) =>
                       session.injectHistory!({
                         providerThread: targetThread,
+                        runtimePolicy: turnInput.runtimePolicy,
+                        revalidateStartAdmission: revalidateHandoff,
                         ...history,
                       }),
                   }),

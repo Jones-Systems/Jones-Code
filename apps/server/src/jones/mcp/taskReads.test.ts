@@ -113,7 +113,12 @@ const serviceLayer = (
         Layer.mock(ProjectService.ProjectService)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(RemoteDelegation.RemoteDelegation)({
-          delegate: () => Effect.succeed({ taskId }),
+          delegate: () =>
+            Effect.succeed({
+              taskId,
+              clientRequestId: "test-delegation",
+              environmentId: remoteChild.environmentId,
+            }),
           runStatus: (caller, observedTask) =>
             Effect.sync(() => {
               assert.deepEqual(caller, scope);
@@ -206,6 +211,10 @@ describe("MCP task read selection", () => {
         let cursorCaptured = false;
         let streamClosed = false;
         const sibling = storedUpdate(NodeId.make("unrelated-task"));
+        const question = {
+          requestId: RuntimeRequestId.make("request:task-reads-remote"),
+          runId: remoteChild.runId,
+        };
         assert.isTrue(isOrchestrationV2DomainEvent(sibling.event));
         const events =
           scenario === "siblings"
@@ -253,6 +262,18 @@ describe("MCP task read selection", () => {
                 ],
               };
             }),
+          readRemoteTaskObservation: () =>
+            Effect.sync(() =>
+              scenario === "question" && reads > 1
+                ? {
+                    schemaVersion: "t3.remote-task-observation/v1",
+                    environmentId: remoteChild.environmentId,
+                    threadId: remoteChild.threadId,
+                    originalRunId: remoteChild.runId,
+                    blockingQuestions: { resumeToken: "question", requests: [question] },
+                  }
+                : undefined,
+            ),
           streamStoredEventsFrom: (input) => {
             assert.deepEqual(input, {
               threadId: parentId,
@@ -288,6 +309,17 @@ describe("MCP task read selection", () => {
         assert.isTrue(streamClosed);
         assert.equal(result.waitTimedOut, scenario === "siblings");
         assert.equal(result.hasPendingQuestion, scenario === "question");
+        assert.deepEqual(
+          result.waitReason,
+          scenario === "question"
+            ? {
+                kind: "user_question",
+                environmentId: remoteChild.environmentId,
+                threadId: remoteChild.threadId,
+                ...question,
+              }
+            : undefined,
+        );
         assert.equal(
           result.status,
           scenario === "completion" || scenario === "undecodable" ? "completed" : "running",
