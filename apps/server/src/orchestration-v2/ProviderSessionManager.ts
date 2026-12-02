@@ -735,6 +735,7 @@ export const layerWithOptions = (
           readonly modelSelection?: ModelSelection;
           readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
         };
+        completeRetainedLoad?: () => void;
         // A captured undefined means MCP refresh is unconfigured, not an unfinished read.
         linkedEnvironments: { readonly value: boolean | null | undefined } | undefined;
         binding: ProviderRuntimeBinding | undefined;
@@ -3891,7 +3892,14 @@ export const layerWithOptions = (
                     },
               loadKey: key,
               awaitsForkRecording: forkSource !== undefined && target !== undefined,
-              settings,
+              settings: structuredClone({
+                ...(settings.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: settings.modelSelection }),
+                ...(settings.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: settings.runtimePolicy }),
+              }),
               linkedEnvironments: undefined,
               binding: undefined,
               publication: undefined,
@@ -4033,6 +4041,9 @@ export const layerWithOptions = (
                 return false;
               loads.delete(threadId);
               return true;
+            },
+            (complete) => {
+              captured.completeRetainedLoad = complete;
             },
           );
           const complete = result.complete.pipe(
@@ -5638,7 +5649,10 @@ export const layerWithOptions = (
                 !linkedEnvironmentsByThread.has(run.threadId)
               )
                 linkedEnvironmentsByThread.set(run.threadId, linkedEnvironments.value);
-              if (!original.awaitsForkRecording) loads?.delete(run.threadId);
+              if (!original.awaitsForkRecording) {
+                original.completeRetainedLoad?.();
+                loads?.delete(run.threadId);
+              }
               return [
                 true,
                 new Map(entries).set(sessionKey(providerSessionId), {
