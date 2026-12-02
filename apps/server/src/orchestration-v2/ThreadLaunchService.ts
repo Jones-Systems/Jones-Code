@@ -15,6 +15,7 @@ import * as AutoLaunchStrategy from "../jones/conversationWorkspace/LaunchStrate
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
+import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
 import {
   AccountLaunchIntent,
   AutoLaunchIntent,
@@ -454,6 +455,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   const threads = yield* ThreadManagement.ThreadManagementService;
   // Jones retained owners: provenance capture, `auto` resolution, indexed metadata reads.
   const captureProvenance = yield* WorkspaceProvenance.optionalCapture;
+  const hostAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
   const autoStrategy = yield* AutoLaunchStrategy.make;
   const resolveFreshWorktreeBase = yield* RepoFreshnessLaunch.make();
   const metadataReads = yield* Effect.serviceOption(ThreadMetadataReads.ThreadMetadataReads);
@@ -2064,7 +2066,18 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           Stream.runHead,
           Effect.flatMap((event) => (Option.isSome(event) ? Effect.interrupt : Effect.never)),
         );
-      yield* Effect.raceFirst(preparingWorkspace, interruption);
+      const admittedPreparation =
+        input.askedByAgent !== undefined && hostAdmission.enabled
+          ? hostAdmission
+              .awaitAdmit({
+                key: `run:${runId}`,
+                threadId,
+                runId,
+                lane: "worker_launch",
+              })
+              .pipe(Effect.andThen(preparingWorkspace))
+          : preparingWorkspace;
+      yield* Effect.raceFirst(admittedPreparation, interruption);
     });
     yield* preparation.pipe(
       Effect.onError((cause) =>

@@ -1,4 +1,8 @@
 import {
+  HostStartAdmissionSnapshot,
+  HostStartAdmissionStatus,
+} from "./jones/hostStartAdmission.ts";
+import {
   ThreadResultRequestDescriptor,
   ThreadResultDependencyBinding,
   ThreadResultDependency,
@@ -270,6 +274,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   ...DelegatedTaskLivenessFields,
   nativeSession: Schema.optional(DelegatedTaskNativeSession),
   remoteObservation: Schema.optional(RemoteTaskObservation),
+  hostAdmission: Schema.optional(HostStartAdmissionStatus),
   waitReason: Schema.optionalKey(OrchestratorMcpRemoteWaitReason),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -669,6 +674,7 @@ export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTime
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
   remoteMessagePolicy: Schema.optional(LinkedMessagePolicy),
   remoteObservation: Schema.optional(RemoteTaskObservation),
+  hostAdmission: Schema.optional(HostStartAdmissionStatus),
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
@@ -1003,6 +1009,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  hostStartAdmission: Schema.optional(HostStartAdmissionSnapshot),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
     // Optional acceptance only. The server advertises both only after the full mechanism exists.
