@@ -777,61 +777,54 @@ it("shows received timestamp on request cards, supports shift-click range select
 });
 
 it("clears and denies requests older than a chosen age via the Clear older popover", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    const now = Date.parse("2026-12-02T12:00:00.000Z");
-    vi.setSystemTime(now);
-    const f = setup("review-browser-clear-older");
-    const recent: Item = {
-      ...f.item,
-      record: admissionFixture({
-        id: "recent-req",
-        bindingDigest: "r".repeat(64),
-        createdAt: new Date(now - 5 * 60_000).toISOString(),
-      }),
-    };
-    const old: Item = {
-      ...f.item,
-      record: admissionFixture({
-        id: "old-req",
-        bindingDigest: "o".repeat(64),
-        createdAt: new Date(now - 3 * 3_600_000).toISOString(),
-      }),
-    };
-    f.page.records = [recent, old];
-    f.page.access = [];
-    f.page.recordCount = 2;
-    f.page.counts = { ...f.page.counts, currentHeldAdmissions: 2, heldAdmissions: 2 };
-    await using screen = await render(
-      <TooltipProvider>
-        <ReviewPage environmentId={f.environmentId} label="Laptop" />
-      </TooltipProvider>,
-    );
+  const f = setup("review-browser-clear-older");
+  const recent: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "recent-req",
+      bindingDigest: "r".repeat(64),
+      createdAt: "2099-01-01T00:00:00.000Z",
+    }),
+  };
+  const old: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "old-req",
+      bindingDigest: "o".repeat(64),
+      createdAt: "2020-01-01T00:00:00.000Z",
+    }),
+  };
+  f.page.records = [recent, old];
+  f.page.access = [];
+  f.page.recordCount = 2;
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 2, heldAdmissions: 2 };
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
 
-    const trigger = [...screen.container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Clear older…",
-    )!;
-    await act(() => trigger.click());
-    const dialog = screen.container.querySelector(
-      '[role="dialog"][aria-label="Clear older requests"]',
-    )!;
-    expect(dialog).not.toBeNull();
-    expect(dialog.textContent).toContain("1 held request older than 1 hour.");
+  const trigger = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Clear older…",
+  )!;
+  await act(() => trigger.click());
+  const dialog = screen.container.querySelector(
+    '[role="dialog"][aria-label="Clear older requests"]',
+  )!;
+  expect(dialog).not.toBeNull();
+  expect(dialog.textContent).toContain("1 held request older than 1 hour.");
 
-    const confirm = [...dialog.querySelectorAll("button")].find(
-      (button) => button.textContent === "Deny older",
-    )!;
-    await act(() => confirm.click());
-    await vi.waitFor(() => expect(f.client.mutate).toHaveBeenCalledTimes(1));
-    expect(f.client.mutate).toHaveBeenCalledWith({
-      action: "decide",
-      input: {
-        id: "old-req",
-        bindingDigest: "o".repeat(64),
-        decision: "deny",
-      },
-    });
-  } finally {
-    vi.useRealTimers();
-  }
+  const confirm = [...dialog.querySelectorAll("button")].find(
+    (button) => button.textContent === "Deny older",
+  )!;
+  await act(() => confirm.click());
+  await vi.waitFor(() => expect(f.client.mutate).toHaveBeenCalledTimes(1));
+  expect(f.client.mutate).toHaveBeenCalledWith({
+    action: "decide",
+    input: {
+      id: "old-req",
+      bindingDigest: "o".repeat(64),
+      decision: "deny",
+    },
+  });
 });

@@ -5,6 +5,7 @@ import type {
   Item,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { Button } from "../../components/ui/button";
+import { useNowSecond } from "../../hooks/useNowSecond";
 
 type AgeUnit = "minutes" | "hours" | "days";
 
@@ -40,8 +41,8 @@ export function ClearOlderRequestsPopover({
   onClearOlder: (cutoffMs: number, label: string) => Promise<ClearOlderResult>;
 }) {
   const gt = useGT();
+  const nowMs = useNowSecond();
   const [open, setOpen] = useState(false);
-  const [referenceNowMs, setReferenceNowMs] = useState(0);
   const [amountInput, setAmountInput] = useState("1");
   const [unit, setUnit] = useState<AgeUnit>("hours");
   const [running, setRunning] = useState(false);
@@ -69,7 +70,7 @@ export function ClearOlderRequestsPopover({
   const parsedAmount = Number(amountInput);
   const validAmount = Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : null;
   const thresholdMs = validAmount ? validAmount * UNIT_MS[unit] : null;
-  const cutoffMs = thresholdMs && referenceNowMs > 0 ? referenceNowMs - thresholdMs : null;
+  const cutoffMs = thresholdMs ? nowMs - thresholdMs : null;
   const loadedMatchCount = cutoffMs
     ? loadedRecords.filter((item) => {
         if (item.record.status !== "held") return false;
@@ -80,10 +81,9 @@ export function ClearOlderRequestsPopover({
   const label = validAmount ? ageThresholdLabel(validAmount, unit) : "";
 
   const handleConfirm = () => {
-    if (!validAmount || !thresholdMs || running) return;
-    const exactCutoffMs = Date.now() - thresholdMs;
+    if (!validAmount || !cutoffMs || running) return;
     setRunning(true);
-    void onClearOlder(exactCutoffMs, label)
+    void onClearOlder(cutoffMs, label)
       .then(() => {
         setOpen(false);
       })
@@ -100,10 +100,7 @@ export function ClearOlderRequestsPopover({
         disabled={disabled}
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => {
-          if (!open) setReferenceNowMs(Date.now());
-          setOpen((prev) => !prev);
-        }}
+        onClick={() => setOpen((prev) => !prev)}
       >
         <T>Clear older…</T>
       </Button>
