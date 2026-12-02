@@ -427,12 +427,13 @@ function registeredTestViolations(
       if (!tree.has(test)) missing(test, `checks.json ${group.id} tests`);
     for (const command of group.commands) {
       const commands = recipeCommands(command);
+      // Tokenization removes shell operators, so a decoded && here is an argument.
       if (
         commands.some(
           ([program, , separator]) =>
             program &&
             unquoteRecipeWord(program) === "cd" &&
-            /^(?:'&&'|"&&")$/.test(separator ?? ""),
+            unquoteRecipeWord(separator ?? "") === "&&",
         )
       ) {
         violations.push({

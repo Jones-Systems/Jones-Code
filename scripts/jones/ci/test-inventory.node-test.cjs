@@ -175,6 +175,31 @@ test("only the workspace test script's standalone runner arguments establish cov
   );
 });
 
+for (const option of ["--conditions", "--env-file", "--unknown-option"]) {
+  test(`a Node test command does not credit a filename consumed by ${option}`, () => {
+    const runner = "tools/package.json";
+    const a = "tools/a.node-test.mjs";
+    const b = "tools/b.node-test.mjs";
+    const problems = problemsFor(
+      {
+        [runner]: JSON.stringify({
+          scripts: { test: `node --test ${option} ./a.node-test.mjs ./b.node-test.mjs` },
+        }),
+        [a]: "",
+        [b]: "",
+      },
+      [entry(a, "ci", runner), entry(b, "ci", runner)],
+    );
+    const uncovered = option === "--unknown-option" ? [a, b] : [a];
+    assert.deepEqual(
+      problems,
+      uncovered.map(
+        (file) => `${file}: ${runner} neither runs this glob nor runs every test it matches`,
+      ),
+    );
+  });
+}
+
 test("the server-swap CLI test script may run an explicit file list", () => {
   const runner = "apps/server-swap-cli/package.json";
   const testImport = 'const { test } = require("node:test");';

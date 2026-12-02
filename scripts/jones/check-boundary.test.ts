@@ -587,8 +587,10 @@ describe("Jones boundary", () => {
     it.each([
       ["single quoted", "cd apps/web '&&'"],
       ["double quoted", '"cd" apps/web "&&"'],
+      ["split quoted", "cd apps/web '&''&'"],
+      ["backslash escaped", String.raw`cd apps/web \&\&`],
     ])("rejects a %s cd separator", (_label, command) => {
-      const violations = run([], [`${command} vp test run src/jones/usage/view.test.ts`]);
+      const violations = run([], [`${command} vp test run ${webTest}`]);
       expect(violations).toEqual([
         {
           code: "invalid-check-command",

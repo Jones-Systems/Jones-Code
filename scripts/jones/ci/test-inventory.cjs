@@ -24,33 +24,65 @@ const REPOSITORY_DIRECTORY = /^(?:apps|packages|scripts|native|infra|docs|\.gith
 const TOKEN_SEPARATOR = /[\s'"`()<>;|&,=:\\]+/;
 const TOKEN_CHARACTERS = /^[A-Za-z0-9_.\-/+*]+$/;
 // Options that consume the following token when written without `=`.
-const RUNNER_VALUE_OPTIONS = new Set([
+const VITEST_VALUE_OPTIONS = new Set([
   "--config",
   "--dir",
+  "--exclude",
   "--filter",
   "--grep",
   "--include",
-  "--exclude",
-  "--import",
   "--maxWorkers",
   "--outputFile",
   "--project",
   "--reporter",
-  "--require",
   "--root",
+  "--testNamePattern",
+  "-c",
+  "-t",
+]);
+const NODE_TEST_VALUE_OPTIONS = new Set([
+  "--conditions",
+  "--env-file",
+  "--env-file-if-exists",
+  "--experimental-loader",
+  "--experimental-test-isolation",
+  "--experimental-test-tag-filter",
+  "--import",
+  "--loader",
+  "--require",
   "--test-concurrency",
+  "--test-coverage-branches",
   "--test-coverage-exclude",
+  "--test-coverage-functions",
   "--test-coverage-include",
+  "--test-coverage-lines",
   "--test-global-setup",
+  "--test-isolation",
   "--test-name-pattern",
+  "--test-random-seed",
   "--test-reporter",
   "--test-reporter-destination",
   "--test-rerun-failures",
+  "--test-shard",
   "--test-skip-pattern",
-  "--testNamePattern",
-  "-c",
+  "--test-timeout",
+  "--watch-kill-signal",
+  "--watch-path",
+  "-C",
   "-r",
-  "-t",
+]);
+const NODE_TEST_SWITCHES = new Set([
+  "--experimental-test-coverage",
+  "--experimental-test-module-mocks",
+  "--no-warnings",
+  "--test",
+  "--test-coverage-include-all",
+  "--test-force-exit",
+  "--test-only",
+  "--test-randomize",
+  "--test-update-snapshots",
+  "--watch",
+  "--watch-preserve-output",
 ]);
 
 function trackedFiles(root = ROOT) {
@@ -196,11 +228,10 @@ function runnerTestArguments(scripts, { allowVitest = true } = {}) {
       script
         .replace(/\\[ \t]*\n/g, " ")
         .match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|"'#])+|[;&|\n]|#[^\n]*/g) ?? [];
-    let words = [];
-    const collect = () => {
-      const start = words.findIndex((word) => !/^\w+=/.test(word));
-      const [program, ...args] = words
-        .slice(start < 0 ? words.length : start)
+    const collect = (commandWords) => {
+      const start = commandWords.findIndex((word) => !/^\w+=/.test(word));
+      const [program, ...args] = commandWords
+        .slice(start < 0 ? commandWords.length : start)
         .map((word) => word.replace(/^(['"])(.*)\1$/, "$2"));
       const nodeTest = program === "node" && args[0] === "--test";
       const vitest =
@@ -213,24 +244,43 @@ function runnerTestArguments(scripts, { allowVitest = true } = {}) {
         const file = args.find((arg) => arg !== "-B");
         if (file) argumentsPassed.add(file.replace(/^\.\//, ""));
       } else if (nodeTest || (allowVitest && vitest)) {
+        const valueOptions = nodeTest ? NODE_TEST_VALUE_OPTIONS : VITEST_VALUE_OPTIONS;
+        const files = [];
         let positionalOnly = false;
         for (let index = 0; index < args.length; index += 1) {
           const arg = args[index];
           if (!positionalOnly && arg.startsWith("-")) {
-            if (arg === "--") positionalOnly = true;
-            if (RUNNER_VALUE_OPTIONS.has(arg)) index += 1;
+            if (arg === "--") {
+              positionalOnly = true;
+              continue;
+            }
+            const flag = arg.split("=", 1)[0];
+            if (valueOptions.has(flag)) {
+              if (arg === flag) {
+                index += 1;
+                if (nodeTest && (args[index] === undefined || args[index].startsWith("-"))) return;
+              } else if (nodeTest && (!flag.startsWith("--") || arg.length === flag.length + 1)) {
+                return;
+              }
+            } else if (nodeTest && !NODE_TEST_SWITCHES.has(arg)) {
+              // An unsupported Node option may consume a filename. Skip this command.
+              return;
+            }
             continue;
           }
-          argumentsPassed.add(arg.replace(/^\.\//, ""));
+          files.push(arg.replace(/^\.\//, ""));
         }
+        for (const file of files) argumentsPassed.add(file);
       }
-      words = [];
     };
+    let words = [];
     for (const token of tokens) {
-      if (/^[;&|\n]$/.test(token) || token.startsWith("#")) collect();
-      else words.push(token);
+      if (/^[;&|\n]$/.test(token) || token.startsWith("#")) {
+        collect(words);
+        words = [];
+      } else words.push(token);
     }
-    collect();
+    collect(words);
   }
   return argumentsPassed;
 }
