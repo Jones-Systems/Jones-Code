@@ -220,19 +220,30 @@ function workflowTestArguments(source) {
   return runnerTestArguments(scripts);
 }
 
+function decodeShellWord(word) {
+  return word.replace(
+    /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
+    (_, singleQuoted, doubleQuoted, escaped) => {
+      if (singleQuoted !== undefined) return singleQuoted;
+      if (doubleQuoted !== undefined)
+        return doubleQuoted.replace(/\\([$`"\\\n])/g, (_, char) => (char === "\n" ? "" : char));
+      return escaped === "\n" ? "" : escaped;
+    },
+  );
+}
+
 function runnerTestArguments(scripts, { allowVitest = true } = {}) {
   const argumentsPassed = new Set();
   for (const script of scripts) {
     // Keep quoted text together so prose and command substitutions cannot stand in for a command.
     const tokens =
-      script
-        .replace(/\\[ \t]*\n/g, " ")
-        .match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|[^\s;&|"'#])+|[;&|\n]|#[^\n]*/g) ?? [];
+      script.match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'#\\])+|[;&|\n]|#[^\n]*/g) ??
+      [];
     const collect = (commandWords) => {
       const start = commandWords.findIndex((word) => !/^\w+=/.test(word));
       const [program, ...args] = commandWords
         .slice(start < 0 ? commandWords.length : start)
-        .map((word) => word.replace(/^(['"])(.*)\1$/, "$2"));
+        .map(decodeShellWord);
       const nodeTest = program === "node" && args[0] === "--test";
       const vitest =
         program === "vitest" ||
@@ -278,7 +289,7 @@ function runnerTestArguments(scripts, { allowVitest = true } = {}) {
       if (/^[;&|\n]$/.test(token) || token.startsWith("#")) {
         collect(words);
         words = [];
-      } else words.push(token);
+      } else if (!/^(?:\\\n)+$/.test(token)) words.push(token);
     }
     collect(words);
   }

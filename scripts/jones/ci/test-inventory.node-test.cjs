@@ -175,7 +175,14 @@ test("only the workspace test script's standalone runner arguments establish cov
   );
 });
 
-for (const option of ["--conditions", "--env-file", "--unknown-option"]) {
+for (const option of [
+  "--conditions",
+  "'--'conditions",
+  String.raw`\--conditions`,
+  "--condi\\\ntions",
+  "--env-file",
+  "--unknown-option",
+]) {
   test(`a Node test command does not credit a filename consumed by ${option}`, () => {
     const runner = "tools/package.json";
     const a = "tools/a.node-test.mjs";
