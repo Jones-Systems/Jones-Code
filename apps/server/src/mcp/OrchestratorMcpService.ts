@@ -21,6 +21,7 @@ import { readTaskNativeSession } from "../jones/taskContinuation/provenance.ts";
 import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SendIngress from "../jones/remoteDelegation/SendIngress.ts";
+import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
 import { unavailable } from "./threadAccess.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1530,6 +1531,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const hostAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
   const autoAccountRouter = yield* makeMcpAutoAccountSelector;
   const delegatedTaskLanes = yield* KeyedLock.make<CommandId>();
 
@@ -2374,6 +2376,14 @@ const make = Effect.gen(function* () {
       Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
       Effect.mapError(threadManagementFailure),
     );
+    const taskHostAdmission =
+      !isTerminalTaskStatus(status) &&
+      (status === "starting" || status === "queued" || childRun?.status === "preparing")
+        ? yield* hostAdmission.getHoldStatus({
+            threadId: task.childThreadId,
+            runId: childRun?.id ?? null,
+          })
+        : undefined;
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2392,6 +2402,7 @@ const make = Effect.gen(function* () {
       options: modelSelection.options ?? [],
       summary: derivedResult,
       ...(nativeSession === undefined ? {} : { nativeSession }),
+      ...(taskHostAdmission === undefined ? {} : { hostAdmission: taskHostAdmission }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -3285,6 +3296,7 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const hostStartAdmission = yield* hostAdmission.snapshot;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3299,6 +3311,7 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
+        ...(hostStartAdmission === undefined ? {} : { hostStartAdmission }),
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
@@ -3820,6 +3833,10 @@ const make = Effect.gen(function* () {
                 ),
               );
       const stopChild = Effect.gen(function* () {
+        yield* hostAdmission.cancelHeld({
+          threadId: childThreadId,
+          runId: current.childRunId,
+        });
         const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
         const reason = agentStopReason(input.reason);
         const command = {
@@ -4607,12 +4624,24 @@ const make = Effect.gen(function* () {
           }
         }
       }
+      const latestRun = recentRuns[0];
+      const threadHostAdmission =
+        latestRun !== undefined &&
+        (latestRun.status === "preparing" ||
+          latestRun.status === "starting" ||
+          latestRun.status === "queued")
+          ? yield* hostAdmission.getHoldStatus({
+              threadId: target.thread.id,
+              runId: latestRun.runId,
+            })
+          : undefined;
       return {
         thread: { ...thread, ...dependencyRoster },
         recentRuns,
         items,
         remoteMessagePolicy: ObservationSupport.linkedMessagePolicy,
         ...(remoteObservation === undefined ? {} : { remoteObservation }),
+        ...(threadHostAdmission === undefined ? {} : { hostAdmission: threadHostAdmission }),
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
@@ -4954,6 +4983,7 @@ const make = Effect.gen(function* () {
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
+        yield* hostAdmission.cancelHeld({ threadId: input.threadId });
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
         const reason = agentStopReason(input.reason);
         // The cause goes to the log; the caller learns only that the stop failed.

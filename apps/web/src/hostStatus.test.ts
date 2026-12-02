@@ -164,7 +164,7 @@ describe("host status metrics", () => {
     const metrics = hostStatusMetrics(available);
     expect(metrics).toMatchObject({
       cpu: "23%",
-      ram: "4",
+      ram: "4 GiB avail",
       cpuHealth: "healthy",
       ramHealth: "warning",
       health: "warning",
@@ -198,14 +198,14 @@ describe("host status metrics", () => {
   it("rounds displayed values without confusing zero or unavailable RAM", () => {
     expect(
       hostStatusMetrics({ ...available, cpuUsagePercent: 0, availableMemoryBytes: 0 }),
-    ).toMatchObject({ cpu: "0%", ram: "0", ramHealth: "critical", health: "critical" });
+    ).toMatchObject({ cpu: "0%", ram: "0 GiB avail", ramHealth: "critical", health: "critical" });
     expect(
       hostStatusMetrics({
         ...available,
         cpuUsagePercent: 23.76,
         availableMemoryBytes: 12.76 * gib,
       }),
-    ).toMatchObject({ cpu: "24%", ram: "13" });
+    ).toMatchObject({ cpu: "24%", ram: "13 GiB avail" });
     const { availableMemoryBytes: _memory, ...olderSample } = available;
     expect(hostStatusMetrics(olderSample)).toMatchObject({
       cpu: "23%",
@@ -225,7 +225,7 @@ describe("host status metrics", () => {
     (id) => {
       const mac = { ...available, id, availableMemoryBytes: 0, swapIoBytesPerSecond: 0 };
       expect(hostStatusMetrics(mac)).toMatchObject({
-        ram: "0.0 mb/s",
+        ram: "0.0 MiB/s swap",
         ramHealth: "healthy",
         health: "healthy",
       });
@@ -235,7 +235,7 @@ describe("host status metrics", () => {
         ramHealth: "healthy",
       });
       expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10.01 * 1024 ** 2 })).toMatchObject({
-        ram: "10.0 mb/s",
+        ram: "10.0 MiB/s swap",
         ramHealth: "warning",
         health: "warning",
       });

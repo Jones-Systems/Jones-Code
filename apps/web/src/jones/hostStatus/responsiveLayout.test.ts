@@ -9,12 +9,12 @@ const measurements = ["VPS", "Test", "Mini", "Laptop"].map(() => ({
 }));
 
 describe("responsive host readings", () => {
-  it("removes only units from readings and keeps lowercase mb/s at full width", () => {
-    expect(hostDisplayValues("26%", "0.0 mb/s", HOST_DISPLAY_STAGES[0]!, 3)).toEqual({
+  it("removes only units from readings and keeps GiB avail and MiB/s swap at full width", () => {
+    expect(hostDisplayValues("26%", "0.0 MiB/s swap", HOST_DISPLAY_STAGES[0]!, 3)).toEqual({
       cpu: "26%",
-      ram: "0.0 mb/s",
+      ram: "0.0 MiB/s swap",
     });
-    expect(hostDisplayValues("26%", "0.0 mb/s", HOST_DISPLAY_STAGES.at(-1)!, 3)).toEqual({
+    expect(hostDisplayValues("26%", "0.0 MiB/s swap", HOST_DISPLAY_STAGES.at(-1)!, 3)).toEqual({
       cpu: "26",
       ram: "0.0",
     });
@@ -22,7 +22,14 @@ describe("responsive host readings", () => {
       cpu: "—",
       ram: "—",
     });
-    expect(hostDisplayValues("26%", "42", HOST_DISPLAY_STAGES[0]!, 0).ram).toBe("42");
+    expect(hostDisplayValues("26%", "42 GiB avail", HOST_DISPLAY_STAGES[0]!, 0)).toEqual({
+      cpu: "26%",
+      ram: "42 GiB avail",
+    });
+    expect(hostDisplayValues("26%", "42 GiB avail", HOST_DISPLAY_STAGES.at(-1)!, 0)).toEqual({
+      cpu: "26",
+      ram: "42",
+    });
   });
   it("uses only the accepted names and changes at most one host name at each step", () => {
     const names = HOST_DISPLAY_STAGES.map((stage) => stage.names);

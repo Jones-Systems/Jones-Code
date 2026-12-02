@@ -774,6 +774,11 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
     command: import("@t3tools/contracts").OrchestrationV2Command,
     lineage: NativeStage.NativeCreationStageDispatch,
   ) => Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error>;
+  readonly queueLiveTierContinuation?: (
+    command: Extract<RecordedServerCommand, { readonly type: "message.dispatch" }>,
+    sourceRunId: RunId,
+    revalidate: Effect.Effect<boolean>,
+  ) => Effect.Effect<OrchestratorV2DispatchResult | null, OrchestratorV2Error>;
   readonly autoArmLimitRecovery: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -24367,6 +24372,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ),
     dispatchLegacyGuardRejectionDelete: dispatchWithReceipt,
     dispatchLegacyFailureDelete: dispatchWithReceipt,
+    queueLiveTierContinuation: Effect.fn("OrchestratorV2.queueLiveTierContinuation")(
+      function* (command, sourceRunId, revalidate) {
+        const admission = yield* captureCommandAdmission;
+        return yield* messageIntake.withLock(
+          command.threadId,
+          withSubagentParentLock(
+            command.threadId,
+            threadDispatch.withLock(
+              command.threadId,
+              Effect.gen(function* () {
+                const receipt = yield* commandReceipts
+                  .getByCommandId(command.commandId)
+                  .pipe(mapDispatchError(command));
+                if (Option.isSome(receipt))
+                  return yield* replayCommandReceipt(command, receipt.value);
+                if (
+                  (yield* stopReachedRun(command, command.threadId, sourceRunId)) ||
+                  !(yield* revalidate)
+                )
+                  return null;
+                return yield* dispatchWithReceiptEffect(
+                  command,
+                  [],
+                  undefined,
+                  undefined,
+                  undefined,
+                  admission,
+                );
+              }),
+            ),
+          ),
+        );
+      },
+    ),
     dispatchNativeCreationStage: Effect.fn("OrchestratorV2.dispatchNativeCreationStage")(
       function* (command, lineage) {
         if (yield* RemoteSendReceipts.SendPreparation)

@@ -12,6 +12,8 @@ import {
   ProviderDriverKind,
   ThreadConfigurationEvidence,
   ThreadSelfConfigurationResult,
+  LiveCodexServiceTierResult,
+  withMessageSenderNote,
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -46,24 +48,35 @@ import * as Service from "./ThreadSelfConfiguration.ts";
 
 const decodeEvidence = Schema.decodeUnknownEffect(ThreadConfigurationEvidence);
 const decodeReceipt = Schema.decodeUnknownEffect(ThreadSelfConfigurationResult);
+const decodeLiveTier = Schema.decodeUnknownEffect(LiveCodexServiceTierResult);
 
-it.live(
-  "registered save completes inside real Codex run; subsequent outbound turn/start carries model, effort and tier",
-  () =>
+it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
+  "Codex settings and turn admission: %s",
+  (scenario) =>
     Effect.scoped(
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace("codex-self-configure");
+        const threadId = ThreadId.make("codex-self-configure");
         const reached = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
         const initial = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6-luna" };
-        const selection = {
-          ...initial,
-          model: "gpt-6-astra",
-          options: [
-            { id: "reasoningEffort", value: "high" },
-            { id: "serviceTier", value: "priority" },
-          ],
-        };
+        const live = scenario !== "save_only";
+        const selection = live
+          ? { ...initial, options: [{ id: "serviceTier", value: "ultrafast" }] }
+          : {
+              ...initial,
+              model: "gpt-6-astra",
+              options: [
+                { id: "reasoningEffort", value: "high" },
+                { id: "serviceTier", value: "priority" },
+              ],
+            };
+        const effort = live ? undefined : "high";
+        const serviceTier = live ? "ultrafast" : "priority";
+        const secondText =
+          scenario === "unsupported"
+            ? "Continue your work"
+            : "Respond with exactly: second fixture turn complete";
         const fixture = yield* Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           return yield* fs.readFileString(
@@ -102,66 +115,130 @@ it.live(
           ...second.frame.params,
           approvalPolicy,
           model: selection.model,
-          effort: "high",
-          serviceTier: "priority",
+          ...(effort === undefined ? {} : { effort }),
+          serviceTier,
+          input: [
+            {
+              ...second.frame.params.input[0],
+              text:
+                scenario === "unsupported"
+                  ? withMessageSenderNote(
+                      { createdBy: "agent", creationSource: "mcp", senderThreadId: threadId },
+                      secondText,
+                    )
+                  : secondText,
+            },
+          ],
           collaborationMode: {
             mode: "default",
             settings: {
               model: selection.model,
-              reasoning_effort: "high",
+              ...(effort === undefined ? {} : { reasoning_effort: effort }),
             },
           },
         };
         second.frame.params.additionalContext = buildCodexAdditionalContext(
-          { model: selection.model, reasoningEffort: "high" },
+          { model: selection.model, ...(effort === undefined ? {} : { reasoningEffort: effort }) },
           { browser: true, device: false, nativeSubagents: true },
         );
-        const threadStart = raw.entries.find(
-          (entry: { type: string; label?: string }) =>
-            entry.type === "emit_inbound" && entry.label === "thread/start",
-        );
-        const configIndex = raw.entries.findLastIndex(
-          (entry: { type: string; label?: string }) =>
-            entry.type === "expect_outbound" && entry.label === "config/read",
-        );
-        const configRead = raw.entries[configIndex];
-        const configReply = raw.entries[configIndex + 1];
-        const resumeId = configRead.frame.id + 1;
-        // The adapter reads workspace config for both the native resume and the next turn.
-        for (const entry of raw.entries.slice(configIndex + 2)) {
-          if (typeof entry.frame?.id === "number") entry.frame.id += 2;
-        }
-        raw.entries.splice(
-          configIndex + 2,
-          0,
-          {
-            type: "expect_outbound",
-            label: "thread/resume",
-            frame: {
-              id: resumeId,
-              method: "thread/resume",
-              params: {
-                threadId: second.frame.params.threadId,
-                excludeTurns: true,
-                cwd,
-                model: selection.model,
-                serviceTier: "priority",
-                config: {
-                  "tools.update_plan.enabled": true,
-                  mcp_optional_startup_grace_ms: 10000,
-                  "features.concurrent_reasoning_summaries": true,
+        if (!live) {
+          const threadStart = raw.entries.find(
+            (entry: { type: string; label?: string }) =>
+              entry.type === "emit_inbound" && entry.label === "thread/start",
+          );
+          const configIndex = raw.entries.findLastIndex(
+            (entry: { type: string; label?: string }) =>
+              entry.type === "expect_outbound" && entry.label === "config/read",
+          );
+          const configRead = raw.entries[configIndex];
+          const configReply = raw.entries[configIndex + 1];
+          const resumeId = configRead.frame.id + 1;
+          // The adapter reads workspace config for both the native resume and the next turn.
+          for (const entry of raw.entries.slice(configIndex + 2)) {
+            if (typeof entry.frame?.id === "number") entry.frame.id += 2;
+          }
+          raw.entries.splice(
+            configIndex + 2,
+            0,
+            {
+              type: "expect_outbound",
+              label: "thread/resume",
+              frame: {
+                id: resumeId,
+                method: "thread/resume",
+                params: {
+                  threadId: second.frame.params.threadId,
+                  excludeTurns: true,
+                  cwd,
+                  model: selection.model,
+                  serviceTier,
+                  config: {
+                    "tools.update_plan.enabled": true,
+                    mcp_optional_startup_grace_ms: 10000,
+                    "features.concurrent_reasoning_summaries": true,
+                  },
                 },
               },
             },
-          },
-          {
-            type: "emit_inbound",
-            label: "thread/resume",
-            frame: { id: resumeId, result: threadStart.frame.result },
-          },
-          { ...configRead, frame: { ...configRead.frame, id: resumeId + 1 } },
-          { ...configReply, frame: { ...configReply.frame, id: resumeId + 1 } },
-        );
+            {
+              type: "emit_inbound",
+              label: "thread/resume",
+              frame: { id: resumeId, result: threadStart.frame.result },
+            },
+            { ...configRead, frame: { ...configRead.frame, id: resumeId + 1 } },
+            { ...configReply, frame: { ...configReply.frame, id: resumeId + 1 } },
+          );
+        }
+        if (live) {
+          const index = raw.entries.findIndex(
+            (entry: { label?: string }) => entry.label === "item/agentMessage/delta",
+          );
+          const settings = raw.entries.find(
+            (entry: { label?: string }) => entry.label === "thread/settings/updated",
+          );
+          const id = first.frame.id + 1;
+          const nativeThreadId = second.frame.params.threadId;
+          for (const entry of raw.entries.slice(index)) {
+            if (typeof entry.frame?.id === "number") entry.frame.id++;
+          }
+          raw.entries.splice(
+            index,
+            0,
+            {
+              type: "expect_outbound",
+              label: "thread/settings/update",
+              frame: {
+                id,
+                method: "thread/settings/update",
+                params: { threadId: nativeThreadId, serviceTier },
+              },
+            },
+            {
+              type: "emit_inbound",
+              label: "tier acknowledgement",
+              frame:
+                scenario === "unsupported"
+                  ? { id, error: { code: -32601, message: "Method not found" } }
+                  : { id, result: {} },
+            },
+            ...(scenario !== "confirmed"
+              ? []
+              : [
+                  {
+                    ...settings,
+                    label: "tier observation",
+                    frame: {
+                      ...settings.frame,
+                      params: {
+                        ...settings.frame.params,
+                        threadId: nativeThreadId,
+                        threadSettings: { ...settings.frame.params.threadSettings, serviceTier },
+                      },
+                    },
+                  },
+                ]),
+          );
+        }
         const transcript = yield* Codex.CodexOrchestratorReplayHarness.decodeTranscript(
           materializeReplayTranscriptWorkspace(raw, cwd),
         );
@@ -176,7 +253,6 @@ it.live(
                 })
               : Effect.void,
         });
-        const threadId = ThreadId.make("codex-self-configure");
         const scope: Invocation.McpInvocationScope = {
           environmentId: EnvironmentId.make("environment:mcp-test"),
           requestNamespace: "codex-self-configure",
@@ -219,7 +295,10 @@ it.live(
                   id: "serviceTier",
                   label: "Tier",
                   type: "select",
-                  options: [{ id: "priority", label: "Priority" }],
+                  options: [
+                    { id: "priority", label: "Priority" },
+                    { id: "ultrafast", label: "Ultrafast" },
+                  ],
                 },
               ],
             },
@@ -294,7 +373,19 @@ it.live(
             creationSource: "web",
             dispatchMode: { type: "start_immediately" },
           });
-          yield* Deferred.await(reached).pipe(
+          const active = live
+            ? sink.stream({ threadId }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "provider-turn.updated" &&
+                    event.payload.status === "running" &&
+                    event.payload.nativeTurnRef !== null,
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              )
+            : Deferred.await(reached);
+          yield* active.pipe(
             Effect.timeout("8 seconds"),
             Effect.catch(() =>
               Effect.gen(function* () {
@@ -316,6 +407,78 @@ it.live(
             })).structuredContent,
           );
           assert.deepEqual(receipt.freshObservation.currentExecution?.requestedSelection, initial);
+          if (live) {
+            const current = receipt.freshObservation.currentExecution;
+            const args = {
+              threadId,
+              runId: current?.runId,
+              attemptId: current?.attemptId,
+              runtimeGeneration: current?.providerObservation?.runtimeGeneration,
+              expectedConfigurationRevision: receipt.freshObservation.configurationRevision,
+              serviceTier,
+              onUnsupported: "queue_continuation",
+            };
+            assert.isString(args.runtimeGeneration);
+            const stale = yield* call("t3_thread_apply_service_tier", {
+              ...args,
+              attemptId: "wrong-attempt",
+            });
+            assert.isTrue(stale.isError, JSON.stringify(stale));
+            const result = yield* call("t3_thread_apply_service_tier", args);
+            assert.notEqual(result.isError, true, JSON.stringify(result));
+            const applied = yield* decodeLiveTier(result.structuredContent);
+            assert.equal(applied.liveRequest, scenario);
+            assert.equal(
+              applied.providerObservedTier,
+              scenario === "confirmed" ? serviceTier : null,
+            );
+            const retry = yield* decodeLiveTier(
+              (yield* call("t3_thread_apply_service_tier", args)).structuredContent,
+            );
+            assert.deepEqual(retry, applied);
+            const projected = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(projected.runs[0]?.modelSelection, initial);
+            assert.equal(projected.runs[0]?.status, "running");
+            if (scenario === "unsupported") {
+              assert.equal(applied.rollover, "queued");
+              assert.equal(projected.runs[1]?.status, "queued");
+              assert.equal(projected.runs[1]?.userMessageId, applied.continuation?.messageId);
+              assert.equal(
+                projected.messages.find(({ id }) => id === applied.continuation?.messageId)?.text,
+                "Continue your work",
+              );
+            } else {
+              assert.isNull(applied.continuation);
+              assert.lengthOf(projected.runs, 1);
+            }
+            if (scenario === "confirmed") {
+              yield* sink.stream({ threadId }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "provider-thread.updated" &&
+                    event.payload.runtimeIdentity?.observed.serviceTier.status === "observed" &&
+                    event.payload.runtimeIdentity.observed.serviceTier.value === serviceTier &&
+                    event.payload.runtimeIdentity.observed.serviceTier.sourceEvent ===
+                      "thread/settings/updated",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.timeout("5 seconds"),
+              );
+              const observed = yield* decodeEvidence(
+                (yield* call("t3_thread_configure")).structuredContent,
+              );
+              assert.deepEqual(observed.currentExecution?.requestedSelection, initial);
+              assert.deepEqual(
+                observed.currentExecution?.providerObservation?.observed.serviceTier,
+                {
+                  status: "observed",
+                  value: serviceTier,
+                  sourceEvent: "thread/settings/updated",
+                },
+              );
+            }
+          }
           assert.notEqual((yield* call("t3_thread_organize", { action: "pin" })).isError, true);
           const done = yield* sink.stream({ threadId }).pipe(
             Stream.filter(
@@ -332,8 +495,11 @@ it.live(
           yield* Fiber.join(done);
           yield* worker.drain();
           const first = yield* orchestrator.getThreadProjection(threadId);
-          assert.lengthOf(first.attempts, 1);
-          assert.equal(first.attempts[0]?.id, before.executionPrecondition!.attemptId);
+          const originalAttempts = first.attempts.filter(
+            (attempt) => attempt.runId === before.executionPrecondition!.runId,
+          );
+          assert.lengthOf(originalAttempts, 1);
+          assert.equal(originalAttempts[0]?.id, before.executionPrecondition!.attemptId);
           assert.isTrue(
             first.turnItems.some(
               (item) =>
@@ -351,17 +517,18 @@ it.live(
             Stream.runDrain,
             Effect.forkScoped,
           );
-          yield* orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make("codex:second"),
-            threadId,
-            messageId: MessageId.make("codex:second"),
-            text: "Respond with exactly: second fixture turn complete",
-            attachments: [],
-            createdBy: "user",
-            creationSource: "web",
-            dispatchMode: { type: "start_immediately" },
-          });
+          if (scenario !== "unsupported")
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("codex:second"),
+              threadId,
+              messageId: MessageId.make("codex:second"),
+              text: secondText,
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+              dispatchMode: { type: "start_immediately" },
+            });
           yield* Fiber.join(next);
           yield* worker.drain();
           const replayState = yield* Ref.get(replay.state);

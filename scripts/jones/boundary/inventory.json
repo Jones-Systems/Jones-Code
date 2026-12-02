@@ -1078,6 +1078,7 @@
     "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/executionSelection.test.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/executionSelection.ts": "jones-owned",
+    "apps/server/src/jones/threadConfiguration/liveServiceTier.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/ownerIngress.test.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/ownerIngress.ts": "jones-owned",
     "apps/server/src/jones/threadConfiguration/ownerSelection.test.ts": "jones-owned",

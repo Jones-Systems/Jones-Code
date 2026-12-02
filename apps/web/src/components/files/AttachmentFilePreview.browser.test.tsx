@@ -58,13 +58,16 @@ vi.mock(import("./ReadOnlySourcePreview"), () => ({
 vi.mock(import("./office/WordDocument"), async () => {
   const { use } = await import("react");
   const { default: Zip } = await import("jszip");
+  const { FileSurfaceLoading } = await import("./fileSurfaceChrome");
   const texts = new WeakMap<ArrayBuffer, Promise<string>>();
   const read = (bytes: ArrayBuffer) =>
     Zip.loadAsync(bytes)
       .then((zip) => zip.file("word/document.xml")!.async("string"))
       .then((xml) => xml.replace(/<[^>]+>/g, " "));
   return {
-    default: ({ bytes }: { bytes: ArrayBuffer }) => {
+    default: ({ bytes }: { bytes: ArrayBuffer | undefined }) => {
+      // The real viewer mounts before the file is prepared, so its engine starts early.
+      if (!bytes) return <FileSurfaceLoading />;
       let text = texts.get(bytes);
       if (!text) texts.set(bytes, (text = read(bytes)));
       return <pre>{use(text)}</pre>;
