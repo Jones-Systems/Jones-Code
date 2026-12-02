@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off - Review controller backoff runs in the client, outside an Effect runtime.
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
 import type { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 
@@ -788,7 +789,8 @@ export function createReviewController(
               error !== null &&
               "code" in error &&
               error.code === "history_unavailable";
-            if (expiredHistory && !historyReset) {
+            if (expiredHistory) {
+              if (historyReset) throw error;
               // A rejected retained cursor is unavailable history, never evidence
               // that a decision or launch had no effect. Preserve attention and
               // uncertainty, restart once at head, and reconcile the current pages.

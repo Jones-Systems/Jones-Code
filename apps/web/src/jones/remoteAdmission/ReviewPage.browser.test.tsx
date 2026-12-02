@@ -693,6 +693,7 @@ it("shows received timestamp on request cards, supports shift-click range select
   const second = makeItem("req-2", "2026-12-02T10:10:00.000Z", "Second request");
   const third = makeItem("req-3", "2026-12-01T14:00:00.000Z", "Third request");
   f.page.records = [first, second, third];
+  f.page.access = [];
   f.page.recordCount = 3;
   f.page.counts = { ...f.page.counts, currentHeldAdmissions: 3, heldAdmissions: 3 };
   await using screen = await render(
@@ -721,9 +722,16 @@ it("shows received timestamp on request cards, supports shift-click range select
 
   // Right-click one of the selected cards to open the bulk context menu.
   await act(() => {
-    cards[1]!.closest("article")!.dispatchEvent(
-      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 160 }),
-    );
+    cards[1]!
+      .closest("article")!
+      .dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 120,
+          clientY: 160,
+        }),
+      );
   });
 
   const menu = document.body.querySelector('[role="menu"][aria-label="Request actions"]')!;
@@ -801,7 +809,9 @@ it("clears and denies requests older than a chosen age via the Clear older popov
     (button) => button.textContent === "Clear older…",
   )!;
   await act(() => trigger.click());
-  const dialog = screen.container.querySelector('[role="dialog"][aria-label="Clear older requests"]')!;
+  const dialog = screen.container.querySelector(
+    '[role="dialog"][aria-label="Clear older requests"]',
+  )!;
   expect(dialog).not.toBeNull();
   expect(dialog.textContent).toContain("1 held request older than 1 hour.");
 

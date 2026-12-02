@@ -22,7 +22,7 @@ const UNIT_MS: Record<AgeUnit, number> = {
   days: 86_400_000,
 };
 
-export function ageThresholdLabel(amount: number, unit: AgeUnit): string {
+function ageThresholdLabel(amount: number, unit: AgeUnit): string {
   const singular = unit.slice(0, -1);
   return `${amount} ${amount === 1 ? singular : unit}`;
 }
