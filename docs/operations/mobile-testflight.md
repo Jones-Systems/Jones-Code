@@ -106,16 +106,17 @@ chat on a Jones Code server with a provider that loads its routing tools. Use
 Build mode. The app remembers your dispatcher. Use the same dispatcher to
 reach other environments through its links. Dictate or paste a request, then
 tap **Send**. The dispatcher is instructed to preserve settings on existing
-threads and use Gemini Mode for newly launched threads. A destination without
-an available Gemini provider needs your input.
+threads and use Gemini Mode for newly launched threads. Dispatch is held if
+the destination has no available Gemini provider.
 
 The Orchestrator card follows one request. Open the dispatcher chat to follow
 multiple sends. An observed route opens its destination. A linked environment
 can hold the request for owner review there.
 
 Use **Input** for thread approvals and questions and **Done** for unsettled
-threads that finished in the last hour. Swipe right for the next thread and
-left for the previous one. **Composer** returns to the same draft. When the
+threads that finished in the last three hours. Swipe a queue row to hide it,
+or expand **Hidden** to restore it. In the thread view, swipe right for the
+next thread and left for the previous one. **Composer** returns to the same draft. When the
 paired server lacks a recent completion timestamp or tool result, those
 states stay unavailable in the mobile view.
 

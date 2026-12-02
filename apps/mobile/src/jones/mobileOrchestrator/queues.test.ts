@@ -18,13 +18,14 @@ import {
 } from "./draft";
 import {
   adjacentOrchestratorThread,
-  FINISHED_WINDOW_MS,
+  nextFinishedExpiry,
   orchestratorQueues,
   orchestratorThreadRef,
 } from "./queues";
 
 const now = Date.parse("2026-11-27T19:00:00.000Z");
 const at = (age: number) => DateTime.makeUnsafe(now - age);
+const threeHours = 10_800_000;
 
 function thread(
   id: string,
@@ -45,17 +46,19 @@ function thread(
 }
 
 describe("mobile Orchestrator queues", () => {
-  it("orders by recorded completion and keeps a visited thread eligible until the hour expires", () => {
+  it("orders by recorded completion and keeps a visited thread eligible until three hours", () => {
     const earlier = thread("earlier", 1_000, { lastVisitedAt: at(0) });
     const latest = thread("latest", 500);
     const legacy = thread("legacy-unknown-end", null);
-    const nearlyAnHourOld = thread("nearly-an-hour-old", 59 * 60 * 1000 + 59_000);
-    const expired = thread("expired", FINISHED_WINDOW_MS);
+    const oldest = thread("oldest", threeHours - 1_000);
+    const expired = thread("expired", threeHours);
     const queued = thread("queued", 100);
-    const ts = [earlier, latest, legacy, expired, queued, nearlyAnHourOld];
+    const ts = [earlier, expired, latest, legacy, oldest, queued];
     const queue = (time: number) => orchestratorQueues(ts, time, (row) => row === queued).done;
-    expect(queue(now)).toEqual([latest, earlier, nearlyAnHourOld]);
-    expect(queue(now + FINISHED_WINDOW_MS - 1_000)).toEqual([latest]);
+    expect(queue(now)).toEqual([latest, earlier, oldest]);
+    expect(nextFinishedExpiry(ts, now)).toBe(now + 1_000);
+    expect(queue(now + 1_000)).toEqual([latest, earlier]);
+    expect(queue(now + threeHours - 1_000)).toEqual([latest]);
   });
 
   it("puts approvals, questions, and rolled-up child requests in Input first", () => {
@@ -118,7 +121,9 @@ describe("mobile Orchestrator queues", () => {
     const request = orchestratorRequest(text, "command-routing-1");
     expect(request).toContain("t3_thread_send with their existing settings");
     expect(request).toContain("t3_thread_launch with Gemini Mode");
-    expect(request).toContain("Ask here if the route is ambiguous or Gemini is unavailable");
+    expect(request).toContain(
+      "Hold dispatch and report any unresolved route or unavailable Gemini model",
+    );
     expect(request.match(/^- \*\*.+?:\*\*/gm)).toEqual([
       "- **Destination:**",
       "- **What was sent:**",

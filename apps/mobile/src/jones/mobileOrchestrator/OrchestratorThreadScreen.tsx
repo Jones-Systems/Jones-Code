@@ -29,7 +29,7 @@ export function OrchestratorThreadScreen(props: StaticScreenProps<OrchestratorTh
   const setView = useAtomSet(orchestratorViewAtom);
   const { queues } = useOrchestratorQueues();
   const params = props.route.params;
-  const live = queues[params.queue].map(orchestratorThreadRef);
+  const live = queues[params.queue].visible.map(orchestratorThreadRef);
   const previous = adjacentOrchestratorThread(params, live, params.entryOrder, -1);
   const next = adjacentOrchestratorThread(params, live, params.entryOrder, 1);
 

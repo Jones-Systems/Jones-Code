@@ -46,10 +46,12 @@ export function orchestratorRequest(text: string, requestId: string): string {
     "Verify the destination and permissions with Jones Code thread and Workstream tools. " +
     "Reuse threads via t3_thread_send with their existing settings and expectedThreadCreatedAt when available. " +
     "For new work, use t3_thread_launch with Gemini Mode and a Gemini/Antigravity model verified in the destination catalog. " +
-    "Ask here if the route is ambiguous or Gemini is unavailable. " +
-    "If the iPhone message seems cut off, incomplete, or materially ambiguous, ask one free-text question with t3_request_user_response (omit choices) and wait for the owner. " +
+    "Hold dispatch and report any unresolved route or unavailable Gemini model. " +
+    "Apply this mobile default here and pass it in each new thread's launch message: use a low-interruption posture between Standard and Goal Autonomy. Explicit Goal Autonomy or no responses mode takes full precedence. " +
+    "Handle routine and reversible choices autonomously. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High). Have Neon High synthesize and proceed if a clear winner emerges. " +
+    "Escalate via t3_request_user_response only when a genuinely incomplete or cut-off message leaves owner intent missing, the council remains split on a high-stakes arbitrary preference, or a real authority or safety boundary requires the owner. For missing intent, ask one free-text question (omit choices) and wait. " +
     "If a destination needs a pasted image, give it the dispatcher thread ID, the message ID, and a brief image description so it can inspect the original without copying it. " +
-    "For an uncertain resend or continuation, reconcile routing under the original request ID before acting. If it was routed, report that receipt. If still unknown, ask before routing. " +
+    "For an uncertain resend or continuation, reconcile routing under the original request ID before acting. If it was routed, report that receipt. If still unknown, hold and report the uncertain delivery. " +
     "Use clientRequestId <request-id>:<action> for each operation. Reconcile unknown delivery before retrying. " +
     "Reply with one sentence stating the outcome and linking the destination when known, then these exact bullets with live values:\n" +
     "- **Destination:** Thread and environment\n" +

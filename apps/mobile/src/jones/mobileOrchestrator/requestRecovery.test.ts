@@ -100,11 +100,11 @@ describe("dispatcher delivery recovery", () => {
       "Attempting to resend this message — not sure if it was already received (original request first-send). Check whether it was already routed before acting:\n\n" +
         ">  First line\n> \n> > Another line \n> ",
     );
-    expect(routingText).toContain("ask one free-text question with t3_request_user_response");
     expect(routingText).toContain(
       "dispatcher thread ID, the message ID, and a brief image description",
     );
     expect(routingText).toContain("reconcile routing under the original request ID before acting");
+    expect(routingText).toContain("If still unknown, hold and report the uncertain delivery.");
   });
 
   it("recognizes a recovery handoff for the same dispatcher without replacing its ordinary draft", () => {
@@ -112,6 +112,36 @@ describe("dispatcher delivery recovery", () => {
     const key = orchestratorRecoveryDraftKey(target);
     expect(key).not.toBe(orchestratorDraftKey(target));
     expect(readOrchestratorDraftKey(key)).toEqual(target);
+  });
+});
+
+describe("mobile dispatcher prompt", () => {
+  it("passes the mobile posture to new threads and honors explicit autonomy", () => {
+    const prompt = orchestratorRequest("Take a look at the open PR.", "mobile-default");
+    expect(prompt).toContain(
+      "Apply this mobile default here and pass it in each new thread's launch message",
+    );
+    expect(prompt).toContain("low-interruption posture between Standard and Goal Autonomy");
+    expect(prompt).toContain("Explicit Goal Autonomy or no responses mode takes full precedence");
+    expect(prompt).toContain("Handle routine and reversible choices autonomously");
+  });
+
+  it("consults all three council seats before escalating a significant tradeoff", () => {
+    const prompt = orchestratorRequest("Improve the layout.", "mobile-council");
+    expect(prompt).toContain("Before asking about a nontrivial design or approach tradeoff");
+    expect(prompt).toContain(
+      "independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High)",
+    );
+    expect(prompt).toContain("Have Neon High synthesize and proceed if a clear winner emerges");
+    expect(prompt).toContain("Escalate via t3_request_user_response only when");
+    expect(prompt).toContain(
+      "a genuinely incomplete or cut-off message leaves owner intent missing",
+    );
+    expect(prompt).toContain("the council remains split on a high-stakes arbitrary preference");
+    expect(prompt).toContain("a real authority or safety boundary requires the owner");
+    expect(prompt).toContain(
+      "For missing intent, ask one free-text question (omit choices) and wait.",
+    );
   });
 });
 

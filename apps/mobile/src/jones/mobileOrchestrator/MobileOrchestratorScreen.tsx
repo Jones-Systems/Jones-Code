@@ -30,6 +30,10 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
+import {
+  SwipeableScrollGateProvider,
+  useSwipeableScrollGate,
+} from "../../features/home/thread-swipe-actions";
 import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useThreadShell } from "../../state/entities";
@@ -42,11 +46,14 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useWorkspaceState } from "../../state/workspace";
 import { restingFooterClearance } from "./composeLayout";
 import { OrchestratorComposer } from "./OrchestratorComposer";
+import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
+import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
 import {
   finishedAt,
   isOrchestratorConversation,
   orchestratorNeedsApproval,
   orchestratorThreadRef,
+  type OrchestratorQueue,
 } from "./queues";
 import { orchestratorViewAtom, useOrchestratorQueues } from "./useOrchestratorQueues";
 
@@ -58,7 +65,7 @@ export function MobileOrchestratorScreen() {
   const locale = useLocale();
   const navigation = useNavigation();
   const [view, setView] = useAtom(orchestratorViewAtom);
-  const { threads, queues } = useOrchestratorQueues();
+  const { threads, queues, hideThread, restoreThread } = useOrchestratorQueues();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -139,6 +146,8 @@ export function MobileOrchestratorScreen() {
   const incompleteQueues =
     workspace.hasPendingShellSnapshot ||
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
+  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate();
+  const [queueWidth, setQueueWidth] = useState(0);
   const format = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
   const environmentLabel = (thread: EnvironmentThreadShell) =>
     savedConnectionsById[thread.environmentId]?.environmentLabel;
@@ -156,15 +165,55 @@ export function MobileOrchestratorScreen() {
         return undefined;
     }
   };
-  const selectThread = (thread: EnvironmentThreadShell) => {
-    if (view === "compose") return;
+  const selectThread = (queue: OrchestratorQueue, thread: EnvironmentThreadShell) => {
     startOpeningEnvironmentThread(thread.environmentId, thread.id);
     navigation.dispatch(
       StackActions.push("OrchestratorThread", {
         ...orchestratorThreadRef(thread),
-        queue: view,
-        entryOrder: queues[view].map(orchestratorThreadRef),
+        queue,
+        entryOrder: queues[queue].visible.map(orchestratorThreadRef),
       }),
+    );
+  };
+  const renderQueueRow = (
+    queue: OrchestratorQueue,
+    thread: EnvironmentThreadShell,
+    hidden: boolean,
+  ) => {
+    const completed = queue === "done" ? finishedAt(thread) : null;
+    const status =
+      queue === "input"
+        ? orchestratorNeedsApproval(thread)
+          ? gt("Approval")
+          : gt("Question")
+        : completionLabel(thread);
+    const detail = [
+      environmentLabel(thread),
+      status,
+      completed === null ? null : format.format(completed),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      <OrchestratorSwipeRow
+        key={threadKey(thread)}
+        queue={queue}
+        thread={thread}
+        hidden={hidden}
+        width={queueWidth}
+        onToggleHidden={() => (hidden ? restoreThread : hideThread)(queue, thread)}
+      >
+        {(close) => (
+          <OrchestratorThreadRow
+            title={thread.title}
+            detail={detail}
+            onPress={() => {
+              close();
+              selectThread(queue, thread);
+            }}
+          />
+        )}
+      </OrchestratorSwipeRow>
     );
   };
 
@@ -245,10 +294,15 @@ export function MobileOrchestratorScreen() {
           contentInsetAdjustmentBehavior="automatic"
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={16}
+          {...scrollGateHandlers}
         >
           {/* Sized by its rows: content stretched to the frame would scroll by the header's inset. */}
           <View className="w-full max-w-[720px] self-center px-4 py-4">
-            <View className="gap-3">
+            <View
+              className="gap-3"
+              onLayout={(event) => setQueueWidth(event.nativeEvent.layout.width)}
+            >
               <View className="flex-row flex-wrap items-center justify-between gap-2">
                 <Text
                   accessibilityRole="header"
@@ -260,47 +314,36 @@ export function MobileOrchestratorScreen() {
               {incompleteQueues ? (
                 <Notice message={gt("Some environments are offline or still syncing.")} />
               ) : null}
-              {queues[view].length === 0 ? (
-                <EmptyState
-                  variant="plain"
-                  title={
-                    view === "done" ? gt("No recent completions") : gt("No requests for input")
-                  }
-                  detail={
-                    incompleteQueues
-                      ? gt("Check again when your environments are connected.")
-                      : view === "done"
-                        ? gt("Threads appear here for one hour after they finish.")
-                        : gt("Approvals and questions appear here when they need you.")
-                  }
-                />
-              ) : (
-                <View className="overflow-hidden rounded-2xl bg-grouped-card">
-                  {queues[view].map((thread) => {
-                    const completed = view === "done" ? finishedAt(thread) : null;
-                    const status =
-                      view === "input"
-                        ? orchestratorNeedsApproval(thread)
-                          ? gt("Approval")
-                          : gt("Question")
-                        : completionLabel(thread);
-                    const detail = [
-                      status,
-                      completed === null ? undefined : format.format(completed),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
-                    return (
-                      <OrchestratorThreadRow
-                        key={threadKey(thread)}
-                        title={thread.title}
-                        detail={[environmentLabel(thread), detail].filter(Boolean).join(" · ")}
-                        onPress={() => selectThread(thread)}
-                      />
-                    );
-                  })}
-                </View>
-              )}
+              <SwipeableScrollGateProvider enabled={swipeEnabled}>
+                {queues[view].visible.length === 0 && queues[view].hidden.length === 0 ? (
+                  <EmptyState
+                    variant="plain"
+                    title={
+                      view === "done" ? gt("No recent completions") : gt("No requests for input")
+                    }
+                    detail={
+                      incompleteQueues
+                        ? gt("Check again when your environments are connected.")
+                        : view === "done"
+                          ? gt("Threads appear here for three hours after they finish.")
+                          : gt("Approvals and questions appear here when they need you.")
+                    }
+                  />
+                ) : queues[view].visible.length > 0 ? (
+                  <View className="overflow-hidden rounded-2xl bg-grouped-card">
+                    {queues[view].visible.map((thread) => renderQueueRow(view, thread, false))}
+                  </View>
+                ) : null}
+                {queues[view].hidden.length > 0 ? (
+                  <OrchestratorHiddenShelf
+                    key={view}
+                    count={queues[view].hidden.length}
+                    renderRows={() =>
+                      queues[view].hidden.map((thread) => renderQueueRow(view, thread, true))
+                    }
+                  />
+                ) : null}
+              </SwipeableScrollGateProvider>
             </View>
           </View>
         </ScreenScrollView>
@@ -321,9 +364,9 @@ export function MobileOrchestratorScreen() {
           variant="card"
           selected={view}
           options={[
-            { value: "done", label: gt("Done {count}", { count: queues.done.length }) },
+            { value: "done", label: gt("Done {count}", { count: queues.done.visible.length }) },
             { value: "compose", label: gt("Composer") },
-            { value: "input", label: gt("Input {count}", { count: queues.input.length }) },
+            { value: "input", label: gt("Input {count}", { count: queues.input.visible.length }) },
           ]}
           onSelect={(next) => {
             if (next === view) return;
