@@ -171,8 +171,9 @@ const fixture = Effect.gen(function* () {
           } else if (command.type === "delegated_task.remote.bind") {
             tasks = tasks.map((task) => {
               if (task.id !== command.taskId) return task;
-              if (task.result !== null) stopDebt = true;
-              return { ...task, remoteChild: command.remoteChild };
+              if (task.result === null) return { ...task, remoteChild: command.remoteChild };
+              stopDebt = true;
+              return { ...task, remoteChild: { ...command.remoteChild, stoppedThere: false } };
             });
           } else if (command.type === "delegated_task.remote.complete") {
             tasks = tasks.map((task) =>
@@ -743,6 +744,38 @@ it.effect("accepted binding write failure recovers the original exact receipt wi
     );
     assert.equal(f.counts().sends, 1);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([false, true])(
+  "periodic recovery resumes an accepted follow-up after a local bind failure (cancelled: %s)",
+  (cancelled) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const intent = (yield* f.service.prepare(f.input))!;
+      f.bindFailure(true);
+      assert.equal(
+        (yield* f.service.send(intent, () => f.network()).pipe(Effect.result))._tag,
+        "Failure",
+      );
+      assert.include((yield* f.store.get(intent.commandId))!, { status: "pending" });
+      assert.deepEqual((yield* f.store.get(intent.commandId))?.launched, f.sent);
+      if (cancelled)
+        yield* f.service.cancel(intent.taskId!, CommandId.make("command:cancel-bound-late"));
+      f.bindFailure(false);
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), []);
+
+      yield* TestClock.adjust(120_000);
+      assert.deepEqual(yield* f.service.reconcileUncertain(120_000), [
+        { parentThreadId: intent.envelope.request.parentThreadId, taskId: intent.taskId! },
+      ]);
+      const task = f.tasks().find((task) => task.id === intent.taskId);
+      assert.equal(task?.remoteChild?.runId, f.sent.runId);
+      assert.equal(task?.remoteChild?.stoppedThere, cancelled ? false : undefined);
+      assert.equal((yield* f.store.get(intent.commandId))?.status, "recorded");
+      assert.deepEqual(yield* f.service.reconcileUncertain(0), []);
+      assert.equal(f.counts().sends, 1);
+      assert.isFalse(f.readCalls.some((call) => call.tool === "t3_thread_send_receipt_lookup"));
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("old peers and missing core transaction owner fail before SEND", () =>

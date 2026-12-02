@@ -81,6 +81,12 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const { lookup, addFailureEvidence, lookupReceiver } = makeOriginLookup(
+    store,
+    threads.getCommandReceipt,
+    readProjection,
+    forwarding,
+  );
   const scope = yield* Scope.Scope;
   const recovering = new Map<CommandId, Queue.Queue<void>>();
   // A command's lock is dropped once nobody holds or awaits it.
@@ -279,7 +285,7 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         const saved = yield* store.get(id);
         if (saved === undefined || saved.status !== "pending") return;
         const intent = yield* reserve(saved);
-        const task = yield* taskFor(intent);
+        let task = yield* taskFor(intent);
         if (task === undefined) return yield* unavailable();
         const admission = intent.admission;
         if (
@@ -303,7 +309,25 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         // Binding a confirmed launch is local and must survive link rotation.
         if (intent.launched?.runId != null)
           return yield* bindLaunched(intent, task, intent.launched, intent.launched.runId);
-        if (intent.launched !== null && task.result === null) return yield* park(id);
+        if (intent.launched !== null && task.result === null) {
+          const savedLaunch = intent.launched;
+          const observed = yield* lookupReceiver(intent).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+          task = yield* taskFor(intent);
+          if (task === undefined) return yield* unavailable();
+          if (
+            observed?.state === "created" &&
+            observed.projectId === savedLaunch.projectId &&
+            observed.threadId === savedLaunch.threadId &&
+            observed.runId !== null
+          ) {
+            const launched = { ...savedLaunch, runId: observed.runId };
+            yield* store.launched(id, launched);
+            return yield* bindLaunched(intent, task, launched, observed.runId);
+          }
+          if (task.result === null) return yield* park(id);
+        }
         return yield* Effect.gen(function* () {
           const { envelope } = intent;
           const generation = yield* links
@@ -561,7 +585,8 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     return { taskId: task.id, status: "cancel_requested" as const };
   });
   return {
-    ...makeOriginLookup(store, threads.getCommandReceipt, readProjection, forwarding),
+    lookup,
+    addFailureEvidence,
     byTask: store.byTask,
     byCallerKey: store.findByCallerKey,
     submit,

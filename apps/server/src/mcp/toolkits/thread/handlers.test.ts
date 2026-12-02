@@ -2,6 +2,7 @@ import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadat
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   NodeId,
@@ -31,6 +32,7 @@ import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullReque
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadHandlers from "./handlers.ts";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
+import { LinkedQuestionAnswerCommand } from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -212,6 +214,19 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       });
       expect(answer.encodedResult).toEqual(answer.result);
     }
+    const commandId = CommandId.make("command:linked-question-answer:test");
+    const answer = yield* invoke("t3_pending_request", {
+      action: "respond",
+      threadId: callerId,
+      requestId,
+      answers: { q: ["Allowed answer"] },
+    }).pipe(Effect.provideService(LinkedQuestionAnswerCommand, commandId));
+    expect(answer.isFailure).toBe(false);
+    expect(commands.at(-1)).toMatchObject({
+      type: "runtime-request.respond",
+      threadId: callerId,
+      commandId,
+    });
   }),
 );
 

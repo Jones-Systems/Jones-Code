@@ -1,6 +1,7 @@
 import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
 import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
+import { LinkedQuestionAnswerCommand } from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import {
   type CommandId,
   type RuntimeRequestId,
@@ -339,7 +340,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           .dispatch({
             type: "runtime-request.respond",
             threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
+            commandId: (yield* LinkedQuestionAnswerCommand) ?? (yield* newCommandId()),
             requestId,
             answers,
             ...(caller === undefined ? {} : { senderThreadId: caller.id }),

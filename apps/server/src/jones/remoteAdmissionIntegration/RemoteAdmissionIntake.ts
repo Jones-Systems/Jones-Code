@@ -1,6 +1,7 @@
 import { terminalLaunchResult } from "./recordedResult.ts";
 import { encodeJson, decodeJson } from "./json.ts";
 import { admissionRequestKey } from "./RequestKey.ts";
+import { LinkedQuestionAnswerCommand, questionAnswerCommandId } from "./QuestionAnswerCommand.ts";
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Hashes and IDs bind durable receiving intents.
 import * as NodeCrypto from "node:crypto";
@@ -18,6 +19,7 @@ import {
   type EnvironmentSessionPrincipalShape,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as DateTime from "effect/DateTime";
@@ -32,6 +34,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import * as CommandReceipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import { ownerRequestPredicate } from "../remoteAdmission/peerBookkeeping.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence } from "./RecoveryStore.ts";
@@ -111,6 +114,15 @@ const interruptedFailure = () =>
       "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
   });
 const dispatchCommandId = (admissionId: string) => `admission:${admissionId}`;
+const linkedQuestion = (operation: string, params: Params, invocation: Invocation) =>
+  invocation.client?.linked === true &&
+  operation === "t3_pending_request" &&
+  params.action === "respond" &&
+  typeof params.threadId === "string" &&
+  typeof params.requestId === "string" &&
+  params.answers !== undefined
+    ? { threadId: params.threadId, requestId: params.requestId }
+    : undefined;
 const storedScope = (invocation: Invocation) => ({
   environmentId: invocation.environmentId,
   capabilities: [...invocation.capabilities].sort(),
@@ -214,6 +226,7 @@ const make = Effect.gen(function* () {
   const delegatedLaunchFences = makeDelegatedLaunchFences(sql);
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const admissions = yield* RemoteAdmission.RemoteAdmission;
+  const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
   const recoveryEvidence = yield* Effect.serviceOption(ReceiverRecoveryEvidence);
   const recovery = Option.isSome(recoveryEvidence)
     ? makeRecoveryStore(sql, admissions, recoveryEvidence.value)
@@ -293,6 +306,7 @@ const make = Effect.gen(function* () {
   // was claimed by an earlier process, so its handler cannot still be running.
   const tracker = yield* Effect.serviceOption(ReceiverClaimTracker);
   const claimedHere = Option.isSome(tracker) ? tracker.value : new Set<string>();
+  const entering = new Set<string>();
   const finishClaim = (record: RemoteAdmissionRecord) =>
     admissions.markDispatched({
       id: record.id,
@@ -306,7 +320,22 @@ const make = Effect.gen(function* () {
     yield* sql.withTransaction(
       Effect.gen(function* () {
         const now = yield* nowIso;
-        const { params } = unpack(record);
+        const { params, invocation } = unpack(record);
+        const question = linkedQuestion(record.envelope.operation, params, invocation);
+        const receipt =
+          question !== undefined &&
+          record.envelope.target.threadId === question.threadId &&
+          record.commandId === dispatchCommandId(record.id)
+            ? yield* receipts.getByCommandId(questionAnswerCommandId(record))
+            : Option.none();
+        const answered =
+          question !== undefined &&
+          Option.isSome(receipt) &&
+          receipt.value.status === "accepted" &&
+          receipt.value.threadId === question.threadId &&
+          receipt.value.commandType === "runtime-request.respond"
+            ? { sequence: receipt.value.resultSequence }
+            : null;
         const launchResult =
           record.envelope.operation === "t3_thread_launch"
             ? terminalLaunchResult({
@@ -318,9 +347,18 @@ const make = Effect.gen(function* () {
                   (Array.isArray(params.attachments) && params.attachments.length > 0),
               })
             : null;
-        yield* sql`INSERT OR IGNORE INTO jones_remote_admission_results (admission_id, result_json) VALUES (${record.id}, ${encodeJson({ ok: false, value: interruptedFailure(), ...(launchResult ? { launchResult } : {}) })})`;
-        if (yield* presence("jones_remote_admission_extensions")) {
-          yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome) VALUES(${record.id},'unknown') ON CONFLICT(admission_id) DO UPDATE SET outcome=COALESCE(outcome,'unknown')`;
+        const saved =
+          answered === null
+            ? { ok: false, value: interruptedFailure(), ...(launchResult ? { launchResult } : {}) }
+            : { ok: true, value: answered };
+        const inserted = yield* sql`INSERT OR IGNORE INTO jones_remote_admission_results
+          (admission_id, result_json) VALUES (${record.id}, ${encodeJson(saved)}) RETURNING admission_id`;
+        if (inserted.length > 0 && (yield* presence("jones_remote_admission_extensions"))) {
+          yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome,terminal_at)
+            VALUES (${record.id},${answered === null ? "unknown" : "success"},${answered === null ? null : now})
+            ON CONFLICT(admission_id) DO UPDATE SET
+              outcome=COALESCE(outcome,excluded.outcome),
+              terminal_at=COALESCE(terminal_at,excluded.terminal_at)`;
           yield* sql`INSERT INTO jones_remote_admission_peer_revisions(session_id,revision) VALUES(${record.envelope.identity.clientId},1)
         ON CONFLICT(session_id) DO UPDATE SET revision=revision+1`;
         }
@@ -418,10 +456,12 @@ const make = Effect.gen(function* () {
       return yield* pending(claim.record);
     }
     claimedHere.add(record.id);
-    // A claim is never blindly replayed after interruption. A recorded result is
-    // reusable; an unknown handler effect left by an earlier process is closed as interrupted
-    // (settleInterrupted).
+    // The answer handler writes an orchestration receipt that survives loss of this result.
+    const answerCommand = linkedQuestion(record.envelope.operation, params, invocation)
+      ? questionAnswerCommandId(record)
+      : undefined;
     const outcome = yield* handler(params, invocation).pipe(
+      Effect.provideService(LinkedQuestionAnswerCommand, answerCommand),
       Effect.map((value) => ({ ok: true, value })),
       Effect.catchIf(Schema.is(OrchestratorMcpFailure), (error) =>
         Effect.succeed({ ok: false, value: error }),
@@ -479,7 +519,6 @@ const make = Effect.gen(function* () {
     claimedHere.delete(record.id);
     return yield* deliver(outcome);
   });
-  const entering = new Set<string>();
   const dispatch = (record: RemoteAdmissionRecord) =>
     Effect.suspend(() => {
       if (entering.has(record.id)) return Effect.fail(pending(record));
@@ -488,19 +527,36 @@ const make = Effect.gen(function* () {
         Effect.ensuring(Effect.sync(() => entering.delete(record.id))),
       );
     });
-  // Admissions still `dispatching` when the server starts were claimed by a handler that
-  // died with the previous process. Close each: its result if one was recorded, otherwise
-  // the interrupted failure.
+  // Reconcile abandoned claims from persisted evidence without executing their handlers.
   const recoverDispatching = Effect.fn("RemoteAdmissionIntake.recoverDispatching")(function* () {
-    const rows = yield* sql<{
-      id: string;
-    }>`SELECT id FROM jones_remote_admissions WHERE status = 'dispatching' ORDER BY created_at LIMIT ${PRUNE_BATCH_SIZE}`;
-    for (const row of rows) {
-      if (claimedHere.has(row.id)) continue;
-      const record = yield* admissions.get(row.id);
-      if (record?.status !== "dispatching") continue;
-      if ((yield* result(record.id)) === null) yield* settleInterrupted(record);
-      else yield* finishClaim(record);
+    type Cursor = { id: string; created_at: string };
+    let cursor: Cursor | undefined;
+    for (;;) {
+      const after = cursor
+        ? sql`AND (created_at, id) > (${cursor.created_at}, ${cursor.id})`
+        : sql``;
+      const rows = yield* sql<Cursor>`SELECT id, created_at FROM jones_remote_admissions
+        WHERE status = 'dispatching' ${after} ORDER BY created_at, id LIMIT ${PRUNE_BATCH_SIZE}`;
+      for (const row of rows) {
+        if (claimedHere.has(row.id) || entering.has(row.id)) continue;
+        yield* Effect.gen(function* () {
+          const record = yield* admissions.get(row.id);
+          if (record?.status !== "dispatching") return;
+          if ((yield* result(row.id)) === null) yield* settleInterrupted(record);
+          else yield* finishClaim(record);
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Unable to reconcile a remote admission claim.", {
+                  admissionId: row.id,
+                }),
+          ),
+        );
+      }
+      if (rows.length < PRUNE_BATCH_SIZE) return;
+      cursor = rows.at(-1);
+      yield* Effect.yieldNow;
     }
   });
   const pruneFinished = Effect.fn("RemoteAdmissionIntake.pruneFinished")(function* (now: string) {
@@ -621,20 +677,16 @@ const make = Effect.gen(function* () {
         const client = invocation.client;
         // An answer occupies one slot per authenticated caller and destination
         // question. The admission digest binds the answer bytes to that slot.
+        const question = linkedQuestion(operation, params, invocation);
         const answerKey =
-          client.linked &&
-          operation === "t3_pending_request" &&
-          params.action === "respond" &&
-          typeof params.threadId === "string" &&
-          typeof params.requestId === "string" &&
-          params.answers !== undefined
-            ? stable({
+          question === undefined
+            ? undefined
+            : stable({
                 originEnvironmentId: client.remoteOrigin?.environmentId,
                 originThreadId: client.remoteOrigin?.thread?.threadId,
-                destinationThreadId: params.threadId,
-                requestId: params.requestId,
-              })
-            : undefined;
+                destinationThreadId: question.threadId,
+                requestId: question.requestId,
+              });
         const requestedKey =
           answerKey ??
           (typeof params.clientRequestId === "string" ? params.clientRequestId : undefined);
@@ -979,4 +1031,6 @@ const make = Effect.gen(function* () {
     }, Effect.mapError(intakeError)),
   });
 });
-export const layer = Layer.effect(RemoteAdmissionIntake, make);
+export const layer = Layer.effect(RemoteAdmissionIntake, make).pipe(
+  Layer.provide(CommandReceipts.layer),
+);

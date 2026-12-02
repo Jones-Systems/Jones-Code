@@ -25,8 +25,11 @@ import {
   type RemoteAdmissionRecord,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
@@ -34,6 +37,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import * as CommandReceipts from "../../orchestration-v2/CommandReceiptStore.ts";
+import migrateCommandReceipts from "../../persistence/Migrations/002_OrchestrationCommandReceipts.ts";
 import migrateCore from "../persistence/Migrations/116_JonesRemoteAdmission.ts";
 import migrateIntegration from "../persistence/Migrations/118_JonesRemoteAdmissionIntegration.ts";
 import migrateResults from "../persistence/Migrations/133_JonesThreadResultDependencies.ts";
@@ -53,6 +58,8 @@ import {
   makeDelegatedLaunchFences,
 } from "../remoteDelegation/LaunchFences.ts";
 import { recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
+import { claimTrackingLayer, ReceiverClaimTracker } from "./ClaimTracker.ts";
+import { LinkedQuestionAnswerCommand } from "./QuestionAnswerCommand.ts";
 
 const providers = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
   getInstance: (id) =>
@@ -121,17 +128,17 @@ const memoryWithResultRequests = Layer.effectDiscard(
     Effect.andThen(syntheticReceiverAuth),
   ),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
-const fixture = <E>(
-  evaluate: Admission.RemoteAdmissionEvaluator<E>,
-  database: typeof memory = memory,
-) =>
+const receiverLayer = <E>(evaluate: Admission.RemoteAdmissionEvaluator<E>) =>
   Intake.layer.pipe(
     Layer.provide(providers),
     Layer.provideMerge(Admission.layerWithEvaluator(evaluate)),
     Layer.provide(sessions),
     Layer.provide(syntheticReceiverLayers),
-    Layer.provideMerge(database),
   );
+const fixture = <E>(
+  evaluate: Admission.RemoteAdmissionEvaluator<E>,
+  database: typeof memory = memory,
+) => receiverLayer(evaluate).pipe(Layer.provideMerge(database));
 const enable = (intake: Intake.RemoteAdmissionIntake["Service"]) =>
   intake.updatePolicy({
     expectedRevision: "initial",
@@ -1528,6 +1535,55 @@ it.effect("a stored result that does not match its schema fails the retry instea
   }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
 );
 
+it.effect(
+  "startup reconciles every page of abandoned claims and preserves live and unreadable rows",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const claims = yield* ReceiverClaimTracker;
+      const calls = { count: 0 };
+      const { intake, record } = yield* heldLaunch(calls);
+      // All 203 claims share a timestamp. The two claims that remain dispatching sort first.
+      yield* sql`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 202),
+      ids(id) AS (SELECT CASE i WHEN 1 THEN '0-live' WHEN 2 THEN '1-unreadable'
+        ELSE printf('page-%03d', i) END FROM n)
+      INSERT INTO jones_remote_admissions
+        (id, client_id, idempotency_key, request_digest, binding_digest, envelope_json,
+          status, command_id, created_at, updated_at)
+      SELECT ids.id, original.client_id, ids.id, original.request_digest, original.binding_digest,
+        original.envelope_json, 'dispatching', 'admission:' || ids.id, original.created_at,
+        original.updated_at
+      FROM ids CROSS JOIN jones_remote_admissions original WHERE original.id = ${record.id}`;
+      claims.add("0-live");
+      yield* sql`INSERT INTO jones_remote_admission_results (admission_id, result_json)
+      VALUES ('1-unreadable', '{"ok":"yes"}')`;
+
+      yield* intake.resumeApproved();
+
+      expect(
+        yield* sql`SELECT id FROM jones_remote_admissions WHERE status = 'dispatching' ORDER BY id`,
+      ).toEqual([{ id: "0-live" }, { id: "1-unreadable" }]);
+      expect(
+        yield* sql`SELECT COUNT(*) AS count FROM jones_remote_admissions
+      WHERE status = 'dispatched'`,
+      ).toEqual([{ count: 201 }]);
+      expect(yield* admissionState("0-live")).toEqual({ status: "dispatching", results: [] });
+      expect(yield* admissionState("1-unreadable")).toEqual({
+        status: "dispatching",
+        results: [{ ok: "yes" }],
+      });
+      expect(yield* admissionState("page-202")).toMatchObject({
+        status: "dispatched",
+        results: [{ ok: false, value: { code: "orchestration_error" } }],
+      });
+      expect(calls.count).toBe(0);
+    }).pipe(
+      Effect.provide(
+        fixture(() => Effect.succeed(hold)).pipe(Layer.provideMerge(claimTrackingLayer)),
+      ),
+    ),
+);
+
 const insertAdmission = (
   id: string,
   status: string,
@@ -1719,4 +1775,100 @@ it.effect.each([false, true])(
         yield* intake.invoke("t3_pending_request", { ...answer, threadId: "another" }, invocation),
       ).toEqual({ sequence: 2 });
     }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
+);
+
+it.effect.each(["linked", "independent"] as const)(
+  "receiver restart checks the exact receipt after a %s question response committed",
+  (answeredBy) =>
+    Effect.gen(function* () {
+      yield* migrateCommandReceipts;
+      const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`ALTER TABLE orchestration_command_receipts
+        ADD COLUMN command_type TEXT NOT NULL DEFAULT 'legacy'`;
+      const threadId = ThreadId.make("thread:question-destination");
+      const answer = {
+        action: "respond",
+        threadId,
+        requestId: "question",
+        answers: { one: ["answer"] },
+      };
+      const sequence = 37;
+      const buildReceiver = () =>
+        Layer.build(receiverLayer(() => Effect.succeed(pass))).pipe(
+          Effect.map((services) => Context.get(services, Intake.RemoteAdmissionIntake)),
+        );
+      const recordResponse = (commandId: CommandId) =>
+        receipts.insertIfAbsent({
+          commandId,
+          threadId,
+          commandType: "runtime-request.respond",
+          acceptedAt: DateTime.makeUnsafe(0),
+          resultSequence: sequence,
+          status: "accepted",
+          error: null,
+        });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const original = yield* buildReceiver();
+          original.register(
+            "t3_pending_request",
+            () =>
+              Effect.gen(function* () {
+                const commandId = yield* LinkedQuestionAnswerCommand;
+                expect(commandId).toBeDefined();
+                const committed =
+                  answeredBy === "linked"
+                    ? commandId!
+                    : CommandId.make("command:independent-answer");
+                expect(yield* recordResponse(committed).pipe(Effect.orDie)).toBe(true);
+                return yield* Effect.interrupt;
+              }),
+            target,
+          );
+          const dispatch = yield* original
+            .invoke("t3_pending_request", answer, invocation)
+            .pipe(Effect.forkChild);
+          const exited = yield* Fiber.await(dispatch);
+          expect(Exit.hasInterrupts(exited), JSON.stringify(exited)).toBe(true);
+          expect(
+            yield* sql`SELECT status FROM jones_remote_admissions`,
+            JSON.stringify(exited),
+          ).toEqual([{ status: "dispatching" }]);
+          expect(yield* sql`SELECT result_sequence FROM orchestration_command_receipts`).toEqual([
+            { result_sequence: sequence },
+          ]);
+          expect(yield* sql`SELECT admission_id FROM jones_remote_admission_results`).toEqual([]);
+        }),
+      );
+
+      const restarted = yield* buildReceiver();
+      let replayed = 0;
+      restarted.register(
+        "t3_pending_request",
+        () => Effect.sync(() => ({ sequence: ++replayed })),
+        target,
+      );
+      yield* restarted.resumeApproved();
+      const retry = restarted.invoke("t3_pending_request", answer, invocation);
+      if (answeredBy === "linked") {
+        expect(yield* retry).toEqual({ sequence });
+      } else {
+        expect((yield* retry.pipe(Effect.asVoid, Effect.flip)).message).toContain(
+          "may or may not have taken effect",
+        );
+      }
+      const changed = { ...answer, answers: { one: ["changed"] } };
+      expect(
+        (yield* restarted
+          .invoke("t3_pending_request", changed, invocation)
+          .pipe(Effect.asVoid, Effect.flip)).code,
+      ).toBe("request_conflict");
+      expect(
+        yield* sql`SELECT result_sequence FROM orchestration_command_receipts
+        WHERE command_type = 'runtime-request.respond'`,
+      ).toEqual([{ result_sequence: sequence }]);
+      expect(replayed).toBe(0);
+    }).pipe(Effect.provide(CommandReceipts.layer.pipe(Layer.provideMerge(memory)))),
 );

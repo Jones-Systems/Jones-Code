@@ -16,6 +16,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -58,7 +60,7 @@ import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule } from "./retrySchedule.ts";
 const FOLLOW_WAIT_MS = 50_000;
-/** How often, and after what age, a send with no answer has its receipt looked up. */
+/** Scan cadence and minimum age for periodic follow-up recovery. */
 const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
 /** A follower that hits this many defects in a row ends instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
@@ -81,6 +83,7 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
 }).annotate(Tool.Readonly, true);
 
 export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
   const threads = yield* ThreadManagement.ThreadManagementService;
@@ -1065,10 +1068,44 @@ export const make = Effect.gen(function* () {
     function* (scope, task, input) {
       // Keep the receipt identity stable across late binding and the first result.
       // Only the follower sends Stop, binding each reply to its read of stopCount.
-      const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
-        input.clientRequestId ?? (yield* random.uuidV4().pipe(Effect.orDie))
-      }`;
-      const commandId = CommandId.make(`command:remote-cancel:${task.id}:${key}`);
+      const prefix = `command:remote-cancel:${task.id}:cancel:`;
+      const requestId = input.clientRequestId;
+      const namespace =
+        requestId === undefined ? scope.requestNamespace : callerKeyNamespace(scope);
+      let commandId = CommandId.make(
+        `${prefix}${encodeURIComponent(namespace)}:${requestId ?? (yield* random.uuidV4().pipe(Effect.orDie))}`,
+      );
+      if (scope.registryIssued && requestId !== undefined) {
+        // Old receipts used the registry's UUID v4. Match its exact position so
+        // a colon or SQL wildcard in a task ID or request key cannot alias it.
+        const suffix = `:${requestId}`;
+        const legacy = yield* sql<{ command_id: string }>`
+          SELECT command_id FROM orchestration_command_receipts
+          WHERE aggregate_kind = 'thread' AND aggregate_id = ${task.threadId}
+            AND command_type = 'delegated_task.remote.complete' AND status = 'accepted'
+            AND command_id >= ${prefix} AND command_id < ${prefix.slice(0, -1) + ";"}
+            AND length(CAST(command_id AS BLOB)) =
+              length(CAST(${prefix} AS BLOB)) + 36 + length(CAST(${suffix} AS BLOB))
+            AND substr(CAST(command_id AS BLOB), -length(CAST(${suffix} AS BLOB))) =
+              CAST(${suffix} AS BLOB)
+          ORDER BY result_sequence
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Unable to read the remote cancellation receipt.",
+              }),
+          ),
+        );
+        const matched = legacy.find(({ command_id }) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+            command_id.slice(prefix.length, -suffix.length),
+          ),
+        );
+        if (matched !== undefined) commandId = CommandId.make(matched.command_id);
+      }
       const remote = task.remoteChild;
       if (remote === undefined) {
         if (yield* durableFollowUps.cancel(task.id, commandId, input.reason))
@@ -1116,7 +1153,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* durableFollowUps.start;
         yield* FollowerSupervision.retry(lifecycle.start, { operation: "startup" });
-        // Startup is otherwise the only time an unanswered send is read back.
+        // Recover saved acceptances and missing SEND responses while this server stays up.
         yield* Effect.sleep(UNCERTAIN_SEND_RECONCILE_MS).pipe(
           Effect.andThen(durableFollowUps.reconcileUncertain(UNCERTAIN_SEND_RECONCILE_MS)),
           Effect.flatMap((bound) =>

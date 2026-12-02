@@ -40,6 +40,10 @@
       "to": "apps/server/src/jones/remoteAdmissionIntegration/mcp.ts"
     },
     {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
       "from": "apps/server/src/peer/PeerLinks.ts",
       "to": "apps/server/src/jones/peerPersistence/table.ts"
     },
