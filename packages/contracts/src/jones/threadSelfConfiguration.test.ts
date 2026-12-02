@@ -1,11 +1,35 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
-import { resolveMessageModelSelection } from "./threadSelfConfiguration.ts";
+import {
+  LiveCodexServiceTierInput,
+  resolveMessageModelSelection,
+} from "./threadSelfConfiguration.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";
 import { OrchestrationV2Command } from "../orchestrationV2.ts";
 
 const decodeCommand = Schema.decodeUnknownSync(OrchestrationV2Command);
 const encodeCommand = Schema.encodeSync(OrchestrationV2Command);
+
+describe("live Codex service-tier input", () => {
+  const decode = Schema.decodeUnknownSync(LiveCodexServiceTierInput);
+  const target = {
+    threadId: "thread",
+    runId: "run",
+    attemptId: "attempt",
+    runtimeGeneration: "codex-generation",
+    expectedConfigurationRevision: 42,
+    onUnsupported: "leave_running",
+  };
+  it.each(["default", "ultrafast"])("accepts an explicit %s tier", (serviceTier) => {
+    expect(decode({ ...target, serviceTier })).toEqual({ ...target, serviceTier });
+  });
+  it("requires exact runtime evidence and an explicit fallback choice", () => {
+    expect(() =>
+      decode({ ...target, runtimeGeneration: undefined, serviceTier: "default" }),
+    ).toThrow();
+    expect(() => decode({ ...target, onUnsupported: undefined, serviceTier: "default" })).toThrow();
+  });
+});
 
 describe("composer selection intent compatibility", () => {
   const message = {
