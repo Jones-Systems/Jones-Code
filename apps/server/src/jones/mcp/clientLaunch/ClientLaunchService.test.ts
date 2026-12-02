@@ -62,6 +62,9 @@ import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskServ
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
+import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
 import * as OriginDelivery from "../../remoteAdmissionOrigin/OriginDelivery.ts";
 import * as OriginBindings from "../../remoteAdmissionOrigin/OriginPeerBindings.ts";
 import { makeOriginStore } from "../../remoteAdmissionOrigin/OriginStore.ts";
@@ -1725,6 +1728,64 @@ it.effect("a fence with nothing recorded rejects only the thread namespace", () 
     const suffixed = clientLaunchIds(`thread:${parent}:subagent`, "unused").commandId;
     assert.equal((yield* receipts.getByCommandId(primary))._tag, "Some");
     assert.equal((yield* receipts.getByCommandId(suffixed))._tag, "None");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("a threadless OAuth client's explicit fence blocks a later linked launch", () =>
+  Effect.gen(function* () {
+    const local = yield* caller;
+    const oauth: Caller = {
+      ...local,
+      scope: {
+        ...local.scope,
+        requestNamespace: "client:oauth-session",
+        registryIssued: true,
+        client: { sessionId: "oauth-session", label: "OAuth client", access: "full-access" },
+      },
+    };
+    const key = "fenced-client-launch";
+    const destination = EnvironmentId.make("linked-peer");
+    const calls: string[] = [];
+    const services = Layer.mergeAll(
+      NodeCrypto.layer,
+      Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) }),
+      Layer.mock(PeerMcpClient.PeerMcpClient)({
+        call: ({ tool }) => {
+          calls.push(tool);
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: "Peer reached" }),
+          );
+        },
+      }),
+      Layer.mock(OriginBindings.OriginPeerBindings)({}),
+    );
+    const forwarding = PeerForwarding.layer.pipe(
+      Layer.provide(OriginDelivery.layer),
+      Layer.provide(services),
+    );
+    const fenced = yield* ClientLaunch.fenceForCaller(oauth, key);
+    assert.include(fenced, { state: "no_effect", basis: "fence" });
+    yield* Effect.gen(function* () {
+      const peer = yield* PeerForwarding.PeerForwarding;
+      for (const delegatedFrom of [
+        undefined,
+        {
+          environmentId: oauth.scope.environmentId,
+          threadId: ThreadId.make("parent"),
+          title: "Parent",
+        },
+      ]) {
+        const failure = yield* peer
+          .call(oauth.scope, ProjectToolkit.tools.t3_thread_launch, destination, {
+            title: "Fenced client launch",
+            clientRequestId: key,
+            delegatedFrom,
+          })
+          .pipe(Effect.flip);
+        assert.equal(failure.code, "launch_fenced");
+      }
+    }).pipe(Effect.provide(forwarding));
+    assert.deepEqual(calls, []);
   }).pipe(Effect.provide(makeHarness().layer)),
 );
 

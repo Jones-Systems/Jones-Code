@@ -114,6 +114,7 @@ export const make = Effect.gen(function* () {
     params: unknown,
     readOnly: boolean,
     expectedGeneration?: string,
+    handoffFingerprintInput?: string,
   ) {
     const waiterGeneration =
       scope.thread &&
@@ -173,11 +174,9 @@ export const make = Effect.gen(function* () {
       | undefined;
     let launchObservation: ObservationRow | undefined;
     let launchGeneration: string | undefined;
-    if (
-      toolName === "t3_thread_launch" &&
-      caller.caller !== undefined &&
-      args.delegatedFrom === undefined
-    ) {
+    const delivery = Option.getOrUndefined(originDelivery);
+    const isOriginLaunch = toolName === "t3_thread_launch" && args.delegatedFrom === undefined;
+    if (isOriginLaunch && caller.caller !== undefined) {
       const originThreadId = caller.caller.id;
       const primaryRequestId =
         typeof args.clientRequestId === "string"
@@ -191,13 +190,15 @@ export const make = Effect.gen(function* () {
         callerKey === undefined ? [primaryRequestId] : launchForwardedRequestIds(scope, callerKey);
       const originKey = (key: string) => `origin:${environmentId}:${key}`;
       const key = originKey(primaryRequestId);
-      const fingerprint = (wireId: string) =>
+      const hash = (value: unknown) =>
         digest
-          .digest(
-            Digest.sha256,
-            new TextEncoder().encode(encodeDependencyRequest({ ...args, clientRequestId: wireId })),
-          )
+          .digest(Digest.sha256, new TextEncoder().encode(encodeDependencyRequest(value)))
           .pipe(Effect.map(Hex.encode), Effect.orDie);
+      const wireFingerprint = (wireId: string) => hash({ ...args, clientRequestId: wireId });
+      const fingerprint = (wireId: string) =>
+        handoffFingerprintInput === undefined
+          ? wireFingerprint(wireId)
+          : hash(["t3.thread-handoff/v1", handoffFingerprintInput, wireId]);
       const conflict = () =>
         new OrchestratorMcpFailure({
           code: "request_conflict",
@@ -209,7 +210,6 @@ export const make = Effect.gen(function* () {
           message:
             "The retained linked launch record is unreadable. Its outcome is unconfirmed. Do not launch a replacement.",
         });
-      const delivery = Option.getOrUndefined(originDelivery);
       const replay = Effect.fn("PeerForwarding.replayLaunch")(function* (
         row: ObservationRow,
         candidate: string,
@@ -225,8 +225,14 @@ export const make = Effect.gen(function* () {
             (candidate === primaryRequestId &&
               observation.legacyWire === true &&
               candidates.includes(row.client_request_id))
-          ) ||
-          observation.fingerprint !== (yield* fingerprint(row.client_request_id))
+          )
+        )
+          return yield* conflict();
+        // Rows written before semantic handoff fingerprints can still replay an exact wire match.
+        if (
+          observation.fingerprint !== (yield* fingerprint(row.client_request_id)) &&
+          (handoffFingerprintInput === undefined ||
+            observation.fingerprint !== (yield* wireFingerprint(row.client_request_id)))
         )
           return yield* conflict();
         return yield* OriginDelivery.replayLaunch(
@@ -235,10 +241,9 @@ export const make = Effect.gen(function* () {
           delivery?.isSending(row.observation_key) === true,
         );
       });
-      // Serialize lookup and capability negotiation only. Live sends remain
-      // observable and unrelated callers and destinations run independently.
+      // Reserve handoff keys across destinations so editing the target cannot start a second thread.
       const replayed = yield* launchLanes.withLock(
-        key,
+        handoffFingerprintInput === undefined ? key : primaryRequestId,
         Effect.gen(function* () {
           if (delivery !== undefined) {
             for (const candidate of candidates) {
@@ -255,6 +260,11 @@ export const make = Effect.gen(function* () {
               if (binding.rootObservationKey !== row.observation_key) return yield* conflict();
               return yield* replay(row, candidate);
             }
+            if (
+              handoffFingerprintInput !== undefined &&
+              (yield* delivery.hasLaunchForCaller(originThreadId, candidates))
+            )
+              return yield* conflict();
           }
           yield* validateFresh;
           const capabilities = yield* peers.call({
@@ -318,6 +328,14 @@ export const make = Effect.gen(function* () {
       );
       if (replayed !== undefined) return replayed as A;
     } else yield* validateFresh;
+    // Launches without a local observation still have to honor an explicit local fence.
+    if (
+      toolName === "t3_thread_launch" &&
+      launchObservation === undefined &&
+      callerKey !== undefined &&
+      delivery !== undefined
+    )
+      yield* delivery.assertUnfenced(caller, callerKey);
     let origin: LinkedMessageOrigin | undefined;
     let tracked: Dependency | undefined;
     if (toolName === "t3_thread_send") {
@@ -608,7 +626,6 @@ export const make = Effect.gen(function* () {
                 ),
               );
     const observation = launchObservation;
-    const delivery = Option.getOrUndefined(originDelivery);
     const launchAwareInvoke =
       observation === undefined || delivery === undefined
         ? invoke

@@ -34,6 +34,7 @@ import { actorFromCaller } from "./authorization.ts";
 import { mirrorLink, mirrorFailureState } from "./mirror.ts";
 import { isOriginLaunchReplay } from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { isDefiniteLaunchRefusal } from "../remoteAdmissionOrigin/OriginStore.ts";
+import { canonicalJson } from "../remoteDelegation/shared.ts";
 
 const SendTool = Tool.make("t3_thread_send", {
   parameters: OrchestratorMcpThreadSendInput,
@@ -190,6 +191,12 @@ const make = Effect.gen(function* () {
               ProjectToolkit.tools.t3_thread_launch,
               destinationEnvironmentId,
               request,
+              {
+                handoffFingerprintInput: canonicalJson({
+                  ...input,
+                  sourceRefs: handoff.sourceRefs,
+                }),
+              },
             )
           : launches.launch(request, gate)
       ).pipe(Effect.result);

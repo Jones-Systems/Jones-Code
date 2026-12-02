@@ -11,7 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as OriginPeerBindings from "./OriginPeerBindings.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
-import { assertUnfenced } from "../mcp/clientLaunch/ClientLaunchKeys.ts";
+import { assertUnfenced as assertLocalLaunchUnfenced } from "../mcp/clientLaunch/ClientLaunchKeys.ts";
 import type { Caller } from "../../mcp/threadAccess.ts";
 import {
   decodeLaunchResult,
@@ -129,6 +129,14 @@ export class OriginDelivery extends Context.Service<
     readonly recorded: (
       key: string,
     ) => Effect.Effect<ObservationRow | undefined, OrchestratorMcpFailure>;
+    readonly hasLaunchForCaller: (
+      originThreadId: string,
+      candidateRequestIds: ReadonlyArray<string>,
+    ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
+    readonly assertUnfenced: (
+      caller: Caller,
+      clientRequestId: string,
+    ) => Effect.Effect<void, OrchestratorMcpFailure>;
     readonly isSending: (key: string) => boolean;
     readonly pending: (
       key: string,
@@ -151,6 +159,11 @@ const make = Effect.gen(function* () {
   const signals = yield* Effect.serviceOption(Signals.OriginSignals);
   const changed = Option.isSome(signals) ? signals.value.changed : Effect.void;
   const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+  const assertUnfenced = (caller: Caller, clientRequestId: string) =>
+    assertLocalLaunchUnfenced(caller, clientRequestId).pipe(
+      Effect.provideService(Receipts.CommandReceiptStoreV2, receipts),
+      Effect.provideService(SqlClient.SqlClient, sql),
+    );
   const prepare = Effect.fn("OriginDelivery.prepare")(
     function* (input: Parameters<OriginDelivery["Service"]["prepare"]>[0]) {
       const key = input.binding.rootObservationKey;
@@ -189,10 +202,7 @@ const make = Effect.gen(function* () {
           const old = yield* store.get(key);
           if (old) return { ...old, transmit: false };
           if (input.localKey !== undefined)
-            yield* assertUnfenced(input.localKey.caller, input.localKey.clientRequestId).pipe(
-              Effect.provideService(Receipts.CommandReceiptStoreV2, receipts),
-              Effect.provideService(SqlClient.SqlClient, sql),
-            );
+            yield* assertUnfenced(input.localKey.caller, input.localKey.clientRequestId);
           // Mark the live sender before the durable row becomes visible to the observer.
           sending.set(key, sender);
           const row = yield* store.prepareInTransaction({
@@ -264,6 +274,12 @@ const make = Effect.gen(function* () {
   return OriginDelivery.of({
     prepare,
     recorded,
+    hasLaunchForCaller: Effect.fn("OriginDelivery.hasLaunchForCaller")(
+      (originThreadId: string, candidateRequestIds: ReadonlyArray<string>) =>
+        store.hasLaunchForCaller(originThreadId, candidateRequestIds),
+      Effect.mapError(() => originConflict()),
+    ),
+    assertUnfenced,
     pending,
     complete,
     isSending: (key) => sending.has(key),

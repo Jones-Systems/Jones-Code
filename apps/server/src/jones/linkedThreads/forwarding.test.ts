@@ -287,6 +287,7 @@ const forwardingServices = (options: {
           return { ...row, transmit: true };
         }),
       recorded: (key) => Effect.sync(() => intents.get(key)),
+      assertUnfenced: () => Effect.void,
       isSending: () => false,
       complete: (row, reply) =>
         Effect.sync(() => {

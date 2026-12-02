@@ -54,6 +54,7 @@ import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Links from "./LinkedThreads.ts";
 import * as Launch from "./launchTransport.ts";
 import * as Handoff from "./handoff.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
@@ -63,7 +64,10 @@ import {
   withLinkedMessageOrigin,
 } from "../peerTransport/LinkedMessageOrigin.ts";
 import { handoffRequestKey, linkedThreadIdentity } from "./identity.ts";
-import { replayLaunch } from "../remoteAdmissionOrigin/OriginDelivery.ts";
+import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
+import * as OriginBindings from "../remoteAdmissionOrigin/OriginPeerBindings.ts";
+import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import {
   encodeIntent,
   encodeReturnBinding,
@@ -799,7 +803,7 @@ it.effect(
         links: { ...store, link: () => Effect.die("Replay must not write a continuation") },
         forwarding: (_scope, tool) => {
           calls.push(tool.name);
-          return replayLaunch(row, observation, false) as never;
+          return OriginDelivery.replayLaunch(row, observation, false) as never;
         },
       });
       const execute = Handoff.ThreadHandoff.pipe(
@@ -838,6 +842,130 @@ it.effect(
     }).pipe(Effect.provide(links.pipe(Layer.provide(database))));
   },
 );
+
+it.effect("a retained linked handoff replays after its origin thread is renamed", () => {
+  const away = EnvironmentId.make("away");
+  const request: ThreadHandoffToolInput = {
+    ...input,
+    to: { type: "new", environmentId: away },
+    message: "Continue here",
+    sourceRefs: [{ kind: "file", ref: "design.md" }],
+  };
+  const initialShell = { ...liveThreadShell(origin), title: "Original title" };
+  let originShell = initialShell;
+  const sent: string[] = [];
+  const services = Layer.mergeAll(
+    NodeCrypto.layer,
+    Layer.succeed(Invocation.McpInvocationContext, scope),
+    Layer.mock(Environment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(here),
+      getDescriptor: Effect.succeed({
+        environmentId: here,
+        label: "Laptop",
+      } as ExecutionEnvironmentDescriptor),
+    }),
+    Layer.mock(Threads.ThreadManagementService)({
+      getThreadShell: () => Effect.sync(() => originShell),
+      getThreadRecords: () => Effect.sync(() => idleThreadProjection(originShell)),
+    }),
+    Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
+    Layer.mock(Orchestrator.OrchestratorMcpService)({}),
+    Layer.mock(Launch.HandoffLaunch)({}),
+    Layer.mock(PeerLinks.PeerLinks)({
+      enabled: Effect.succeed(true),
+      get: () => Effect.succeedNone,
+    }),
+    Layer.mock(OriginBindings.OriginPeerBindings)({
+      current: (environmentId) =>
+        Effect.succeed({
+          environmentId,
+          generation: "generation",
+          receiverSessionId: "receiver-session",
+          limits: OriginBindings.protocolLimits,
+          peerLongPoll: false,
+        }),
+    }),
+    Layer.mock(Peers.PeerMcpClient)({
+      call: ({ tool, success }) => {
+        sent.push(tool);
+        const decode = Schema.decodeEffect(success);
+        switch (tool) {
+          case "orchestrator_capabilities":
+            return decode({
+              ...legacyCapabilities,
+              features: {
+                ...legacyCapabilities.features,
+                remoteAdmissionObservationVersion: REMOTE_ADMISSION_OBSERVATION_VERSION,
+              },
+            }).pipe(Effect.orDie);
+          case "t3_thread_launch":
+            return decode({
+              threadId: target,
+              projectId: liveThreadShell(target).projectId,
+              modelSelection: liveThreadShell(target).modelSelection,
+              runId: RunId.make("original-run"),
+              status: "queued",
+            }).pipe(Effect.orDie);
+          default:
+            return Effect.fail(
+              new OrchestratorMcpFailure({ code: "capability_denied", message: "No mirror" }),
+            );
+        }
+      },
+    }),
+  );
+  const database = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(
+        idleThreadProjection(initialShell).thread,
+      );
+      yield* sql`INSERT INTO orchestration_v2_projection_threads (
+        thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+        created_at, updated_at, payload_json
+      ) VALUES (
+        ${origin}, ${initialShell.projectId}, ${initialShell.title}, 'codex',
+        ${initialShell.runtimeMode}, ${initialShell.interactionMode},
+        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ${payload}
+      )`;
+    }),
+  ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+  const layer = Handoff.layer.pipe(
+    Layer.provide(Forwarding.layer.pipe(Layer.provide(OriginDelivery.layer))),
+    Layer.provide(Links.layer),
+    Layer.provideMerge(services),
+    Layer.provide(database),
+  );
+  return Effect.gen(function* () {
+    const handoff = yield* Handoff.ThreadHandoff;
+    const first = yield* handoff.execute(request, gate);
+    expect(first.destination).toEqual({ environmentId: away, threadId: target });
+    expect(first.link?.handoff).toEqual(first.handoff);
+
+    originShell = { ...initialShell, title: "Renamed origin" };
+    const replay = yield* handoff.execute(request, gate);
+    expect(replay).toEqual({
+      ...first,
+      mirror: { state: first.mirror.state, environmentId: away },
+      launch: { ...first.launch, replayed: true },
+    });
+    const edits: ThreadHandoffToolInput[] = [
+      { ...request, goal: "Changed goal" },
+      { ...request, scope: "Changed scope" },
+      { ...request, status: "Changed status" },
+      { ...request, to: { ...request.to, title: "Changed destination title" } },
+      { ...request, to: { ...request.to, environmentId: EnvironmentId.make("another-peer") } },
+      { ...request, sourceRefs: [{ kind: "file", ref: "other.md" }] },
+      { ...request, message: "Changed message" },
+    ];
+    for (const edited of edits) {
+      const result = yield* handoff.execute(edited, gate);
+      expect(result.destination).toBeNull();
+      expect(result.detail).toContain("belongs to a different request");
+    }
+    expect(sent).toEqual(["orchestrator_capabilities", "t3_thread_launch", "t3_thread_link"]);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect(
   "a linked-new handoff preserves admission detail and ambiguous transport failures",

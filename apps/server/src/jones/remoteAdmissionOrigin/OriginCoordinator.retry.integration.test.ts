@@ -300,6 +300,8 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
         isSending: () => false,
         prepare: () => Effect.die("Unexpected launch preparation"),
         recorded: () => Effect.die("Unexpected launch read"),
+        hasLaunchForCaller: () => Effect.die("Unexpected caller launch lookup"),
+        assertUnfenced: () => Effect.die("Unexpected launch fence check"),
         pending: () => Effect.die("Unexpected launch transmission"),
         complete: () => Effect.die("Unexpected launch completion"),
       }),
