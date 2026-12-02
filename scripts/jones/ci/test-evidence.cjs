@@ -29,6 +29,38 @@ function receipt(report, context) {
       throw new Error(
         `Reported total ${parsed.numTotalTests} does not match ${collected} collected cases`,
       );
+    const counts = { numPassedTests: 0, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0 };
+    for (const module of modules) {
+      for (const assertion of module.assertionResults) {
+        switch (assertion?.status) {
+          case "passed":
+            counts.numPassedTests += 1;
+            break;
+          case "failed":
+            counts.numFailedTests += 1;
+            break;
+          // Vitest includes skipped assertions in the pending counter.
+          case "pending":
+          case "skipped":
+            counts.numPendingTests += 1;
+            break;
+          case "todo":
+            counts.numTodoTests += 1;
+            break;
+          default:
+            throw new Error(
+              `Passing test report has an invalid assertion status in ${module.name}`,
+            );
+        }
+      }
+    }
+    if (counts.numFailedTests > 0)
+      throw new Error("Passing test reports must have no failed cases");
+    if (counts.numPassedTests === 0)
+      throw new Error("Passing test reports must have at least one passed case");
+    for (const [counter, actual] of Object.entries(counts))
+      if (parsed[counter] !== actual)
+        throw new Error(`Reported ${counter} does not match ${actual} collected cases`);
   }
   return {
     schema: "jones.ci-test-receipt/v1",

@@ -32,11 +32,13 @@ const RUNNER_VALUE_OPTIONS = new Set([
   "--include",
   "--exclude",
   "--import",
+  "--maxWorkers",
   "--outputFile",
   "--project",
   "--reporter",
   "--require",
   "--root",
+  "--test-concurrency",
   "--test-coverage-exclude",
   "--test-coverage-include",
   "--test-global-setup",
@@ -183,7 +185,10 @@ function workflowTestArguments(source) {
     }
     scripts.push(block.join(blockStyle === ">" ? " " : "\n"));
   }
+  return runnerTestArguments(scripts);
+}
 
+function runnerTestArguments(scripts, { allowVitest = true } = {}) {
   const argumentsPassed = new Set();
   for (const script of scripts) {
     // Keep quoted text together so prose and command substitutions cannot stand in for a command.
@@ -207,7 +212,7 @@ function workflowTestArguments(source) {
       if (python) {
         const file = args.find((arg) => arg !== "-B");
         if (file) argumentsPassed.add(file.replace(/^\.\//, ""));
-      } else if (nodeTest || vitest) {
+      } else if (nodeTest || (allowVitest && vitest)) {
         let positionalOnly = false;
         for (let index = 0; index < args.length; index += 1) {
           const arg = args[index];
@@ -230,8 +235,16 @@ function workflowTestArguments(source) {
   return argumentsPassed;
 }
 
+// Standalone tests in a workspace package run through its test script.
+// The root UI evidence suite has a separate advisory entry point.
+function packageTestArguments(source, entry) {
+  const scriptName =
+    entry.runner === "package.json" && entry.kind === "advisory" ? "test:ui-evidence" : "test";
+  const script = source ? JSON.parse(source).scripts?.[scriptName] : undefined;
+  return runnerTestArguments(typeof script === "string" ? [script] : [], { allowVitest: false });
+}
+
 // A ci or advisory runner must run its glob or every matched file.
-// Paths may be relative to the runner's directory, as in a package script.
 function runnerProblems(matched, files, readText) {
   const problems = [];
   const tracked = new Set(files);
@@ -244,16 +257,22 @@ function runnerProblems(matched, files, readText) {
     const source = readText(entry.runner);
     const workflowArguments = /\.ya?ml$/.test(entry.runner) ? workflowTestArguments(source) : null;
     const directory = path.posix.dirname(entry.runner);
+    const packageArguments =
+      path.posix.basename(entry.runner) === "package.json"
+        ? packageTestArguments(source, entry)
+        : null;
     const spellings = (name) => [
       name,
       ...(directory !== "." && name.startsWith(`${directory}/`)
         ? [name.slice(directory.length + 1)]
         : []),
     ];
-    const names = (name) =>
-      spellings(name).some((spelling) =>
+    const names = (name) => {
+      if (packageArguments) return packageArguments.has(path.posix.relative(directory, name));
+      return spellings(name).some((spelling) =>
         workflowArguments ? workflowArguments.has(spelling) : source.includes(spelling),
       );
+    };
     if (!names(entry.glob) && !tests.every(names))
       problems.push(
         `${entry.glob}: ${entry.runner} neither runs this glob nor runs every test it matches`,
