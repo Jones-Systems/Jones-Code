@@ -233,6 +233,7 @@ const decodeRemoteAdmissionReceiverPolicyJson = Schema.decodeEffect(
 );
 const decodeOrchestratorMcpFailure = Schema.decodeUnknownEffect(OrchestratorMcpFailure);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -468,7 +469,7 @@ const make = Effect.gen(function* () {
             checkCurrentAuthority: (current) =>
               currentAuthority(current).pipe(
                 Effect.mapError((cause) =>
-                  cause instanceof RemoteAdmission.RemoteAdmissionSenderUnauthorized
+                  isSenderUnauthorized(cause)
                     ? cause
                     : new RemoteAdmission.RemoteAdmissionPersistenceError({ cause }),
                 ),

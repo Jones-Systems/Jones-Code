@@ -213,7 +213,7 @@ it.effect("read-only linked writes are refused at the MCP admission boundary", (
     }),
   ).pipe(
     Layer.provideMerge(fixtureLayer),
-    Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+    Layer.provideMerge(Layer.mock(ThreadManagement.ThreadManagementService)({})),
     Layer.provide(
       Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThreadShell: () => Effect.succeed(null) }),
     ),
@@ -224,16 +224,15 @@ it.effect("read-only linked writes are refused at the MCP admission boundary", (
     yield* enable(yield* Intake.RemoteAdmissionIntake);
     const tools = yield* toolkit;
     const send = { threadId: "destination", message: "Review" };
-    for (const call of [
-      tools.handle("t3_thread_send", send),
-      tools.handle("t3_thread_send", { ...send, awaitResult: true }),
-      tools.handle("t3_environment_preferences_update", { newWorktreesStartFromOrigin: true }),
-    ]) {
-      const { result } = yield* call.pipe(
-        Stream.unwrap,
-        Stream.run(Sink.last()),
-        Effect.flatMap(Effect.fromOption),
-      );
+    const sends = yield* Effect.forEach([send, { ...send, awaitResult: true }], (params) =>
+      tools
+        .handle("t3_thread_send", params)
+        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+    );
+    const preferences = yield* tools
+      .handle("t3_environment_preferences_update", { newWorktreesStartFromOrigin: true })
+      .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption));
+    for (const { result } of [...sends, preferences]) {
       expect(result).toMatchObject({ code: "capability_denied" });
       expect(result).not.toHaveProperty("remoteAdmission");
     }

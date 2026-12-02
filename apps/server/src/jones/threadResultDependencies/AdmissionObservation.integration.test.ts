@@ -29,7 +29,7 @@ import { runtime } from "./runtimeTestkit.ts";
 
 const decodeProviderThread = Schema.decodeEffect(OrchestrationV2ProviderThread);
 
-const invocation: McpInvocationScope = {
+const invocation = {
   environmentId: EnvironmentId.make("receiving-environment"),
   capabilities: new Set(["orchestration"]),
   requestNamespace: "linked:original/namespace",
@@ -47,7 +47,7 @@ const invocation: McpInvocationScope = {
       thread: { threadId: "waiter" },
     },
   },
-};
+} satisfies McpInvocationScope;
 const admissions = Intake.layer.pipe(
   Layer.provideMerge(
     Admissions.layerWithEvaluator(() =>
@@ -93,7 +93,7 @@ it.effect.each(["passed", "approved"] as const)(
       const clientRequestId = "stranded-send";
       const operationId = `stranded:${status}`;
       const readOnly = status === "passed";
-      const client = { ...invocation.client!, access: readOnly ? "read-only" : "full-access" };
+      const client = { ...invocation.client, access: readOnly ? "read-only" : "full-access" };
       const params = {
         clientRequestId,
         threadId: f.receiver.id,

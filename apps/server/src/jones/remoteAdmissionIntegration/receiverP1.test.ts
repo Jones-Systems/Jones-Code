@@ -33,7 +33,9 @@ it.effect.each([false, true])(
         message: "Review",
       };
       intake.register("t3_thread_send", () => Effect.sync(() => ({ sends: ++sends })), target);
-      const held = yield* intake.invoke("t3_thread_send", params, p1Scope).pipe(Effect.flip);
+      const held = yield* intake
+        .invoke("t3_thread_send", params, p1Scope)
+        .pipe(Effect.asVoid, Effect.flip);
       expect(held).toMatchObject({
         code: "remote_admission_pending",
         remoteAdmission: { status: "held" },

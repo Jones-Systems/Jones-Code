@@ -26,6 +26,7 @@ import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from ".
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
 const decodeReviewPage = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewPage);
 const isIntakeError = Schema.is(Intake.RemoteAdmissionIntakeError);
+const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
 const isReviewError = Schema.is(DTO.RemoteAdmissionReviewError);
 const decodeScopesJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccessBindingJson = Schema.decodeEffect(
@@ -199,8 +200,7 @@ export function makeReviewService(
           const currentGrant = grant
             ? yield* admissions.access.grantView(grant, yield* nowIso)
             : null;
-          const senderUnauthorized =
-            cause instanceof RemoteAdmission.RemoteAdmissionSenderUnauthorized;
+          const senderUnauthorized = isSenderUnauthorized(cause);
           if (
             senderUnauthorized ||
             [
