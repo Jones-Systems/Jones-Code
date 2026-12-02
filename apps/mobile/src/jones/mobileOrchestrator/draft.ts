@@ -43,8 +43,12 @@ export function orchestratorRequest(text: string, requestId: string): string {
     "Reuse threads via t3_thread_send with their existing settings and expectedThreadCreatedAt when available. " +
     "For new work, use t3_thread_launch with Gemini Mode and a Gemini/Antigravity model verified in the destination catalog. " +
     "Ask here if the route is ambiguous or Gemini is unavailable. " +
-    "Use clientRequestId <request-id>:<action> for each operation. Report the receipt and link, " +
-    "including holds or unknown delivery. Reconcile unknown results before retrying.\n\n" +
+    "Use clientRequestId <request-id>:<action> for each operation. Reconcile unknown delivery before retrying. " +
+    "Reply with one sentence stating the outcome and linking the destination when known, then these exact bullets with live values:\n" +
+    "- **Destination:** Thread and environment\n" +
+    "- **What was sent:** Brief summary\n" +
+    "- **Dispatch receipt:** Actual delivery, status, and run ID when returned. Say if held or unknown.\n" +
+    "- **Client request ID:** The operation's key\n\n" +
     text
   );
 }

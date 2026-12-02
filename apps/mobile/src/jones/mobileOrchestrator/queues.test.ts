@@ -93,6 +93,15 @@ describe("mobile Orchestrator queues", () => {
     expect(request).toContain("t3_thread_send with their existing settings");
     expect(request).toContain("t3_thread_launch with Gemini Mode");
     expect(request).toContain("Ask here if the route is ambiguous or Gemini is unavailable");
+    expect(request.match(/^- \*\*.+?:\*\*/gm)).toEqual([
+      "- **Destination:**",
+      "- **What was sent:**",
+      "- **Dispatch receipt:**",
+      "- **Client request ID:**",
+    ]);
+    expect(request).toContain(
+      "Actual delivery, status, and run ID when returned. Say if held or unknown.",
+    );
     expect(readOrchestratorRequest(request)).toEqual({ id: "command-routing-1", text });
     expect(recoverOrchestratorDraft(request)).toBe(text);
     expect(recoverOrchestratorDraft(text)).toBe(text);
