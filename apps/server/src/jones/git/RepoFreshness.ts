@@ -131,10 +131,13 @@ const make = Effect.gen(function* () {
     active.set(projectId, (yield* Clock.currentTimeMillis) + ACTIVE_LIFETIME_MS);
   });
 
-  const activateWorkspace = Effect.fn("RepoFreshness.activateWorkspace")(function* (cwd: string) {
-    const project = yield* projects.findActiveByWorkspaceRoot(cwd);
-    if (Option.isSome(project)) yield* markActive(project.value.projectId);
-  }, Effect.ignore);
+  const activateWorkspace = Effect.fn("RepoFreshness.activateWorkspace")(
+    function* (cwd: string) {
+      const project = yield* projects.findActiveByWorkspaceRoot(cwd);
+      if (Option.isSome(project)) yield* markActive(project.value.projectId);
+    },
+    (effect) => Effect.ignore(effect),
+  );
 
   const resolve = Effect.fn("RepoFreshness.resolve")(
     function* (
