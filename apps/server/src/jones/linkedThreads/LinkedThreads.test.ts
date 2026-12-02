@@ -14,6 +14,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
+import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
 import * as LinkedThreads from "./LinkedThreads.ts";
 import { idleThreadProjection, liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import * as DateTime from "effect/DateTime";
@@ -52,6 +53,7 @@ const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA journal_mode = WAL`;
   yield* migration;
+  yield* mirrorRevision;
   yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
   for (const id of ["a", "b", "c"]) yield* insertThread(id);
 });

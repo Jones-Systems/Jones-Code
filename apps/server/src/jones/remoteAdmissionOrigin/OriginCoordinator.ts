@@ -18,6 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
+import { evidenceDigest } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
 import { DependencyWakeCommit } from "../threadResultDependencies/DependencyCommit.ts";
 import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
@@ -434,29 +435,27 @@ const make = Effect.gen(function* () {
       Review.REMOTE_ADMISSION_RECOVERED_RESULT_VERSION;
     // Long-poll support is independent: the parent negotiates it through this binding.
     const longPoll = projection && peer.peerLongPoll === true;
-    if (registration)
+    if (registration) {
+      const versions: Review.RemoteAdmissionPeerVersions = {
+        ...(projection ? { peerProjection: Review.REMOTE_ADMISSION_PEER_STATUS_VERSION } : {}),
+        ...(longPoll ? { peerLongPoll: Review.REMOTE_ADMISSION_PEER_STATUS_VERSION } : {}),
+        ...(retry ? { retryObservation: Review.REMOTE_ADMISSION_RETRY_OBSERVATION_VERSION } : {}),
+        ...(recovered
+          ? { recoveredResultObservation: Review.REMOTE_ADMISSION_RECOVERED_RESULT_VERSION }
+          : {}),
+        ...(features.remoteAdmissionRecoveryStatusVersion ===
+        Review.REMOTE_ADMISSION_RECOVERY_STATUS_VERSION
+          ? { recoveryInspection: Review.REMOTE_ADMISSION_RECOVERY_STATUS_VERSION }
+          : {}),
+      };
+      const registrationId = evidenceDigest([peer.generation, versions]);
       yield* call(
         peer,
         "t3_remote_admission_capabilities_register",
-        {
-          coordinatorGeneration: peer.generation,
-          versions: {
-            ...(projection ? { peerProjection: Review.REMOTE_ADMISSION_PEER_STATUS_VERSION } : {}),
-            ...(longPoll ? { peerLongPoll: Review.REMOTE_ADMISSION_PEER_STATUS_VERSION } : {}),
-            ...(retry
-              ? { retryObservation: Review.REMOTE_ADMISSION_RETRY_OBSERVATION_VERSION }
-              : {}),
-            ...(recovered
-              ? { recoveredResultObservation: Review.REMOTE_ADMISSION_RECOVERED_RESULT_VERSION }
-              : {}),
-            ...(features.remoteAdmissionRecoveryStatusVersion ===
-            Review.REMOTE_ADMISSION_RECOVERY_STATUS_VERSION
-              ? { recoveryInspection: Review.REMOTE_ADMISSION_RECOVERY_STATUS_VERSION }
-              : {}),
-          },
-        },
+        { coordinatorGeneration: registrationId, versions },
         Review.RemoteAdmissionCapabilitiesRegisterResult,
       );
+    }
     let after: string | undefined;
     let ordinal = (yield* sql<{
       ordinal: number;
