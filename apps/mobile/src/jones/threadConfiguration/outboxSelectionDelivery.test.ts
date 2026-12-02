@@ -682,8 +682,10 @@ describe("queued worktree creation command", () => {
       serverResolvesWorktreeBase: false,
     });
 
-    expect(input.bootstrap.prepareWorktree).toMatchObject({ baseBranch: "upstream/release" });
-    expect(input.bootstrap.prepareWorktree).not.toHaveProperty("startFromOrigin");
+    expect(input.bootstrap.prepareWorktree).toMatchObject({
+      baseBranch: "upstream/release",
+      startFromOrigin: false,
+    });
     expect(input.bootstrap.createThread.branch).toBe("upstream/release");
   });
 });
