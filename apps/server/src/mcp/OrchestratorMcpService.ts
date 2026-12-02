@@ -3437,6 +3437,7 @@ const make = Effect.gen(function* () {
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))
             ? {}
             : { threadResultRequestVersion: "t3.thread-result-request/v1" as const }),
+          slotPools: true,
           scheduledTasks: true,
           maxBatchThreads: 20,
         },

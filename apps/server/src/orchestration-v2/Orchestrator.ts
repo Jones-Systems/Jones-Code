@@ -21,6 +21,7 @@ import {
   type TaskStopCommit,
 } from "../jones/remoteDelegation/StopScope.ts";
 import { keepsManagedSourceForPortableHandoff } from "../jones/provider/codex/AuthorPortableHandoff.ts";
+import { allowsServerSlotPoolRefill } from "../jones/slotPool/refillAuthorization.ts";
 import {
   type RecordedServerCommand,
   type LegacyGuardRejectionDeleteCommand,
@@ -12374,7 +12375,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (
         parentRun === undefined ||
-        !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun)))
+        !(
+          isActiveRun(parentRun) ||
+          (yield* backgroundSubagentOutlivesRun(parentRun)) ||
+          allowsServerSlotPoolRefill(command, parentProjection.thread, parentRun)
+        )
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,

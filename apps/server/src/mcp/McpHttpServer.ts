@@ -82,6 +82,7 @@ import * as SettlementRestore from "../jones/settlementRestore/SettlementRestore
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as TaskContinuation from "../jones/taskContinuation/TaskContinuation.ts";
 import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
+import * as SlotPoolRuntime from "../jones/slotPool/runtime.ts";
 import * as OrganizationMetadata from "../jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
@@ -1623,6 +1624,7 @@ export const layerOrchestratorToolkit = toolkitRegistration(
       Layer.provide(ProjectionStoreV2.layer),
     ),
   ),
+  Layer.provide(SlotPoolRuntime.layerLive),
   Layer.provide(OrchestratorMcpService.layer),
   Layer.provide(ThreadMetadataMcpService.layer),
   Layer.provide(GoalControl.layer.pipe(Layer.provide(GoalStartDispatch.layer))),

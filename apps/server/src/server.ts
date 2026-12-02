@@ -183,6 +183,7 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as ServerCompute from "./jones/serverCompute/ServerCompute.ts";
 import { makePoolObservers } from "./jones/serverParallelism/metrics.ts";
 import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
+import * as SlotPoolRuntime from "./jones/slotPool/runtime.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
@@ -1068,6 +1069,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  SlotPoolRuntime.layerWorker,
   Layer.effectDiscard(ThreadMove.ThreadHandoff.pipe(Effect.flatMap((move) => move.start_()))),
 )
   .pipe(

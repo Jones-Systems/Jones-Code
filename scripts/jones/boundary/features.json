@@ -4218,6 +4218,14 @@
         "packages/contracts/src/jones/taskRoster.test.ts",
         "apps/server/src/jones/taskRoster/taskRoster.test.ts"
       ]
+    },
+    {
+      "id": "server-side-slot-pool",
+      "scope": "Durable server-side slot pool MCP tools (pool_create, pool_status, pool_set_target, pool_drain), SQLite-backed generation-fenced slot state machine, completion-order refill respecting HostStartAdmissionBroker, single-slot unknown fencing, and loud circuit breaker.",
+      "tests": [
+        "packages/contracts/src/jones/slotPool.test.ts",
+        "apps/server/src/jones/slotPool/slotPool.test.ts"
+      ]
     }
   ]
 }

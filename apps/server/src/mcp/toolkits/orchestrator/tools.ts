@@ -5,6 +5,13 @@ import { TaskContinueTool } from "../../../jones/taskContinuation/tool.ts";
 import * as TaskContinuation from "../../../jones/taskContinuation/TaskContinuation.ts";
 import { TaskListTool } from "../../../jones/taskRoster/tool.ts";
 import {
+  PoolCreateTool,
+  PoolDrainTool,
+  PoolSetTargetTool,
+  PoolStatusTool,
+} from "../../../jones/slotPool/tools.ts";
+import * as SlotPoolService from "../../../jones/slotPool/SlotPoolService.ts";
+import {
   ThreadRequestFulfillTool,
   ThreadDependencyReleaseTool,
   ThreadRequestObserveTool,
@@ -457,6 +464,10 @@ export const OrchestratorToolkit = Toolkit.make(
   DelegatedTaskLookupTool,
   TaskCancelTool,
   TaskContinueTool.addDependency(TaskContinuation.TaskContinuation),
+  PoolCreateTool.addDependency(SlotPoolService.SlotPoolService),
+  PoolStatusTool.addDependency(SlotPoolService.SlotPoolService),
+  PoolSetTargetTool.addDependency(SlotPoolService.SlotPoolService),
+  PoolDrainTool.addDependency(SlotPoolService.SlotPoolService),
   WorkflowStopTool,
   BackgroundWaitTool,
   ScheduleTaskTool,

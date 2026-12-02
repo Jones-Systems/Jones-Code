@@ -511,6 +511,7 @@ it.effect(
           [176, "AutoAccountBindings"],
           [177, "DirectRemoteChildSends"],
           [178, "RemoteAdmissionQuestionAnswers"],
+          [179, "SlotPools"],
         ],
       );
       assert.deepStrictEqual(
@@ -771,6 +772,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [176, "AutoAccountBindings"],
       [177, "DirectRemoteChildSends"],
       [178, "RemoteAdmissionQuestionAnswers"],
+      [179, "SlotPools"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

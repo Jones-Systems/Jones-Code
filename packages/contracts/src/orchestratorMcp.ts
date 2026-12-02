@@ -1030,6 +1030,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     remoteAdmissionRecoveredResultObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionCapabilitiesRegisterVersion: Schema.optional(Schema.String),
     threadResultRequestVersion: Schema.optional(Schema.String),
+    slotPools: Schema.optional(Schema.Boolean),
     structuredWorkflowOutput: Schema.optional(Schema.Boolean),
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,
