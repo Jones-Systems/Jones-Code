@@ -339,7 +339,8 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       input.accountRouting === undefined &&
       input.modelSelection?.options?.length &&
       keyedCaller.limits.runtimeMode !== "full-access" &&
-      (yield* ClientLaunch.lookupForCaller(keyedCaller, input.clientRequestId)).state === "absent"
+      (yield* ClientLaunch.lookupLocalForCaller(keyedCaller, input.clientRequestId)).state ===
+        "absent"
     ) {
       const { instanceId, options } = input.modelSelection;
       const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;

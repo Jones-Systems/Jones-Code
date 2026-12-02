@@ -44,7 +44,10 @@ it("distinguishes definitive mirror refusal from ambiguous transport", () => {
   ).toBe("unavailable");
   expect(
     mirrorFailureState(
-      new OrchestratorMcpFailure({ code: "orchestration_error", message: "Connection closed" }),
+      new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Unknown outcome: route not found",
+      }),
     ),
   ).toBe("unknown");
 });

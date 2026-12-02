@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - The forwarded wire ID is deterministic and shared with local launch receipt guards.
+import * as NodeCrypto from "node:crypto";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 
 type KeyScope = Pick<McpInvocationScope, "registryIssued" | "requestNamespace" | "thread">;
@@ -36,6 +38,15 @@ export const legacyLinkedLaunchKeyNamespace = (scope: KeyScope): string =>
   issuedThread(scope)?.subagent === true
     ? `${callerKeyNamespace(scope)}:subagent`
     : launchCallerKeyNamespace(scope);
+
+export const forwardedRequestId = (namespace: string, clientRequestId: string): string =>
+  `fwd:${NodeCrypto.createHash("sha256").update(`${namespace}\n${clientRequestId}`).digest("hex")}`;
+
+/** Primary first, followed by historical aliases that require stored caller evidence. */
+export const launchForwardedRequestIds = (scope: KeyScope, clientRequestId: string) =>
+  [launchCallerKeyNamespace(scope), ...legacyLaunchKeyNamespaces(scope)].map((namespace) =>
+    forwardedRequestId(namespace, clientRequestId),
+  );
 
 /** The scope with its request namespace replaced by the caller's key namespace. */
 export const callerKeyScope = <S extends KeyScope>(scope: S): S => ({

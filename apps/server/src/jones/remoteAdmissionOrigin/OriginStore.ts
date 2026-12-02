@@ -1,4 +1,5 @@
 import {
+  ClientLaunchSuccess,
   OrchestratorMcpFailure,
   ProviderInteractionMode,
   RuntimeMode,
@@ -18,14 +19,29 @@ export interface ReturnBinding {
   readonly waiterGeneration: number;
   readonly waiterRunId: string | null;
 }
-export interface OriginIntent {
-  readonly phase: "prepared" | "held" | "sent_unknown";
-  readonly fingerprint: string;
-  readonly registered: boolean;
-  readonly acknowledged: boolean;
-  readonly legacyWire?: boolean;
-  readonly limits?: import("../../peer/PeerMcpClient.ts").PeerCallLimits;
-}
+const AdmissionObservation = OrchestratorMcpFailure.fields.remoteAdmission.schema;
+type AdmissionObservation = typeof AdmissionObservation.Type;
+const DefiniteRefusalCode = Schema.Literals([
+  "invalid_request",
+  "capability_denied",
+  "remote_admission_denied",
+]);
+export const isDefiniteLaunchRefusal = Schema.is(DefiniteRefusalCode);
+const InlineReply = Schema.Union([
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("success"),
+    result: ClientLaunchSuccess,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("refusal"),
+    code: DefiniteRefusalCode,
+    message: Schema.String,
+    remoteAdmission: Schema.optionalKey(AdmissionObservation),
+  }),
+]);
+export type InlineReply = typeof InlineReply.Type;
 const ReturnBindingRecord = Schema.Struct({
   rootObservationKey: Schema.String,
   originThreadId: Schema.String,
@@ -39,6 +55,8 @@ const OriginIntentRecord = Schema.Struct({
   registered: Schema.Boolean,
   acknowledged: Schema.Boolean,
   legacyWire: Schema.optionalKey(Schema.Boolean),
+  inlineReply: Schema.optionalKey(InlineReply),
+  lastObserved: Schema.optionalKey(AdmissionObservation),
   // Missing limits are retained for pre-existing observations; present limits
   // must remain valid caller authority, never an untyped JSON value.
   limits: Schema.optionalKey(
@@ -48,6 +66,7 @@ const OriginIntentRecord = Schema.Struct({
     }),
   ),
 });
+type OriginIntent = typeof OriginIntentRecord.Type;
 export const encodeReturnBinding = Schema.encodeSync(Schema.fromJsonString(ReturnBindingRecord));
 export const decodeReturnBinding = Schema.decodeSync(Schema.fromJsonString(ReturnBindingRecord));
 export const encodeIntent = Schema.encodeSync(Schema.fromJsonString(OriginIntentRecord));
@@ -55,6 +74,10 @@ const decodeIntent = Schema.decodeSync(Schema.fromJsonString(OriginIntentRecord)
 export const encodeLaunchResult = Schema.encodeSync(
   Schema.fromJsonString(RemoteAdmissionLaunchResult),
 );
+export const decodeLaunchResult = Schema.decodeEffect(
+  Schema.fromJsonString(RemoteAdmissionLaunchResult),
+);
+const encodeInlineReply = Schema.encodeSync(Schema.fromJsonString(InlineReply));
 export interface ObservationRow {
   observation_key: string;
   peer_environment_id: string;
@@ -102,6 +125,26 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     );
   const list = () =>
     sql<ObservationRow>`SELECT * FROM jones_remote_origin_observations ORDER BY created_at, observation_key`;
+  const hasLaunchForCaller = Effect.fn("OriginStore.hasLaunchForCaller")(function* (
+    originThreadId: string,
+    candidateRequestIds: ReadonlyArray<string>,
+  ) {
+    if (candidateRequestIds.length === 0 || !(yield* available)) return false;
+    const rows = yield* sql<Pick<ObservationRow, "return_binding_json" | "intent_json">>`
+      SELECT return_binding_json, intent_json FROM jones_remote_origin_observations
+      WHERE kind = 'launch' AND client_request_id IN ${sql.in(candidateRequestIds)}`;
+    // Decode every matching binding before trusting absence. An alias can also
+    // belong to a different caller, which is only known after decoding it.
+    const bindings = yield* Effect.try({
+      try: () =>
+        rows.map((row) => {
+          decodeIntent(row.intent_json);
+          return decodeReturnBinding(row.return_binding_json);
+        }),
+      catch: originConflict,
+    });
+    return bindings.some((binding) => binding.originThreadId === originThreadId);
+  });
   const prepareInTransaction = Effect.fn("OriginStore.prepareInTransaction")(function* (
     row: ObservationRow,
   ) {
@@ -172,9 +215,31 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     key: string,
     phase: "held" | "sent_unknown",
     now: string,
+    admission?: AdmissionObservation,
   ) {
-    yield* updateIntent(key, { phase }, now);
-    yield* sql`UPDATE jones_remote_origin_observations SET state = 'pending' WHERE observation_key = ${key} AND state = 'intent'`;
+    const row = yield* get(key);
+    if (!row) return yield* originConflict();
+    if (row.state !== "intent" && row.state !== "pending") return;
+    const updated = yield* intentWithAdmission(row, admission);
+    yield* sql`UPDATE jones_remote_origin_observations
+      SET state = 'pending', intent_json = ${encodeIntent({ ...updated, phase })}, updated_at = ${now},
+        admission_id = COALESCE(admission_id, ${admission?.id ?? null})
+      WHERE observation_key = ${key} AND state IN ('intent','pending')`;
+  });
+  const observeAdmission = Effect.fn("OriginStore.observeAdmission")(function* (
+    key: string,
+    admission: AdmissionObservation,
+    now: string,
+  ) {
+    const row = yield* get(key);
+    if (!row) return yield* originConflict();
+    const updated = yield* intentWithAdmission(row, admission);
+    if (row.admission_id === admission.id && intent(row).lastObserved?.status === admission.status)
+      return;
+    yield* sql`UPDATE jones_remote_origin_observations
+      SET intent_json = ${encodeIntent(updated)}, updated_at = ${now},
+        admission_id = COALESCE(admission_id, ${admission.id})
+      WHERE observation_key = ${key}`;
   });
   const resolve = (
     key: string,
@@ -184,8 +249,47 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
   ) =>
     sql`UPDATE jones_remote_origin_observations SET state = 'resolved', result_json = ${encodeLaunchResult(result)}, admission_id = COALESCE(admission_id,${admissionId}), updated_at = ${now}
       WHERE observation_key = ${key} AND state IN ('intent','pending')`;
-  const release = (key: string, now: string) =>
-    sql`UPDATE jones_remote_origin_observations SET state = 'released', updated_at = ${now}, terminal_at = ${now} WHERE observation_key = ${key} AND state IN ('intent','pending')`;
+  const completeLaunchInTransaction = Effect.fn("OriginStore.completeLaunchInTransaction")(
+    function* (original: ObservationRow, reply: InlineReply, now: string) {
+      const row = yield* get(original.observation_key);
+      if (!row || original.kind !== "launch") return yield* originConflict();
+      const admission = reply.kind === "refusal" ? reply.remoteAdmission : undefined;
+      const stored = yield* intentWithAdmission(row, admission);
+      const expected = yield* Effect.try({ try: () => intent(original), catch: originConflict });
+      if (
+        row.kind !== "launch" ||
+        row.root_observation_key !== row.observation_key ||
+        row.peer_environment_id !== original.peer_environment_id ||
+        row.link_generation !== original.link_generation ||
+        row.session_id !== original.session_id ||
+        row.client_request_id !== original.client_request_id ||
+        row.return_binding_json !== original.return_binding_json ||
+        stored.fingerprint !== expected.fingerprint
+      )
+        return yield* originConflict();
+      const replyJson = yield* Effect.try({
+        try: () => encodeInlineReply(reply),
+        catch: originConflict,
+      });
+      if (
+        row.state === "released" &&
+        stored.inlineReply !== undefined &&
+        encodeInlineReply(stored.inlineReply) === replyJson
+      )
+        return;
+      if (row.state !== "intent" && row.state !== "pending") return yield* originConflict();
+      const updated = yield* Effect.try({
+        try: () => encodeIntent({ ...stored, inlineReply: reply }),
+        catch: originConflict,
+      });
+      const written = yield* sql`UPDATE jones_remote_origin_observations
+        SET state = 'released', intent_json = ${updated}, updated_at = ${now}, terminal_at = ${now},
+          admission_id = COALESCE(admission_id, ${admission?.id ?? null})
+        WHERE observation_key = ${row.observation_key} AND state IN ('intent','pending')
+        RETURNING observation_key`;
+      if (written.length !== 1) return yield* originConflict();
+    },
+  );
   const anchor = (key: string) =>
     sql<{
       return_binding_json: string;
@@ -220,15 +324,34 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     available,
     get,
     list,
+    hasLaunchForCaller,
     prepareInTransaction,
     updateIntent,
     pending,
+    observeAdmission,
     resolve,
-    release,
+    completeLaunchInTransaction,
     anchor,
     suppressIfStoppedInTransaction,
   };
 }
+
+const intentWithAdmission = Effect.fn("OriginStore.intentWithAdmission")(function* (
+  row: ObservationRow,
+  admission?: AdmissionObservation,
+) {
+  const current = yield* Effect.try({ try: () => intent(row), catch: originConflict });
+  if (admission === undefined) return current;
+  if (
+    (row.admission_id !== null && row.admission_id !== admission.id) ||
+    (current.lastObserved !== undefined &&
+      (current.lastObserved.id !== admission.id ||
+        current.lastObserved.bindingDigest !== admission.bindingDigest))
+  )
+    return yield* originConflict();
+  const { id, bindingDigest, status } = admission;
+  return { ...current, lastObserved: { id, bindingDigest, status } };
+});
 
 /** Called only by DependencyStore.admitWake inside EventSink's message/receipt transaction. */
 export const admitOriginWake = Effect.fn("OriginStore.admitWake")(function* (

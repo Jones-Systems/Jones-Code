@@ -51,7 +51,12 @@ export class PeerForwarding extends Context.Service<
       tool: T,
       environmentId: EnvironmentId,
       params: Tool.Parameters<T>,
-      options?: { readonly expectedGeneration?: string; readonly existingTask?: true },
+      options?: {
+        readonly expectedGeneration?: string;
+        readonly existingTask?: true;
+        /** Canonical handoff input for replay at the origin. The peer receives only params. */
+        readonly handoffFingerprintInput?: string;
+      },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
@@ -256,6 +261,7 @@ const make = Effect.gen(function* () {
         args,
         Context.get(tool.annotations, Tool.Readonly),
         options?.expectedGeneration,
+        options?.handoffFingerprintInput,
       );
     const newest = newestPage(tool.name, params);
     const forwarded: Effect.Effect<
