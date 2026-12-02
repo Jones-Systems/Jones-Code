@@ -338,10 +338,9 @@ export function OrchestratorComposer(props: {
       await action();
     } catch {
       setFeedback(error);
-    } finally {
-      inFlight.current = false;
-      setSaving(false);
     }
+    inFlight.current = false;
+    setSaving(false);
   };
 
   const queueMessage = async (
