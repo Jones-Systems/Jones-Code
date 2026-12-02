@@ -15,6 +15,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Database from "../../persistence/Sqlite.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  questionAnswerCommandId,
+} from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { dispatchDeliveryEvidence, launchDeliveryEvidence } from "./deliveryEvidence.ts";
 
 const layer = Receipts.layer.pipe(Layer.provide(Database.layerMemory));
@@ -35,22 +39,31 @@ const command = (key: string) => ({
 it.effect("public dispatch cannot claim delivery from a receiver-owned question receipt", () =>
   Effect.gen(function* () {
     const receipts = yield* Receipts.CommandReceiptStoreV2;
-    const input = {
-      type: "runtime-request.respond" as const,
-      commandId: CommandId.make("command:linked-question-answer:reserved"),
+    const binding = {
+      admissionId: "delivery-evidence",
+      bindingDigest: "a".repeat(64),
       threadId,
       requestId: RuntimeRequestId.make("request"),
+    };
+    const input = {
+      type: "runtime-request.respond" as const,
+      commandId: questionAnswerCommandId(binding),
+      threadId,
+      requestId: binding.requestId,
       answers: { question: ["Independent answer"] },
     };
-    yield* receipts.insertIfAbsent({
-      commandId: input.commandId,
-      threadId,
-      commandType: input.type,
-      acceptedAt: yield* DateTime.now,
-      resultSequence: 1,
-      status: "accepted",
-      error: null,
-    });
+    const inserted = yield* receipts
+      .insertIfAbsent({
+        commandId: input.commandId,
+        threadId,
+        commandType: input.type,
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 1,
+        status: "accepted",
+        error: null,
+      })
+      .pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+    assert.isTrue(inserted);
     assert.equal((yield* dispatchDeliveryEvidence(receipts, input)).status, "rejected");
   }).pipe(Effect.provide(layer)),
 );
