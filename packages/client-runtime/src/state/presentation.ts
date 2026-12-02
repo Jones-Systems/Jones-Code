@@ -25,8 +25,10 @@ function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boo
   if (left.size !== right.size) {
     return false;
   }
+  const rightEntries = right.entries();
   for (const [key, value] of left) {
-    if (right.get(key) !== value) {
+    const entry = rightEntries.next().value;
+    if (entry === undefined || entry[0] !== key || entry[1] !== value) {
       return false;
     }
   }
@@ -123,7 +125,6 @@ export function createEnvironmentPresentationAtoms<E>(input: {
     Atom.make((get) => get(presentationAtom(environmentId))?.connection.phase),
   );
 
-  let previous: ReadonlyMap<EnvironmentId, EnvironmentPresentation> = new Map();
   const presentationsAtom = Atom.make((get) => {
     const next = new Map<EnvironmentId, EnvironmentPresentation>();
     for (const environmentId of get(input.catalogValueAtom).entries.keys()) {
@@ -132,11 +133,10 @@ export function createEnvironmentPresentationAtoms<E>(input: {
         next.set(environmentId, presentation);
       }
     }
-    if (mapsEqual(previous, next)) {
-      return previous;
-    }
-    previous = next;
-    return previous;
+    const previous = Option.getOrNull(
+      get.self<ReadonlyMap<EnvironmentId, EnvironmentPresentation>>(),
+    );
+    return previous !== null && mapsEqual(previous, next) ? previous : next;
   }).pipe(Atom.withLabel("environment-presentations"));
 
   // Enabled environments only, like the full server-configs map, but without providers, so

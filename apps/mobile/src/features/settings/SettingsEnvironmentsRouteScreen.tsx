@@ -9,6 +9,7 @@ import { RefreshControl } from "../../components/ui/RefreshControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
+import { SettingsEnvironmentOrderList } from "./SettingsEnvironmentOrderList";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
@@ -44,9 +45,6 @@ export function SettingsEnvironmentsRouteScreen() {
   const localEnvironments = SHOWCASE_ENABLED
     ? applyShowcaseLocalEnvironmentDisplayUrls(environmentSections.localEnvironments)
     : environmentSections.localEnvironments;
-  const connectedCloudEnvironments = SHOWCASE_ENABLED
-    ? SHOWCASE_CONNECTED_CLOUD_ENVIRONMENTS
-    : environmentSections.connectedCloudEnvironments;
   const headerIconColor = useUniwindTheme()["--color-icon"];
   const relaySession = useAtomValue(managedRelaySessionAtom);
   const refreshRelayEnvironments = useAtomCommand(
@@ -90,6 +88,12 @@ export function SettingsEnvironmentsRouteScreen() {
           : updates.displayUrl,
     });
   };
+  const rowActions = {
+    onReconnect: onReconnectEnvironment,
+    onRemove: onRemoveEnvironmentPress,
+    onSetEnabled: onSetEnvironmentEnabled,
+    onUpdate: handleUpdateEnvironment,
+  };
 
   return (
     <SettingsScreen
@@ -130,23 +134,24 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
-        {/* Its empty state would claim nothing is connected while saved T3 Connect rows are listed below. */}
-        {localEnvironments.length > 0 || connectedCloudEnvironments.length === 0 ? (
+        {!SHOWCASE_ENABLED && connectedEnvironments.length > 0 ? (
+          <SettingsEnvironmentOrderList
+            environments={connectedEnvironments}
+            onOpen={openEnvironment}
+            rowActions={rowActions}
+          />
+        ) : !SHOWCASE_ENABLED || localEnvironments.length > 0 ? (
           <LocalEnvironmentList
+            {...rowActions}
             environments={localEnvironments}
             expandedId={null}
             onToggle={openEnvironment}
             opensDetails
-            onReconnect={onReconnectEnvironment}
-            onRemove={onRemoveEnvironmentPress}
-            onSetEnabled={onSetEnvironmentEnabled}
-            onUpdate={handleUpdateEnvironment}
           />
         ) : null}
 
-        {/* Keep connected relays visible and removable without cloud config or sign-in; this component gates discovery. */}
         <CloudEnvironmentRows
-          connectedCloudEnvironments={connectedCloudEnvironments}
+          connectedCloudEnvironments={SHOWCASE_ENABLED ? SHOWCASE_CONNECTED_CLOUD_ENVIRONMENTS : []}
           onOpenEnvironment={openEnvironment}
           onSetEnvironmentEnabled={onSetEnvironmentEnabled}
           onRemoveEnvironment={onRemoveEnvironmentPress}

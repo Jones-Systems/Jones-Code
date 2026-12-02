@@ -76,9 +76,7 @@ import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
-import * as Order from "effect/Order";
 import { AsyncResult } from "effect/reactivity";
 import { cn } from "../../lib/cn";
 import { m } from "../../i18n/messages";
@@ -106,7 +104,6 @@ import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import {
   useRemoteConnectionStatus,
   useRemoteEnvironmentRuntime,
-  useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
 import {
   chooserDraftKey,
@@ -135,13 +132,6 @@ interface EnvironmentOption {
   readonly ghqCloneLayout: boolean;
   readonly offeredSourceControlProviders: OfferedSourceControlProviders | undefined;
 }
-
-const environmentOptionOrder = Order.mapInput(
-  Order.Struct({
-    label: Order.String,
-  }),
-  (environment: EnvironmentOption) => ({ label: environment.label }),
-);
 
 function platformFromOs(os: string | null | undefined): string {
   if (os === "windows") return "Win32";
@@ -456,42 +446,33 @@ function useEnvironmentOptions(
   selectedEnvironmentId: EnvironmentId | null = null,
 ): ReadonlyArray<EnvironmentOption> {
   const serverConfigByEnvironmentId = useServerConfigs();
-  const { savedConnectionsById } = useSavedRemoteConnections();
   const { connectedEnvironments } = useRemoteConnectionStatus();
 
-  return ((): ReadonlyArray<EnvironmentOption> => {
-    const runtimeByEnvironmentId = new Map(
-      connectedEnvironments.map((environment) => [environment.environmentId, environment] as const),
-    );
-    const options = Object.values(savedConnectionsById).map((connection) => {
-      const config = serverConfigByEnvironmentId.get(connection.environmentId);
-      const runtime = runtimeByEnvironmentId.get(connection.environmentId);
+  return connectedEnvironments
+    .filter(
+      (environment) =>
+        canCreateProjectInEnvironment(environment.connectionState) ||
+        environment.environmentId === selectedEnvironmentId,
+    )
+    .map((environment) => {
+      const config = serverConfigByEnvironmentId.get(environment.environmentId);
       return {
-        environmentId: connection.environmentId,
-        label: connection.environmentLabel,
+        environmentId: environment.environmentId,
+        label: environment.environmentLabel,
         platform: platformFromOs(config?.environment.platform.os ?? null),
         machine: resolveEnvironmentMachineKind(config ?? null),
         baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
         newProjectsRoot: config?.newProjectsRoot ?? null,
-        connectionState: runtime?.connectionState ?? "available",
-        connectionError: runtime?.connectionError ?? null,
-        ...(runtime?.i18nConnectionError === undefined
+        connectionState: environment.connectionState,
+        connectionError: environment.connectionError,
+        ...(environment.i18nConnectionError === undefined
           ? {}
-          : { i18nConnectionError: runtime.i18nConnectionError }),
-        connectionErrorTraceId: runtime?.connectionErrorTraceId ?? null,
+          : { i18nConnectionError: environment.i18nConnectionError }),
+        connectionErrorTraceId: environment.connectionErrorTraceId,
         ghqCloneLayout: config?.settings.ghqCloneLayout === true,
         offeredSourceControlProviders: config?.settings.offeredSourceControlProviders,
       };
     });
-    return Arr.sort(
-      options.filter(
-        (environment) =>
-          canCreateProjectInEnvironment(environment.connectionState) ||
-          environment.environmentId === selectedEnvironmentId,
-      ),
-      environmentOptionOrder,
-    );
-  })();
 }
 
 function useSelectedEnvironment(requestedEnvironmentId: EnvironmentId | null): {

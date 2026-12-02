@@ -323,7 +323,7 @@ const config: ExpoConfig = {
         fallbackToCacheTimeout: 0,
       },
   ios: {
-    icon: variant.assets.iosIcon,
+    icon: isJonesTestFlight ? "./assets/jones-testflight-icon.png" : variant.assets.iosIcon,
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,

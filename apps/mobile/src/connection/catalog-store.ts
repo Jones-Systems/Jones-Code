@@ -8,6 +8,7 @@ import {
   listConnectionCompatibilityHints,
   setConnectionCompatibilityHintInRecords,
   catalogCompatibilityRouteBinding,
+  reorderEnvironmentsInCatalog,
 } from "@t3tools/client-runtime/platform";
 import { EnvironmentId } from "@t3tools/contracts";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
@@ -135,6 +136,9 @@ interface CatalogStore {
   readonly update: (
     transform: (catalog: ConnectionCatalogDocumentType) => ConnectionCatalogDocumentType,
   ) => Effect.Effect<void, ConnectionTransientError>;
+  readonly reorderEnvironments: (
+    orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+  ) => Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionTransientError>;
 }
 
 export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(function* () {
@@ -255,7 +259,23 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     },
   );
 
-  return { read, update, compatibilityHints } satisfies CatalogStore;
+  const reorderEnvironments: CatalogStore["reorderEnvironments"] = Effect.fn(
+    "mobile.connectionStorage.reorderEnvironments",
+  )(function* (orderedEnvironmentIds) {
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const previous = yield* loadUnlocked();
+        const next = reorderEnvironmentsInCatalog(previous, orderedEnvironmentIds);
+        if (next !== previous) {
+          yield* setItem(CONNECTION_CATALOG_KEY, yield* encodeCatalog(next));
+          yield* Ref.set(state, Option.some(next));
+        }
+        return [...new Set(next.targets.map((target) => target.environmentId))];
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
+  return { read, update, reorderEnvironments, compatibilityHints } satisfies CatalogStore;
 });
 
 const decodeUnknownEffectStoredConnectionCompatibilityHint = Schema.decodeUnknownEffect(

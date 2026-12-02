@@ -9,6 +9,7 @@ import {
   BearerConnectionProfile,
   BearerConnectionCredential,
   BearerConnectionRegistration,
+  RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import {
   ConnectionCatalogDocument,
@@ -60,6 +61,34 @@ function makeStorage(initial: Readonly<Record<string, string>>) {
 }
 
 describe("mobile connection catalog storage", () => {
+  it.effect("persists environment order across reloads without changing route order", () =>
+    Effect.gen(function* () {
+      const first = EnvironmentId.make("first");
+      const second = EnvironmentId.make("second");
+      const direct = new BearerConnectionTarget({
+        environmentId: first,
+        label: "First",
+        connectionId: "first-direct",
+      });
+      const relay = new RelayConnectionTarget({ environmentId: first, label: "First" });
+      const other = new RelayConnectionTarget({ environmentId: second, label: "Second" });
+      const encode = Schema.encodeSync(Schema.fromJsonString(ConnectionCatalogDocument));
+      const memory = makeStorage({
+        [CONNECTION_CATALOG_KEY]: encode({
+          ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
+          targets: [direct, relay, other],
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const store = yield* make();
+        expect(yield* store.reorderEnvironments([second, first])).toEqual([second, first]);
+        const reopened = yield* make();
+        expect((yield* store.read).targets).toEqual([other, direct, relay]);
+        expect((yield* reopened.read).targets).toEqual([other, direct, relay]);
+      }).pipe(Effect.provideService(MobileSecureStorage.MobileSecureStorage, memory.storage));
+    }),
+  );
+
   it.effect("recovers from a corrupt current catalog", () =>
     Effect.gen(function* () {
       const memory = makeStorage({
