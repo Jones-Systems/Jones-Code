@@ -1311,6 +1311,7 @@
     "apps/server/src/orchestration-v2/LegacyKnownFailureDeletion.integration.test.ts": "jones-owned",
     "apps/server/src/orchestration-v2/OpenCode2OrchestratorV2.live.test.ts": "upstream-deleted",
     "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/Orchestrator.receipt-race.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/Orchestrator.ts": "hook",
     "apps/server/src/orchestration-v2/ProjectSettingsUpgrade.integration.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/ProjectionControlReads.test.ts": "jones-tests-in-upstream",
