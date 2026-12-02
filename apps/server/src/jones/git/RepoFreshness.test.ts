@@ -110,7 +110,7 @@ it.effect(
 
       // Real Git owns these waits, so they use the live clock; the TestClock stays where it is.
       const SIGNAL_TIMEOUT = "30 seconds";
-      const MAX_TICK_STEPS = 15;
+      const MAX_TICK_STEPS = 35;
       const diagnostics = Effect.gen(function* () {
         const testClockMs = yield* Clock.currentTimeMillis;
         return (
@@ -433,12 +433,14 @@ it.effect(
           yield* git(repo, "switch", "feature");
           yield* git(repo, "branch", "--force", "trunk", remoteSha);
           yield* git(repo, "switch", "trunk");
+          // Age the manual evidence before pushing the scheduled commit and enabling the scheduler,
+          // and let any active-project refresh started by the jump finish before snapshotting counts.
+          yield* TestClock.adjust("120 seconds");
+          yield* awaitRefreshesIdle("active checks started by the 120 second jump to finish");
           yield* fs.writeFileString(path.join(updater, "tracked"), "scheduled\n");
           yield* git(updater, "commit", "-am", "scheduled remote advance");
           yield* git(updater, "push", "origin", "trunk");
           const scheduledSha = (yield* git(updater, "rev-parse", "HEAD")).stdout.trim();
-          // Age the manual evidence before enabling the scheduler, so its first tick must fetch.
-          yield* TestClock.adjust("120 seconds");
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [primary.id]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 120 },
