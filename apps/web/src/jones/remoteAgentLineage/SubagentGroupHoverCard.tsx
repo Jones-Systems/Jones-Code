@@ -8,7 +8,7 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import type { ReactElement, ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../../components/ThreadHoverCard";
@@ -37,12 +37,21 @@ export function SubagentGroupHoverTooltip(props: {
   readonly label: string;
   readonly statusSummary: string;
   readonly elapsed?: ReactNode;
+  readonly anchor?: ComponentProps<typeof ThreadHoverCardPopup>["anchor"];
+  readonly side?: ComponentProps<typeof ThreadHoverCardPopup>["side"];
+  readonly align?: ComponentProps<typeof ThreadHoverCardPopup>["align"];
+  readonly sideOffset?: ComponentProps<typeof ThreadHoverCardPopup>["sideOffset"];
   readonly trigger: ReactElement;
 }) {
   return (
     <Tooltip>
       <TooltipTrigger delay={200} render={props.trigger} />
-      <ThreadHoverCardPopup>
+      <ThreadHoverCardPopup
+        anchor={props.anchor}
+        side={props.side ?? "right"}
+        align={props.align ?? "start"}
+        sideOffset={props.sideOffset ?? 4}
+      >
         <SubagentGroupHoverCardBody
           parentEnvironmentId={props.parentEnvironmentId}
           agents={props.agents}
