@@ -22,6 +22,7 @@ import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
 import {
   decodeReturnBinding,
+  decodeLaunchResult,
   encodeIntent,
   encodeLaunchResult,
   intent,
@@ -31,9 +32,6 @@ import {
 } from "./OriginStore.ts";
 
 const encodeGrant = Schema.encodeSync(Schema.fromJsonString(Review.RemoteAdmissionGrant));
-const decodeLaunchResult = Schema.decodeEffect(
-  Schema.fromJsonString(Review.RemoteAdmissionLaunchResult),
-);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 export const FALLBACK_MS = 600_000;
@@ -95,7 +93,7 @@ const make = Effect.gen(function* () {
     const binding = returnBinding(row);
     const messageId = MessageId.make(yield* random.uuidV4());
     const summary = `Linked launch result: ${result.outcome}`;
-    const detail = `Data from linked environment ${row.peer_environment_id}. Creation: ${result.stages.creation}; availability: ${result.stages.availability}; initial message: ${result.stages.initialMessage}; provider: ${result.stages.providerProgress}. Admission: ${row.admission_id ?? "unavailable"}. Confirmed created thread: ${result.stages.creation === "confirmed" ? (result.threadId ?? "unavailable") : "unconfirmed"}.`;
+    const detail = `Data from linked environment ${row.peer_environment_id}. ${Delivery.launchResultDetail(result)} Admission: ${row.admission_id ?? "unavailable"}. Confirmed created thread: ${result.stages.creation === "confirmed" ? (result.threadId ?? "unavailable") : "unconfirmed"}.`;
     yield* orchestrator
       .dispatch({
         type: "message.dispatch",
@@ -165,7 +163,7 @@ const make = Effect.gen(function* () {
     peer: Bindings.OriginPeerBinding,
     row: ObservationRow,
   ) {
-    if (delivery.isSending(row.observation_key)) return;
+    if (delivery.isSending(row.observation_key) || intent(row).legacyWire) return;
     if (row.kind === "retry" && !(yield* registerRetry(peer, row))) return;
     if (row.state === "intent" || row.state === "pending") {
       const observed =
@@ -178,15 +176,22 @@ const make = Effect.gen(function* () {
               Review.RemoteAdmissionObservation,
             );
       if (!(yield* current(peer))) return;
-      if (observed.admission)
-        yield* sql`UPDATE jones_remote_origin_observations SET admission_id = COALESCE(admission_id,${observed.admission.id}) WHERE observation_key = ${row.observation_key}`;
-      if (observed.result)
-        yield* store.resolve(
-          row.observation_key,
-          observed.result,
-          observed.admission?.id ?? null,
-          yield* now,
+      if (observed.admission || observed.result) {
+        const timestamp = yield* now;
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            if (observed.admission)
+              yield* store.observeAdmission(row.observation_key, observed.admission, timestamp);
+            if (observed.result)
+              yield* store.resolve(
+                row.observation_key,
+                observed.result,
+                observed.admission?.id ?? null,
+                timestamp,
+              );
+          }),
         );
+      }
     }
     const fresh = yield* store.get(row.observation_key);
     if (!fresh) return;
@@ -245,6 +250,7 @@ const make = Effect.gen(function* () {
         (row) =>
           row.kind === "launch" &&
           row.admission_id === null &&
+          !intent(row).legacyWire &&
           !delivery.isSending(row.observation_key),
       )) {
         const observed = yield* call(
@@ -255,7 +261,9 @@ const make = Effect.gen(function* () {
         );
         if (!(yield* current(peer))) return;
         if (observed.admission) {
-          yield* sql`UPDATE jones_remote_origin_observations SET admission_id = ${observed.admission.id} WHERE observation_key = ${root.observation_key} AND admission_id IS NULL`;
+          yield* sql.withTransaction(
+            store.observeAdmission(root.observation_key, observed.admission, yield* now),
+          );
           root.admission_id = observed.admission.id;
         }
       }
@@ -504,6 +512,7 @@ const make = Effect.gen(function* () {
             row.peer_environment_id !== peer.environmentId ||
             row.link_generation === peer.generation ||
             !["intent", "pending"].includes(row.state) ||
+            intent(row).legacyWire ||
             delivery.isSending(row.observation_key)
           )
             continue;

@@ -3,7 +3,9 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import migration from "../persistence/Migrations/157_JonesRemoteAdmissionReview.ts";
 import * as Delivery from "./OriginDelivery.ts";
 import * as Bindings from "./OriginPeerBindings.ts";
@@ -33,23 +35,31 @@ const memory = Layer.effectDiscard(
 const unavailable = () =>
   Effect.fail(new OrchestratorMcpFailure({ code: "capability_denied", message: "Unavailable" }));
 const peers = (offline = false) =>
-  Layer.succeed(Bindings.OriginPeerBindings, {
-    current: () =>
-      Effect.succeed(
-        offline
-          ? null
-          : {
-              environmentId,
-              generation: "generation",
-              receiverSessionId: "receiver-session",
-              peerLongPoll: false,
-              limits: { runtimeMode: "full-access" as const, interactionMode: "default" as const },
-            },
-      ),
-    relevant: () => Effect.succeed([]),
-    observeRetry: unavailable,
-    ackRetry: unavailable,
-  });
+  Layer.merge(
+    Layer.mock(PeerLinks.PeerLinks)({
+      currentGeneration: () => Effect.succeed(offline ? Option.none() : Option.some("generation")),
+    }),
+    Layer.succeed(Bindings.OriginPeerBindings, {
+      current: () =>
+        Effect.succeed(
+          offline
+            ? null
+            : {
+                environmentId,
+                generation: "generation",
+                receiverSessionId: "receiver-session",
+                peerLongPoll: false,
+                limits: {
+                  runtimeMode: "full-access" as const,
+                  interactionMode: "default" as const,
+                },
+              },
+        ),
+      relevant: () => Effect.succeed([]),
+      observeRetry: unavailable,
+      ackRetry: unavailable,
+    }),
+  );
 const layer = Delivery.layer.pipe(Layer.provideMerge(peers()), Layer.provideMerge(memory));
 
 it.effect(
@@ -66,9 +76,12 @@ it.effect(
           expect(delivery.isSending("root")).toBe(true);
           expect((yield* store.get("root"))?.receiver_namespace).toBe("client:receiver-session");
           expect(intent(prepared).limits).toEqual(input.limits);
-          const inFlight = yield* Effect.scoped(delivery.prepare(input)).pipe(Effect.flip);
-          expect(inFlight.code).toBe("request_conflict");
-          expect(inFlight.message).toContain("in progress and was not sent again");
+          const inFlight = yield* Effect.scoped(delivery.prepare(input));
+          expect(inFlight.transmit).toBe(false);
+          const replay = yield* Delivery.replayLaunch(inFlight, intent(inFlight), true).pipe(
+            Effect.flip,
+          );
+          expect(replay.message).toContain("original linked launch call is in progress");
           expect(delivery.isSending("root")).toBe(true);
           yield* delivery.pending("root", "sent_unknown");
         }),
@@ -116,7 +129,7 @@ it.effect("an older peer's wire key is retained without scheduling observation",
     const stored = yield* makeOriginStore(sql).get(input.binding.rootObservationKey);
     expect(stored?.client_request_id).toBe("fwd:legacy");
     expect(stored?.link_generation).toBe("generation");
-    expect(stored?.state).toBe("released");
+    expect(stored?.state).toBe("intent");
     expect(intent(stored!)).toMatchObject({ legacyWire: true, registered: false });
 
     const recorded = yield* Effect.gen(function* () {
@@ -125,4 +138,33 @@ it.effect("an older peer's wire key is retained without scheduling observation",
     }).pipe(Effect.provide(Delivery.layer.pipe(Layer.provide(peers()))));
     expect(recorded).toEqual(stored);
   }).pipe(Effect.provide(layer)),
+);
+
+const notices = {
+  held: "awaiting owner input",
+  evaluating: "evaluating admission",
+  passed: "admission checks had passed",
+  approved: "approved admission",
+  dispatching: "dispatching the launch",
+  dispatched: "had dispatched the launch",
+} as const;
+it.effect.each(Object.keys(notices) as ReadonlyArray<keyof typeof notices>)(
+  "a retained %s admission describes the last authenticated observation",
+  (status) =>
+    Effect.gen(function* () {
+      const delivery = yield* Delivery.OriginDelivery;
+      const sql = yield* SqlClient.SqlClient;
+      const metadata = { id: "admission-1", bindingDigest: "a".repeat(64), status };
+      yield* delivery.prepare(input);
+      yield* delivery.pending(input.binding.rootObservationKey, "held", metadata);
+      const row = (yield* makeOriginStore(sql).get(input.binding.rootObservationKey))!;
+      expect(row.admission_id).toBe(metadata.id);
+      expect(intent(row).lastObserved).toEqual(metadata);
+      const failure = yield* Delivery.replayLaunch(row, intent(row), false).pipe(Effect.flip);
+      expect(failure.code).toBe("request_conflict");
+      expect(failure.remoteAdmission).toEqual(metadata);
+      expect(failure.message).toContain(notices[status]);
+      expect(failure.message).toContain("when last observed");
+      expect(failure.message.includes("awaiting owner input")).toBe(status === "held");
+    }).pipe(Effect.provide(layer)),
 );

@@ -1,5 +1,4 @@
 import { claimForCaller } from "../../linkedThreads/launch.ts";
-import { ownsLaunch } from "../../linkedThreads/repository.ts";
 import {
   CommandId,
   ModelSelection,
@@ -41,13 +40,15 @@ import {
   type ClientLaunchRequest,
 } from "./ClientLaunchIdentity.ts";
 import { resolveLaunchDefaults } from "./launchDefaults.ts";
-import { launchCallerKeyNamespace, legacyLaunchKeyNamespaces } from "../callerKeyNamespace.ts";
-
-interface Claim {
-  readonly request_digest: string;
-  readonly message_requested: number;
-  readonly auto_admission: string | null;
-}
+import { launchForwardedRequestIds } from "../callerKeyNamespace.ts";
+import {
+  fenceReason,
+  owningNamespace,
+  readClaim,
+  readReceipt,
+  type Claim,
+} from "./ClientLaunchKeys.ts";
+import { makeOriginStore } from "../../remoteAdmissionOrigin/OriginStore.ts";
 
 const AutoAdmission = Schema.fromJsonString(
   Schema.Struct({
@@ -99,74 +100,6 @@ const readAcceptedAutoLaunch = Effect.fn("ClientLaunchService.readAcceptedAutoLa
 });
 
 const isMcpFailure = Schema.is(OrchestratorMcpFailure);
-const fenceReason = "jones-client-launch:v1:fenced";
-const readClaim = Effect.fn("ClientLaunchService.readClaim")(function* (commandId: CommandId) {
-  const sql = yield* SqlClient.SqlClient;
-  return (yield* sql<Claim>`SELECT request_digest, message_requested, auto_admission
-    FROM jones_mcp_client_launch_requests WHERE command_id = ${commandId}`)[0];
-}, Effect.mapError(unavailable));
-const readReceipt = (commandId: CommandId) =>
-  Receipts.CommandReceiptStoreV2.pipe(
-    Effect.flatMap((receipts) => receipts.getByCommandId(commandId)),
-    Effect.mapError(unavailable),
-    Effect.map(Option.getOrUndefined),
-  );
-
-/**
- * Legacy spellings can name two callers. A claim has a launch link. A bare
- * historical fence has only its timestamp, so it can be attributed only when
- * the other possible caller did not exist at the time.
- */
-const owningNamespace = Effect.fn("jones.clientLaunch.owningNamespace")(function* (
-  { scope, caller }: Caller,
-  clientRequestId: string,
-) {
-  const primary = launchCallerKeyNamespace(scope);
-  const aliases = legacyLaunchKeyNamespaces(scope);
-  if (scope.thread === undefined || aliases.length === 0) return primary;
-  const { commandId } = clientLaunchIds(primary, clientRequestId);
-  if ((yield* readReceipt(commandId)) !== undefined || (yield* readClaim(commandId)) !== undefined)
-    return primary;
-  const origin = { environmentId: scope.environmentId, threadId: scope.thread.threadId };
-  for (const namespace of aliases) {
-    const ids = clientLaunchIds(namespace, clientRequestId);
-    const claim = yield* readClaim(ids.commandId);
-    if (claim !== undefined) {
-      if (yield* ownsLaunch(origin, ids.threadId, ids.commandId).pipe(Effect.mapError(unavailable)))
-        return namespace;
-      continue;
-    }
-    const receipt = yield* readReceipt(ids.commandId);
-    if (
-      receipt?.status !== "rejected" ||
-      receipt.error !== fenceReason ||
-      receipt.threadId !== ids.threadId ||
-      receipt.commandType !== "thread.create" ||
-      caller === undefined ||
-      DateTime.isGreaterThan(caller.createdAt, receipt.acceptedAt)
-    )
-      continue;
-    const suffix = ":subagent";
-    const alternateId =
-      namespace === `thread:${origin.threadId}`
-        ? origin.threadId.slice(0, -suffix.length)
-        : `${origin.threadId}${suffix}`;
-    const sql = yield* SqlClient.SqlClient;
-    // Include deleted thread projections when checking who could have written the fence.
-    const [alternate] = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
-      WHERE thread_id = ${alternateId} AND created_at <= ${DateTime.formatIso(receipt.acceptedAt)}`.pipe(
-      Effect.mapError(unavailable),
-    );
-    if (alternate !== undefined)
-      return yield* new OrchestratorMcpFailure({
-        code: "request_conflict",
-        message: "The launch key cannot be safely attributed to this caller.",
-      });
-    return namespace;
-  }
-  return primary;
-});
-
 export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
   namespace: string,
   clientRequestId: string,
@@ -279,7 +212,7 @@ export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
   };
 });
 
-export const fence = Effect.fn("jones.clientLaunch.fence")(function* (
+const writeFence = Effect.fn("jones.clientLaunch.writeFence")(function* (
   namespace: string,
   clientRequestId: string,
 ) {
@@ -297,10 +230,21 @@ export const fence = Effect.fn("jones.clientLaunch.fence")(function* (
       })
       .pipe(Effect.mapError(unavailable));
   }
+});
+
+const readFence = Effect.fn("jones.clientLaunch.readFence")(function* (
+  namespace: string,
+  clientRequestId: string,
+) {
   const result = yield* lookup(namespace, clientRequestId);
   if (result.state === "absent") return yield* unavailable();
   return { ...result, state: result.state };
 });
+
+export const fence = (namespace: string, clientRequestId: string) =>
+  writeFence(namespace, clientRequestId).pipe(
+    Effect.andThen(readFence(namespace, clientRequestId)),
+  );
 
 // Linked launches use upstream IDs; Jones receipts cannot establish absence or fence that work.
 const assertLocalReceiptCaller = (caller: Caller) =>
@@ -314,11 +258,38 @@ const assertLocalReceiptCaller = (caller: Caller) =>
         }),
       );
 
+const assertNoLinkedLaunch = Effect.fn("jones.clientLaunch.assertNoLinkedLaunch")(function* (
+  { caller, scope }: Caller,
+  clientRequestId: string,
+) {
+  if (caller === undefined) return;
+  const sql = yield* SqlClient.SqlClient;
+  if (
+    yield* makeOriginStore(sql)
+      .hasLaunchForCaller(caller.id, launchForwardedRequestIds(scope, clientRequestId))
+      .pipe(Effect.mapError(unavailable))
+  )
+    return yield* new OrchestratorMcpFailure({
+      code: "request_conflict",
+      message:
+        "This key identifies a linked launch from this thread. Local launch receipts cannot determine its outcome or fence it. Retry the original launch with the same key and request.",
+    });
+});
+
+export const lookupLocalForCaller = Effect.fn("jones.clientLaunch.lookupLocalForCaller")(function* (
+  caller: Caller,
+  clientRequestId: string,
+) {
+  yield* assertLocalReceiptCaller(caller);
+  return yield* lookup(yield* owningNamespace(caller, clientRequestId), clientRequestId);
+});
+
 export const lookupForCaller = Effect.fn("jones.clientLaunch.lookupForCaller")(function* (
   caller: Caller,
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
+  yield* assertNoLinkedLaunch(caller, clientRequestId);
   return yield* lookup(yield* owningNamespace(caller, clientRequestId), clientRequestId);
 });
 
@@ -327,7 +298,18 @@ export const fenceForCaller = Effect.fn("jones.clientLaunch.fenceForCaller")(fun
   clientRequestId: string,
 ) {
   yield* assertLocalReceiptCaller(caller);
-  return yield* fence(yield* owningNamespace(caller, clientRequestId), clientRequestId);
+  const sink = yield* EventSink.EventSinkV2;
+  const namespace = yield* sink
+    .withProviderBatch(
+      Effect.gen(function* () {
+        yield* assertNoLinkedLaunch(caller, clientRequestId);
+        const namespace = yield* owningNamespace(caller, clientRequestId);
+        yield* writeFence(namespace, clientRequestId);
+        return namespace;
+      }),
+    )
+    .pipe(Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())));
+  return yield* readFence(namespace, clientRequestId);
 });
 
 export const launch = Effect.fn("jones.clientLaunch.launch")(function* (

@@ -60,6 +60,12 @@ import { buildUnavailableProviderSnapshot } from "../../../provider/unavailableP
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as OriginDelivery from "../../remoteAdmissionOrigin/OriginDelivery.ts";
+import * as OriginBindings from "../../remoteAdmissionOrigin/OriginPeerBindings.ts";
+import { makeOriginStore } from "../../remoteAdmissionOrigin/OriginStore.ts";
+import { forwardedRequestId } from "../callerKeyNamespace.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const modelSelection = {
@@ -1720,4 +1726,97 @@ it.effect("a fence with nothing recorded rejects only the thread namespace", () 
     assert.equal((yield* receipts.getByCommandId(primary))._tag, "Some");
     assert.equal((yield* receipts.getByCommandId(suffixed))._tag, "None");
   }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect.each(["fence first", "origin first", "legacy fence first"] as const)(
+  "serializes the local fence and linked prepare when %s reaches the writer",
+  (order) =>
+    Effect.gen(function* () {
+      const credential = yield* threadCredentialCallers();
+      const first = credential("first");
+      const retry = credential("rotated");
+      const clientRequestId = "cross-machine";
+      const environmentId = EnvironmentId.make("removed-peer");
+      const originThreadId = first.scope.thread!.threadId;
+      const forwarded = forwardedRequestId(`thread:${originThreadId}`, clientRequestId);
+      const rootObservationKey = `origin:${environmentId}:${forwarded}`;
+      const entered = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const barrier = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(resume)),
+      );
+      const originFirst = order === "origin first";
+      const deliveryLayer = OriginDelivery.layer.pipe(
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(
+          Layer.mock(OriginBindings.OriginPeerBindings)({
+            current: () =>
+              (originFirst ? Effect.void : barrier).pipe(
+                Effect.as({
+                  environmentId,
+                  generation: "generation",
+                  receiverSessionId: "receiver",
+                  peerLongPoll: false,
+                  limits: OriginBindings.protocolLimits,
+                }),
+              ),
+          }),
+        ),
+      );
+      const prepare = Effect.scoped(
+        Effect.gen(function* () {
+          const delivery = yield* OriginDelivery.OriginDelivery;
+          return yield* delivery.prepare({
+            environmentId,
+            clientRequestId: forwarded,
+            fingerprint: "fingerprint",
+            localKey: { caller: first, clientRequestId },
+            binding: {
+              rootObservationKey,
+              originThreadId,
+              returnRouteKey: rootObservationKey,
+              waiterGeneration: 0,
+              waiterRunId: null,
+            },
+          });
+        }),
+      ).pipe(Effect.provide(deliveryLayer));
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeOriginStore(sql);
+      if (originFirst) {
+        const fence = yield* ClientLaunch.fenceForCaller(retry, clientRequestId).pipe(
+          Effect.provideService(EventSink.EventSinkV2, {
+            ...sink,
+            withProviderBatch: (body, writeAfter) =>
+              barrier.pipe(Effect.andThen(sink.withProviderBatch(body, writeAfter))),
+          }),
+          Effect.flip,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(entered);
+        assert.isTrue((yield* prepare).transmit);
+        yield* Deferred.succeed(resume, undefined);
+        assert.equal((yield* Fiber.join(fence)).code, "request_conflict");
+        assert.equal(
+          (yield* ClientLaunch.lookupForCaller(retry, clientRequestId).pipe(Effect.flip)).code,
+          "request_conflict",
+        );
+        assert.equal(
+          (yield* ClientLaunch.lookupLocalForCaller(retry, clientRequestId)).state,
+          "absent",
+        );
+      } else {
+        const launched = yield* prepare.pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(entered);
+        const fence =
+          order === "legacy fence first"
+            ? yield* ClientLaunch.fence(`thread:${originThreadId}:subagent`, clientRequestId)
+            : yield* ClientLaunch.fenceForCaller(retry, clientRequestId);
+        assert.equal(fence.basis, "fence");
+        yield* Deferred.succeed(resume, undefined);
+        assert.equal((yield* Fiber.join(launched)).code, "launch_fenced");
+        assert.isUndefined(yield* store.get(rootObservationKey));
+      }
+    }).pipe(Effect.provide(makeHarness().layer)),
 );

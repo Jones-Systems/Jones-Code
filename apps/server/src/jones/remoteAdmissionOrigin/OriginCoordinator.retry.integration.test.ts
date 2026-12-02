@@ -99,7 +99,13 @@ const memory = Layer.effectDiscard(
       terminal_at: null,
     };
     yield* sql.withTransaction(store.prepareInTransaction(root));
-    yield* store.release("root", timestamp);
+    yield* sql.withTransaction(
+      store.completeLaunchInTransaction(
+        root,
+        { version: 1, kind: "refusal", code: "remote_admission_denied", message: "Refused" },
+        timestamp,
+      ),
+    );
     yield* sql.withTransaction(
       store.prepareInTransaction({
         ...root,
@@ -122,11 +128,13 @@ const memory = Layer.effectDiscard(
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
-const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =>
+const regression = (advanced: "claimed" | "completed", replaceOnReply = false, loseAck = false) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const store = makeOriginStore(sql);
     const lostReply = yield* Deferred.make<void>();
+    const lostAck = yield* Deferred.make<void>();
+    const ackRetried = yield* Deferred.make<void>();
     let statusRead = yield* Deferred.make<void>();
     let remoteState: Review.RemoteAdmissionRetryAttempt["state"] = "prepared";
     let registeredKey: string | null = null;
@@ -134,6 +142,11 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
     let launches = 0;
     let acknowledgments = 0;
     let observations = 0;
+    const lastObserved = {
+      id: attempt.childAdmissionId,
+      bindingDigest: "a".repeat(64),
+      status: "dispatched" as const,
+    };
     const registrations: Array<{
       arguments: Record<string, unknown>;
       expectedGeneration?: string;
@@ -228,14 +241,30 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
           expect(observationKey).toBe(registeredKey);
           remoteState = "completed";
           observations += 1;
-          return { admission: null, result: launchResult };
+          return {
+            admission: {
+              ...lastObserved,
+              commandId: null,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+            },
+            result: launchResult,
+          };
         }),
       ackRetry: (_binding, attemptId, observationKey, disposition) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           expect(attemptId).toBe("attempt");
           expect(observationKey).toBe(registeredKey);
           expect(disposition).toBe("delivered");
           acknowledgments += 1;
+          if (loseAck && acknowledgments === 1) {
+            yield* Deferred.succeed(lostAck, undefined);
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Accepted acknowledgement reply lost.",
+            });
+          }
+          if (loseAck) yield* Deferred.succeed(ackRetried, undefined);
         }),
     });
     // The external dispatch fixture commits the production wake hook and receipt
@@ -247,6 +276,11 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
           const commit = yield* DependencyWakeCommit;
           if (!commit || !("kind" in commit) || commit.kind !== "remote_admission_origin")
             return yield* Effect.die("Missing origin wake commit");
+          expect(command.type).toBe("message.dispatch");
+          if (command.type === "message.dispatch") {
+            expect(command.text).toContain("preparation: ready");
+            expect(command.text).toContain("reason: created");
+          }
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -267,7 +301,7 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
         prepare: () => Effect.die("Unexpected launch preparation"),
         recorded: () => Effect.die("Unexpected launch read"),
         pending: () => Effect.die("Unexpected launch transmission"),
-        release: () => Effect.die("Unexpected launch release"),
+        complete: () => Effect.die("Unexpected launch completion"),
       }),
       Layer.succeed(
         SecureRandom.SecureRandom,
@@ -288,7 +322,7 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
     expect(launches).toBe(1);
     // Rebuild all coordinator-local maps/fibers over the SAME retained SQL rows.
     statusRead = yield* Deferred.make<void>();
-    yield* round(Deferred.await(statusRead));
+    yield* round(Deferred.await(loseAck ? lostAck : statusRead));
     expect(registrations.length).toBe(2);
     for (const registration of registrations) {
       expect(registration.expectedGeneration).toBe("generation-1");
@@ -304,17 +338,18 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false) =
     const delivered = (yield* store.get("retry"))!;
     expect(delivered.state).toBe("delivered");
     expect(intent(delivered).registered).toBe(true);
-    expect(intent(delivered).acknowledged).toBe(true);
+    expect(intent(delivered).lastObserved).toEqual(lastObserved);
+    expect(intent(delivered).acknowledged).toBe(!loseAck);
     expect(launches).toBe(1);
     expect(observations).toBe(1);
     expect(acknowledgments).toBe(1);
     expect((yield* sql`SELECT * FROM synthetic_wake_receipts`).length).toBe(1);
     // A further reload uses the committed delivery/ack facts, without another wake.
     statusRead = yield* Deferred.make<void>();
-    yield* round(Deferred.await(statusRead));
+    yield* round(Deferred.await(loseAck ? ackRetried : statusRead));
     expect(registrations.length).toBe(2);
     expect(launches).toBe(1);
-    expect(acknowledgments).toBe(1);
+    expect(acknowledgments).toBe(loseAck ? 2 : 1);
     expect((yield* sql`SELECT * FROM synthetic_wake_receipts`).length).toBe(1);
   }).pipe(Effect.provide(memory));
 
@@ -325,4 +360,7 @@ it.effect.each(["claimed", "completed"] as const)(
 it.effect(
   "replacement during retained retry registration fences local confirmation, wake and ack",
   () => regression("completed", true),
+);
+it.effect("retrying a lost wake acknowledgement commits only one wake receipt", () =>
+  regression("completed", false, true),
 );

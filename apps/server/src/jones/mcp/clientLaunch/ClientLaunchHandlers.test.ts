@@ -41,7 +41,10 @@ import * as Handlers from "../../../mcp/toolkits/project/handlers.ts";
 import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
 import migration from "../../persistence/Migrations/112_JonesClientLaunchRequests.ts";
 import autoAccountMigration from "../../persistence/Migrations/176_JonesAutoAccountBindings.ts";
+import originMigration from "../../persistence/Migrations/157_JonesRemoteAdmissionReview.ts";
 import { clientLaunchDigest, clientLaunchIds } from "./ClientLaunchIdentity.ts";
+import { forwardedRequestId } from "../callerKeyNamespace.ts";
+import { encodeIntent, encodeReturnBinding } from "../../remoteAdmissionOrigin/OriginStore.ts";
 
 const projectId = ProjectId.make("synthetic-project");
 const modelSelection = {
@@ -140,6 +143,7 @@ function harness(
     }),
     Layer.mock(EventSink.EventSinkV2)({
       supersededTerminalTrace: SupersededTerminalTrace.make(),
+      withProviderBatch: (effect) => effect,
       commitRejectedCommand: (input) =>
         Effect.sync(() => {
           const existing = receipts.get(input.commandId);
@@ -305,6 +309,67 @@ it.effect.each(["client", "thread"] as const)(
         }
         assert.equal(h.state.reads, 0);
         assert.equal(h.state.dispatches, 0);
+      }),
+    );
+  },
+);
+
+it.effect(
+  "external lookup and fence guard a retained origin launch before reading local receipts",
+  () => {
+    const threadId = ThreadId.make("origin-caller");
+    const key = "key";
+    const h = harness({
+      scope: {
+        ...baseScope,
+        registryIssued: true,
+        client: undefined,
+        thread: {
+          threadId,
+          providerSessionId: "rotated",
+          providerInstanceId: modelSelection.instanceId,
+        },
+      },
+      callerShell: {
+        ...liveThreadShell(threadId, full),
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+      },
+    });
+    return execute(
+      h,
+      Effect.gen(function* () {
+        yield* originMigration;
+        const sql = yield* SqlClient.SqlClient;
+        const wireId = forwardedRequestId(`thread:${threadId}:subagent`, key);
+        const root = `origin:removed-peer:${wireId}`;
+        const binding = encodeReturnBinding({
+          rootObservationKey: root,
+          originThreadId: threadId,
+          returnRouteKey: root,
+          waiterGeneration: 0,
+          waiterRunId: null,
+        });
+        const intent = encodeIntent({
+          phase: "sent_unknown",
+          fingerprint: "digest",
+          registered: true,
+          acknowledged: false,
+        });
+        yield* sql`INSERT INTO jones_remote_origin_observations (
+      observation_key, peer_environment_id, link_generation, session_id, client_request_id,
+      receiver_namespace, kind, root_observation_key, return_binding_json, intent_json, state,
+      created_at, updated_at
+    ) VALUES (${root}, 'removed-peer', 'generation', 'receiver-session', ${wireId},
+      'client:receiver-session', 'launch', ${root}, ${binding}, ${intent}, 'pending', 'then', 'then')`;
+        const toolkit = yield* tool;
+        for (const name of ["t3_thread_launch_lookup", "t3_thread_launch_fence"] as const) {
+          const result = yield* toolkit
+            .handle(name, { clientRequestId: key })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          assert.equal(code(result), "request_conflict");
+        }
+        assert.equal(h.state.reads, 0);
       }),
     );
   },

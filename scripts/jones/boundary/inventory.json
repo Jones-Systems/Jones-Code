@@ -763,6 +763,7 @@
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.ts": "jones-owned",
+    "apps/server/src/jones/mcp/clientLaunch/ClientLaunchKeys.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts": "jones-owned",
     "apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.ts": "jones-owned",
     "apps/server/src/jones/mcp/delegateTaskKey.test.ts": "jones-owned",
