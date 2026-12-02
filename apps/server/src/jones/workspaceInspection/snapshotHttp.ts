@@ -33,7 +33,7 @@ export const MAX_SNAPSHOT_RESPONSE_BYTES =
 const decodeInput = Schema.decodeUnknownEffect(WorkspaceSnapshotInput);
 const decodeManifest = Schema.decodeUnknownSync(WorkspaceSnapshotManifest);
 
-export function encodeSnapshot(snapshot: SnapshotPackage) {
+function encodeSnapshot(snapshot: SnapshotPackage) {
   const manifest = Buffer.from(JSON.stringify(snapshot.manifest));
   if (manifest.length > MAX_WORKSPACE_MANIFEST_BYTES) return null;
   const prefix = Buffer.alloc(4);
@@ -53,7 +53,7 @@ export function decodeSnapshot(bytes: Buffer): SnapshotPackage {
   return { manifest, bundle };
 }
 
-export const serveSnapshot = Effect.fn("WorkspaceInspection.serveSnapshot")(function* () {
+const serveSnapshot = Effect.fn("WorkspaceInspection.serveSnapshot")(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.origin !== undefined)
     return refuse(403, "Snapshots do not accept browser requests.");
