@@ -6514,6 +6514,18 @@
       "commands": [
         "vp test run apps/web/src/jones/assistantCitation/placement.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
+    },
+    {
+      "id": "jones-task-list-roster",
+      "tests": [
+        "packages/contracts/src/jones/taskRoster.test.ts",
+        "apps/server/src/jones/taskRoster/taskRoster.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/jones/taskRoster.test.ts apps/server/src/jones/taskRoster/taskRoster.test.ts",
+        "vp run --filter @t3tools/contracts --filter t3 --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

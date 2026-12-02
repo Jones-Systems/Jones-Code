@@ -64,6 +64,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { DelegatedTaskWorkspaceFields } from "./jones/delegatedTaskWorkspace.ts";
 import { DelegatedTaskSupervisionFields } from "./jones/delegatedTaskSupervision.ts";
 import { DelegatedTaskNativeSession } from "./jones/delegatedTaskNativeSession.ts";
+import { DelegatedTaskLivenessFields } from "./jones/delegatedTaskLiveness.ts";
 import {
   ThreadContentEvidence,
   ThreadContentEvidenceCapability,
@@ -266,6 +267,7 @@ export const OrchestratorMcpRemoteWaitReason = Schema.Union([
 export type OrchestratorMcpRemoteWaitReason = typeof OrchestratorMcpRemoteWaitReason.Type;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  ...DelegatedTaskLivenessFields,
   nativeSession: Schema.optional(DelegatedTaskNativeSession),
   remoteObservation: Schema.optional(RemoteTaskObservation),
   waitReason: Schema.optionalKey(OrchestratorMcpRemoteWaitReason),

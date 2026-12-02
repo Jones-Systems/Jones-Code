@@ -3,6 +3,7 @@ import { GoalContinuityTool } from "../../../jones/goals/continuity/tool.ts";
 import { ThreadGoalTool } from "../../../jones/goals/tool.ts";
 import { TaskContinueTool } from "../../../jones/taskContinuation/tool.ts";
 import * as TaskContinuation from "../../../jones/taskContinuation/TaskContinuation.ts";
+import { TaskListTool } from "../../../jones/taskRoster/tool.ts";
 import {
   ThreadRequestFulfillTool,
   ThreadDependencyReleaseTool,
@@ -451,6 +452,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadSettleTool,
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
+  TaskListTool,
   TaskStatusTool,
   DelegatedTaskLookupTool,
   TaskCancelTool,

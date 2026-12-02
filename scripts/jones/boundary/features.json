@@ -4198,6 +4198,14 @@
         "scripts/jones/performance/runtime-binding.node-test.mjs",
         "scripts/jones/performance/sources.node-test.mjs"
       ]
+    },
+    {
+      "id": "task-list-roster",
+      "scope": "Read-only side-effect-free task_list MCP roster tool with running-agent-aligned summary counts and explicit unknown liveness and lastEvidenceAt surfacing for missing or unverified local and remote delegated task runs.",
+      "tests": [
+        "packages/contracts/src/jones/taskRoster.test.ts",
+        "apps/server/src/jones/taskRoster/taskRoster.test.ts"
+      ]
     }
   ]
 }
