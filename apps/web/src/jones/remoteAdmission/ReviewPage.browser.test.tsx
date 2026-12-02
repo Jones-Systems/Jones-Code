@@ -665,3 +665,166 @@ it("does not turn a legacy dispatched launch without result evidence into confir
   expect(f.item.record.status).toBe("dispatched");
   expect(f.client.mutate).not.toHaveBeenCalled();
 });
+
+it("shows received timestamp on request cards, supports shift-click range selection, and approves via context menu duration submenu", async () => {
+  const f = setup("review-browser-bulk-context-menu");
+  const makeItem = (id: string, createdAt: string, title: string): Item => {
+    const base = admissionFixture();
+    return {
+      ...f.item,
+      record: admissionFixture({
+        id,
+        bindingDigest: id.padEnd(64, "a"),
+        createdAt,
+        envelope: {
+          ...base.envelope,
+          payload: {
+            params: {
+              title,
+              message: title,
+            },
+            invocation: { client: { label: "Synthetic VPS" } },
+            target: { projects: [{ workspaceRoot: "/synthetic/project" }] },
+          },
+        },
+      }),
+    };
+  };
+  const first = makeItem("req-1", "2026-12-02T10:15:00.000Z", "First request");
+  const second = makeItem("req-2", "2026-12-02T10:10:00.000Z", "Second request");
+  const third = makeItem("req-3", "2026-12-01T14:00:00.000Z", "Third request");
+  f.page.records = [first, second, third];
+  f.page.access = [];
+  f.page.recordCount = 3;
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 3, heldAdmissions: 3 };
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+
+  // Each card renders a received <time> element in the bottom row.
+  const times = [...screen.container.querySelectorAll("article time")];
+  expect(times.map((el) => el.getAttribute("datetime"))).toEqual([
+    "2026-12-02T10:15:00.000Z",
+    "2026-12-02T10:10:00.000Z",
+    "2026-12-01T14:00:00.000Z",
+  ]);
+
+  const cards = [...screen.container.querySelectorAll<HTMLButtonElement>("article button")];
+  expect(cards).toHaveLength(3);
+
+  // Click first card, then Shift-click third card to select all 3.
+  await act(() => cards[0]!.click());
+  await act(() => {
+    cards[2]!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+  });
+  expect(screen.container.textContent).toContain("3 requests selected");
+
+  // Right-click one of the selected cards to open the bulk context menu.
+  await act(() => {
+    cards[1]!.closest("article")!.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 120,
+        clientY: 160,
+      }),
+    );
+  });
+
+  const menu = document.body.querySelector('[role="menu"][aria-label="Request actions"]')!;
+  expect(menu).not.toBeNull();
+  expect(menu.textContent).toContain("Approve all (3)");
+  expect(menu.textContent).toContain("Deny all (3)");
+
+  // Open the approval duration submenu and verify exact duration ordering.
+  const durationTrigger = menu.querySelector<HTMLButtonElement>(
+    'button[aria-label="Choose approval duration"]',
+  )!;
+  await act(() => durationTrigger.click());
+  const submenu = document.body.querySelector('[role="menu"][aria-label="Approval duration"]')!;
+  expect(submenu).not.toBeNull();
+  const durationLabels = [...submenu.querySelectorAll('[role="menuitem"]')].map(
+    (el) => el.textContent,
+  );
+  expect(durationLabels).toEqual([
+    "1 hour",
+    "1 day",
+    "2 days",
+    "3 days",
+    "1 week",
+    "This request only",
+  ]);
+
+  // Pick "2 days" to approve all 3 selected requests with 172800s grant.
+  const twoDays = [...submenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (el) => el.textContent === "2 days",
+  )!;
+  await act(() => twoDays.click());
+  await vi.waitFor(() => expect(f.client.mutate).toHaveBeenCalledTimes(3));
+  for (const req of [first, second, third]) {
+    expect(f.client.mutate).toHaveBeenCalledWith({
+      action: "decide",
+      input: {
+        id: req.record.id,
+        bindingDigest: req.record.bindingDigest,
+        decision: "approve",
+        grant: { durationSeconds: 172800 },
+      },
+    });
+  }
+});
+
+it("clears and denies requests older than a chosen age via the Clear older popover", async () => {
+  const f = setup("review-browser-clear-older");
+  const recent: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "recent-req",
+      bindingDigest: "r".repeat(64),
+      createdAt: "2099-01-01T00:00:00.000Z",
+    }),
+  };
+  const old: Item = {
+    ...f.item,
+    record: admissionFixture({
+      id: "old-req",
+      bindingDigest: "o".repeat(64),
+      createdAt: "2020-01-01T00:00:00.000Z",
+    }),
+  };
+  f.page.records = [recent, old];
+  f.page.access = [];
+  f.page.recordCount = 2;
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 2, heldAdmissions: 2 };
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+
+  const trigger = [...screen.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Clear older…",
+  )!;
+  await act(() => trigger.click());
+  const dialog = screen.container.querySelector(
+    '[role="dialog"][aria-label="Clear older requests"]',
+  )!;
+  expect(dialog).not.toBeNull();
+  expect(dialog.textContent).toContain("1 held request older than 1 hour.");
+
+  const confirm = [...dialog.querySelectorAll("button")].find(
+    (button) => button.textContent === "Deny older",
+  )!;
+  await act(() => confirm.click());
+  await vi.waitFor(() => expect(f.client.mutate).toHaveBeenCalledTimes(1));
+  expect(f.client.mutate).toHaveBeenCalledWith({
+    action: "decide",
+    input: {
+      id: "old-req",
+      bindingDigest: "o".repeat(64),
+      decision: "deny",
+    },
+  });
+});

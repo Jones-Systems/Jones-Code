@@ -33,7 +33,7 @@ vi.mock("../../hooks/useSettings", async (original) => ({
   ...(await original<typeof import("../../hooks/useSettings")>()),
   useClientSettings: (
     select: (settings: { inAppNotificationsEnabled: boolean; timestampFormat: string }) => unknown,
-  ) => select({ inAppNotificationsEnabled: true, timestampFormat: "12-hour" }),
+  ) => select({ inAppNotificationsEnabled: false, timestampFormat: "12-hour" }),
 }));
 vi.mock("./useAdmission", () => ({
   useAdmission: () => {
@@ -281,6 +281,39 @@ it("redacts an already open creation toast when owner review access is lost", as
   expect(screen.container.querySelector('[aria-label="Open exact request"]')).toBeNull();
 
   f.client.capabilities = ownerCapabilities;
+  await act(() => f.controller.load());
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
+});
+
+it("keeps Deny enabled when evaluator settings revision changed and recovers if toastManager removes the toast", async () => {
+  const f = setup("review-notifications-policy-and-remove");
+  f.setRecords([
+    {
+      ...f.item,
+      record: admissionFixture({
+        id: "stale-policy-req",
+        envelope: {
+          ...f.item.record.envelope,
+          receiverPolicy: { enabled: true, revision: "older-policy", modelSelection: null },
+        },
+      }),
+    },
+  ]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  const buttons = [...screen.container.querySelectorAll("button")];
+  const approve = buttons.find((button) => button.textContent === "Approve")!;
+  const deny = buttons.find((button) => button.textContent === "Deny")!;
+  expect(approve.getAttribute("aria-disabled")).toBe("true");
+  expect(deny.getAttribute("aria-disabled")).toBe("false");
+
+  // Simulate toastManager externally removing the toast handle; onRemove should allow re-raising.
+  const firstCall = mocks.add.mock.calls[0]![0];
+  expect(typeof firstCall.onRemove).toBe("function");
+  await act(() => firstCall.onRemove());
+  f.setRecords([{ ...f.item, record: admissionFixture({ id: "after-remove-req" }) }]);
   await act(() => f.controller.load());
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
 });
