@@ -5,6 +5,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers";
 import {
   diagnosticError,
   type DiagnosticIdentity,
@@ -168,6 +169,7 @@ export interface NativePoolObservation {
   readonly raw: string;
   readonly error?: string;
   readonly sampleFailure?: MacSampleFailure;
+  readonly sampleCleanupFailure?: "scratch-remove";
   readonly fastCensusFailure?: MacNativePoolCensusFailure;
 }
 export interface MacPerformanceCores {
@@ -233,8 +235,6 @@ function classifySampleCommandFailure(cause: unknown): MacSampleFailure {
   if (typeof code === "number" && Number.isInteger(code) && code >= 1 && code <= 255)
     return { reason: "command-exit", exitCode: code };
   if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { reason: "command-output-limit" };
-  // With maxBuffer ruled out, only the deadline can make execFile send SIGTERM.
-  if (error?.killed && error.signal === "SIGTERM") return { reason: "command-timeout" };
   if (error?.signal) return { reason: "command-signal" };
   return { reason: "command-error" };
 }
@@ -254,6 +254,9 @@ export async function sampleNativePools(pid: number): Promise<NativePoolObservat
   });
   let scratch: string | undefined;
   let stage: MacSampleFailureStage | "command" | undefined;
+  let deadlineExpired = false;
+  let scratchCleanupFailed = false;
+  let observation: NativePoolObservation;
   try {
     if (HostProcess.Platform.defaultValue() === "linux") {
       const before = await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8");
@@ -297,22 +300,44 @@ export async function sampleNativePools(pid: number): Promise<NativePoolObservat
     const output = NodePath.join(scratch, "sample.txt");
     // Bounded, nonprivileged, exact captured PID. Failure never supplies a physical-CPU fallback.
     stage = "command";
-    await execute("/usr/bin/sample", [String(pid), "1", "10", "-file", output], {
-      timeout: 3_000,
+    const command = execute("/usr/bin/sample", [String(pid), "1", "10", "-file", output], {
       maxBuffer: 64 * 1024,
     });
-    stage = "output-stat";
-    if ((await NodeFSP.stat(output)).size > macSampleOutputLimit)
-      return unavailable({ reason: "output-size" });
-    stage = "output-read";
-    const raw = await NodeFSP.readFile(output, "utf8");
-    return parseMacNativeThreads(pid, raw);
+    // @effect-diagnostics-next-line globalTimers:off -- This Promise boundary owns the child process and clears its deadline when execFile settles.
+    const deadline = NodeTimers.setTimeout(() => {
+      deadlineExpired = true;
+      command.child.stdout?.destroy();
+      command.child.stderr?.destroy();
+      command.child.kill("SIGTERM");
+    }, 3_000);
+    await command.finally(() => NodeTimers.clearTimeout(deadline));
+    if (deadlineExpired) {
+      observation = unavailable({ reason: "command-timeout" });
+    } else {
+      stage = "output-stat";
+      if ((await NodeFSP.stat(output)).size > macSampleOutputLimit) {
+        observation = unavailable({ reason: "output-size" });
+      } else {
+        stage = "output-read";
+        observation = parseMacNativeThreads(pid, await NodeFSP.readFile(output, "utf8"));
+      }
+    }
   } catch (cause) {
-    if (stage === "command") return unavailable(classifySampleCommandFailure(cause));
-    return unavailable(stage ? { reason: stage } : undefined);
+    if (deadlineExpired) observation = unavailable({ reason: "command-timeout" });
+    else if (stage === "command") observation = unavailable(classifySampleCommandFailure(cause));
+    else observation = unavailable(stage ? { reason: stage } : undefined);
   } finally {
-    if (scratch) await NodeFSP.rm(scratch, { recursive: true });
+    if (scratch) {
+      try {
+        await NodeFSP.rm(scratch, { recursive: true });
+      } catch {
+        scratchCleanupFailed = true;
+      }
+    }
   }
+  return scratchCleanupFailed
+    ? { ...observation, sampleCleanupFailure: "scratch-remove" }
+    : observation;
 }
 export interface ProcessResources {
   readonly pid: number;

@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Controlled proc fixtures, paired clocks and one explicit captured-own-thread Linux readback.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import type * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeProcess from "node:process";
+import * as NodeUtil from "node:util";
 import { makeMacNativePoolCensus, parseMacNativePoolCensus } from "./macosNativePoolCensus.ts";
 import {
   classifyCpuEnvelope,
@@ -429,7 +431,18 @@ const proc = vi.hoisted(() => ({
   stat: vi.fn(),
   rm: vi.fn(),
 }));
-const execute = vi.hoisted(() => vi.fn(async () => ({ stdout: "100\n", stderr: "" })));
+const execute = vi.hoisted(() =>
+  vi.fn(
+    async (
+      _file: string,
+      _args: readonly string[],
+      _options: NodeChildProcess.ExecFileOptions,
+    ) => ({
+      stdout: "100\n",
+      stderr: "",
+    }),
+  ),
+);
 vi.mock("node:fs/promises", async (original) => ({
   ...(await original<typeof import("node:fs/promises")>()),
   ...proc,
@@ -468,10 +481,6 @@ describe("macOS stack sample failures", () => {
     [{ reason: "scratch-create" }, () => proc.mkdtemp.mockRejectedValueOnce(new Error("scratch"))],
     [{ reason: "command-exit", exitCode: 5 }, () => execute.mockRejectedValueOnce({ code: 5 })],
     [
-      { reason: "command-timeout" },
-      () => execute.mockRejectedValueOnce({ killed: true, signal: "SIGTERM" }),
-    ],
-    [
       { reason: "command-signal" },
       () => execute.mockRejectedValueOnce({ killed: false, signal: "SIGTERM" }),
     ],
@@ -495,14 +504,76 @@ describe("macOS stack sample failures", () => {
     else expect(proc.rm).toHaveBeenCalledExactlyOnceWith(scratch, { recursive: true });
   });
 
-  it("retains a classified failed reference when the one retry verifies the census", async () => {
-    execute.mockRejectedValueOnce({ killed: true, signal: "SIGTERM" });
+  it.skipIf(NodeProcess.platform === "win32").each([0, 5])(
+    "records a timeout when the sample handles SIGTERM and exits %i",
+    async (exitCode) => {
+      const { execFile } =
+        await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      const run = NodeUtil.promisify(execFile);
+      const script = `
+        process.on("SIGTERM", () => process.exit(Number(process.argv[1])));
+        setTimeout(() => process.exit(99), 4500);
+      `;
+      let observedExitCode: number | null | undefined;
+      execute.mockImplementationOnce((_file, _args, options) => {
+        const command = run(NodeProcess.execPath, ["-e", script, String(exitCode)], {
+          ...options,
+          encoding: "utf8",
+        });
+        command.child.once("exit", (code) => {
+          observedExitCode = code;
+        });
+        return command;
+      });
+
+      expect(await sampleNativePools(123)).toEqual({
+        ...unavailableReference(123),
+        sampleFailure: { reason: "command-timeout" },
+      });
+      expect(observedExitCode).toBe(exitCode);
+      expect(proc.stat).not.toHaveBeenCalled();
+      expect(proc.rm).toHaveBeenCalledExactlyOnceWith(scratch, { recursive: true });
+    },
+  );
+
+  it("preserves the failed reference and retries when the scratch directory disappears", async () => {
+    const missing = Object.assign(new Error("missing scratch directory"), { code: "ENOENT" });
+    proc.stat.mockRejectedValueOnce(missing);
+    proc.rm.mockRejectedValueOnce(missing);
     const read = vi.fn(async (pid: number) => census(pid));
     const sampler = makeMacNativePoolCensus("/fixture/census", sampleNativePools, read);
 
     expect(await sampler.sample(123)).toEqual({
       ...unavailableReference(123),
-      sampleFailure: { reason: "command-timeout" },
+      sampleFailure: { reason: "output-stat" },
+      sampleCleanupFailure: "scratch-remove",
+    });
+    expect(sampler.comparison()).toMatchObject({
+      verified: true,
+      reference: raw,
+      referenceStatus: "complete",
+      initial: {
+        verified: false,
+        referenceStatus: "unavailable",
+        referenceFailure: { reason: "output-stat" },
+        referenceCleanupFailure: "scratch-remove",
+      },
+    });
+    expect(sampler.comparison()).not.toHaveProperty("referenceCleanupFailure");
+    expect((await sampler.sample(124)).method).toBe("macos-proc-info");
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(proc.rm).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it("retains a classified failed reference when the one retry verifies the census", async () => {
+    execute.mockRejectedValueOnce({ code: 5 });
+    const read = vi.fn(async (pid: number) => census(pid));
+    const sampler = makeMacNativePoolCensus("/fixture/census", sampleNativePools, read);
+
+    expect(await sampler.sample(123)).toEqual({
+      ...unavailableReference(123),
+      sampleFailure: { reason: "command-exit", exitCode: 5 },
     });
     expect(sampler.comparison()).toMatchObject({
       verified: true,
@@ -512,7 +583,7 @@ describe("macOS stack sample failures", () => {
         verified: false,
         reference: "",
         referenceStatus: "unavailable",
-        referenceFailure: { reason: "command-timeout" },
+        referenceFailure: { reason: "command-exit", exitCode: 5 },
       },
     });
     expect(sampler.comparison()).not.toHaveProperty("referenceFailure");
@@ -521,7 +592,7 @@ describe("macOS stack sample failures", () => {
     expect(execute).toHaveBeenCalledWith(
       "/usr/bin/sample",
       ["123", "1", "10", "-file", `${scratch}/sample.txt`],
-      { timeout: 3_000, maxBuffer: 64 * 1024 },
+      { maxBuffer: 64 * 1024 },
     );
     expect(read).toHaveBeenCalledTimes(4);
   });
