@@ -437,6 +437,7 @@
     "apps/mobile/src/jones/updates/JonesBuildVersion.tsx": "jones-owned",
     "apps/mobile/src/jones/updates/JonesUpdateControls.test.tsx": "jones-owned",
     "apps/mobile/src/jones/updates/JonesUpdateControls.tsx": "jones-owned",
+    "apps/mobile/src/jones/updates/SettingsEnvironmentDetailRouteScreen.test.tsx": "jones-owned",
     "apps/mobile/src/jones/updates/buildVersion.test.ts": "jones-owned",
     "apps/mobile/src/jones/updates/buildVersion.ts": "jones-owned",
     "apps/mobile/src/jones/updates/environmentMaintenance.test.ts": "jones-owned",
@@ -4705,10 +4706,6 @@
     {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/goals/stopTarget.ts"
-    },
-    {
-      "from": "apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx",
-      "to": "apps/mobile/src/jones/updates/environmentMaintenance.ts"
     },
     {
       "from": "apps/server/src/project/AgentSessionImporter.test.ts",

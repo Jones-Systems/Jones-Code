@@ -64,7 +64,7 @@
     {
       "glob": "apps/server/integration/jones-e2e/workspaceLifecycleDev.node-test.mjs",
       "kind": "manual",
-      "reason": "It needs operator flags (--live --operator <bindings.json>) and native hosts. The recipes in scripts/jones/boundary/checks.json give the invocations."
+      "reason": "Live qualification requires --live --operator <bindings.json> and qualified native hosts. CI runs the synthetic native binding and source export modes through workspace-lifecycle-fixtures.node-test.mjs."
     },
     {
       "glob": "apps/server/src/jones/conversationWorkspace/*.node-test.mjs",
