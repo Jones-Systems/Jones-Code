@@ -2891,6 +2891,7 @@
     "scripts/jones/boundary/fragments/start-refusal-retention.json": "jones-owned",
     "scripts/jones/boundary/fragments/startup-access-logging.json": "jones-owned",
     "scripts/jones/boundary/fragments/task-continuation.json": "jones-owned",
+    "scripts/jones/boundary/fragments/server-side-slot-pool.json": "jones-owned",
     "scripts/jones/boundary/fragments/task-list-roster.json": "jones-owned",
     "scripts/jones/boundary/fragments/terminal-history-urgent-flush.json": "jones-owned",
     "scripts/jones/boundary/fragments/thread-attention.json": "jones-owned",

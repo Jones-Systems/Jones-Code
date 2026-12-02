@@ -14,6 +14,12 @@ import { goalContinuityHandler } from "../../../jones/goals/continuity/tool.ts";
 import { documentSectionsHandler } from "../../../jones/documentSections/tool.ts";
 import { taskContinueHandler } from "../../../jones/taskContinuation/tool.ts";
 import { taskListHandler } from "../../../jones/taskRoster/tool.ts";
+import {
+  poolCreateHandler,
+  poolDrainHandler,
+  poolSetTargetHandler,
+  poolStatusHandler,
+} from "../../../jones/slotPool/tools.ts";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -38,6 +44,10 @@ export const handlers = {
   t3_thread_request_observe: threadRequestObserveHandler,
   t3_task_continue: taskContinueHandler,
   task_list: taskListHandler,
+  pool_create: poolCreateHandler,
+  pool_status: poolStatusHandler,
+  pool_set_target: poolSetTargetHandler,
+  pool_drain: poolDrainHandler,
   t3_thread_links: threadLinksHandler,
   t3_thread_link: threadLinkHandler,
   t3_thread_handoff: threadHandoffHandler,

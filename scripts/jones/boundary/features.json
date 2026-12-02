@@ -4280,6 +4280,14 @@
       "id": "laptop-manual-install-staging",
       "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
       "scope": "Standalone operator script stages a manual Laptop install from a verified Mac desktop artifact: descriptor, checksum, DMG and strict signature checks; helper materialized from the artifact's exact source commit; hash-bound plan built with that helper's own app digest and bundle identity. It prints the helper's inspect and apply commands and never stops, installs or launches anything. The test runs the materialized helper's real manual-install inspect against synthetic apps. No product entry point, helper, updater or installation change."
+    },
+    {
+      "id": "server-side-slot-pool",
+      "scope": "Durable server-side slot pool MCP tools (pool_create, pool_status, pool_set_target, pool_drain), SQLite-backed generation-fenced slot state machine, completion-order refill respecting HostStartAdmissionBroker, single-slot unknown fencing, and loud circuit breaker.",
+      "tests": [
+        "packages/contracts/src/jones/slotPool.test.ts",
+        "apps/server/src/jones/slotPool/slotPool.test.ts"
+      ]
     }
   ]
 }
