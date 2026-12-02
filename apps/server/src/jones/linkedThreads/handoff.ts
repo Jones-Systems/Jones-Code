@@ -296,6 +296,12 @@ const make = Effect.gen(function* () {
         } else if (code === "remote_admission_pending" && remoteAdmission?.status === "held") {
           delivery = "not_sent";
           detail = "The receiving owner’s decision is pending.";
+        } else if (
+          code === "remote_admission_pending" &&
+          remoteAdmission?.status === "evaluating"
+        ) {
+          delivery = "not_sent";
+          detail = "The receiver is evaluating the request.";
         } else {
           delivery = [
             "capability_denied",

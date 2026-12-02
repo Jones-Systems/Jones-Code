@@ -51,6 +51,7 @@ import * as ProviderReplay from "../../orchestration-v2/testkit/ProviderReplayHa
 import { makeQueueHoldStore } from "../orchestration/QueueHoldStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as RecoveryStartDenial from "../provider/RecoveryStartDenial.ts";
+import { questionAnswerCommandId } from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as RuntimeStop from "./RuntimeStop.ts";
 import * as StopStore from "./RuntimeStopSqlite.ts";
 const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer, AuthSessions.layer).pipe(
@@ -973,6 +974,36 @@ it.effect(
         assert.deepEqual(yield* sql`SELECT * FROM orchestration_command_receipts`, []);
       }).pipe(Effect.provide(f.service));
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
+);
+it.effect("captured Stop cannot claim a linked-answer ID", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const commandId = questionAnswerCommandId({
+      admissionId: "runtime-stop-receipt",
+      bindingDigest: "d".repeat(64),
+      threadId: f.input.threadId,
+      requestId: "request:linked-answer",
+    });
+    yield* Effect.gen(function* () {
+      const owner = yield* RuntimeStop.CurrentRuntimeStop;
+      assert.equal(
+        (yield* owner
+          .stop({ ...f.input, commandId })
+          .pipe(
+            Effect.provideService(EnvironmentAuthenticatedPrincipal, f.principal),
+            Effect.result,
+          ))._tag,
+        "Failure",
+      );
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(
+        yield* sql`SELECT status FROM orchestration_command_receipts WHERE command_id = ${commandId}`,
+        [],
+      );
+      assert.deepEqual(yield* sql`SELECT * FROM jones_runtime_stop_intents`, []);
+      assert.strictEqual(f.state.invocations, 0);
+    }).pipe(Effect.provide(f.service));
+  }).pipe(Effect.scoped, Effect.provide(testLayer)),
 );
 it.effect(
   "accepted stop shares actual command receipt/outbox, duplicate observes and conflicting actor request rejects",

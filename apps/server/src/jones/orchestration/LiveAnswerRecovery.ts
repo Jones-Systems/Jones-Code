@@ -1,14 +1,39 @@
-import { CommandId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type OrchestrationV2InternalCommand,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
+import {
+  answerDeliveryFailureCommandId,
+  LiveAnswerDeliverySource,
+  type LiveAnswerResponse,
+} from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import { processLossCancellation } from "./SteerRecovery.ts";
 
-export const answerDeliveryFailureCommandId = (original: CommandId) =>
-  CommandId.make(`${original}:delivery-failed`);
+type AnswerDeliveryFailure = Extract<
+  OrchestrationV2InternalCommand,
+  { readonly type: "runtime-request.delivery.fail" }
+>;
+
+export const reportLiveAnswerDeliveryFailure = <A, E>(
+  dispatch: (command: AnswerDeliveryFailure) => Effect.Effect<A, E>,
+  source: LiveAnswerResponse,
+  processLoss?: AnswerDeliveryFailure["processLoss"],
+) =>
+  dispatch({
+    type: "runtime-request.delivery.fail",
+    commandId: answerDeliveryFailureCommandId(source.commandId),
+    threadId: source.threadId,
+    requestId: source.requestId,
+    ...(processLoss === undefined ? {} : { processLoss }),
+  }).pipe(Effect.provideService(LiveAnswerDeliverySource, source));
 
 /** Recover missing notices from retained terminal callbacks, including earlier startup retirement. */
 export const recoverLiveAnswerDelivery = Effect.fn("LiveAnswerRecovery.recover")(function* (
@@ -53,19 +78,24 @@ export const recoverLiveAnswerDelivery = Effect.fn("LiveAnswerRecovery.recover")
   `.pipe(NodeSqliteClient.readOnly);
 
   for (const row of retired) {
-    const commandId = answerDeliveryFailureCommandId(CommandId.make(row.command_id));
-    const processLoss = row.attempt_count === 0 ? "unclaimed" : "claimed";
-    yield* dispatch({
-      type: "runtime-request.delivery.fail",
-      commandId,
+    const source = {
+      commandId: CommandId.make(row.command_id),
       threadId: ThreadId.make(row.thread_id),
       requestId: RuntimeRequestId.make(row.request_id),
-      ...(row.status === "cancelled" ? { processLoss } : {}),
-    }).pipe(
+    };
+    const processLoss = row.attempt_count === 0 ? "unclaimed" : "claimed";
+    yield* reportLiveAnswerDeliveryFailure(
+      dispatch,
+      source,
+      row.status === "cancelled" ? processLoss : undefined,
+    ).pipe(
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),
         (cause) =>
-          Effect.logWarning("Failed to record retired answer delivery", { commandId, cause }),
+          Effect.logWarning("Failed to record retired answer delivery", {
+            commandId: answerDeliveryFailureCommandId(source.commandId),
+            cause,
+          }),
       ),
     );
   }

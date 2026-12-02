@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
+import { isQuestionAnswerCommandId } from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
@@ -133,6 +134,12 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
 ) {
+  if (isQuestionAnswerCommandId(incoming.commandId))
+    return yield* new Orchestrator.OrchestratorCommandRejectedError({
+      commandId: incoming.commandId,
+      commandType: incoming.type,
+      cause: "This command ID is reserved for linked question answers.",
+    });
   const command =
     incoming.type === "message.dispatch"
       ? yield* withGuestAttachments(incoming)

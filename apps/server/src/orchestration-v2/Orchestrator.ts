@@ -1,4 +1,9 @@
 import {
+  isQuestionAnswerCommandId,
+  linkedAnswerCommandOwner,
+  makeQuestionAnswerStore,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
+import {
   attributedTaskSend,
   selectNamedTaskScope,
   type LinkedDelegatedSend,
@@ -2199,6 +2204,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const contextHandoffService = yield* ContextHandoffServiceV2;
   const eventSink = yield* EventSinkV2;
   const commandReceipts = yield* CommandReceiptStoreV2;
+  const questionAnswers = makeQuestionAnswerStore(sql);
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
@@ -13367,6 +13373,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
    * It runs under the parent's lock, so it never interleaves with a wake
    * policy change or a delivery on the same task.
    */
+  const unboundRemoteCancel = new Error(
+    "The remote task is still awaiting an exact binding. Retry cancellation once it is bound.",
+  );
   const dispatchRemoteDelegatedTaskComplete = Effect.fn(
     "orchestrationV2.dispatch.remoteDelegatedTaskComplete",
   )(function* (
@@ -13440,7 +13449,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (command.stoppedThere === "unconfirmed") return;
       // A Stop or cancel here that lost the race to the result still owes its stop.
       if (command.stoppedThere === undefined) {
-        if (task.remoteChild === undefined) return;
+        if (task.remoteChild === undefined) {
+          if (command.status !== "cancelled") return;
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: unboundRemoteCancel,
+          });
+        }
         return yield* emitRemoteStopOwed(events, command, task, task.remoteChild);
       }
       const owesStop =
@@ -21898,6 +21914,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     checkout?: PreparationContext,
     admission?: Effect.Success<typeof captureCommandAdmission>,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
+    const reservedAnswerId = isQuestionAnswerCommandId(command.commandId);
+    const answerOwner = reservedAnswerId
+      ? yield* linkedAnswerCommandOwner({
+          commandId: command.commandId,
+          commandType: command.type,
+          threadId: commandThreadId(command),
+        })
+      : undefined;
+    if (
+      reservedAnswerId &&
+      (answerOwner === undefined ||
+        !("requestId" in command) ||
+        command.requestId !== answerOwner.requestId)
+    )
+      return yield* new OrchestratorCommandRejectedError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This command ID is reserved for its linked question answer.",
+      });
+    const questionAnswer = answerOwner?.binding;
     const captured = admission ?? (yield* captureCommandAdmission);
     const accountLaunch =
       captured.accountLaunchIntent?.commandId === command.commandId
@@ -22043,6 +22079,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
     if (Option.isSome(existingReceipt)) {
+      if (
+        questionAnswer !== undefined &&
+        (existingReceipt.value.status !== "accepted" ||
+          existingReceipt.value.commandType !== "runtime-request.respond" ||
+          (yield* questionAnswers.sequence(questionAnswer).pipe(mapDispatchError(command))) !==
+            existingReceipt.value.resultSequence)
+      )
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The receipt does not prove acceptance of this linked question answer.",
+        });
       if (
         nativeLineage === undefined &&
         legacyPolicy === undefined &&
@@ -22346,6 +22394,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.catch((cause) =>
         Effect.gen(function* () {
           if (scopedStop !== undefined) return yield* cause;
+          // A new cancel key can contribute its own Stop as soon as the task binds.
+          if (cause._tag === "OrchestratorDispatchError" && cause.cause === unboundRemoteCancel)
+            return yield* cause;
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
@@ -22574,6 +22625,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ordinaryCheckoutCommand: command,
           ...(checkout === undefined ? {} : { ordinaryCheckout: checkout }),
           ...(remoteSend === undefined ? {} : { remoteSend }),
+          ...(questionAnswer === undefined ? {} : { questionAnswer }),
           taskContinuation: captured.taskContinuation,
           idleWorktreeAdmission: captured.idleWorktreeAdmission,
           ownerSelection: ownerSelectionCommit(command, captured.ownerSelection, plan.events),

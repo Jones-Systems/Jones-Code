@@ -275,6 +275,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 175, name: "ProjectRootRecovery" },
           { id: 176, name: "AutoAccountBindings" },
           { id: 177, name: "DirectRemoteChildSends" },
+          { id: 178, name: "RemoteAdmissionQuestionAnswers" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

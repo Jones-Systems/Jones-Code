@@ -31,6 +31,10 @@ import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullReque
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadHandlers from "./handlers.ts";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  questionAnswerCommandId,
+} from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { ThreadToolkit } from "./tools.ts";
@@ -212,6 +216,24 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       });
       expect(answer.encodedResult).toEqual(answer.result);
     }
+    const binding = {
+      admissionId: "admission:test",
+      bindingDigest: "a".repeat(64),
+      threadId: callerId,
+      requestId,
+    };
+    const answer = yield* invoke("t3_pending_request", {
+      action: "respond",
+      threadId: callerId,
+      requestId,
+      answers: { q: ["Allowed answer"] },
+    }).pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+    expect(answer.isFailure).toBe(false);
+    expect(commands.at(-1)).toMatchObject({
+      type: "runtime-request.respond",
+      threadId: callerId,
+      commandId: questionAnswerCommandId(binding),
+    });
   }),
 );
 

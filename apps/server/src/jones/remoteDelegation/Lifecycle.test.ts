@@ -66,6 +66,12 @@ const makeFixture = Effect.gen(function* () {
   const launchEntered = yield* Deferred.make<void>();
   const launchRelease = yield* Deferred.make<void>();
   const parked = yield* Deferred.make<void>();
+  const releasePark = yield* Deferred.make<void>();
+  const lookupEntered = yield* Deferred.make<void>();
+  const releaseLookup = yield* Deferred.make<void>();
+  let blockPark = false;
+  let blockLookup = false;
+  let shellOnly = false;
   let blockLaunch = false;
   let withdrawals = 0;
   const withdrew = yield* Deferred.make<void>();
@@ -118,8 +124,10 @@ const makeFixture = Effect.gen(function* () {
               task = { ...task, status: "waiting", progress: command.progress };
           } else if (command.type === "message.dispatch") {
             notices.set(command.commandId, command.text);
-            if (command.commandId.endsWith(":reconciliation-notice"))
+            if (command.commandId.endsWith(":reconciliation-notice")) {
               yield* Deferred.succeed(parked, undefined);
+              if (blockPark) yield* Deferred.await(releasePark);
+            }
           } else if (command.type === "delegated_task.remote.bind") {
             if (task === undefined) return yield* Effect.die("No reservation");
             task = {
@@ -150,7 +158,11 @@ const makeFixture = Effect.gen(function* () {
     Layer.mock(Links.PeerLinks)({
       currentGeneration: () =>
         Effect.sync(() =>
-          linkState === "original" ? Option.some(envelope.linkGeneration!) : Option.none(),
+          linkState === "missing"
+            ? Option.none()
+            : Option.some(
+                linkState === "original" ? envelope.linkGeneration! : "replacement-generation",
+              ),
         ),
       get: () =>
         Effect.sync(() =>
@@ -228,6 +240,10 @@ const makeFixture = Effect.gen(function* () {
             assert.equal(scope.requestNamespace, envelope.scope.requestNamespace);
             assert.equal(options?.expectedGeneration, envelope.linkGeneration);
             assert.equal(options?.existingTask, true);
+            if (blockLookup) {
+              yield* Deferred.succeed(lookupEntered, undefined);
+              yield* Deferred.await(releaseLookup);
+            }
             return {
               state: remoteExecutions > 0 ? "created" : "unknown",
               projectId: result.projectId,
@@ -309,7 +325,7 @@ const makeFixture = Effect.gen(function* () {
                 code: "orchestration_error",
                 message: "Synthetic lost acknowledgement",
               });
-            return result as never;
+            return (shellOnly ? { ...result, runId: null } : result) as never;
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -320,11 +336,11 @@ const makeFixture = Effect.gen(function* () {
         }),
     }),
   );
-  const create = () =>
+  const create = (onBound = () => Effect.void) =>
     Effect.gen(function* () {
       const lifetime = yield* Scope.make();
       const lifecycle = yield* Lifecycle.make(
-        () => Deferred.succeed(bound, undefined).pipe(Effect.asVoid),
+        () => onBound().pipe(Effect.andThen(Deferred.succeed(bound, undefined)), Effect.asVoid),
         readProjection,
       ).pipe(Effect.provide(dependencies), Effect.provideService(Scope.Scope, lifetime));
       return { lifecycle, close: Scope.close(lifetime, Exit.succeed(undefined)) };
@@ -344,6 +360,18 @@ const makeFixture = Effect.gen(function* () {
     launchSentAts,
     otherSentAts,
     parked,
+    releasePark,
+    lookupEntered,
+    releaseLookup,
+    shellOnly: () => {
+      shellOnly = true;
+    },
+    blockPark: () => {
+      blockPark = true;
+    },
+    blockLookup: () => {
+      blockLookup = true;
+    },
     launchEntered,
     launchRelease,
     dispatchRacedCancel: (status: "dispatched" | "dispatching" | "denied" = "dispatched") => {
@@ -1220,6 +1248,69 @@ it.effect("binds an already recorded remote run after its original link has been
     assert.equal(fixture.getCounts().launches, 1);
     assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
     yield* after.close;
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["submission", "background recovery"] as const)(
+  "a cancel during a shell-only park in %s hands the owed Stop to the follower",
+  (worker) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.shellOnly();
+      fixture.blockPark();
+      if (worker === "background recovery")
+        fixture.launchFailure(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Synthetic first attempt failure",
+          }),
+          1,
+        );
+      const stops: RunId[] = [];
+      const active = yield* fixture.create(() =>
+        Effect.sync(() => {
+          const { remoteChild } = fixture.getTask();
+          if (remoteChild?.stoppedThere === false && remoteChild.runId !== undefined)
+            stops.push(remoteChild.runId);
+        }),
+      );
+      const submission = yield* active.lifecycle
+        .submit(commandId, {}, envelope)
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(fixture.parked);
+      assert.isNull((yield* fixture.store.get(commandId))?.launched?.runId);
+      yield* active.lifecycle.cancelPending(fixture.getTask(), cancelId);
+      yield* Deferred.succeed(fixture.releasePark, undefined);
+      yield* Fiber.join(submission);
+      // No startup, replay, or other external activation follows the cancel.
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(stops, [RunId.make("remote:run")]);
+      assert.equal(fixture.getObservations(), 1);
+      yield* active.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a link replaced during shell-only lookup leaves the exact run unbound", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture;
+    fixture.shellOnly();
+    const first = yield* fixture.create();
+    yield* first.lifecycle.submit(commandId, {}, envelope);
+    yield* first.close;
+
+    fixture.blockLookup();
+    const recovery = yield* fixture.create(() => Effect.die("A retired link started a follower"));
+    const retry = yield* recovery.lifecycle.submit(commandId, {}, envelope).pipe(Effect.forkScoped);
+    yield* Deferred.await(fixture.lookupEntered);
+    fixture.linkState("replaced");
+    yield* Deferred.succeed(fixture.releaseLookup, undefined);
+    yield* Fiber.join(retry);
+    assert.equal(fixture.getTask().status, "waiting");
+    assert.isUndefined(fixture.getTask().remoteChild);
+    const saved = yield* fixture.store.get(commandId);
+    assert.equal(saved?.status, "pending");
+    assert.isNull(saved?.launched?.runId);
+    yield* recovery.close;
   }).pipe(Effect.provide(layer)),
 );
 
