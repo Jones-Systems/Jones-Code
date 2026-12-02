@@ -21,7 +21,7 @@ function displayStages() {
     stages.push(stage);
   };
   change({});
-  for (const index of [3, 2]) {
+  for (const index of [3, 2, 1, 0]) {
     change({ swapUnits: stage.swapUnits.map((value, i) => (i === index ? false : value)) });
   }
   for (const index of [3, 2, 1, 0]) {
@@ -49,6 +49,10 @@ function displayStages() {
 
 export const HOST_DISPLAY_STAGES = displayStages();
 
+export function stripHostRamUnit(ram: string): string {
+  return ram.replace(/ (?:GiB avail|MiB\/s swap|mb\/s)$/, "");
+}
+
 export function hostDisplayValues(
   cpu: string,
   ram: string,
@@ -57,7 +61,7 @@ export function hostDisplayValues(
 ) {
   return {
     cpu: stage.percentUnits[index] ? cpu : cpu.replace(/%$/, ""),
-    ram: stage.swapUnits[index] ? ram : ram.replace(/ mb\/s$/, ""),
+    ram: stage.swapUnits[index] ? ram : stripHostRamUnit(ram),
   };
 }
 

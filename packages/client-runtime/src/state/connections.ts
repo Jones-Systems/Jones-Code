@@ -182,6 +182,15 @@ export function createEnvironmentCatalogAtoms<R, E>(
         Effect.flatMap((registry) => registry.reorderRoutes(input.environmentId, input.routeIds)),
       ),
   });
+  const reorderEnvironments = createRuntimeCommand(runtime, {
+    label: "environment-catalog:reorder-environments",
+    scheduler: commandScheduler,
+    concurrency: serial,
+    execute: (orderedEnvironmentIds: ReadonlyArray<EnvironmentIdType>) =>
+      EnvironmentRegistry.EnvironmentRegistry.pipe(
+        Effect.flatMap((registry) => registry.reorderEnvironments(orderedEnvironmentIds)),
+      ),
+  });
   const setLabel = createRuntimeCommand(runtime, {
     label: "environment-catalog:set-label",
     scheduler: commandScheduler,
@@ -214,6 +223,7 @@ export function createEnvironmentCatalogAtoms<R, E>(
     remove,
     removeRoute,
     reorderRoutes,
+    reorderEnvironments,
     setLabel,
     removeRelayEnvironments,
     retryNow,

@@ -34,6 +34,7 @@ import {
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
   managedPolicyDeniedMessage,
+  scheduledTaskModelSelectionsEqual,
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -62,7 +63,11 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorProviderAdapterError,
+} from "../orchestration-v2/Orchestrator.ts";
+import { ProviderAdapterRegistryLookupError } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -397,8 +402,23 @@ function errorMessage(error: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
+const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
+const isProviderInstanceDisabled = Schema.is(
+  ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+);
+const isProviderAdapterError = Schema.is(OrchestratorProviderAdapterError);
+const isProviderAdapterMissing = Schema.is(ProviderAdapterRegistryLookupError);
+
 function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
   const failure = Cause.squash(cause);
+  const refusal = isThreadLaunchError(failure) ? failure.cause : failure;
+  // Provider admission errors carry safe, structured identifiers across the launch boundary.
+  if (isProviderInstanceDisabled(refusal)) {
+    return refusal.message;
+  }
+  if (isProviderAdapterError(refusal) && isProviderAdapterMissing(refusal.cause)) {
+    return refusal.cause.message;
+  }
   // Direct orchestration refusals are user-facing; nested defects can contain private data.
   return isOrchestratorDispatchError(failure) && typeof failure.cause === "string"
     ? (userFacingDispatchErrorMessage(failure.cause) ?? errorMessage(failure))
@@ -696,6 +716,7 @@ export const layer = Layer.effect(
       requireExisting: boolean,
       /** The schedule this save read, when it left the schedule unchanged. */
       keptSchedule: ScheduledTask["schedule"] | null,
+      modelSelectionChanged: boolean,
       /** The thread this save unbinds; any other stored thread is kept. */
       unboundThreadId: ThreadId | null,
       webhook: {
@@ -780,7 +801,11 @@ export const layer = Layer.effect(
           END,
           thread_mode = excluded.thread_mode,
           workspace_strategy_json = excluded.workspace_strategy_json,
-          model_selection_json = excluded.model_selection_json,
+          -- An unrelated save keeps model edits committed since its initial read.
+          model_selection_json = CASE
+            WHEN ${modelSelectionChanged ? 1 : 0} = 1 THEN excluded.model_selection_json
+            ELSE scheduled_tasks.model_selection_json
+          END,
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           updated_at = excluded.updated_at,
@@ -1675,6 +1700,9 @@ export const layer = Layer.effect(
         task,
         input.requireExisting === true,
         scheduleUnchanged ? existingTask.schedule : null,
+        existingTask === null ||
+          (input.modelSelectionChanged ??
+            !scheduledTaskModelSelectionsEqual(input.modelSelection, existingTask.modelSelection)),
         threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
         webhook,
       );

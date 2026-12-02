@@ -51,12 +51,13 @@ export default function OfficeViewer(props: {
   const [prepared, setPrepared] = useState<Extract<OfficeWorkerResult, { bytes: ArrayBuffer }>>();
   const submitPassword = useRef<((password: string) => void) | null>(null);
   const [details, setDetails] = useState("");
+  const exceedsSizeLimit = (props.sizeBytes ?? 0) > OFFICE_PREVIEW_MAX_BYTES;
   const fail = useStableCallback((cause: unknown) =>
     setError(previewErrorText(cause, m(msg("Could not render this Office document.")))),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Open XML fetch, preparation worker, and timeout for this source and release them on cleanup.
   useEffect(() => {
-    if ((props.sizeBytes ?? 0) > OFFICE_PREVIEW_MAX_BYTES) {
+    if (exceedsSizeLimit) {
       // Metadata bounds are checked before fetching or starting an engine.
       // oxlint-disable-next-line react/set-state-in-effect
       setError(m(msg("Preview limited to files under 50 MB.")));
@@ -112,7 +113,7 @@ export default function OfficeViewer(props: {
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [props.src, props.kind, props.sizeBytes, fail]);
+  }, [props.src, props.kind, exceedsSizeLimit, fail]);
   if (error)
     return (
       <div
@@ -137,8 +138,10 @@ export default function OfficeViewer(props: {
         }}
       />
     );
-  if (!prepared) return <FileSurfaceLoading />;
-  const Viewer = props.kind === "docx" ? WordDocument : Presentation;
+  // A Word document's viewer starts its engine before the file is prepared, so the engine's WebAssembly compiles
+  // while the file is fetched and prepared. Its place in the tree stays the same once the bytes arrive, or the viewer
+  // would start over. Other viewers start with their bytes.
+  if (!prepared && (props.kind !== "docx" || exceedsSizeLimit)) return <FileSurfaceLoading />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {details ? (
@@ -149,22 +152,24 @@ export default function OfficeViewer(props: {
           </span>
         </div>
       ) : null}
-      {prepared.truncated ? (
+      {prepared?.truncated ? (
         <FileSurfaceNotice>
           <T>Preview limited. Save it or open it in another app to read the full document.</T>
         </FileSurfaceNotice>
       ) : null}
       <Suspense fallback={<FileSurfaceLoading />}>
-        {prepared.view ? (
+        {prepared?.view ? (
           <Spreadsheet
             bytes={prepared.bytes}
             view={prepared.view}
             onDetails={setDetails}
             onError={fail}
           />
-        ) : (
-          <Viewer bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
-        )}
+        ) : props.kind === "docx" ? (
+          <WordDocument bytes={prepared?.bytes} onDetails={setDetails} onError={fail} />
+        ) : prepared ? (
+          <Presentation bytes={prepared.bytes} onDetails={setDetails} onError={fail} />
+        ) : null}
       </Suspense>
     </div>
   );

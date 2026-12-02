@@ -208,5 +208,5 @@ export const makeOriginLookup = (
           delegationLookup: { ...input, taskId: snapshot.task.id },
         });
   });
-  return { lookup, addFailureEvidence };
+  return { lookup, addFailureEvidence, lookupReceiver: receiver };
 };

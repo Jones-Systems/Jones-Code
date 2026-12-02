@@ -22,6 +22,8 @@ import {
   type ThreadHandoffToolInput,
 } from "@t3tools/contracts/jones/linkedThreads";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -488,6 +490,75 @@ it.effect.each(["held", "denied", "cancelled"] as const)(
       expect(f.linkIds.size).toBe(0);
     }).pipe(Effect.provide(f.layer));
   },
+);
+
+it.effect.each(["denied", "approved"] as const)(
+  "a same-key retry during evaluation waits for the existing-target handoff to be %s",
+  (decision) =>
+    Effect.gen(function* () {
+      const evaluating = yield* Deferred.make<void>();
+      const decide = yield* Deferred.make<void>();
+      const remoteAdmission = {
+        id: "admission",
+        bindingDigest: "b".repeat(64),
+        status: "evaluating" as const,
+      };
+      const sendKeys: unknown[] = [];
+      let mirrors = 0;
+      const f = fixture(undefined, {
+        forwarding: (_scope, tool, _environmentId, args) =>
+          Effect.gen(function* () {
+            if (tool.name === "t3_thread_link") {
+              mirrors++;
+              return { outcome: "recorded" } as never;
+            }
+            expect(tool.name).toBe("t3_thread_send");
+            sendKeys.push((args as { clientRequestId: string }).clientRequestId);
+            if (sendKeys.length === 2)
+              return yield* new OrchestratorMcpFailure({
+                code: "remote_admission_pending",
+                message: "Evaluation in progress.",
+                remoteAdmission,
+              });
+            yield* Deferred.succeed(evaluating, undefined);
+            yield* Deferred.await(decide);
+            if (decision === "denied")
+              return yield* new OrchestratorMcpFailure({
+                code: "remote_admission_denied",
+                message: "Receiver declined.",
+                remoteAdmission: { ...remoteAdmission, status: "denied" },
+              });
+            return { delivery: "queued" } as never;
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const handoffs = yield* Handoff.ThreadHandoff;
+        const request = {
+          ...input,
+          to: {
+            type: "existing" as const,
+            environmentId: EnvironmentId.make("away"),
+            threadId: target,
+          },
+        };
+        const original = yield* handoffs.execute(request, gate).pipe(Effect.forkChild);
+        yield* Deferred.await(evaluating);
+        expect(yield* handoffs.execute(request, gate)).toMatchObject({
+          delivery: "not_sent",
+          link: null,
+          remoteAdmission,
+        });
+        expect(sendKeys).toEqual(["handoff:stable-key:message", "handoff:stable-key:message"]);
+        expect(f.linkIds.size).toBe(0);
+        expect(mirrors).toBe(0);
+        yield* Deferred.succeed(decide, undefined);
+        const finished = yield* Fiber.join(original);
+        expect(finished.delivery).toBe(decision === "approved" ? "queued" : "rejected");
+        expect(finished.link?.acceptance ?? null).toBe(decision === "approved" ? "offered" : null);
+        expect(f.linkIds.size).toBe(decision === "approved" ? 1 : 0);
+        expect(mirrors).toBe(decision === "approved" ? 1 : 0);
+      }).pipe(Effect.provide(f.layer));
+    }),
 );
 
 it.effect.each(["denied", "cancelled"] as const)(

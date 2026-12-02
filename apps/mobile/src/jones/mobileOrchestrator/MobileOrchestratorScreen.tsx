@@ -2,7 +2,12 @@ import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { AuthOrchestrationOperateScope, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  resolveEnvironmentMachineKind,
+  ThreadId,
+} from "@t3tools/contracts";
 import {
   assignOrchestratorDraft,
   composerDraftsAtom,
@@ -16,9 +21,11 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { useRef, useState } from "react";
-import { Keyboard, Modal, Platform, Pressable, TextInput, View } from "react-native";
+import { Keyboard, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
+import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -31,9 +38,11 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { useThreadShell } from "../../state/entities";
+import { cn } from "../../lib/cn";
+import { useProject, useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentPresentation } from "../../state/presentation";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -209,18 +218,21 @@ export function MobileOrchestratorScreen() {
             {otherDrafts.length > 0 ? (
               <View className="mt-3 gap-1">
                 <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
-                {otherDrafts.map(({ key, owner, thread }) => (
+                {otherDrafts.map(({ key, owner, thread }, index) => (
                   <OrchestratorThreadRow
                     key={key}
                     title={
                       thread?.title ??
                       (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
                     }
-                    detail={
+                    thread={thread}
+                    environmentId={owner?.environmentId}
+                    environmentLabel={
                       owner
                         ? savedConnectionsById[owner.environmentId]?.environmentLabel
                         : undefined
                     }
+                    separated={index > 0}
                     onPress={() => {
                       Keyboard.dismiss();
                       setOpenedDraftKey(key);
@@ -258,26 +270,29 @@ export function MobileOrchestratorScreen() {
                   }
                 />
               ) : (
-                <View className="overflow-hidden rounded-2xl bg-grouped-card">
-                  {queues[view].map((thread) => {
+                <View>
+                  {queues[view].map((thread, index) => {
                     const completed = view === "done" ? finishedAt(thread) : null;
+                    const timestamp = completed ?? Date.parse(thread.updatedAt);
+                    const completionIssue = view === "done" ? completionLabel(thread) : undefined;
                     const status =
                       view === "input"
                         ? orchestratorNeedsApproval(thread)
                           ? gt("Approval")
                           : gt("Question")
-                        : completionLabel(thread);
-                    const detail = [
-                      status,
-                      completed === null ? undefined : format.format(completed),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
+                        : (completionIssue ?? gt("Done"));
                     return (
                       <OrchestratorThreadRow
                         key={threadKey(thread)}
+                        thread={thread}
                         title={thread.title}
-                        detail={[environmentLabel(thread), detail].filter(Boolean).join(" · ")}
+                        environmentLabel={environmentLabel(thread)}
+                        status={status}
+                        statusTone={view === "input" ? "input" : completionIssue ? "issue" : "done"}
+                        timeLabel={
+                          Number.isFinite(timestamp) ? format.format(timestamp) : undefined
+                        }
+                        separated={index > 0}
                         onPress={() => selectThread(thread)}
                       />
                     );
@@ -348,27 +363,82 @@ export function MobileOrchestratorScreen() {
   );
 }
 
+const STATUS_TEXT = {
+  done: "text-adaptive-emerald-700-300",
+  input: "text-adaptive-sky-600-400",
+  issue: "text-warning-foreground",
+} as const;
+
 function OrchestratorThreadRow(props: {
+  readonly thread?: EnvironmentThreadShell | undefined;
   readonly title: string;
-  readonly detail?: string;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly environmentLabel?: string | undefined;
+  readonly status?: string;
+  readonly statusTone?: keyof typeof STATUS_TEXT;
+  readonly timeLabel?: string | undefined;
+  readonly separated: boolean;
   readonly disabled?: boolean;
   readonly onPress: () => void;
 }) {
+  const project = useProject(
+    props.thread
+      ? { environmentId: props.thread.environmentId, projectId: props.thread.projectId }
+      : null,
+  );
+  const { presentation } = useEnvironmentPresentation(
+    props.thread?.environmentId ?? props.environmentId ?? null,
+  );
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}
-      className="min-h-[58px] flex-row items-center gap-3 border-b border-subtle-strong px-4 py-2 active:bg-subtle-strong"
+      className="min-h-[60px] flex-row items-center gap-3 border-separator px-2 py-2.5 active:bg-subtle"
+      style={props.separated ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
     >
-      <SymbolView name="text.bubble" size={17} tintColorClassName="accent-icon-muted" />
-      <View className="flex-1">
-        <Text className="font-t3-medium text-foreground" numberOfLines={2}>
+      <View className="size-7 items-center justify-center">
+        {project ? (
+          <ProjectFavicon
+            environmentId={project.environmentId}
+            workspaceRoot={project.workspaceRoot}
+            faviconPath={project.faviconPath}
+            projectIcon={project.projectIcon}
+            projectTitle={project.title}
+            size={26}
+          />
+        ) : (
+          <SymbolView name="folder" size={20} tintColorClassName="accent-icon-muted" />
+        )}
+      </View>
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text className="text-base font-t3-medium text-foreground" numberOfLines={2}>
           {props.title}
         </Text>
-        {props.detail ? (
-          <Text className="text-sm text-foreground-muted">{props.detail}</Text>
+        {props.environmentLabel || props.status || props.timeLabel ? (
+          <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
+            {props.environmentLabel ? (
+              <View className="min-w-0 shrink flex-row items-center gap-1">
+                <EnvironmentMachineSymbol
+                  kind={resolveEnvironmentMachineKind(presentation?.serverConfig ?? null)}
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                />
+                <Text className="shrink text-sm text-foreground-muted" numberOfLines={1}>
+                  {props.environmentLabel}
+                </Text>
+              </View>
+            ) : null}
+            {props.status && props.statusTone ? (
+              <Text className={cn("text-sm font-t3-medium", STATUS_TEXT[props.statusTone])}>
+                {props.status}
+              </Text>
+            ) : null}
+            {props.timeLabel ? (
+              <Text className="text-sm text-foreground-muted">{props.timeLabel}</Text>
+            ) : null}
+          </View>
         ) : null}
       </View>
       <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
@@ -404,57 +474,66 @@ function RoutingThreadPicker(props: {
       visible
       animationType="slide"
       presentationStyle="pageSheet"
+      backdropColor={colors["--color-screen"]}
       onRequestClose={props.onClose}
     >
       <SafeAreaProvider style={{ flex: 1 }}>
-        <SafeAreaView className="bg-screen" style={{ flex: 1 }}>
-          <View className="gap-3 px-4 py-3">
-            <View className="flex-row flex-wrap items-center justify-between gap-2">
-              <Text accessibilityRole="header" className="text-xl font-t3-semibold text-foreground">
-                {gt("Choose dispatcher")}
-              </Text>
-              <Button
-                label={gt("Close")}
-                size="compact"
-                onPress={props.onClose}
-                disabled={props.saving}
+        <View className="flex-1 bg-screen">
+          <SafeAreaView style={{ flex: 1 }}>
+            <View className="gap-3 px-4 py-3">
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <Text
+                  accessibilityRole="header"
+                  className="text-xl font-t3-semibold text-foreground"
+                >
+                  {gt("Choose dispatcher")}
+                </Text>
+                <Button
+                  label={gt("Close")}
+                  size="compact"
+                  onPress={props.onClose}
+                  disabled={props.saving}
+                />
+              </View>
+              <TextInput
+                accessibilityLabel={gt("Search threads")}
+                placeholder={gt("Search threads")}
+                placeholderTextColor={colors["--color-foreground-muted"]}
+                value={query}
+                onChangeText={setQuery}
+                className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
               />
+              {props.error ? <Notice message={props.error} tone="danger" /> : null}
             </View>
-            <TextInput
-              accessibilityLabel={gt("Search threads")}
-              placeholder={gt("Search threads")}
-              placeholderTextColor={colors["--color-foreground-muted"]}
-              value={query}
-              onChangeText={setQuery}
-              className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
+            {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The modal uses an inline header. */}
+            <LegendList
+              style={{ flex: 1 }}
+              contentContainerStyle={{ paddingHorizontal: 16 }}
+              data={candidates}
+              estimatedItemSize={60}
+              extraData={props.saving}
+              keyExtractor={threadKey}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item, index }) => (
+                <OrchestratorThreadRow
+                  thread={item}
+                  title={item.title}
+                  environmentLabel={props.environmentLabel(item)}
+                  separated={index > 0}
+                  disabled={props.saving}
+                  onPress={() => props.onSelect(item)}
+                />
+              )}
+              ListEmptyComponent={
+                <Text className="px-6 py-4 text-foreground-muted">
+                  {search
+                    ? gt("No matching threads.")
+                    : gt("Choose an environment with send access and create a chat.")}
+                </Text>
+              }
             />
-            {props.error ? <Notice message={props.error} tone="danger" /> : null}
-          </View>
-          {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The modal uses an inline header. */}
-          <LegendList
-            style={{ flex: 1 }}
-            data={candidates}
-            estimatedItemSize={58}
-            extraData={props.saving}
-            keyExtractor={threadKey}
-            keyboardShouldPersistTaps="handled"
-            renderItem={({ item }) => (
-              <OrchestratorThreadRow
-                title={item.title}
-                detail={props.environmentLabel(item)}
-                disabled={props.saving}
-                onPress={() => props.onSelect(item)}
-              />
-            )}
-            ListEmptyComponent={
-              <Text className="px-6 py-4 text-foreground-muted">
-                {search
-                  ? gt("No matching threads.")
-                  : gt("Choose an environment with send access and create a chat.")}
-              </Text>
-            }
-          />
-        </SafeAreaView>
+          </SafeAreaView>
+        </View>
       </SafeAreaProvider>
     </Modal>
   );

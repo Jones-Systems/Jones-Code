@@ -182,6 +182,7 @@ import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as ServerCompute from "./jones/serverCompute/ServerCompute.ts";
 import { makePoolObservers } from "./jones/serverParallelism/metrics.ts";
+import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
@@ -542,6 +543,10 @@ const layerGit = Layer.empty.pipe(
   Layer.provideMerge(GitVcsDriver.layer),
 );
 
+const layerRepoFreshness = RepoFreshness.layer.pipe(
+  Layer.provide(Layer.merge(ProjectStore.layer, GitVcsDriver.layer)),
+);
+
 const layerGitWorkflow = GitWorkflowService.layer.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(layerGit),
@@ -581,6 +586,7 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(layerGitWorkflow),
+      Layer.provide(layerRepoFreshness),
       // The orchestration runtime also consumes the broadcaster (run
       // finalization), so the policy cannot read the store from the runtime's
       // output.
@@ -712,6 +718,11 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
+const layerHostStartAdmission = HostStartAdmissionBroker.layer.pipe(
+  Layer.provide(layerServerEnvironment),
+  Layer.provide(ProcessRunner.layer),
+);
+
 const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -727,6 +738,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provideMerge(layerHostStartAdmission),
   Layer.provide(layerStartAdmission),
   Layer.provide(
     WorkflowForge.layer.pipe(
@@ -880,7 +892,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(MilestoneHub.layer, layerTaskFolders, LayoutCommandApprovalWrites.layer),
   ),
-  Layer.provideMerge(RepoFreshness.layer),
+  Layer.provideMerge(layerRepoFreshness),
   Layer.provideMerge(
     RuntimeLayer.layerEventInfrastructure.pipe(Layer.provide(DependencyChanges.layer)),
   ),

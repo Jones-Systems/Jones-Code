@@ -2,6 +2,10 @@ import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
 import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
 import {
+  LinkedQuestionAnswerCommand,
+  questionAnswerCommandId,
+} from "../../../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
+import {
   type CommandId,
   type RuntimeRequestId,
   ThreadId,
@@ -307,6 +311,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
+  t3_thread_apply_service_tier: writesThread((input) =>
+    Effect.gen(function* () {
+      const { scope } = yield* readMessageWritableThread(input.threadId);
+      const configuration = yield* Effect.serviceOption(
+        ThreadSelfConfiguration.ThreadSelfConfiguration,
+      );
+      if (Option.isNone(configuration)) return yield* unavailable();
+      return yield* configuration.value.applyLiveServiceTier(input, scope).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Live service-tier application refused: ${error.reason}. Read t3_thread_configure for current evidence.`,
+            }),
+        ),
+      );
+    }),
+  ),
   t3_pending_request: McpToolAccess.either(
     (input) => input.action !== "respond",
     McpToolAccess.reads((input) =>
@@ -335,11 +357,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           },
           true,
         );
+        const binding = yield* LinkedQuestionAnswerCommand;
         const result = yield* threads
           .dispatch({
             type: "runtime-request.respond",
             threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
+            commandId:
+              binding === undefined ? yield* newCommandId() : questionAnswerCommandId(binding),
             requestId,
             answers,
             ...(caller === undefined ? {} : { senderThreadId: caller.id }),

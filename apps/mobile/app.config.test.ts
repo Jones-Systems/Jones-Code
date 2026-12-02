@@ -1,9 +1,11 @@
+import * as NodeFS from "node:fs";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import appleAppSiteAssociation from "../web/public/.well-known/apple-app-site-association.json";
 import assetLinks from "../web/public/.well-known/assetlinks.json";
 import easConfig from "./eas.json";
+import { BRAND_ASSET_PATHS } from "../../scripts/lib/brand-assets.ts";
 
 // Keep config parsing independent of local env files and build credentials.
 const { loadRepoEnv } = vi.hoisted(() => ({
@@ -45,13 +47,14 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 });
 
 it.each([
-  [undefined, "com.t3tools.t3code"],
-  ["development", "com.t3tools.t3code.dev"],
-  ["preview", "com.t3tools.t3code.preview"],
-  ["production", "com.t3tools.t3code"],
-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
+  [undefined, "com.t3tools.t3code", BRAND_ASSET_PATHS.productionIconComposerProject],
+  ["development", "com.t3tools.t3code.dev", BRAND_ASSET_PATHS.developmentIconComposerProject],
+  ["preview", "com.t3tools.t3code.preview", BRAND_ASSET_PATHS.nightlyIconComposerProject],
+  ["production", "com.t3tools.t3code", BRAND_ASSET_PATHS.productionIconComposerProject],
+])("keeps the identifiers and icon for APP_VARIANT=%j", async (value, identifier, iosIcon) => {
   const config = await loadConfig(value, TESTFLIGHT_ENV);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
+  expect(config.ios?.icon).toBe(`../../${iosIcon}`);
   expect(config.android?.package).toBe(identifier);
   expect(config.owner).toBe("pingdotgg");
   expect(config.updates?.url).toBe("https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454");
@@ -89,6 +92,7 @@ it("resolves an independent iOS store build from the Jones TestFlight profile", 
     platforms: ["ios"],
     ios: {
       bundleIdentifier: bundleId,
+      icon: "./assets/jones-testflight-icon.png",
       appleTeamId: TESTFLIGHT_ENV.JONES_TESTFLIGHT_APPLE_TEAM_ID,
       entitlements: {
         "keychain-access-groups": [`$(AppIdentifierPrefix)${bundleId}`],
@@ -121,6 +125,14 @@ it("resolves an independent iOS store build from the Jones TestFlight profile", 
       }),
     }),
   ]);
+});
+
+it("ships the TestFlight icon as an opaque 1024-pixel PNG", () => {
+  const png = NodeFS.readFileSync(new URL("./assets/jones-testflight-icon.png", import.meta.url));
+  expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect(png.readUInt32BE(16)).toBe(1024);
+  expect(png.readUInt32BE(20)).toBe(1024);
+  expect(png[25]).toBe(2); // PNG truecolor (RGB).
 });
 
 it.each(Object.keys(TESTFLIGHT_ENV))("requires %s for TestFlight", async (key) => {

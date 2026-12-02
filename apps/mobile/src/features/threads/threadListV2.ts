@@ -493,6 +493,7 @@ export interface ThreadListV2ThreadListItem {
   readonly hasQueuedMessages: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly inWorkingShelf?: true;
   readonly secondaryWorkstreamLabel?: string;
 }
 
@@ -594,6 +595,7 @@ export function threadListV2ListItemsAreEqual(
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.canMoveUp === item.canMoveUp &&
         previous.canMoveDown === item.canMoveDown &&
+        previous.inWorkingShelf === item.inWorkingShelf &&
         previous.secondaryWorkstreamLabel === item.secondaryWorkstreamLabel
       );
     case "v2-pending":
@@ -729,7 +731,11 @@ export function buildThreadListV2ListItems(input: {
       expanded: input.workingShelfExpanded === true,
       disabled: shelfDisabled,
     });
-    result.push(...threadItems.slice(workingShelfHeaderIndex, workingEnd));
+    result.push(
+      ...threadItems
+        .slice(workingShelfHeaderIndex, workingEnd)
+        .map((row) => ({ ...row, inWorkingShelf: true as const })),
+    );
   }
   if (snoozedShelfHeaderIndex !== null && snoozedCount > 0) {
     result.push({

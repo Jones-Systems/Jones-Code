@@ -33,6 +33,7 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
       "set-compatibility-hint",
       "register-connection",
       "set-connection-routes",
+      "reorder-environments",
       "remove-connection",
       "set-connection-enabled",
       "load-shell",
@@ -83,6 +84,9 @@ export class ConnectionRegistrationStore extends Context.Service<
       environmentId: EnvironmentId,
       routes: ReadonlyArray<PersistedConnectionTarget>,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly reorderEnvironments?: (
+      orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+    ) => Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionPersistenceError>;
     readonly remove: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<void, ConnectionPersistenceError>;

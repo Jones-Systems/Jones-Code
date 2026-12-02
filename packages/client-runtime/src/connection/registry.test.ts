@@ -178,6 +178,10 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     readonly configEvents?: Stream.Stream<ServerConfigStreamEvent>;
     readonly beforeProfilePut?: Effect.Effect<void, ConnectionTransientError>;
     readonly beforeSetRoutes?: Effect.Effect<void>;
+    readonly beforeReorderEnvironments?: Effect.Effect<
+      void,
+      Persistence.ConnectionPersistenceError
+    >;
     readonly initialCompatibilityHints?: ReadonlyArray<StoredConnectionCompatibilityHint>;
     readonly hintRead?: Effect.Effect<
       ReadonlyArray<StoredConnectionCompatibilityHint>,
@@ -260,6 +264,15 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
           Ref.update(storedTargets, (current) => replaceRoutes(current, environmentId, routes)),
         ),
       ),
+    reorderEnvironments: (ids) =>
+      Effect.gen(function* () {
+        yield* options?.beforeReorderEnvironments ?? Effect.void;
+        const rank = (id: EnvironmentId) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
+        const targets = yield* Ref.updateAndGet(storedTargets, (current) =>
+          current.toSorted((left, right) => rank(left.environmentId) - rank(right.environmentId)),
+        );
+        return [...new Set(targets.map((target) => target.environmentId))];
+      }),
     remove: (environmentId) =>
       Effect.gen(function* () {
         yield* options?.beforeRegistrationRemove?.(environmentId) ?? Effect.void;
@@ -2901,6 +2914,60 @@ describe("EnvironmentRegistry routes", () => {
           .reorderRoutes(LAN_TARGET.environmentId, ["relay"])
           .pipe(Effect.flip);
         expect(error._tag).toBe("ConnectionBlockedError");
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("publishes the saved environment order without replacing entries or routes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness(
+        [LAN_TARGET, RELAY_TARGET, SECOND_RELAY_TARGET],
+        [LAN_PROFILE],
+        [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
+      );
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const original = yield* SubscriptionRef.get(registry.entries);
+        yield* registry.reorderEnvironments([SECOND_RELAY_TARGET.environmentId]);
+        expect(yield* Ref.get(harness.storedTargets)).toEqual([
+          SECOND_RELAY_TARGET,
+          LAN_TARGET,
+          RELAY_TARGET,
+        ]);
+        const reordered = yield* SubscriptionRef.get(registry.entries);
+        expect([...reordered.keys()]).toEqual([
+          SECOND_RELAY_TARGET.environmentId,
+          LAN_TARGET.environmentId,
+        ]);
+        expect(reordered.get(LAN_TARGET.environmentId)).toBe(
+          original.get(LAN_TARGET.environmentId),
+        );
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("keeps the live environment order if persisting the reorder fails", () =>
+    Effect.gen(function* () {
+      const failure = new Persistence.ConnectionPersistenceError({
+        operation: "reorder-environments",
+        message: "Synthetic write failure.",
+      });
+      const harness = yield* makeHarness(
+        [LAN_TARGET, SECOND_RELAY_TARGET],
+        [LAN_PROFILE],
+        [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
+        { beforeReorderEnvironments: Effect.fail(failure) },
+      );
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const original = yield* SubscriptionRef.get(registry.entries);
+        expect(
+          yield* registry
+            .reorderEnvironments([SECOND_RELAY_TARGET.environmentId])
+            .pipe(Effect.flip),
+        ).toBe(failure);
+        expect(yield* SubscriptionRef.get(registry.entries)).toBe(original);
+        expect(yield* Ref.get(harness.storedTargets)).toEqual([LAN_TARGET, SECOND_RELAY_TARGET]);
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );

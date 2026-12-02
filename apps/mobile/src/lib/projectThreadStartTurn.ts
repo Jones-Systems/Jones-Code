@@ -90,9 +90,7 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
               branch: spec.worktreeBranchName,
               ...(spec.baseFreshness !== undefined
                 ? { baseFreshness: spec.baseFreshness }
-                : spec.startFromOrigin
-                  ? { startFromOrigin: true }
-                  : {}),
+                : { startFromOrigin: spec.startFromOrigin }),
               ...(spec.worktreeRepositories === undefined
                 ? {}
                 : { repositories: spec.worktreeRepositories.map((path) => ({ path })) }),

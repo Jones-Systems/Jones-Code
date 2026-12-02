@@ -71,16 +71,24 @@ type Lazy<T> = { value: T | undefined };
 
 /**
  * Opens the document and lays out its first pages; the rest lay out a `step` at a time. `fonts` is the font set the
- * painting canvas draws text with, if it has one.
+ * painting canvas draws text with, if it has one. `started` is a session the caller began, and traces; without one, the
+ * session starts here.
  */
 export async function openWordDocument(
   bytes: Uint8Array,
   fonts: FontFaceSet | undefined,
   trace?: (phase: string) => void,
+  started?: ReturnType<typeof createYrsSession>,
 ) {
-  trace?.("session-start");
-  const session = await createYrsSession();
-  trace?.("session-ready");
+  let session: Awaited<ReturnType<typeof createYrsSession>>;
+
+  if (started) session = await started;
+  else {
+    trace?.("session-start");
+    session = await createYrsSession();
+    trace?.("session-ready");
+  }
+
   trace?.("parse-start");
   const document = session.openDocx(bytes, true, { mediaTokens: true }).document;
   trace?.("parse-ready");

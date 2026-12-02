@@ -1,6 +1,8 @@
 export * from "./baseSchemas.ts";
 export * from "./jones/taskContinuation.ts";
 export * from "./jones/delegatedTaskNativeSession.ts";
+export * from "./jones/delegatedTaskLiveness.ts";
+export * from "./jones/taskRoster.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -50,6 +52,7 @@ export * from "./guestShare.ts";
 export * from "./guestStream.ts";
 export * from "./applicationEvent.ts";
 export * from "./orchestratorMcp.ts";
+export * from "./jones/hostStartAdmission.ts";
 export * from "./jones/threadContentEvidence.ts";
 export * from "./peerLink.ts";
 export * from "./threadMetadataMcp.ts";

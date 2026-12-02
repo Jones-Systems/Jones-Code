@@ -55,6 +55,11 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import {
+  LinkedQuestionAnswerCommand,
+  makeQuestionAnswerStore,
+  questionAnswerCommandId,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 
 import { createAttachmentId } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -2783,6 +2788,63 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  it.effect("commits a linked question binding atomically with its accepted answer", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("runtime-linked-question");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-linked-question-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-linked-question-project"),
+        title: "Linked question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      const binding = {
+        admissionId: "linked-question-fixture",
+        bindingDigest: "a".repeat(64),
+        threadId,
+        requestId,
+      };
+      const commandId = questionAnswerCommandId(binding);
+      const respond = orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId,
+          threadId,
+          requestId,
+          answers: { color: "Blue", sizes: [] },
+        })
+        .pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+      yield* sql`CREATE TEMP TRIGGER reject_question_proof
+        BEFORE INSERT ON jones_remote_admission_question_answers
+        BEGIN SELECT RAISE(ABORT, 'injected proof write failure'); END`;
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          assert.equal((yield* respond.pipe(Effect.result))._tag, "Failure");
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(projection.runtimeRequests[0]?.status, "pending");
+          assert.deepEqual(
+            yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id = ${commandId}`,
+            [],
+          );
+        }),
+        sql`DROP TRIGGER reject_question_proof`.pipe(Effect.orDie),
+      );
+      const accepted = yield* respond;
+      assert.equal(yield* makeQuestionAnswerStore(sql).sequence(binding), accepted.sequence);
+      assert.equal((yield* respond).sequence, accepted.sequence);
+    }),
+  );
+
   it.effect.each(["departing", "departed"] as const)(
     "does not start a turn on the source if a question is answered while %s",
     (state) =>
@@ -2885,14 +2947,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       | "startup before claim"
       | "startup after claim"
       | "startup with stopped session",
+    linked = false,
   ) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sql = yield* SqlClient.SqlClient;
       const now = yield* DateTime.now;
-      const fixture = `runtime-lost-answer:${delivery.replaceAll(" ", "-")}`;
+      const fixture = `runtime-lost-answer:${delivery.replaceAll(" ", "-")}${linked ? ":linked" : ""}`;
       const threadId = ThreadId.make(fixture);
       // Projected as attached, but no live session holds it, so every delivery fails.
       const providerSessionId = ProviderSessionId.make(`${fixture}:session`);
@@ -2979,15 +3043,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           },
         ],
       });
-      const commandId = CommandId.make(`${fixture}:answer`);
+      const binding = linked
+        ? { admissionId: fixture, bindingDigest: "b".repeat(64), threadId, requestId }
+        : undefined;
+      const commandId = binding
+        ? questionAnswerCommandId(binding)
+        : CommandId.make(`${fixture}:answer`);
       const answers = { color: "Blue" };
-      yield* orchestrator.dispatch({
-        type: "runtime-request.respond",
-        commandId,
-        threadId,
-        requestId,
-        answers,
-      });
+      yield* orchestrator
+        .dispatch({ type: "runtime-request.respond", commandId, threadId, requestId, answers })
+        .pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+      const noticeId = CommandId.make(`${commandId}:delivery-failed`);
+      if (linked) {
+        const unproven = yield* orchestrator
+          .dispatch({
+            type: "runtime-request.delivery.fail",
+            commandId: noticeId,
+            threadId,
+            requestId,
+          })
+          .pipe(Effect.flip);
+        assert.equal(unproven._tag, "OrchestratorCommandRejectedError");
+        assert.deepEqual(
+          yield* sql`SELECT status FROM orchestration_command_receipts WHERE command_id = ${noticeId}`,
+          [],
+        );
+      }
       const errors = orchestrator
         .getThreadProjection(threadId)
         .pipe(
@@ -2996,7 +3077,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
       const callbackFailed = delivery === "worker failure" || delivery === "failed notice commit";
       if (callbackFailed) {
-        const sql = yield* SqlClient.SqlClient;
         if (delivery === "failed notice commit") {
           yield* sql`
             CREATE TRIGGER reject_answer_delivery_notice BEFORE INSERT ON orchestration_events
@@ -3068,6 +3148,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           : "Answer delivery not confirmed",
       );
       assert.equal(failed.messages.length, 0);
+      if (linked) {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        assert.deepEqual(
+          yield* sql`SELECT status FROM orchestration_command_receipts WHERE command_id = ${noticeId}`,
+          [{ status: "accepted" }],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT event_type FROM orchestration_events WHERE command_id = ${noticeId}`,
+          [{ event_type: "turn-item.updated" }],
+        );
+      }
     });
 
   it.effect.each([
@@ -3078,7 +3170,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     "startup with stopped session",
   ] as const)(
     "reports an answer without confirmed delivery and keeps it resolved after %s",
-    checkLiveAnswerDelivery,
+    (delivery) => checkLiveAnswerDelivery(delivery),
+  );
+
+  it.effect.each(["worker failure", "startup before claim", "startup after claim"] as const)(
+    "records one reserved linked-answer delivery notice after %s",
+    (delivery) => checkLiveAnswerDelivery(delivery, true),
   );
 
   it.effect("dismisses message-capable questions directly and while settling", () =>
