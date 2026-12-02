@@ -530,7 +530,7 @@ describe("Jones boundary", () => {
         new Set([hook]),
         [],
         [],
-        registry(tests, commands),
+        registry([...new Set([webTest, ...tests])], commands),
       ).violations;
     }
     it("accepts registered tests and command paths that exist", () => {
@@ -541,7 +541,6 @@ describe("Jones boundary", () => {
             `vp test run ${webTest} -t 'usage view' --maxWorkers=1`,
             `node --test --test-concurrency=1 ${nodeTest}`,
             "cd apps/web && vp test run --project unit src/jones/usage/view.test.ts",
-            "cd apps/web '&&' vp test run src/jones/usage/view.test.ts",
             "vp run --filter @t3tools/web test src/jones/usage/view.test.ts",
             "vp run --filter=t3code-relay test src/relay.test.ts",
             "vp test run --root apps/web --config vite.config.ts src/jones/usage/view.test.ts",
@@ -586,6 +585,22 @@ describe("Jones boundary", () => {
       ]);
     });
     it.each([
+      ["single quoted", "cd apps/web '&&'"],
+      ["double quoted", '"cd" apps/web "&&"'],
+      ["split quoted", "cd apps/web '&''&'"],
+      ["backslash escaped", String.raw`cd apps/web \&\&`],
+    ])("rejects a %s cd separator", (_label, command) => {
+      const violations = run([], [`${command} vp test run ${webTest}`]);
+      expect(violations).toEqual([
+        {
+          code: "invalid-check-command",
+          path: "scripts/jones/boundary/checks.json",
+          detail: expect.stringContaining("jones-usage command must use an unquoted && after cd"),
+        },
+      ]);
+      expect(boundaryExit(true, violations)).toBe(1);
+    });
+    it.each([
       ["a root path", "vp test run packages/shared/src/gone.test.ts --maxWorkers=1"],
       ["a path after cd", "cd apps/web && vp test run src/jones/usage/gone.test.ts"],
       ["a package path", "vp run --filter @t3tools/web test src/jones/usage/gone.test.ts"],
@@ -600,7 +615,6 @@ describe("Jones boundary", () => {
     it.each([
       ["cd", "cd apps/mobile && vp test run"],
       ["quoted cd", "'cd' apps/mobile && vp test run"],
-      ["quoted cd with a quoted separator", "'cd' apps/mobile '&&' vp test run"],
       ["--root", "vp test run --root apps/mobile"],
       ["quoted --root", "vp test run '--root' apps/mobile"],
       ["--filter", "vp run --filter @t3tools/mobile test"],
@@ -731,6 +745,91 @@ describe("Jones boundary", () => {
     it("rejects malformed registries instead of skipping them", () => {
       expect(() => parseRegistry({ schema: "jones.boundary-features/v1" }, {})).toThrow("exactly");
       expect(() => registry(["../outside.test.ts"], [])).toThrow("Unsafe repository path");
+    });
+  });
+
+  describe("owned test registration", () => {
+    const exact = "packages/client-runtime/src/conversations/model.test.ts";
+    const directory = "apps/web/src/jones/usage/";
+    const nested = `${directory}nested/view.browser.test.tsx`;
+    const shared = `${directory}shared.test.ts`;
+    const helper = `${directory}view.testkit.ts`;
+    const overriddenByHook = "packages/client-runtime/src/state/view.test.ts";
+
+    it.each([
+      { inFeatures: false, inChecks: true, missing: ["features.json"] },
+      { inFeatures: true, inChecks: false, missing: ["checks.json"] },
+      { inFeatures: false, inChecks: false, missing: ["features.json", "checks.json"] },
+      { inFeatures: true, inChecks: true, missing: [] },
+    ])(
+      "checks effective ownership with inFeatures=$inFeatures and inChecks=$inChecks",
+      ({ inFeatures, inChecks, missing }) => {
+        const inv = inventory();
+        inv.paths[exact] = "jones-owned";
+        inv.paths[shared] = "jones-tests-in-upstream";
+        inv.paths[overriddenByHook] = "jones-owned";
+        const owner = { ...fragment(), hookPaths: [hook, overriddenByHook] };
+        const tree = new Map(
+          [hook, exact, nested, shared, helper, overriddenByHook].map((file) => [file, ""]),
+        );
+        const tests = [exact, nested];
+        const result = checkBoundary(
+          inv,
+          [owner],
+          tree,
+          new Set([hook, overriddenByHook]),
+          [],
+          [],
+          {
+            features: [{ id: "fixture", tests: inFeatures ? tests : [] }],
+            groups: [{ id: "jones-fixture", tests: inChecks ? tests : [], commands: [] }],
+          },
+        );
+        expect(result.violations).toEqual(
+          tests.flatMap((path) =>
+            missing.map((name) => ({
+              code: "owned-test-unregistered",
+              path,
+              detail: `Jones-owned test is missing from ${name}`,
+            })),
+          ),
+        );
+        expect(boundaryExit(false, result.violations)).toBe(0);
+        expect(boundaryExit(true, result.violations)).toBe(missing.length ? 1 : 0);
+      },
+    );
+
+    it("checks both the registration and the command path for a manual source probe", () => {
+      const probe = "apps/server/src/jones/workspaceRetirement/CrossRuntime.source-test.mjs";
+      const inv = inventory();
+      inv.jonesOwnedPaths = [probe];
+      const run = (script: string, tests: string[]) =>
+        checkBoundary(inv, [], new Map([[probe, ""]]), new Set(), [], [], {
+          features: [{ id: "workspace-retirement-settlement", tests: [probe] }],
+          groups: [
+            {
+              id: "jones-workspace-retirement-cross-runtime-manual",
+              tests,
+              commands: [`node ${script} "$V3_SOURCE_REPOSITORY" "$QUALIFIED_PYTHON"`],
+            },
+          ],
+        }).violations;
+      expect(run(probe, [probe])).toEqual([]);
+      expect(run(probe, [])).toEqual([
+        {
+          code: "owned-test-unregistered",
+          path: probe,
+          detail: "Jones-owned test is missing from checks.json",
+        },
+      ]);
+      const wrong = probe.replace("CrossRuntime", "Missing");
+      expect(run(wrong, [probe])).toEqual([
+        {
+          code: "registered-test-missing",
+          path: wrong,
+          detail: "checks.json jones-workspace-retirement-cross-runtime-manual command",
+        },
+      ]);
     });
   });
 });

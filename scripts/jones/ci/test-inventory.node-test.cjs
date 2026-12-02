@@ -114,7 +114,7 @@ test("a ci or advisory runner must name the glob or every test, in either path s
   assert.deepEqual(problemsFor(runner("run: node --test tools/a.node-test.mjs"), entries()), []);
   assert.deepEqual(
     problemsFor(
-      runner('{"scripts":{"t":"node --test *.node-test.mjs"}}', "tools/package.json"),
+      runner('{"scripts":{"test":"node --test *.node-test.mjs"}}', "tools/package.json"),
       entries("tools/package.json"),
     ),
     [],
@@ -132,7 +132,7 @@ test("a ci or advisory runner must name the glob or every test, in either path s
   assert.match(
     problemsFor(
       {
-        ...runner('{"scripts":{"t":"node --test a.node-test.mjs"}}', "tools/package.json"),
+        ...runner('{"scripts":{"test":"node --test a.node-test.mjs"}}', "tools/package.json"),
         "tools/c.node-test.mjs": "",
       },
       entries("tools/package.json"),
@@ -147,6 +147,97 @@ test("a ci or advisory runner must name the glob or every test, in either path s
     problemsFor(base, [entry("tools/*.node-test.mjs", "ci", "missing.yml")]).join(),
     /runner missing\.yml is not a tracked file/,
   );
+});
+
+test("only the workspace test script's standalone runner arguments establish coverage", () => {
+  const runner = "scripts/package.json";
+  const file = "scripts/a.node-test.mjs";
+  const check = (scripts) =>
+    problemsFor({ [runner]: JSON.stringify({ scripts }), [file]: "" }, [entry(file, "ci", runner)]);
+  for (const scripts of [
+    { test: "echo ./a.node-test.mjs" },
+    { test: "echo nothing", smoke: "node --test ./a.node-test.mjs" },
+    { test: 'node --test --test-name-pattern "./a.node-test.mjs"' },
+    { test: "node --test --test-name-pattern=./a.node-test.mjs" },
+    { test: "vp test run ./a.node-test.mjs" },
+    { test: "node --test ./scripts/a.node-test.mjs" },
+  ]) {
+    assert.ok(
+      check(scripts).some((problem) => problem.includes("neither runs")),
+      scripts.test,
+    );
+  }
+  assert.deepEqual(
+    check({
+      test: "vp test run --config ../vite.config.ts --dir . && node --test --test-concurrency=1 ./a.node-test.mjs",
+    }),
+    [],
+  );
+});
+
+for (const option of [
+  "--conditions",
+  "'--'conditions",
+  String.raw`\--conditions`,
+  "--condi\\\ntions",
+  "$'--conditions'",
+  String.raw`$'\x2d-conditions'`,
+  "--env-file",
+  "--unknown-option",
+]) {
+  test(`a Node test command does not credit a filename consumed by ${option}`, () => {
+    const runner = "tools/package.json";
+    const a = "tools/a.node-test.mjs";
+    const b = "tools/b.node-test.mjs";
+    const problems = problemsFor(
+      {
+        [runner]: JSON.stringify({
+          scripts: { test: `node --test ${option} ./a.node-test.mjs ./b.node-test.mjs` },
+        }),
+        [a]: "",
+        [b]: "",
+      },
+      [entry(a, "ci", runner), entry(b, "ci", runner)],
+    );
+    const uncovered = option === "--unknown-option" ? [a, b] : [a];
+    assert.deepEqual(
+      problems,
+      uncovered.map(
+        (file) => `${file}: ${runner} neither runs this glob nor runs every test it matches`,
+      ),
+    );
+  });
+}
+
+test("the server-swap CLI test script may run an explicit file list", () => {
+  const runner = "apps/server-swap-cli/package.json";
+  const testImport = 'const { test } = require("node:test");';
+  const files = {
+    [runner]: JSON.stringify({
+      scripts: { test: "node --test --test-concurrency=1 core.test.cjs cli.test.cjs" },
+    }),
+    "apps/server-swap-cli/core.test.cjs": testImport,
+    "apps/server-swap-cli/cli.test.cjs": testImport,
+  };
+  assert.deepEqual(
+    problemsFor(files, [entry("apps/server-swap-cli/*.test.cjs", "ci", runner)]),
+    [],
+  );
+});
+
+test("the root UI evidence inventory is bound to the advisory script", () => {
+  const glob = "apps/desktop/scripts/ui-evidence/*.test.mjs";
+  const command = `node --test --test-concurrency=1 ${glob}`;
+  const check = (scripts) =>
+    problemsFor(
+      {
+        "package.json": JSON.stringify({ scripts }),
+        "apps/desktop/scripts/ui-evidence/a.test.mjs": 'import { test } from "node:test";',
+      },
+      [entry(glob, "advisory", "package.json")],
+    );
+  assert.match(check({ test: command, "test:ui-evidence": "echo nothing" }).join(), /neither runs/);
+  assert.deepEqual(check({ test: "vp run -r test", "test:ui-evidence": command }), []);
 });
 
 test("a glob named only in a workflow comment is not a runner", () => {
@@ -191,6 +282,26 @@ test("workflow registration comes from a test runner's arguments, not a path men
   assert.deepEqual(check("      - run: python3 -B tools/check.test.py", "tools/check.test.py"), []);
 });
 
+test("folded workflow blocks preserve shell command boundaries", () => {
+  const check = (lines) =>
+    problemsFor({ ...base, ".github/workflows/ci.yml": ["      - run: >", ...lines].join("\n") }, [
+      entry("tools/*.node-test.mjs"),
+    ]);
+  assert.deepEqual(
+    check(["          # Standalone smoke", "", "          node --test tools/a.node-test.mjs"]),
+    [],
+  );
+  assert.deepEqual(
+    check(["          # Standalone smoke", "            node --test tools/a.node-test.mjs"]),
+    [],
+  );
+  assert.deepEqual(check(["          node --test", "          tools/a.node-test.mjs"]), []);
+  assert.match(
+    check(["          echo ignored \\", "", "          node --test tools/a.node-test.mjs"]).join(),
+    /neither runs/,
+  );
+});
+
 test("escaped quotes keep the entire workflow test-name pattern out of file selection", () => {
   const command = String.raw`node --test --test-name-pattern "matches \"quoted tool tools/a.node-test.mjs example\" text" tools/b.node-test.mjs`;
   assert.deepEqual(
@@ -205,6 +316,21 @@ test("escaped quotes keep the entire workflow test-name pattern out of file sele
     [
       "tools/a.node-test.mjs: .github/workflows/ci.yml neither runs this glob nor runs every test it matches",
     ],
+  );
+});
+
+test("a literal workflow block preserves indentation after a continued Node test switch", () => {
+  const workflow = [
+    "      - run: |",
+    "          node --test\\",
+    "            tools/a.node-test.mjs \\",
+    "            tools/b.node-test.mjs",
+  ].join("\n");
+  assert.deepEqual(
+    problemsFor({ ...base, ".github/workflows/ci.yml": workflow, "tools/b.node-test.mjs": "" }, [
+      entry("tools/*.node-test.mjs"),
+    ]),
+    [],
   );
 });
 

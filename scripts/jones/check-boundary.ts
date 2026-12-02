@@ -282,7 +282,7 @@ export function parseRegistry(features: unknown, checks: unknown): Registry {
     }),
   };
 }
-const testFilePattern = /\.(?:node-)?test\.(?:[cm]?[jt]sx?|py)$/;
+const testFilePattern = /\.(?:node-|source-)?test\.(?:[cm]?[jt]sx?|py)$/;
 // These directories mirror the package globs in pnpm-workspace.yaml.
 const workspaceManifestPattern =
   /^(?:(?:apps|infra|packages)\/[^/]+|evals|oxlint-plugin-t3code|scripts)\/package\.json$/;
@@ -309,11 +309,7 @@ function recipeCommands(command: string): string[][] {
   const commands: string[][] = [];
   let words: string[] = [];
   for (const token of tokens ?? []) {
-    if (
-      /^(?:&&|\|\||[;&|\n])$/.test(token) ||
-      (words.length === 2 && /^(?:'&&'|"&&")$/.test(token) && unquoteRecipeWord(words[0]!) === "cd")
-    ) {
-      // Some recipes spell the separator after cd as a quoted &&.
+    if (/^(?:&&|\|\||[;&|\n])$/.test(token)) {
       commands.push(words);
       words = [];
     } else {
@@ -337,13 +333,13 @@ function unquoteRecipeWord(word: string): string {
 // Reads the test file names a recipe command passes, with the directories they are relative to.
 // Commands are not evaluated: this follows `cd <dir> &&`, `--root <dir>` and
 // `--filter <package>`, and skips globs and quoted test-name patterns.
-export function commandTestFiles(
-  command: string,
+function commandTestFiles(
+  commands: string[][],
   packageDirectories: ReadonlyMap<string, string>,
 ): { file: string; bases: string[]; vitest: boolean }[] {
   const result: { file: string; bases: string[]; vitest: boolean }[] = [];
   let cwd = ".";
-  for (const words of recipeCommands(command)) {
+  for (const words of commands) {
     if (words.length === 2 && unquoteRecipeWord(words[0]!) === "cd") {
       cwd = NodePath.posix.join(cwd, unquoteRecipeWord(words[1]!));
       continue;
@@ -399,7 +395,11 @@ function packageDirectories(tree: Tree): Map<string, string> {
   }
   return result;
 }
-function registeredTestViolations(registry: Registry, tree: Tree): Violation[] {
+function registeredTestViolations(
+  registry: Registry,
+  tree: Tree,
+  categoryFor: (name: string) => Category | undefined,
+): Violation[] {
   const violations: Violation[] = [];
   const missing = (path: string, detail: string) =>
     violations.push({ code: "registered-test-missing", path, detail });
@@ -408,11 +408,42 @@ function registeredTestViolations(registry: Registry, tree: Tree): Violation[] {
       if (!tree.has(test)) missing(test, `features.json ${feature.id} tests`);
   const directories = packageDirectories(tree);
   const names = [...tree.keys()];
+  const memberships = [
+    ["features.json", new Set(registry.features.flatMap(({ tests }) => tests))],
+    ["checks.json", new Set(registry.groups.flatMap(({ tests }) => tests))],
+  ] as const;
+  for (const name of names) {
+    if (!testFilePattern.test(name) || categoryFor(name) !== "jones-owned") continue;
+    for (const [registryName, tests] of memberships)
+      if (!tests.has(name))
+        violations.push({
+          code: "owned-test-unregistered",
+          path: name,
+          detail: `Jones-owned test is missing from ${registryName}`,
+        });
+  }
   for (const group of registry.groups) {
     for (const test of group.tests)
       if (!tree.has(test)) missing(test, `checks.json ${group.id} tests`);
-    for (const command of group.commands)
-      for (const { file, bases, vitest } of commandTestFiles(command, directories)) {
+    for (const command of group.commands) {
+      const commands = recipeCommands(command);
+      // Tokenization removes shell operators, so a decoded && here is an argument.
+      if (
+        commands.some(
+          ([program, , separator]) =>
+            program &&
+            unquoteRecipeWord(program) === "cd" &&
+            unquoteRecipeWord(separator ?? "") === "&&",
+        )
+      ) {
+        violations.push({
+          code: "invalid-check-command",
+          path: "scripts/jones/boundary/checks.json",
+          detail: `${group.id} command must use an unquoted && after cd: ${command}`,
+        });
+        continue;
+      }
+      for (const { file, bases, vitest } of commandTestFiles(commands, directories)) {
         const exists = bases.some((base) => {
           const path = NodePath.posix.join(base, file);
           if (!vitest) return tree.has(path);
@@ -425,6 +456,7 @@ function registeredTestViolations(registry: Registry, tree: Tree): Violation[] {
         if (exists) continue;
         missing(file, `checks.json ${group.id} command`);
       }
+    }
   }
   return violations;
 }
@@ -612,11 +644,13 @@ export function checkBoundary(
     )
       throw new Error(`Invalid boundary edge: ${edge.replace("\0", " -> ")}`);
   }
-  for (const name of changedPaths) {
-    safePath(name);
-    const category = hooks.has(name)
+  const categoryFor = (name: string) =>
+    hooks.has(name)
       ? "hook"
       : (inventory.paths[name] ?? (owns(name, owned) ? "jones-owned" : undefined));
+  for (const name of changedPaths) {
+    safePath(name);
+    const category = categoryFor(name);
     if (category) classified.set(name, category);
     else
       violations.push({
@@ -638,7 +672,7 @@ export function checkBoundary(
         path: name,
         detail: "Retired path is present",
       });
-  violations.push(...registeredTestViolations(registry, tree));
+  violations.push(...registeredTestViolations(registry, tree, categoryFor));
   const aliases = packageAliases(tree);
   const acceptedUnsupported: {
     path: string;

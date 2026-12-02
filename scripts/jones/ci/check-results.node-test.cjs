@@ -180,15 +180,17 @@ test("test evidence rejects a passing report with no cases or with an empty test
     name,
     assertionResults: statuses.map((status, index) => ({ title: `case ${index}`, status })),
   });
-  const report = (...testResults) =>
+  const report = (testResults, counters = {}) =>
     JSON.stringify({
       numTotalTests: testResults.reduce((total, file) => total + file.assertionResults.length, 0),
       numPassedTests: 0,
       numFailedTests: 0,
       numPendingTests: 0,
+      numTodoTests: 0,
       testResults,
+      ...counters,
     });
-  assert.throws(() => receipt(report(), { outcome: "success" }), /at least one case/);
+  assert.throws(() => receipt(report([]), { outcome: "success" }), /at least one case/);
   assert.throws(
     () => receipt(JSON.stringify({ numPassedTests: 0 }), { outcome: "success" }),
     /at least one case/,
@@ -200,7 +202,7 @@ test("test evidence rejects a passing report with no cases or with an empty test
     );
   }
   assert.throws(
-    () => receipt(report(module("", "passed")), { outcome: "success" }),
+    () => receipt(report([module("", "passed")]), { outcome: "success" }),
     /must name each test module/,
   );
   assert.throws(
@@ -216,7 +218,7 @@ test("test evidence rejects a passing report with no cases or with an empty test
   );
   assert.throws(
     () =>
-      receipt(report(module("/repo/a.test.ts", "passed"), module("/repo/scripts/b.test.mjs")), {
+      receipt(report([module("/repo/a.test.ts", "passed"), module("/repo/scripts/b.test.mjs")]), {
         outcome: "success",
       }),
     (error) =>
@@ -226,13 +228,55 @@ test("test evidence rejects a passing report with no cases or with an empty test
   );
   // Skipped cases are still cases: a file whose cases are all gated is accepted.
   assert.equal(
-    receipt(report(module("/repo/a.test.ts", "passed"), module("/repo/c.test.ts", "skipped")), {
-      outcome: "success",
-    }).totalTests,
+    receipt(
+      report([module("/repo/a.test.ts", "passed"), module("/repo/c.test.ts", "skipped")], {
+        numPassedTests: 1,
+        numPendingTests: 1,
+      }),
+      { outcome: "success" },
+    ).totalTests,
     2,
   );
+  assert.throws(
+    () =>
+      receipt(report([module("/repo/a.test.ts", "pending")], { numPendingTests: 1 }), {
+        outcome: "success",
+      }),
+    /at least one passed case/,
+  );
+  assert.throws(
+    () =>
+      receipt(
+        report([module("/repo/a.test.ts", "passed", "failed")], {
+          numPassedTests: 1,
+          numFailedTests: 1,
+        }),
+        { outcome: "success" },
+      ),
+    /no failed cases/,
+  );
+  assert.throws(
+    () =>
+      receipt(
+        report([module("/repo/a.test.ts", "passed", undefined)], {
+          numPassedTests: 1,
+        }),
+        { outcome: "success" },
+      ),
+    /invalid assertion status/,
+  );
+
+  const mixed = [module("/repo/a.test.ts", "passed", "pending", "skipped", "todo")];
+  const counts = { numPassedTests: 1, numFailedTests: 0, numPendingTests: 2, numTodoTests: 1 };
+  assert.equal(receipt(report(mixed, counts), { outcome: "success" }).totalTests, 4);
+  for (const [counter, value] of Object.entries(counts))
+    assert.throws(
+      () => receipt(report(mixed, { ...counts, [counter]: value + 1 }), { outcome: "success" }),
+      new RegExp(`Reported ${counter} does not match`),
+    );
+
   // A failed run keeps its receipt whatever the report says, so the failure is recorded.
-  assert.equal(receipt(report(module("/repo/b.test.mjs")), { outcome: "failure" }).totalTests, 0);
+  assert.equal(receipt(report([module("/repo/b.test.mjs")]), { outcome: "failure" }).totalTests, 0);
 });
 
 function runNativeCompare(comparison) {
