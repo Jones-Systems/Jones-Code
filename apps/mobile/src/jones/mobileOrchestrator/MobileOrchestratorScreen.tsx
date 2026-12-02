@@ -22,6 +22,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -36,6 +37,10 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
+import {
+  SwipeableScrollGateProvider,
+  useSwipeableScrollGate,
+} from "../../features/home/thread-swipe-actions";
 import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cn } from "../../lib/cn";
@@ -48,12 +53,16 @@ import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threa
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
+import { restingFooterClearance } from "./composeLayout";
 import { OrchestratorComposer } from "./OrchestratorComposer";
+import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
+import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
 import {
   finishedAt,
   isOrchestratorConversation,
   orchestratorNeedsApproval,
   orchestratorThreadRef,
+  type OrchestratorQueue,
 } from "./queues";
 import { orchestratorViewAtom, useOrchestratorQueues } from "./useOrchestratorQueues";
 
@@ -65,7 +74,7 @@ export function MobileOrchestratorScreen() {
   const locale = useLocale();
   const navigation = useNavigation();
   const [view, setView] = useAtom(orchestratorViewAtom);
-  const { threads, queues } = useOrchestratorQueues();
+  const { threads, queues, hideThread, restoreThread } = useOrchestratorQueues();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
@@ -77,6 +86,16 @@ export function MobileOrchestratorScreen() {
   const savingTargetRef = useRef(false);
   const tabs = useWorkspaceTabs();
   const bottomClearance = tabs?.bottomClearance;
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  const [restingClearance, setRestingClearance] = useState<number | null>(null);
+  if (
+    keyboardHeight === 0 &&
+    bottomClearance !== undefined &&
+    restingClearance !== bottomClearance
+  ) {
+    setRestingClearance(bottomClearance);
+  }
+  const [footerHeight, setFooterHeight] = useState(0);
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const retryEnvironment = useRetryEnvironment();
@@ -92,7 +111,11 @@ export function MobileOrchestratorScreen() {
     : null;
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
   const otherDrafts = Object.entries(drafts).flatMap(([key, draft]) => {
-    if (key === draftKey || (!draft.text.trim() && !draft.orchestratorSubmission)) return [];
+    if (
+      key === draftKey ||
+      (!draft.text.trim() && draft.attachments.length === 0 && !draft.orchestratorSubmission)
+    )
+      return [];
     const owner = readOrchestratorDraftKey(key);
     if (!owner && key !== UNASSIGNED_ORCHESTRATOR_DRAFT) return [];
     const thread = threads.find(
@@ -132,6 +155,8 @@ export function MobileOrchestratorScreen() {
   const incompleteQueues =
     workspace.hasPendingShellSnapshot ||
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
+  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate();
+  const [queueWidth, setQueueWidth] = useState(0);
   const format = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
   const environmentLabel = (thread: EnvironmentThreadShell) =>
     savedConnectionsById[thread.environmentId]?.environmentLabel;
@@ -149,101 +174,148 @@ export function MobileOrchestratorScreen() {
         return undefined;
     }
   };
-  const selectThread = (thread: EnvironmentThreadShell) => {
-    if (view === "compose") return;
+  const selectThread = (queue: OrchestratorQueue, thread: EnvironmentThreadShell) => {
     startOpeningEnvironmentThread(thread.environmentId, thread.id);
     navigation.dispatch(
       StackActions.push("OrchestratorThread", {
         ...orchestratorThreadRef(thread),
-        queue: view,
-        entryOrder: queues[view].map(orchestratorThreadRef),
+        queue,
+        entryOrder: queues[queue].visible.map(orchestratorThreadRef),
       }),
+    );
+  };
+  const renderQueueRow = (
+    queue: OrchestratorQueue,
+    thread: EnvironmentThreadShell,
+    hidden: boolean,
+    index: number,
+  ) => {
+    const completed = queue === "done" ? finishedAt(thread) : null;
+    const timestamp = completed ?? Date.parse(thread.updatedAt);
+    const completionIssue = queue === "done" ? completionLabel(thread) : undefined;
+    const status =
+      queue === "input"
+        ? orchestratorNeedsApproval(thread)
+          ? gt("Approval")
+          : gt("Question")
+        : (completionIssue ?? gt("Done"));
+    return (
+      <OrchestratorSwipeRow
+        key={threadKey(thread)}
+        queue={queue}
+        thread={thread}
+        hidden={hidden}
+        width={queueWidth}
+        onToggleHidden={() => (hidden ? restoreThread : hideThread)(queue, thread)}
+      >
+        {(close) => (
+          <OrchestratorThreadRow
+            thread={thread}
+            title={thread.title}
+            environmentLabel={environmentLabel(thread)}
+            status={status}
+            statusTone={queue === "input" ? "input" : completionIssue ? "issue" : "done"}
+            timeLabel={Number.isFinite(timestamp) ? format.format(timestamp) : undefined}
+            separated={index > 0}
+            onPress={() => {
+              close();
+              selectThread(queue, thread);
+            }}
+          />
+        )}
+      </OrchestratorSwipeRow>
     );
   };
 
   return (
     <View className="flex-1 bg-screen">
       {Platform.OS === "android" ? <AppBar embedded title={gt("Orchestrator")} /> : null}
-      <ScreenScrollView
-        className="flex-1 bg-screen"
-        contentInsetAdjustmentBehavior="automatic"
-        automaticallyAdjustKeyboardInsets
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ flexGrow: 1 }}
-      >
-        <View className="w-full max-w-[720px] flex-1 self-center px-4 py-4">
-          <View className={view === "compose" ? "flex-1 justify-end py-3" : "hidden"}>
-            {openedDraftKey !== null ? (
+      {/* Hidden, not unmounted: the draft editor and a running dictation outlive a queue visit. */}
+      <View className={view === "compose" ? "flex-1" : "hidden"}>
+        <OrchestratorComposer
+          key={draftKey}
+          thread={routingThread}
+          savedTarget={targetRef}
+          setupMessage={setupMessage}
+          hidden={
+            view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
+          }
+          coveredHeight={footerHeight}
+          environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
+          onAddEnvironment={
+            canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
+          }
+          onCreateChat={
+            !routingThread && workspace.hasReadyEnvironment
+              ? () => navigation.dispatch(StackActions.push("NewTaskProject"))
+              : undefined
+          }
+          onChooseThread={() => {
+            setTargetError(null);
+            setChoosingThread(true);
+          }}
+          leading={
+            openedDraftKey !== null ? (
               <Button
                 label={gt("Back to saved dispatcher")}
                 tone="text"
                 size="compact"
                 onPress={() => setOpenedDraftKey(null)}
               />
-            ) : null}
-            <OrchestratorComposer
-              key={draftKey}
-              thread={routingThread}
-              savedTarget={targetRef}
-              setupMessage={setupMessage}
-              hidden={
-                view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
-              }
-              environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
-              onAddEnvironment={
-                canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
-              }
-              onCreateChat={
-                !routingThread && workspace.hasReadyEnvironment
-                  ? () => navigation.dispatch(StackActions.push("NewTaskProject"))
-                  : undefined
-              }
-              onChooseThread={() => {
-                setTargetError(null);
-                setChoosingThread(true);
-              }}
+            ) : undefined
+          }
+        >
+          {!routingThread &&
+          targetConnection &&
+          targetConnection.connectionState !== "connected" ? (
+            <Button
+              label={gt("Reconnect dispatcher")}
+              size="compact"
+              onPress={() => void retryEnvironment(targetConnection.environmentId)}
             />
-            {!routingThread &&
-            targetConnection &&
-            targetConnection.connectionState !== "connected" ? (
-              <Button
-                label={gt("Reconnect dispatcher")}
-                size="compact"
-                onPress={() => void retryEnvironment(targetConnection.environmentId)}
-              />
-            ) : !routingThread && family.error ? (
-              <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
-            ) : null}
-            {otherDrafts.length > 0 ? (
-              <View className="mt-3 gap-1">
-                <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
-                {otherDrafts.map(({ key, owner, thread }, index) => (
-                  <OrchestratorThreadRow
-                    key={key}
-                    title={
-                      thread?.title ??
-                      (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
-                    }
-                    thread={thread}
-                    environmentId={owner?.environmentId}
-                    environmentLabel={
-                      owner
-                        ? savedConnectionsById[owner.environmentId]?.environmentLabel
-                        : undefined
-                    }
-                    separated={index > 0}
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      setOpenedDraftKey(key);
-                    }}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </View>
-          {view !== "compose" ? (
-            <View className="flex-1 gap-3">
+          ) : !routingThread && family.error ? (
+            <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
+          ) : null}
+          {otherDrafts.length > 0 ? (
+            <View className="gap-1">
+              <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
+              {otherDrafts.map(({ key, owner, thread }, index) => (
+                <OrchestratorThreadRow
+                  key={key}
+                  title={
+                    thread?.title ?? (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
+                  }
+                  thread={thread}
+                  environmentId={owner?.environmentId}
+                  environmentLabel={
+                    owner ? savedConnectionsById[owner.environmentId]?.environmentLabel : undefined
+                  }
+                  separated={index > 0}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setOpenedDraftKey(key);
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+        </OrchestratorComposer>
+      </View>
+      {view !== "compose" ? (
+        <ScreenScrollView
+          className="flex-1 bg-screen"
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          scrollEventThrottle={16}
+          {...scrollGateHandlers}
+        >
+          {/* Sized by its rows: content stretched to the frame would scroll by the header's inset. */}
+          <View className="w-full max-w-[720px] self-center px-4 py-4">
+            <View
+              className="gap-3"
+              onLayout={(event) => setQueueWidth(event.nativeEvent.layout.width)}
+            >
               <View className="flex-row flex-wrap items-center justify-between gap-2">
                 <Text
                   accessibilityRole="header"
@@ -255,66 +327,63 @@ export function MobileOrchestratorScreen() {
               {incompleteQueues ? (
                 <Notice message={gt("Some environments are offline or still syncing.")} />
               ) : null}
-              {queues[view].length === 0 ? (
-                <EmptyState
-                  variant="plain"
-                  title={
-                    view === "done" ? gt("No recent completions") : gt("No requests for input")
-                  }
-                  detail={
-                    incompleteQueues
-                      ? gt("Check again when your environments are connected.")
-                      : view === "done"
-                        ? gt("Threads appear here for one hour after they finish.")
-                        : gt("Approvals and questions appear here when they need you.")
-                  }
-                />
-              ) : (
-                <View>
-                  {queues[view].map((thread, index) => {
-                    const completed = view === "done" ? finishedAt(thread) : null;
-                    const timestamp = completed ?? Date.parse(thread.updatedAt);
-                    const completionIssue = view === "done" ? completionLabel(thread) : undefined;
-                    const status =
-                      view === "input"
-                        ? orchestratorNeedsApproval(thread)
-                          ? gt("Approval")
-                          : gt("Question")
-                        : (completionIssue ?? gt("Done"));
-                    return (
-                      <OrchestratorThreadRow
-                        key={threadKey(thread)}
-                        thread={thread}
-                        title={thread.title}
-                        environmentLabel={environmentLabel(thread)}
-                        status={status}
-                        statusTone={view === "input" ? "input" : completionIssue ? "issue" : "done"}
-                        timeLabel={
-                          Number.isFinite(timestamp) ? format.format(timestamp) : undefined
-                        }
-                        separated={index > 0}
-                        onPress={() => selectThread(thread)}
-                      />
-                    );
-                  })}
-                </View>
-              )}
+              <SwipeableScrollGateProvider enabled={swipeEnabled}>
+                {queues[view].visible.length === 0 && queues[view].hidden.length === 0 ? (
+                  <EmptyState
+                    variant="plain"
+                    title={
+                      view === "done" ? gt("No recent completions") : gt("No requests for input")
+                    }
+                    detail={
+                      incompleteQueues
+                        ? gt("Check again when your environments are connected.")
+                        : view === "done"
+                          ? gt("Threads appear here for three hours after they finish.")
+                          : gt("Approvals and questions appear here when they need you.")
+                    }
+                  />
+                ) : queues[view].visible.length > 0 ? (
+                  <View>
+                    {queues[view].visible.map((thread, index) =>
+                      renderQueueRow(view, thread, false, index),
+                    )}
+                  </View>
+                ) : null}
+                {queues[view].hidden.length > 0 ? (
+                  <OrchestratorHiddenShelf
+                    key={view}
+                    count={queues[view].hidden.length}
+                    renderRows={() =>
+                      queues[view].hidden.map((thread, index) =>
+                        renderQueueRow(view, thread, true, index),
+                      )
+                    }
+                  />
+                ) : null}
+              </SwipeableScrollGateProvider>
             </View>
-          ) : null}
-        </View>
-      </ScreenScrollView>
+          </View>
+        </ScreenScrollView>
+      ) : null}
       <View
         className="w-full max-w-[720px] self-center px-4 pt-2"
-        style={{ paddingBottom: bottomClearance ?? 16 }}
+        onLayout={(event) => setFooterHeight(event.nativeEvent.layout.height)}
+        style={{
+          paddingBottom: restingFooterClearance({
+            clearance: bottomClearance,
+            keyboardHeight,
+            resting: restingClearance,
+          }),
+        }}
       >
         <SegmentedControl<"compose" | "done" | "input">
           role="tab"
           variant="card"
           selected={view}
           options={[
-            { value: "done", label: gt("Done {count}", { count: queues.done.length }) },
+            { value: "done", label: gt("Done {count}", { count: queues.done.visible.length }) },
             { value: "compose", label: gt("Composer") },
-            { value: "input", label: gt("Input {count}", { count: queues.input.length }) },
+            { value: "input", label: gt("Input {count}", { count: queues.input.visible.length }) },
           ]}
           onSelect={(next) => {
             if (next === view) return;

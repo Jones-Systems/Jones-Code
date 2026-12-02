@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- The detached launcher and preparation worker share this store.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -184,7 +185,7 @@ export async function reserveStageStorage(
         "the running download or install finishes; install the ready build to free a slot.",
     );
 
-  await NodeFSP.mkdir(cacheRoot, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(cacheRoot, { recursive: true });
   const runtime = NodePath.join(home, "runtime");
   const [runtimeDisk, cacheDisk, runtimeSpace, cacheSpace] = await Promise.all([
     NodeFSP.stat(runtime),
@@ -207,7 +208,7 @@ export async function reserveStageStorage(
     );
 
   const directory = rootPath(home);
-  await NodeFSP.mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+  await makePrivateDirectory(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
   });
   await ownedDirectory(directory);
@@ -216,7 +217,7 @@ export async function reserveStageStorage(
   const allocation = NodePath.join(jobDir, "stage-storage-allocation");
   let record: StageReservationRecord = reservation;
   if (reservation.mode === "private") {
-    await NodeFSP.mkdir(allocation, { mode: 0o700 });
+    await makePrivateDirectory(allocation);
     const info = await ownedDirectory(allocation);
     record = {
       ...reservation,

@@ -140,6 +140,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadCorpus: Schema.optionalKey(ThreadCorpusCapability),
   threadAttention: Schema.optionalKey(ThreadAttentionCapability),
   linkedThreads: Schema.optionalKey(LinkedThreadsCapability),
+  workspaceInspectionVersion: Schema.optionalKey(Schema.String),
+  workspaceFetchVersion: Schema.optionalKey(Schema.String),
   repoFreshness: Schema.optionalKey(Schema.Boolean),
   repoFreshnessHealth: Schema.optionalKey(Schema.Boolean),
   nativeBootstrapCreation: Schema.optionalKey(NativeBootstrapCreationCapability),

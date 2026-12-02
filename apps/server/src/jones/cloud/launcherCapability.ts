@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // The detached launcher publishes native process evidence without loading the server runtime.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -199,7 +200,7 @@ export async function publishLauncherCapabilityReceipt(
 ): Promise<void> {
   decode(receipt);
   const directory = NodePath.dirname(receiptPath(receipt.baseDir));
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   await readOwned(receipt.baseDir, NodeOS.userInfo().uid);
   const scratch = NodePath.join(directory, `.jones-launcher-capability-${NodeCrypto.randomUUID()}`);
   const handle = await NodeFSP.open(scratch, "wx", 0o600);

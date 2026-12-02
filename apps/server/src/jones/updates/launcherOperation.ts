@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - The detached launcher validates durable timestamps without an Effect runtime.
 // The detached launcher owns these receipts outside the rollback database.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -195,11 +196,11 @@ async function writeExclusive(
   options?: ReceiptPublicationOptions,
 ): Promise<void> {
   const directory = NodePath.dirname(file);
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   await syncDirectory(NodePath.dirname(directory));
   // A sibling on the same file system: the receipt directory admits only receipts.
   const staging = options?.staging ?? stagingDirectory(directory);
-  await NodeFSP.mkdir(staging, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(staging, { recursive: true });
   const temporary = NodePath.join(staging, NodeCrypto.randomUUID());
   try {
     const handle = await NodeFSP.open(temporary, "wx", 0o600);
@@ -694,13 +695,13 @@ async function assertSettlementDevice(baseDir: string): Promise<void> {
 
 async function prepareSettlementDirectory(baseDir: string, cause = false): Promise<string> {
   const runtime = NodePath.join(baseDir, "runtime");
-  if (!(await realDirectory(runtime))) await NodeFSP.mkdir(runtime, { mode: 0o700 });
+  if (!(await realDirectory(runtime))) await makePrivateDirectory(runtime);
   const directory = settlementDirectory(baseDir);
-  if (!(await realDirectory(directory, true))) await NodeFSP.mkdir(directory, { mode: 0o700 });
+  if (!(await realDirectory(directory, true))) await makePrivateDirectory(directory);
   const staging = stagingDirectory(directory);
-  if (!(await realDirectory(staging, true))) await NodeFSP.mkdir(staging, { mode: 0o700 });
+  if (!(await realDirectory(staging, true))) await makePrivateDirectory(staging);
   if (cause && !(await realDirectory(NodePath.join(directory, "causes"), true)))
-    await NodeFSP.mkdir(NodePath.join(directory, "causes"), { mode: 0o700 });
+    await makePrivateDirectory(NodePath.join(directory, "causes"));
   await assertSettlementDevice(baseDir);
   await syncDirectory(runtime);
   return staging;

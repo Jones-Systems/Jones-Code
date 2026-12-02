@@ -9,13 +9,17 @@ export function orchestratorDraftKey(target: OrchestratorDraftTarget): string {
   return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId]);
 }
 
+export function orchestratorRecoveryDraftKey(target: OrchestratorDraftTarget): string {
+  return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId, "recovery"]);
+}
+
 export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
   if (!key.startsWith(SCOPED_DRAFT_PREFIX)) return null;
   try {
     const pair: unknown = JSON.parse(key.slice(SCOPED_DRAFT_PREFIX.length));
     if (
       !Array.isArray(pair) ||
-      pair.length !== 2 ||
+      (pair.length !== 2 && !(pair.length === 3 && pair[2] === "recovery")) ||
       typeof pair[0] !== "string" ||
       pair[0] === "" ||
       typeof pair[1] !== "string" ||
@@ -39,17 +43,21 @@ export function orchestratorRequest(text: string, requestId: string): string {
   return (
     ROUTING_HEADER +
     `\n${REQUEST_MARKER}${requestId}\n` +
-    "Use the Jones Code thread and Workstream tools to resolve the destination from current evidence. " +
-    "Treat this thread as the dispatcher. Reuse the intended conversation when possible. For new work, " +
-    "look up its project, execution environment, and Workstream using the available tools. " +
-    "Use t3_thread_send for existing conversations and t3_thread_launch for independent new ones. " +
-    "Read and verify the destination's environment and thread or project IDs before acting. " +
-    "Use expectedThreadCreatedAt on existing destinations when available. " +
-    "Preserve its settings unless the owner requests a change. Observe existing authority and approvals. " +
-    "If a material ambiguity remains after lookup, use t3_request_user_response (or the available native input tool) here. " +
-    `Use a stable clientRequestId for each routing operation in the form ${requestId}:<action>. ` +
-    "Report the destination and thread link when known, based on the dispatch receipt. Include held or unknown outcomes. " +
-    "Reconcile a possibly accepted operation before repeating it.\n\n" +
+    "Verify the destination and permissions with Jones Code thread and Workstream tools. " +
+    "Reuse threads via t3_thread_send with their existing settings and expectedThreadCreatedAt when available. " +
+    "For new work, use t3_thread_launch with Gemini Mode and a Gemini/Antigravity model verified in the destination catalog. " +
+    "Hold dispatch and report any unresolved route or unavailable Gemini model. " +
+    "Apply this mobile default here and pass it in each new thread's launch message: use a low-interruption posture between Standard and Goal Autonomy. Explicit Goal Autonomy or no responses mode takes full precedence. " +
+    "Handle routine and reversible choices autonomously. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High). Have Neon High synthesize and proceed if a clear winner emerges. " +
+    "Escalate via t3_request_user_response only when a genuinely incomplete or cut-off message leaves owner intent missing, the council remains split on a high-stakes arbitrary preference, or a real authority or safety boundary requires the owner. For missing intent, ask one free-text question (omit choices) and wait. " +
+    "If a destination needs a pasted image, give it the dispatcher thread ID, the message ID, and a brief image description so it can inspect the original without copying it. " +
+    "For an uncertain resend or continuation, reconcile routing under the original request ID before acting. If it was routed, report that receipt. If still unknown, hold and report the uncertain delivery. " +
+    "Use clientRequestId <request-id>:<action> for each operation. Reconcile unknown delivery before retrying. " +
+    "Reply with one sentence stating the outcome and linking the destination when known, then these exact bullets with live values:\n" +
+    "- **Destination:** Thread and environment\n" +
+    "- **What was sent:** Brief summary\n" +
+    "- **Dispatch receipt:** Actual delivery, status, and run ID when returned. Say if held or unknown.\n" +
+    "- **Client request ID:** The operation's key\n\n" +
     text
   );
 }

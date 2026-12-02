@@ -464,8 +464,19 @@ const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError)
 
 export interface ComposerDraft {
   readonly importedHistoryCorrelation?: string;
-  readonly orchestratorSubmission?: { readonly messageId: MessageId; readonly text: string };
+  readonly orchestratorSubmission?: {
+    readonly messageId: MessageId;
+    readonly text: string;
+    /** Draft attachments the outbox row takes; they leave this draft only once it is queued. */
+    readonly attachmentIds?: ReadonlyArray<string>;
+  };
   readonly lastOrchestratorRecoveryId?: MessageId;
+  readonly orchestratorFailure?: {
+    readonly messageId: MessageId;
+    readonly text: string;
+    readonly reason: string;
+    readonly attachmentIds?: ReadonlyArray<string>;
+  };
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -549,9 +560,21 @@ const PersistedComposerContextSchema = Schema.Struct({
 const ComposerDraftSchema = Schema.Struct({
   importedHistoryCorrelation: Schema.optional(Schema.String),
   orchestratorSubmission: Schema.optional(
-    Schema.Struct({ messageId: MessageId, text: Schema.String }),
+    Schema.Struct({
+      messageId: MessageId,
+      text: Schema.String,
+      attachmentIds: Schema.optional(Schema.Array(Schema.String)),
+    }),
   ),
   lastOrchestratorRecoveryId: Schema.optional(MessageId),
+  orchestratorFailure: Schema.optional(
+    Schema.Struct({
+      messageId: MessageId,
+      text: Schema.String,
+      reason: Schema.String,
+      attachmentIds: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -768,7 +791,8 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.workspaceSelection === undefined &&
     draft.importedHistoryCorrelation === undefined &&
     draft.orchestratorSubmission === undefined &&
-    draft.lastOrchestratorRecoveryId === undefined
+    draft.lastOrchestratorRecoveryId === undefined &&
+    draft.orchestratorFailure === undefined
   );
 }
 
@@ -1681,79 +1705,170 @@ export function setStickyComposerModelSelection(modelSelection: ModelSelection):
   schedulePersistComposerState();
 }
 
-/** Move an unassigned prompt when the owner chooses its first dispatcher. */
+/** Move an unassigned prompt and its attachments when the owner chooses its first dispatcher. */
 export function assignOrchestratorDraft(from: string, to: string): void {
   updateComposerDrafts((current) => {
     const source = current[from];
     const target = normalizeDraft(current[to]);
-    if (!source?.text || target.text || target.orchestratorSubmission) return current;
+    if (
+      !source ||
+      (!source.text && source.attachments.length === 0) ||
+      target.text ||
+      target.attachments.length > 0 ||
+      target.orchestratorSubmission
+    )
+      return current;
     markComposerDraftReset(from);
     markComposerDraftReset(to);
-    return withComposerDraft(withComposerDraft(current, from, { ...source, text: "" }), to, {
-      ...target,
-      text: source.text,
-    });
+    return withComposerDraft(
+      withComposerDraft(current, from, { ...source, text: "", attachments: [] }),
+      to,
+      { ...target, text: source.text, attachments: source.attachments },
+    );
   });
 }
 
-/** Save a handoff record and consume the submitted text in the same draft write. */
+/**
+ * Save a handoff record and consume the submitted text in the same draft write. Submitted
+ * attachments stay in the draft, which keeps their files owned, until the outbox row exists.
+ */
 export function stageOrchestratorSubmission(
   draftKey: string,
   messageId: MessageId,
   text: string,
+  attachmentIds: ReadonlyArray<string> = [],
 ): boolean {
   const draft = getComposerDraftSnapshot(draftKey);
-  if (!text || draft.orchestratorSubmission || draft.text !== text) return false;
+  if (
+    (!text && attachmentIds.length === 0) ||
+    draft.orchestratorSubmission ||
+    draft.text !== text ||
+    !attachmentIds.every((id) => draft.attachments.some((attachment) => attachment.id === id))
+  )
+    return false;
   markComposerDraftReset(draftKey);
   updateComposerDrafts((current) =>
     withComposerDraft(current, draftKey, {
       ...draft,
       text: "",
-      orchestratorSubmission: { messageId, text },
+      orchestratorSubmission: {
+        messageId,
+        text,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      },
     }),
   );
   return true;
 }
 
 function prependDraftText(text: string, existing: string): string {
+  // A request sent with only attachments has no text to put back.
+  if (!text) return existing;
   return existing ? `${text}\n\n${existing}` : text;
 }
 
-/** A durable outbox row owns the text. Without one, restore the original editor contents. */
+/**
+ * A durable outbox row owns the text and the submitted attachments. Without one, restore the
+ * original editor contents; the attachments never left the draft.
+ */
 export function finishOrchestratorSubmission(
   draftKey: string,
   messageId: MessageId,
   queued: boolean,
 ): void {
+  let released: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const draft = current[draftKey];
     if (!draft || draft.orchestratorSubmission?.messageId !== messageId) return current;
     const submission = draft.orchestratorSubmission;
+    const submittedIds = new Set(queued ? submission.attachmentIds : []);
+    released = draft.attachments.filter((attachment) => submittedIds.has(attachment.id));
     if (!queued) markComposerDraftReset(draftKey);
     return withComposerDraft(current, draftKey, {
       ...draft,
       text: queued ? draft.text : prependDraftText(submission.text, draft.text),
+      // Attachments pasted during the handoff belong to the next request.
+      attachments:
+        released.length === 0
+          ? draft.attachments
+          : draft.attachments.filter((attachment) => !submittedIds.has(attachment.id)),
       orchestratorSubmission: undefined,
     });
   });
+  // The outbox row references these files; the sweep removes only what nothing owns.
+  scheduleUnusedComposerAttachmentCleanup(released);
 }
 
-/** Retain the last recovery ID until the per-thread outbox has moved past that message. */
+/**
+ * Retain the last recovery ID until the per-thread outbox has moved past that message.
+ * Attachments are restored without the send cap, so the composer asks for trimming instead.
+ */
 export function recoverOrchestratorSubmission(
   draftKey: string,
   messageId: MessageId,
   text: string,
+  attachments: ReadonlyArray<DraftComposerAttachment> = [],
+  reason?: string,
 ): void {
   updateComposerDrafts((current) => {
     const draft = normalizeDraft(current[draftKey]);
     if (draft.lastOrchestratorRecoveryId === messageId) return current;
     markComposerDraftReset(draftKey);
+    const restored = attachments.filter(
+      (attachment) => !draft.attachments.some((existing) => existing.id === attachment.id),
+    );
     return withComposerDraft(current, draftKey, {
       ...draft,
       text: prependDraftText(text, draft.text),
+      attachments: restored.length === 0 ? draft.attachments : [...draft.attachments, ...restored],
       lastOrchestratorRecoveryId: messageId,
+      ...(reason === undefined
+        ? {}
+        : {
+            orchestratorFailure: {
+              messageId,
+              text,
+              reason,
+              ...(restored.length > 0 ? { attachmentIds: restored.map(({ id }) => id) } : {}),
+            },
+          }),
     });
   });
+}
+
+export function dismissOrchestratorFailure(
+  draftKey: string,
+  messageId: MessageId,
+  clearContent = false,
+): void {
+  let removed: ReadonlyArray<DraftComposerAttachment> = [];
+  updateComposerDrafts((current) => {
+    const draft = current[draftKey];
+    if (draft?.orchestratorFailure?.messageId !== messageId) return current;
+    const failure = draft.orchestratorFailure;
+    if (!clearContent) {
+      return withComposerDraft(current, draftKey, { ...draft, orchestratorFailure: undefined });
+    }
+    if (draft.orchestratorSubmission) return current;
+    abortComposerDraftOperations(draftKey);
+    markComposerDraftReset(draftKey);
+    const prefix = failure.text + "\n\n";
+    const text = !failure.text
+      ? draft.text
+      : draft.text.startsWith(prefix)
+        ? draft.text.slice(prefix.length)
+        : "";
+    const restoredIds = new Set(failure.attachmentIds);
+    removed = draft.attachments.filter((attachment) => restoredIds.has(attachment.id));
+    return withComposerDraft(current, draftKey, {
+      ...draft,
+      text,
+      context: referencedComposerContext(text, draft.context),
+      attachments: draft.attachments.filter((attachment) => !restoredIds.has(attachment.id)),
+      orchestratorFailure: undefined,
+    });
+  });
+  scheduleUnusedComposerAttachmentCleanup(removed);
 }
 
 export function setComposerDraftText(draftKey: string, value: string): void {

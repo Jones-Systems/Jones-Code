@@ -1,3 +1,8 @@
+import {
+  GetSourceReadGrantsRpc,
+  SetSourceReadGrantRpc,
+  WORKSPACE_INSPECTION_RPC_METHODS,
+} from "./jones/workspaceInspectionRpc.ts";
 import { WorkspaceRetirementAction } from "./jones/workspaceRetirement.ts";
 import {
   CheckRepoFreshnessHealthRpc,
@@ -669,6 +674,7 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  ...WORKSPACE_INSPECTION_RPC_METHODS,
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
   threadHandoffOptions: "threadHandoff.options",
@@ -2759,6 +2765,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
+  GetSourceReadGrantsRpc,
+  SetSourceReadGrantRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,

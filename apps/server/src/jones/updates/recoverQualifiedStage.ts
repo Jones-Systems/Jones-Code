@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - Standalone native recovery boundary shares the launcher's filesystem-only protocol.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -385,7 +386,7 @@ export async function applyQualifiedStageRecovery(
     const fresh = await inspect(plan.input, api);
     if (!same(plan, fresh)) throw new Error("Recovery plan preimage changed; inspect again.");
     const directory = NodePath.join(plan.binding.baseDir, "runtime", "jones-stage-recoveries");
-    await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(directory, { recursive: true });
     if ((await NodeFSP.realpath(directory)) !== directory)
       throw new Error("Recovery operation directory is not canonical.");
     const path = NodePath.join(directory, `${plan.input.operationId}.json`);

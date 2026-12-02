@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./jones/workspaceInspection": {
+      "types": "./src/jones/workspaceInspection/state.ts",
+      "import": "./src/jones/workspaceInspection/state.ts"
+    },
     "./pull-request-diff-fold": {
       "types": "./src/pullRequestDiffFold.ts",
       "default": "./src/pullRequestDiffFold.ts"

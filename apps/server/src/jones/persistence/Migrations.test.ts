@@ -512,7 +512,8 @@ it.effect(
           [177, "DirectRemoteChildSends"],
           [178, "RemoteAdmissionQuestionAnswers"],
           [179, "ThreadLinkMirrorRevision"],
-          [180, "SlotPools"],
+          [180, "PeerLinkSourceReadGrants"],
+          [181, "SlotPools"],
         ],
       );
       assert.deepStrictEqual(
@@ -774,7 +775,8 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [177, "DirectRemoteChildSends"],
       [178, "RemoteAdmissionQuestionAnswers"],
       [179, "ThreadLinkMirrorRevision"],
-      [180, "SlotPools"],
+      [180, "PeerLinkSourceReadGrants"],
+      [181, "SlotPools"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

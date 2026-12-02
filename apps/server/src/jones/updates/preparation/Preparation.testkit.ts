@@ -123,7 +123,9 @@ export async function makePreparationHome(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-preparation-test-")),
   );
   const base = NodePath.join(root, "home");
-  const active = NodePath.join(base, "runtime", "versions", activeReceipt.version);
+  const runtime = NodePath.join(base, "runtime");
+  await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
+  const active = NodePath.join(runtime, "versions", activeReceipt.version);
   await writePayload(active, { darwin: activeReceipt.platform === "darwin" });
   await NodeFSP.writeFile(
     NodePath.join(active, QUALIFIED_RUNTIME_RECEIPT),

@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
@@ -9,16 +10,22 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeRawThreadShell } from "../../test-fixtures";
-import { orchestratorOptionsKey, orchestratorRequest, recoverOrchestratorDraft } from "./draft";
+import {
+  orchestratorOptionsKey,
+  orchestratorRequest,
+  readOrchestratorRequest,
+  recoverOrchestratorDraft,
+} from "./draft";
 import {
   adjacentOrchestratorThread,
-  FINISHED_WINDOW_MS,
+  nextFinishedExpiry,
   orchestratorQueues,
   orchestratorThreadRef,
 } from "./queues";
 
 const now = Date.parse("2026-11-27T19:00:00.000Z");
 const at = (age: number) => DateTime.makeUnsafe(now - age);
+const threeHours = 10_800_000;
 
 function thread(
   id: string,
@@ -39,16 +46,19 @@ function thread(
 }
 
 describe("mobile Orchestrator queues", () => {
-  it("orders by recorded completion and keeps a visited thread eligible until the hour expires", () => {
+  it("orders by recorded completion and keeps a visited thread eligible until three hours", () => {
     const earlier = thread("earlier", 1_000, { lastVisitedAt: at(0) });
     const latest = thread("latest", 500);
     const legacy = thread("legacy-unknown-end", null);
-    const expired = thread("expired", FINISHED_WINDOW_MS);
+    const oldest = thread("oldest", threeHours - 1_000);
+    const expired = thread("expired", threeHours);
     const queued = thread("queued", 100);
-    const ts = [earlier, latest, legacy, expired, queued];
+    const ts = [earlier, expired, latest, legacy, oldest, queued];
     const queue = (time: number) => orchestratorQueues(ts, time, (row) => row === queued).done;
-    expect(queue(now)).toEqual([latest, earlier]);
-    expect(queue(now + FINISHED_WINDOW_MS - 1_000)).toEqual([latest]);
+    expect(queue(now)).toEqual([latest, earlier, oldest]);
+    expect(nextFinishedExpiry(ts, now)).toBe(now + 1_000);
+    expect(queue(now + 1_000)).toEqual([latest, earlier]);
+    expect(queue(now + threeHours - 1_000)).toEqual([latest]);
   });
 
   it("puts approvals, questions, and rolled-up child requests in Input first", () => {
@@ -69,6 +79,30 @@ describe("mobile Orchestrator queues", () => {
     expect(result.done).toEqual([]);
   });
 
+  it("keeps an active dispatcher question visible and sorts by when the question was asked", () => {
+    const olderQuestion = thread("older-question", null, {
+      updatedAt: at(0),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("older"),
+        kind: "user_input",
+        createdAt: at(3_000),
+      },
+    });
+    const dispatcher = thread("dispatcher", null, {
+      status: "waiting",
+      activeRunId: RunId.make("dispatching"),
+      updatedAt: at(1_000),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("routing-question"),
+        kind: "user_input",
+        createdAt: at(1_000),
+      },
+    });
+    const result = orchestratorQueues([olderQuestion, dispatcher], now, () => false);
+    expect(result.input).toEqual([dispatcher, olderQuestion]);
+    expect(result.done).toEqual([]);
+  });
+
   it("skips removed rows on swipe and keeps identical thread ids on different environments distinct", () => {
     const a = orchestratorThreadRef(thread("same", 0));
     const b = orchestratorThreadRef(thread("same", 1, {}, "remote"));
@@ -85,9 +119,37 @@ describe("mobile Orchestrator queues", () => {
   it("includes routing instructions and preserves dictated punctuation and line breaks", () => {
     const text = "Check the open request.\nThen let me know where it went.";
     const request = orchestratorRequest(text, "command-routing-1");
-    expect(request).toContain("Workstream");
-    expect(request).toContain("command-routing-1");
+    expect(request).toContain("t3_thread_send with their existing settings");
+    expect(request).toContain("t3_thread_launch with Gemini Mode");
+    expect(request).toContain(
+      "Hold dispatch and report any unresolved route or unavailable Gemini model",
+    );
+    expect(request.match(/^- \*\*.+?:\*\*/gm)).toEqual([
+      "- **Destination:**",
+      "- **What was sent:**",
+      "- **Dispatch receipt:**",
+      "- **Client request ID:**",
+    ]);
+    expect(request).toContain(
+      "Actual delivery, status, and run ID when returned. Say if held or unknown.",
+    );
+    expect(readOrchestratorRequest(request)).toEqual({ id: "command-routing-1", text });
     expect(recoverOrchestratorDraft(request)).toBe(text);
     expect(recoverOrchestratorDraft(text)).toBe(text);
+  });
+
+  it("keeps recovering requests stored by the original mobile composer", () => {
+    const oldRequest = [
+      "Handle the following owner request as the Jones Code Orchestrator. ",
+      "Jones mobile routing request v1: old-command",
+      "Use the Jones Code thread and Workstream tools to resolve the destination from current evidence.",
+      "",
+      "First paragraph.\n\nSecond paragraph.",
+    ].join("\n");
+    expect(readOrchestratorRequest(oldRequest)).toEqual({
+      id: "old-command",
+      text: "First paragraph.\n\nSecond paragraph.",
+    });
+    expect(recoverOrchestratorDraft(oldRequest)).toBe("First paragraph.\n\nSecond paragraph.");
   });
 });

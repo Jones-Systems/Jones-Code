@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -130,12 +131,13 @@ vi.mock("./session", () => ({
   sessionHasScope: () => harness.canOperate,
 }));
 
-vi.mock("./use-thread-outbox", async () => {
+vi.mock("./shell", () => ({ environmentShell: {} }));
+
+vi.mock("./use-thread-outbox", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./use-thread-outbox")>();
   const { Atom } = await import("effect/reactivity");
   return {
-    editingQueuedMessageIdsAtom: Atom.make<Record<string, boolean>>({}).pipe(Atom.keepAlive),
-    dispatchingQueuedMessageIdsAtom: Atom.make({}).pipe(Atom.keepAlive),
-    retryingQueuedMessageIdsAtom: Atom.make({}).pipe(Atom.keepAlive),
+    ...actual,
     threadOutboxShellStatusesAtom: Atom.make(new Map()),
   };
 });
@@ -163,8 +165,15 @@ vi.mock("./thread-outbox", async () => {
 });
 
 import * as Option from "effect/Option";
-import { orchestratorDraftKey, orchestratorRequest } from "../jones/mobileOrchestrator/draft";
-import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
+import {
+  orchestratorDraftKey,
+  orchestratorRecoveryDraftKey,
+  orchestratorRequest,
+} from "../jones/mobileOrchestrator/draft";
+import {
+  reconcileOrchestratorDraftSubmissions,
+  removeUnknownOrchestratorMessage,
+} from "../jones/mobileOrchestrator/draftSubmission";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
@@ -173,7 +182,7 @@ import { clearThreadComposerError, threadComposerErrorsAtom } from "./thread-com
 import * as composerDrafts from "./use-composer-drafts";
 import { startComposerDraftOperation } from "./composerDraftOperations";
 import { recoverFailedThreadDraft } from "./recover-failed-thread-draft";
-import { editingQueuedMessageIdsAtom } from "./use-thread-outbox";
+import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
 import {
   buildQueuedThreadCreationStartTurnInput,
   completeQueuedMessageDelivery,
@@ -1155,6 +1164,11 @@ describe("thread outbox recovery rollback", () => {
       );
       const recovered = composerDrafts.getComposerDraftSnapshot(draftKey);
       expect(recovered.text).toBe(prompt);
+      expect(recovered.orchestratorFailure).toEqual({
+        messageId: message.messageId,
+        text: prompt,
+        reason: "rejected",
+      });
       expect(recovered.runtimeMode).toBeUndefined();
       expect(recovered.modelSelection).toBeUndefined();
       expect(remainingMessages()).toEqual([]);
@@ -1165,9 +1179,14 @@ describe("thread outbox recovery rollback", () => {
     }),
   );
 
-  it.each([false, true])(
-    "reconciles a saved draft handoff after restart (queued: %s)",
-    async (queued) => {
+  it.each([
+    { queued: false, recovery: false },
+    { queued: true, recovery: false },
+    { queued: false, recovery: true },
+    { queued: true, recovery: true },
+  ])(
+    "reconciles a saved draft handoff after restart (queued: $queued, recovery: $recovery)",
+    async ({ queued, recovery }) => {
       const text = "Send this prompt just once";
       const message: QueuedThreadMessage = {
         ...queuedMessage({
@@ -1176,7 +1195,7 @@ describe("thread outbox recovery rollback", () => {
         }),
         fromOrchestrator: true,
       };
-      const key = orchestratorDraftKey(message);
+      const key = recovery ? orchestratorRecoveryDraftKey(message) : orchestratorDraftKey(message);
       await composerDrafts.waitForComposerDraftsLoaded();
       composerDrafts.setComposerDraftText(key, text);
       expect(composerDrafts.stageOrchestratorSubmission(key, message.messageId, text)).toBe(true);
@@ -1202,6 +1221,152 @@ describe("thread outbox recovery rollback", () => {
       expect(remainingMessages()).toEqual(queued ? [message] : []);
     },
   );
+
+  it("clears only the exact unconfirmed row when delivery is idle", async () => {
+    const { issuance: _issuance, ...legacy } = queuedMessage({
+      messageId: "unknown-orchestrator",
+      text: "Still unconfirmed",
+    });
+    const message = { ...legacy, fromOrchestrator: true as const };
+    await harness.manager.enqueue(message);
+    const originalRevision = harness.manager.revisionOf(message.messageId);
+    await harness.manager.update({ ...message, text: "Newer payload" }, originalRevision);
+    expect(await removeUnknownOrchestratorMessage(message, originalRevision)).toBe(false);
+    expect(harness.removeOutboxMessage).not.toHaveBeenCalled();
+    const [current] = remainingMessages();
+    if (!current) throw new Error("The replacement row was removed");
+    const revision = harness.manager.revisionOf(current.messageId);
+    appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, { [current.messageId]: true });
+    try {
+      expect(await removeUnknownOrchestratorMessage(current, revision)).toBe(false);
+    } finally {
+      appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
+    }
+    expect(await removeUnknownOrchestratorMessage(current, revision)).toBe(true);
+    expect(remainingMessages()).toEqual([]);
+  });
+
+  const orchestratorImage = (id: string) => ({
+    id,
+    type: "image" as const,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    sizeBytes: 1,
+    dataUrl: "data:image/png;base64,AA==",
+    previewUri: "data:image/png;base64,AA==",
+  });
+
+  it.each([false, true])(
+    "hands only the submitted Orchestrator images to the outbox (queued: %s)",
+    async (queued) => {
+      const submitted = orchestratorImage(`submitted-${queued}`);
+      const pastedLater = orchestratorImage(`later-${queued}`);
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: `orchestrator-images-${queued}`,
+          text: orchestratorRequest("", "route-images"),
+        }),
+        attachments: [submitted],
+        fromOrchestrator: true,
+      };
+      const key = orchestratorDraftKey(message);
+      await composerDrafts.waitForComposerDraftsLoaded();
+      composerDrafts.appendComposerDraftAttachments(key, [submitted]);
+      // A request needs content, and may only take attachments its draft holds.
+      expect(composerDrafts.stageOrchestratorSubmission(key, message.messageId, "")).toBe(false);
+      expect(
+        composerDrafts.stageOrchestratorSubmission(key, message.messageId, "", ["missing"]),
+      ).toBe(false);
+      expect(
+        composerDrafts.stageOrchestratorSubmission(key, message.messageId, "", [submitted.id]),
+      ).toBe(true);
+      // The staged image keeps its draft owner until the outbox row exists.
+      expect(composerDrafts.getComposerDraftSnapshot(key).attachments).toEqual([submitted]);
+      composerDrafts.appendComposerDraftAttachments(key, [pastedLater]);
+      composerDrafts.setComposerDraftText(key, "Next request");
+      await composerDrafts.flushComposerDrafts();
+      if (queued) await harness.manager.enqueue(message);
+
+      appAtomRegistry.set(
+        composerDrafts.composerDraftsAtom,
+        composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument()).drafts,
+      );
+      await reconcileOrchestratorDraftSubmissions(true);
+      const saved = composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument())
+        .drafts[key];
+      expect(saved?.orchestratorSubmission).toBeUndefined();
+      expect(saved?.attachments).toEqual(queued ? [pastedLater] : [submitted, pastedLater]);
+      expect(saved?.text).toBe("Next request");
+      expect(remainingMessages()).toEqual(queued ? [message] : []);
+    },
+  );
+
+  it.effect("returns a rejected Orchestrator request's images to its draft", () =>
+    Effect.gen(function* () {
+      const sent = orchestratorImage("sent-image");
+      const drafted = orchestratorImage("drafted-image");
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: "mobile-router-images",
+          text: orchestratorRequest("Route this screenshot.", "route-2"),
+        }),
+        attachments: [sent],
+        fromOrchestrator: true,
+      };
+      const draftKey = orchestratorDraftKey(message);
+      appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+        [draftKey]: {
+          text: "",
+          attachments: Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }, (_, index) =>
+            orchestratorImage(`full-${index}`),
+          ),
+        },
+      });
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+
+      // The draft cannot exceed what one message may carry, so the request waits in the outbox.
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("blocked");
+      expect(remainingMessages()).toEqual([message]);
+
+      appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+        [draftKey]: { text: "Next request", attachments: [drafted] },
+      });
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      const recovered = composerDrafts.getComposerDraftSnapshot(draftKey);
+      expect(recovered.text).toBe("Route this screenshot.\n\nNext request");
+      expect(recovered.attachments).toEqual([drafted, sent]);
+      expect(remainingMessages()).toEqual([]);
+      composerDrafts.dismissOrchestratorFailure(draftKey, MessageId.make("stale"), true);
+      expect(composerDrafts.getComposerDraftSnapshot(draftKey)).toEqual(recovered);
+      composerDrafts.dismissOrchestratorFailure(draftKey, message.messageId, true);
+      expect(composerDrafts.getComposerDraftSnapshot(draftKey)).toMatchObject({
+        text: "Next request",
+        attachments: [drafted],
+        lastOrchestratorRecoveryId: message.messageId,
+        orchestratorFailure: undefined,
+      });
+    }),
+  );
+
+  it("moves an unassigned Orchestrator draft's images to its first dispatcher", () => {
+    const image = orchestratorImage("unassigned-image");
+    const from = "mobile-orchestrator:draft";
+    const to = orchestratorDraftKey({ environmentId: "environment-1", threadId: "thread-1" });
+    appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+      [from]: { text: "", attachments: [image] },
+    });
+    composerDrafts.assignOrchestratorDraft(from, to);
+    expect(composerDrafts.getComposerDraftSnapshot(from).attachments).toEqual([]);
+    expect(composerDrafts.getComposerDraftSnapshot(to).attachments).toEqual([image]);
+
+    // A dispatcher that already holds a draft keeps it.
+    appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+      [from]: { text: "", attachments: [image] },
+      [to]: { text: "", attachments: [orchestratorImage("kept-image")] },
+    });
+    composerDrafts.assignOrchestratorDraft(from, to);
+    expect(composerDrafts.getComposerDraftSnapshot(from).attachments).toEqual([image]);
+  });
 
   it.effect("keeps the draft unchanged when a standalone goal command is rejected", () =>
     Effect.gen(function* () {

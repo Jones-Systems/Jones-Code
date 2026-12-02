@@ -1,0 +1,71 @@
+import { useGT } from "gt-react-native";
+import { useState } from "react";
+import { Pressable, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { Button } from "../../components/ui/Button";
+
+interface RecoveryAction {
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly disabled?: boolean;
+}
+
+export function OrchestratorRecoveryNotice(props: {
+  readonly title: string;
+  readonly text: string;
+  readonly detail?: string;
+  readonly actions: ReadonlyArray<RecoveryAction>;
+  readonly onDismiss: () => void;
+}) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View className="gap-2 rounded-2xl bg-grouped-card p-3">
+      <View className="flex-row items-start gap-2">
+        <Pressable
+          accessibilityRole={props.text ? "button" : undefined}
+          accessibilityState={props.text ? { expanded } : undefined}
+          accessibilityHint={props.text ? gt("Show or hide the full message") : undefined}
+          className="min-w-0 flex-1 gap-1"
+          onPress={props.text ? () => setExpanded((current) => !current) : undefined}
+        >
+          <Text accessibilityLiveRegion="polite" className="font-t3-medium text-foreground">
+            {props.title}
+          </Text>
+          {props.text ? (
+            <Text
+              className="text-sm text-foreground-muted"
+              numberOfLines={expanded ? undefined : 2}
+            >
+              {props.text}
+            </Text>
+          ) : null}
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Dismiss notice")}
+          hitSlop={10}
+          className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
+          onPress={props.onDismiss}
+        >
+          <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      </View>
+      {props.detail ? <Text className="text-sm text-foreground-muted">{props.detail}</Text> : null}
+      <View className="flex-row flex-wrap gap-2">
+        {props.actions.map((action, index) => (
+          <Button
+            key={action.label}
+            label={action.label}
+            tone={index === 0 ? "secondary" : "text"}
+            size="compact"
+            disabled={action.disabled}
+            onPress={action.onPress}
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
