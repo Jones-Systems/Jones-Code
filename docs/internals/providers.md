@@ -175,6 +175,19 @@ with a readable, current version.
 
 ## Protocol traps
 
+Save the Codex tier through thread configuration, then read the configuration
+revision and active run, attempt, and runtime generation. Pass that evidence
+to `t3_thread_apply_service_tier` on the server that owns the run. The action
+reports the saved tier, the live request outcome, and any tier Codex reported
+in `thread/settings/updated`. The run's captured selection remains its admission
+record.
+
+Choose `queue_continuation` to queue “Continue your work” at the ordinary turn
+boundary when Codex reports that the settings method is unsupported. The queue
+uses the captured saved selection and follows the thread's normal start and Stop
+rules. An ambiguous native outcome produces no fallback, and a queued receipt
+does not attest to the next run's effective tier.
+
 Restart recovery reuses the saved Codex conversation and sends the recorded
 continuation instruction as turn input. `thread/resume` alone does not establish
 an application-owned turn, and Codex rejects `turn/start` with empty input.

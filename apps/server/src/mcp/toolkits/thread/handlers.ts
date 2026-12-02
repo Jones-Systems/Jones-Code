@@ -307,6 +307,24 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
+  t3_thread_apply_service_tier: writesThread((input) =>
+    Effect.gen(function* () {
+      const { scope } = yield* readMessageWritableThread(input.threadId);
+      const configuration = yield* Effect.serviceOption(
+        ThreadSelfConfiguration.ThreadSelfConfiguration,
+      );
+      if (Option.isNone(configuration)) return yield* unavailable();
+      return yield* configuration.value.applyLiveServiceTier(input, scope).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Live service-tier application refused: ${error.reason}. Read t3_thread_configure for current evidence.`,
+            }),
+        ),
+      );
+    }),
+  ),
   t3_pending_request: McpToolAccess.either(
     (input) => input.action !== "respond",
     McpToolAccess.reads((input) =>

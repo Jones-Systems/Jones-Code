@@ -458,6 +458,7 @@ it.effect(
             : Effect.succeed(evidence);
         },
         save: () => Effect.die("The configuration read must never save."),
+        applyLiveServiceTier: () => Effect.die("The configuration read must never apply a tier."),
       });
       const read = yield* env.invoke("t3_thread_configure", {});
       expect(read.isFailure).toBe(false);

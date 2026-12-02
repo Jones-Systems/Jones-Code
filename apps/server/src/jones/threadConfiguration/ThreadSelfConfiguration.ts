@@ -2,6 +2,9 @@ import {
   THREAD_SELF_CONFIGURATION_APPLICATION,
   CommandId,
   EventId,
+  MessageId,
+  type LiveCodexServiceTierInput,
+  type LiveCodexServiceTierResult,
   type ThreadId,
   type OrchestrationV2DomainEvent,
   ThreadSelfConfigurationInput,
@@ -26,6 +29,11 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Locks from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import {
+  DispatchModeLimit,
+  exceededDispatchModeLimit,
+} from "../../orchestration-v2/DispatchModeLimit.ts";
 import * as Registry from "../../provider/ProviderRegistry.ts";
 import * as Settings from "../../serverSettings.ts";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
@@ -35,6 +43,7 @@ import {
 } from "../nativeCreation/NativeCreationPreparation.ts";
 import { selectionAdmissionReason } from "./selectionAdmission.ts";
 import { readSelectionEventRevision } from "./selectionRevision.ts";
+import { liveTierTarget } from "./liveServiceTier.ts";
 
 export class ThreadSelfConfigurationError extends Schema.TaggedError<ThreadSelfConfigurationError>()(
   "ThreadSelfConfigurationError",
@@ -70,6 +79,10 @@ export class ThreadSelfConfiguration extends Context.Service<
       input: ThreadSelfConfigurationInput,
       scope: McpInvocationScope,
     ) => Effect.Effect<ThreadSelfConfigurationResult, ThreadSelfConfigurationError>;
+    readonly applyLiveServiceTier: (
+      input: LiveCodexServiceTierInput,
+      scope: McpInvocationScope,
+    ) => Effect.Effect<LiveCodexServiceTierResult, ThreadSelfConfigurationError>;
   }
 >()("t3/jones/threadConfiguration/ThreadSelfConfiguration") {}
 
@@ -83,6 +96,9 @@ const make = Effect.gen(function* () {
   const registry = yield* Effect.serviceOption(Registry.ProviderRegistry);
   const settings = yield* Settings.ServerSettingsService;
   const transitions = yield* Switch.ProviderSwitchServiceV2;
+  const orchestrator = Option.getOrUndefined(
+    yield* Effect.serviceOption(Orchestrator.OrchestratorV2),
+  );
   const sql = yield* SqlClient.SqlClient;
   const ownerSelections = makeOwnerSelectionStore(sql, makeJonesTablePresence(sql));
   const crypto = yield* SecureRandom.SecureRandom;
@@ -350,7 +366,152 @@ const make = Effect.gen(function* () {
         : new ThreadSelfConfigurationError({ reason: "state_unavailable" }),
     ),
   );
-  return ThreadSelfConfiguration.of({ read, save });
+  const applyLiveServiceTier = Effect.fn("ThreadSelfConfiguration.applyLiveServiceTier")(
+    function* (input: LiveCodexServiceTierInput, scope: McpInvocationScope) {
+      const { threadId, runId, attemptId, serviceTier } = input;
+      if (!scope.capabilities.has("orchestration") || scope.client?.linked === true)
+        return yield* new ThreadSelfConfigurationError({ reason: "caller_unavailable" });
+      const key = digest(canonical({ version: 1, input }));
+      const commandId = CommandId.make(`jones:live-tier-continuation:${key}`);
+      const messageId = MessageId.make(`jones:live-tier-continuation:${key}`);
+      const base = { runId, attemptId, savedTier: serviceTier };
+      const recorded = yield* sink.readByCommandId({ commandId }).pipe(Stream.runCollect);
+      const accepted = recorded.find(
+        ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
+      );
+      if (accepted !== undefined)
+        return {
+          ...base,
+          liveRequest: "unsupported",
+          providerObservedTier: null,
+          rollover: "queued",
+          continuation: { sequence: recorded.at(-1)!.sequence, messageId },
+        } satisfies LiveCodexServiceTierResult;
+      const readTarget = Effect.fn("ThreadSelfConfiguration.readLiveTierTarget")(function* () {
+        const projection = yield* projections.getThreadRecords(threadId, [
+          "runs",
+          "attempts",
+          "providerThreads",
+        ]);
+        const target = liveTierTarget(projection, input);
+        const limit = yield* DispatchModeLimit;
+        const startedModes = projection.attempts.find(({ id }) => id === attemptId)?.startedModes;
+        if (
+          target === null ||
+          (limit !== undefined &&
+            (exceededDispatchModeLimit(limit, target.thread) !== undefined ||
+              (startedModes !== undefined &&
+                exceededDispatchModeLimit(limit, startedModes) !== undefined))) ||
+          (yield* revision(threadId)) !== input.expectedConfigurationRevision ||
+          (yield* projections.hasRunInterruptRequest(threadId, runId))
+        )
+          return null;
+        return { ...target, runs: projection.runs };
+      });
+      const native = yield* locks.withLock(
+        threadId,
+        Effect.scoped(
+          Effect.gen(function* () {
+            const target = yield* readTarget();
+            if (target === null)
+              return yield* new ThreadSelfConfigurationError({ reason: "execution_changed" });
+            const resident = yield* sessions.get(target.providerSessionId, {
+              touchActivity: false,
+              controlScope: yield* Effect.scope,
+            });
+            if (Option.isNone(resident) || resident.value.driver !== "codex")
+              return yield* new ThreadSelfConfigurationError({ reason: "execution_changed" });
+            const apply = resident.value.applyLiveServiceTier;
+            const liveRequest =
+              apply === undefined
+                ? ("unsupported" as const)
+                : yield* apply({
+                    providerThread: target.provider,
+                    runId,
+                    attemptId,
+                    serviceTier,
+                    configurationRevision: input.expectedConfigurationRevision,
+                  });
+            return { liveRequest, selection: target.thread.modelSelection };
+          }),
+        ),
+      );
+      if (native.liveRequest !== "unsupported" || input.onUnsupported === "leave_running")
+        return {
+          ...base,
+          liveRequest: native.liveRequest,
+          providerObservedTier: native.liveRequest === "confirmed" ? serviceTier : null,
+          rollover:
+            input.onUnsupported === "leave_running"
+              ? "not_requested"
+              : native.liveRequest === "confirmed"
+                ? "not_needed"
+                : "withheld",
+          continuation: null,
+        } satisfies LiveCodexServiceTierResult;
+      const queue = orchestrator?.queueLiveTierContinuation;
+      const continuation =
+        queue === undefined
+          ? null
+          : yield* queue(
+              {
+                type: "message.dispatch",
+                commandId,
+                threadId,
+                messageId,
+                text: "Continue your work",
+                attachments: [],
+                createdBy: "agent",
+                creationSource: "mcp",
+                ...(scope.thread === undefined ? {} : { senderThreadId: scope.thread.threadId }),
+                modelSelection: native.selection,
+                dispatchMode: { type: "queue_after_active" },
+                explicitQueue: true,
+                queuedToolBoundaryEligible: false,
+              },
+              runId,
+              readTarget().pipe(
+                Effect.map(
+                  (target) =>
+                    target !== null &&
+                    !target.thread.threadMessagesBlocked &&
+                    target.thread.snoozedUntil == null &&
+                    target.runs.every(
+                      (run) =>
+                        run.id === runId ||
+                        !["queued", "preparing", "starting", "running", "waiting"].includes(
+                          run.status,
+                        ),
+                    ),
+                ),
+                Effect.orElseSucceed(() => false),
+              ),
+            ).pipe(
+              Effect.map((result) =>
+                result === null ? null : { sequence: result.sequence, messageId },
+              ),
+              Effect.orElseSucceed(() => "unconfirmed" as const),
+            );
+      return {
+        ...base,
+        liveRequest: "unsupported",
+        providerObservedTier: null,
+        rollover:
+          continuation === null
+            ? "refused"
+            : continuation === "unconfirmed"
+              ? "unconfirmed"
+              : "queued",
+        continuation: continuation === "unconfirmed" ? null : continuation,
+      } satisfies LiveCodexServiceTierResult;
+    },
+    Effect.mapError((error) =>
+      isConfigurationError(error)
+        ? error
+        : new ThreadSelfConfigurationError({ reason: "state_unavailable" }),
+    ),
+  );
+  return ThreadSelfConfiguration.of({ read, save, applyLiveServiceTier });
 });
 export const layer = Layer.effect(ThreadSelfConfiguration, make).pipe(
   Layer.provide(NodeCrypto.layer),

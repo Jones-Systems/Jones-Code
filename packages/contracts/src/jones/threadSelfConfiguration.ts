@@ -4,6 +4,7 @@ import { ProviderInstanceId } from "../providerInstance.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import {
   NonNegativeInt,
+  MessageId,
   RunId,
   RunAttemptId,
   ProviderThreadId,
@@ -37,6 +38,40 @@ export const ThreadConfigurationEvidence = Schema.Struct({
   ),
 });
 export type ThreadConfigurationEvidence = typeof ThreadConfigurationEvidence.Type;
+
+export const LiveCodexServiceTierInput = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  attemptId: RunAttemptId,
+  runtimeGeneration: TrimmedNonEmptyString,
+  expectedConfigurationRevision: NonNegativeInt,
+  serviceTier: Schema.Literals(["default", "ultrafast"]),
+  onUnsupported: Schema.Literals(["leave_running", "queue_continuation"]),
+});
+export type LiveCodexServiceTierInput = typeof LiveCodexServiceTierInput.Type;
+
+export const LiveCodexServiceTierResult = Schema.Struct({
+  runId: RunId,
+  attemptId: RunAttemptId,
+  savedTier: LiveCodexServiceTierInput.fields.serviceTier,
+  liveRequest: Schema.Literals(["confirmed", "unsupported", "unconfirmed", "stale"]),
+  providerObservedTier: Schema.NullOr(Schema.String),
+  rollover: Schema.Literals([
+    "not_requested",
+    "not_needed",
+    "queued",
+    "refused",
+    "withheld",
+    "unconfirmed",
+  ]),
+  continuation: Schema.NullOr(
+    Schema.Struct({
+      sequence: NonNegativeInt,
+      messageId: MessageId,
+    }),
+  ),
+});
+export type LiveCodexServiceTierResult = typeof LiveCodexServiceTierResult.Type;
 
 export const ThreadSelfConfigurationInput = Schema.Struct({
   clientRequestId: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),

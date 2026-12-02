@@ -7591,17 +7591,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }).pipe(Effect.orDie),
         );
 
+        const tierObservations = new Map<
+          string,
+          {
+            producer: CodexRuntimeProducer;
+            tier: string;
+            observed: string | null;
+            reported: Deferred.Deferred<void>;
+          }
+        >();
         yield* client.handleServerNotification("thread/settings/updated", (payload) =>
-          Effect.sync(() => reroutedThreads.delete(payload.threadId)).pipe(
-            Effect.andThen(
-              updateSubagentSelection(
-                payload.threadId,
-                payload.threadSettings.model,
-                payload.threadSettings.effort,
-                payload.threadSettings.serviceTier,
-              ),
-            ),
-          ),
+          Effect.gen(function* () {
+            const pending = tierObservations.get(payload.threadId);
+            if (pending !== undefined && pending.producer === (yield* CodexProducerContext)) {
+              pending.observed = payload.threadSettings.serviceTier ?? null;
+              if (pending.tier === pending.observed)
+                yield* Deferred.succeed(pending.reported, undefined);
+            }
+            reroutedThreads.delete(payload.threadId);
+            yield* updateSubagentSelection(
+              payload.threadId,
+              payload.threadSettings.model,
+              payload.threadSettings.effort,
+              payload.threadSettings.serviceTier,
+            );
+          }),
         );
         yield* client.handleServerNotification("model/rerouted", (payload) =>
           Effect.gen(function* () {
@@ -12090,6 +12104,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }
         });
 
+        const liveTierResults = new WeakMap<
+          ActiveCodexTurnContext,
+          {
+            revision: number;
+            result: "confirmed" | "unsupported" | "unconfirmed";
+          }
+        >();
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
           instanceId: adapterOptions.instanceId,
           driver: CODEX_PROVIDER,
@@ -12832,6 +12853,125 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const threadId = providerThread.nativeThreadRef?.nativeId;
             if (threadId != null) yield* applyServiceTier(threadId, modelSelection);
           }),
+          applyLiveServiceTier: Effect.fn("CodexAdapterV2.applyLiveServiceTier")(
+            function* (change) {
+              const { providerThread, runId, attemptId, serviceTier, configurationRevision } =
+                change;
+              const identity = providerThread.runtimeIdentity;
+              const nativeId = providerThread.nativeThreadRef?.nativeId;
+              const producer = currentProducer;
+              if (identity === undefined || nativeId == null) return "stale" as const;
+              const binding = runtimeBinding(providerThread, producer.generation);
+              if (
+                binding === undefined ||
+                providerThread.providerSessionId !== input.providerSessionId ||
+                identity.runtimeGeneration !== producer.generation
+              )
+                return "stale" as const;
+              const admission = yield* assertControlAdmission(
+                providerThreadTarget(providerThread),
+              ).pipe(Effect.option);
+              if (Option.isNone(admission)) return "stale" as const;
+              const turn = yield* findActiveTurnByNativeThreadId(nativeId);
+              if (
+                turn === undefined ||
+                turn.subagent !== null ||
+                turn.input.runId !== runId ||
+                turn.input.attemptId !== attemptId ||
+                turn.providerThread.id !== providerThread.id ||
+                turn.capacityRetryPending !== undefined
+              )
+                return "stale" as const;
+              const stillCurrent = () =>
+                ownsNativeBinding(producer, nativeId, providerThread.id) &&
+                !producer.unloadedThreads.has(nativeId) &&
+                !observedNativeTerminals.has(turn) &&
+                !Ref.getUnsafe(interruptingNativeTurns).has(turn.nativeTurnId) &&
+                (turn.queuedRootStop === undefined ||
+                  !Deferred.isDoneUnsafe(turn.queuedRootStop.authorized)) &&
+                Ref.getUnsafe(activeTurns).get(turn.nativeTurnId) === turn;
+              if (!stillCurrent()) return "stale" as const;
+              const previous = liveTierResults.get(turn);
+              if (
+                previous?.result === "unconfirmed" ||
+                previous?.revision === configurationRevision
+              )
+                return previous.result;
+              if (tierObservations.has(nativeId)) return "unconfirmed" as const;
+              const reported = yield* Deferred.make<void>();
+              const pending = {
+                producer,
+                tier: serviceTier,
+                reported,
+                observed: null as string | null,
+              };
+              let submitted = false;
+              const result = yield* Effect.gen(function* () {
+                const acknowledgement = yield* withRequestAdmission(
+                  producer.client.request("thread/settings/update", {
+                    threadId: nativeId,
+                    serviceTier,
+                  }),
+                  {
+                    canEnqueue: stillCurrent,
+                    onEnqueued: () => {
+                      submitted = true;
+                      tierObservations.set(nativeId, pending);
+                      liveTierResults.set(turn, {
+                        revision: configurationRevision,
+                        result: "unconfirmed",
+                      });
+                    },
+                  },
+                ).pipe(Effect.result);
+                if (acknowledgement._tag === "Failure") {
+                  if (!submitted) return "stale" as const;
+                  const error = acknowledgement.failure;
+                  return error._tag === "CodexAppServerRequestError" &&
+                    error.operation === "receive-response" &&
+                    error.code === -32601
+                    ? ("unsupported" as const)
+                    : ("unconfirmed" as const);
+                }
+                yield* Deferred.await(reported);
+                if (!stillCurrent() || pending.observed !== serviceTier)
+                  return "unconfirmed" as const;
+                yield* emitProviderEvent(
+                  {
+                    type: "runtime_identity.observed",
+                    driver: CODEX_PROVIDER,
+                    binding,
+                    requested: identity.requested,
+                    observed: {
+                      ...identity.observed,
+                      serviceTier: {
+                        status: "observed",
+                        value: serviceTier,
+                        sourceEvent: "thread/settings/updated",
+                      },
+                    },
+                  },
+                  turn,
+                ).pipe(Effect.provideService(CodexProducerContext, producer));
+                return "confirmed" as const;
+              }).pipe(
+                Effect.timeoutOrElse({
+                  duration: "3 seconds",
+                  orElse: () =>
+                    Effect.succeed(submitted ? ("unconfirmed" as const) : ("stale" as const)),
+                }),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    if (tierObservations.get(nativeId) === pending)
+                      tierObservations.delete(nativeId);
+                  }),
+                ),
+              );
+              if (result !== "stale")
+                liveTierResults.set(turn, { revision: configurationRevision, result });
+              return result;
+            },
+          ),
           // Dropping this connection's subscription lets the shared app-server
           // shut the native thread (and its MCP servers) down once it is idle.
           unloadThread: Effect.fn("CodexAdapterV2.unloadThread")(

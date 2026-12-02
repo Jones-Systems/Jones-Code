@@ -1,5 +1,9 @@
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
-import { ThreadConfigurationEvidence } from "@t3tools/contracts";
+import {
+  LiveCodexServiceTierInput,
+  LiveCodexServiceTierResult,
+  ThreadConfigurationEvidence,
+} from "@t3tools/contracts";
 import {
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
@@ -179,7 +183,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`. A read of this thread also returns the configuration revision and execution precondition that `t3_thread_self_configure` needs.",
+    "Read a thread's provider, model, and modes, or save its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`. Reads return configuration and execution evidence for `t3_thread_self_configure` and `t3_thread_apply_service_tier` when available.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -187,6 +191,14 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   }),
   success: Schema.Union([threadConfiguration, OrchestrationV2DispatchCommandResult]),
   dependencies: [...commandTool.dependencies, ProviderRegistry.ProviderRegistry],
+}).annotate(Tool.Destructive, true);
+
+const ThreadApplyServiceTierTool = Tool.make("t3_thread_apply_service_tier", {
+  ...commandTool,
+  description:
+    "Apply an already saved Codex service tier to one exact active run on this server. Save the tier first, then read t3_thread_configure and pass configurationRevision as expectedConfigurationRevision plus currentExecution.runId, attemptId and providerObservation.runtimeGeneration. If Codex explicitly does not support live updates, queue_continuation sends 'Continue your work' after the current run ends through the normal queue. leave_running leaves the run alone. A queued continuation has a captured selection and is not provider confirmation. Retry with identical inputs to read the existing effect.",
+  parameters: LiveCodexServiceTierInput,
+  success: LiveCodexServiceTierResult,
 }).annotate(Tool.Destructive, true);
 
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
@@ -283,6 +295,7 @@ export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
   ThreadConfigureTool,
+  ThreadApplyServiceTierTool,
   ThreadTransferTool,
   ThreadOrganizeTool,
   PendingRequestTool,

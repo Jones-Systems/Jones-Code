@@ -650,6 +650,7 @@ export const layer = Layer.mergeAll(
         layerProviderSessionManagerProvided,
         ThreadCommandExecutor.layer,
         layerProviderSwitchServiceProvided,
+        layerOrchestratorProvided,
       ),
     ),
   ),
