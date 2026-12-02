@@ -1,6 +1,10 @@
 import { nativeBlockTestProof } from "./native-block-proof-fixture.mjs";
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeVM from "node:vm";
 import {
   aggregateQualification,
   commandsSucceeded,
@@ -9,6 +13,91 @@ import {
   requiredNativePredicates,
   nativeBlockMatrixDecision,
 } from "./qualificationResult.mjs";
+
+NodeTest.test("baseline cleanup requires retirement of the requested macOS sampler", async (t) => {
+  const runner = await NodeFSP.readFile(new URL("./ci-run.mjs", import.meta.url), "utf8");
+  const baselineFunctions = runner.match(
+    /function requireRetirement\([\s\S]*?(?=\/\/ Score the second baseline)/,
+  );
+  NodeAssert.ok(baselineFunctions);
+  const cases = [
+    {
+      name: "uncaptured exit",
+      exit: { capturedExit: false, code: null, signal: null },
+      cleanupProved: false,
+      outcome: "failed",
+    },
+    {
+      name: "captured exit code 2",
+      exit: { capturedExit: true, code: 2, signal: null },
+      cleanupProved: true,
+      outcome: "failed",
+    },
+    { name: "missing receipt", cleanupProved: false, outcome: "failed" },
+    {
+      name: "clean exit",
+      exit: { capturedExit: true, code: 0, signal: null },
+      cleanupProved: true,
+      outcome: "passed",
+    },
+    { name: "no helper requested", requested: false, cleanupProved: true, outcome: "passed" },
+  ];
+  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "baseline-cleanup-test-"));
+  t.after(() => NodeFSP.rm(root, { recursive: true }));
+  for (const fixture of cases) {
+    await t.test(fixture.name, async () => {
+      const output = await NodeFSP.mkdtemp(NodePath.join(root, "report-"));
+      const scratch = await NodeFSP.realpath(
+        await NodeFSP.mkdtemp(NodePath.join(root, "jones-sp-baseline-")),
+      );
+      const results = [];
+      const predicates = {};
+      const runBaseline = NodeVM.runInNewContext(
+        `${baselineFunctions[0]}\nrunBaseline`,
+        {
+          NodeFSP,
+          NodePath,
+          outcomePredicate,
+          output,
+          env: { JONES_SP_MAC_RESOURCE_SAMPLER: fixture.requested === false ? undefined : "1" },
+          process: { env: { TMPDIR: root } },
+          writerTiming: false,
+          admissionClosed: false,
+          results,
+          reports: [],
+          predicates,
+          async node(name, args) {
+            await NodeFSP.writeFile(
+              args[1],
+              JSON.stringify({
+                scratch,
+                outcome: "passed",
+                observer: fixture.exit ? { exit: fixture.exit } : null,
+              }),
+            );
+            results.push({ name, code: 0, capturedExit: true });
+          },
+        },
+        { timeout: 1000 },
+      );
+      if (fixture.cleanupProved) {
+        await runBaseline("laptop");
+        await NodeAssert.rejects(NodeFSP.stat(scratch), { code: "ENOENT" });
+        NodeAssert.equal(predicates.nativeRetirement, undefined);
+      } else {
+        await NodeAssert.rejects(runBaseline("laptop"), /retirement unproved.*closing admission/);
+        NodeAssert.equal((await NodeFSP.stat(scratch)).isDirectory(), true);
+        NodeAssert.equal(predicates.nativeRetirement, "unknown");
+      }
+      const report = JSON.parse(
+        await NodeFSP.readFile(NodePath.join(output, "baseline-laptop.json"), "utf8"),
+      );
+      NodeAssert.equal(report.cleanupProved, fixture.cleanupProved);
+      NodeAssert.equal(report.outcome, fixture.outcome);
+      NodeAssert.equal(predicates["baseline-laptop"], fixture.outcome === "passed");
+    });
+  }
+});
 
 NodeTest.test("a failed resource sample after valid overlap fails the entry gate", () => {
   NodeAssert.equal(

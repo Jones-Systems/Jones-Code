@@ -359,9 +359,14 @@ try {
 } finally {
   try {
     observerSummary = await observer?.stop();
-    macSamplerExit = await macSampler?.close();
   } catch (cause) {
     report = { ...report, outcome: "failed", observerError: String(cause) };
+    process.exitCode = 1;
+  }
+  try {
+    macSamplerExit = await macSampler?.close();
+  } catch (cause) {
+    report = { ...report, outcome: "failed", macSamplerError: String(cause) };
     process.exitCode = 1;
   }
   try {
@@ -376,13 +381,14 @@ try {
       JSON.stringify(
         {
           ...report,
-          observer: observerSummary
-            ? {
-                method: macSampler ? "macos-proc-info-helper" : "process-sampler",
-                ...observerSummary,
-                ...(macSamplerExit ? { exit: macSamplerExit } : {}),
-              }
-            : null,
+          observer:
+            observerSummary || macSamplerExit
+              ? {
+                  method: macSampler ? "macos-proc-info-helper" : "process-sampler",
+                  ...observerSummary,
+                  ...(macSamplerExit ? { exit: macSamplerExit } : {}),
+                }
+              : null,
           scratch,
           nativeScopeClosed,
           cleanupProved: false,

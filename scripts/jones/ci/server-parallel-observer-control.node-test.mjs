@@ -789,3 +789,106 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test(
+  "qualification cleanup preserves outputs until upload and ownership are proved",
+  async (t) => {
+    const workflow = await NodeFSP.readFile(NodePath.join(repository, workflowName), "utf8");
+    const step = workflow.match(
+      /- name: Remove only this job's scratch and finished build outputs\n([\s\S]*?)\n          PY\n/,
+    );
+    NodeAssert.ok(step);
+    const code = step[1].split("<<'PY'\n")[1].replace(/^ {10}/gm, "");
+    const buildPaths = [
+      "apps/server/dist",
+      "apps/server/dist-exe",
+      "apps/web/dist",
+      "native/resource-monitor/target",
+    ];
+    const cases = [
+      { name: "failed upload", upload: "failure", reason: /upload did not succeed/ },
+      {
+        name: "missing scratch and cancelled job",
+        scratch: false,
+        cancelled: true,
+        reason: /cancelled/,
+      },
+      {
+        name: "missing scratch after a successful upload",
+        scratch: false,
+        reason: /scratch directory is missing/,
+      },
+      {
+        name: "source evidence with proved scoped cleanup",
+        scope: "source-evidence",
+        reason: /scoped cleanup.*requires/,
+      },
+      { name: "successful upload and proved cleanup" },
+    ];
+    for (const fixture of cases) {
+      await t.test(fixture.name, async (t) => {
+        const root = await owned(t);
+        const scratch = NodePath.join(root, "jones-server-parallel-123-1");
+        const reports = NodePath.join(root, "reports");
+        const workspace = NodePath.join(root, "workspace");
+        const builds = buildPaths.map((path) => NodePath.join(workspace, path));
+        if (fixture.scratch !== false) {
+          await NodeFSP.mkdir(scratch);
+          await NodeFSP.writeFile(NodePath.join(scratch, "OWNER"), "123.1\n");
+        }
+        await NodeFSP.mkdir(reports);
+        const scope = fixture.scope ?? "full";
+        await NodeFSP.writeFile(
+          NodePath.join(reports, "qualification.json"),
+          json({
+            scope,
+            predicates:
+              scope === "source-evidence" ? { scopedCleanupProved: true } : { cleanupProved: true },
+          }),
+        );
+        for (const build of builds) await NodeFSP.mkdir(build, { recursive: true });
+
+        const env = {
+          ...process.env,
+          RUNNER_TEMP: root,
+          TMPDIR: scratch,
+          JONES_SP_REPORTS: reports,
+          GITHUB_WORKSPACE: workspace,
+          GITHUB_RUN_ID: "123",
+          GITHUB_RUN_ATTEMPT: "1",
+          EXPECTED_OWNER: "123.1",
+        };
+        for (const [, name, expression] of step[1].matchAll(
+          / {10}(JOB_CANCELLED|ARTIFACT_UPLOADED): \$\{\{ (.*?) \}\}\n/g,
+        )) {
+          env[name] = String(
+            NodeVM.runInNewContext(
+              expression,
+              {
+                job: { status: fixture.cancelled ? "cancelled" : "success" },
+                steps: { qualification_preserve: { outcome: fixture.upload ?? "success" } },
+              },
+              { timeout: 1000 },
+            ),
+          );
+        }
+        const result = python(["-c", code], { env });
+        NodeAssert.equal(result.status, 0, result.stderr);
+        if (fixture.reason) {
+          for (const build of builds)
+            NodeAssert.equal((await NodeFSP.stat(build)).isDirectory(), true);
+          if (fixture.scratch !== false)
+            NodeAssert.equal((await NodeFSP.stat(scratch)).isDirectory(), true);
+          NodeAssert.match(result.stdout, fixture.reason);
+        } else {
+          for (const path of [scratch, ...builds])
+            await NodeAssert.rejects(NodeFSP.stat(path), { code: "ENOENT" });
+        }
+      });
+    }
+    NodeAssert.match(
+      workflow,
+      /- name: Preserve original outcomes[^\n]*\n        id: qualification_preserve\n/,
+    );
+  },
+);

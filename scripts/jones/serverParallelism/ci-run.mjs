@@ -220,6 +220,10 @@ async function runBaseline(profile, mode, index) {
     const original = await NodeFSP.readFile(baseline, "utf8"),
       value = JSON.parse(original),
       result = results.at(-1);
+    const samplerRequested = env.JONES_SP_MAC_RESOURCE_SAMPLER === "1";
+    const samplerExit = value.observer?.exit;
+    const samplerSucceeded =
+      !samplerRequested || (samplerExit?.code === 0 && samplerExit.signal === null);
     await NodeFSP.writeFile(NodePath.join(output, `${name}.initial.json`), original, {
       flag: "wx",
       mode: 0o600,
@@ -227,6 +231,8 @@ async function runBaseline(profile, mode, index) {
     let cleanupProved = false,
       cleanupError;
     try {
+      if (samplerRequested && samplerExit?.capturedExit !== true)
+        throw new Error("Unproved macOS baseline resource sampler exit");
       const parent = await NodeFSP.realpath(process.env.TMPDIR),
         scratch = value.scratch;
       if (
@@ -256,7 +262,9 @@ async function runBaseline(profile, mode, index) {
           cleanupProved,
           ...(cleanupError ? { cleanupError } : {}),
           outcome:
-            result.code === 0 && value.outcome === "passed" && cleanupProved ? "passed" : "failed",
+            result.code === 0 && value.outcome === "passed" && cleanupProved && samplerSucceeded
+              ? "passed"
+              : "failed",
         },
         null,
         2,
