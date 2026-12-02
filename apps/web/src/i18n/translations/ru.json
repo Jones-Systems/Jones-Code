@@ -13404,5 +13404,10 @@
   "5b0118a220f01692": "Automatic pull is off.",
   "ff7d5cdc159712f0": "Check now",
   "3985fe53fc016114": "Fast-forward",
-  "6d87a4b42f4fa703": "Open project"
+  "6d87a4b42f4fa703": "Open project",
+  "b6d5102ee63a8d36": "Downloaded build",
+  "52c1f7d7f2b1ecbb": "Downloaded {build}",
+  "e865b47b00cd5d4d": "Last update target {version}",
+  "e1d17b63f0da7124": "Pending at preflight",
+  "523b46df31a51fe0": "{upstream} upstream, {jones} Jones"
 }
