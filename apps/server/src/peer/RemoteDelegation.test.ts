@@ -1601,6 +1601,7 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
           ancestry: [
             "ProjectionStore.readCanonicalProjection",
             "sql.transaction",
+            "sql.transaction",
             "LegacyDecision.readThreadRecords",
             "LegacyDecision.getThreadRecords",
             "Orchestrator.dispatchDelegatedTaskCompletionDeliveryResolution",

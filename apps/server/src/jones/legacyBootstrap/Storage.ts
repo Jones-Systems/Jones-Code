@@ -1352,8 +1352,13 @@ export const make = (
   return {
     available,
     forTransaction,
+    // An enclosing transaction already provides the snapshot and may contain uncommitted writes.
     readSnapshot: <A, E, R>(read: Effect.Effect<A, E, R>) =>
-      sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
+      Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
+        Option.isSome(transaction)
+          ? read
+          : sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
+      ),
     readThread,
     readRun,
     readLifecycleByCommandId,
