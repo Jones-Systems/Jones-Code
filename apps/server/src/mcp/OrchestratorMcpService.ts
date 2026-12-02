@@ -18,6 +18,8 @@ import {
   recordedMessage,
 } from "../jones/mcp/acceptedReplay.ts";
 import { readTaskNativeSession } from "../jones/taskContinuation/provenance.ts";
+import { deriveLocalTaskLiveness, deriveRemoteTaskLiveness } from "../jones/taskRoster/liveness.ts";
+import { readParentTaskRoster } from "../jones/taskRoster/readRoster.ts";
 import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SendIngress from "../jones/remoteDelegation/SendIngress.ts";
@@ -91,6 +93,8 @@ import {
   type OrchestratorMcpTarget,
   type OrchestratorMcpTaskCancelInput,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpTaskListInput,
+  type OrchestratorMcpTaskListResult,
   type OrchestratorMcpUpdateScheduledTaskInput,
   type OrchestratorMcpListScheduledTasksInput,
   type ProjectId,
@@ -274,6 +278,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     taskId: NodeId,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly listTasks: (
+    scope: McpInvocationScope,
+    input?: OrchestratorMcpTaskListInput,
+  ) => Effect.Effect<OrchestratorMcpTaskListResult, OrchestratorMcpFailure>;
   readonly cancelTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskCancelInput,
@@ -2376,6 +2384,36 @@ const make = Effect.gen(function* () {
       Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
       Effect.mapError(threadManagementFailure),
     );
+    const hasPendingQuestion =
+      !isTerminalTaskStatus(status) &&
+      childControls.runtimeRequests.some(
+        (request) =>
+          request.kind === "user_input" &&
+          request.status === "pending" &&
+          request.responseCapability.type === "live",
+      );
+    const pendingApproval =
+      isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
+        ? null
+        : pendingTaskApproval(childControls, task.id, childRun);
+    const activeRun = ThreadManagementService.latestActiveRun({
+      runs: followupRuns ?? childControls.runs,
+    });
+    const { liveness, lastEvidenceAt } = deriveLocalTaskLiveness({
+      task,
+      childLoaded: true,
+      childRun,
+      effectiveRun: taskResultRun ?? childRun,
+      activeRun,
+      status,
+      workState,
+      hasPendingQuestion,
+      pendingApproval,
+      childThreadUpdatedAt: childControls.thread.updatedAt,
+      providerThreads: childControls.providerThreads,
+      providerTurns: childControls.providerTurns,
+      runtimeRequests: childControls.runtimeRequests,
+    });
     const taskHostAdmission =
       !isTerminalTaskStatus(status) &&
       (status === "starting" || status === "queued" || childRun?.status === "preparing")
@@ -2395,6 +2433,8 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState,
+      liveness,
+      lastEvidenceAt,
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
@@ -2412,18 +2452,8 @@ const make = Effect.gen(function* () {
         latestTerminalResultContextTransferId === resultContextTransferId
           ? null
           : latestTerminalResultContextTransferId,
-      hasPendingQuestion:
-        !isTerminalTaskStatus(status) &&
-        childControls.runtimeRequests.some(
-          (request) =>
-            request.kind === "user_input" &&
-            request.status === "pending" &&
-            request.responseCapability.type === "live",
-        ),
-      pendingApproval:
-        isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
-          ? null
-          : pendingTaskApproval(childControls, task.id, childRun),
+      hasPendingQuestion,
+      pendingApproval,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
@@ -2539,9 +2569,12 @@ const make = Effect.gen(function* () {
     acknowledgeTerminal: boolean,
     refreshRemoteProgress: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remoteRunStatus =
+      task.result === null ? yield* remoteDelegation.runStatus(scope, task) : null;
+    const observedAt = remoteRunStatus !== null ? yield* DateTime.now : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? remoteRunStatus === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2607,6 +2640,16 @@ const make = Effect.gen(function* () {
     const waitReason = awaitingAdmission
       ? yield* remoteDelegation.unboundWaitReason(task)
       : observedWaitReason(observation);
+    const hasPendingQuestion = observedQuestionCount(observation?.blockingQuestions) > 0;
+    const { liveness, lastEvidenceAt } = deriveRemoteTaskLiveness({
+      task,
+      status,
+      remoteRunStatus,
+      awaitingAdmission,
+      hasPendingQuestion,
+      waitReason,
+      observedAt,
+    });
     return {
       taskId: task.id,
       childThreadId: null,
@@ -2620,6 +2663,8 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState: terminal ? "result_available" : "working",
+      liveness,
+      lastEvidenceAt,
       hasPendingChildRuns: observation?.childProgress?.hasPendingChildRuns ?? false,
       ...(observation === undefined ? {} : { remoteObservation: observation }),
       providerInstanceId: task.providerInstanceId,
@@ -2647,7 +2692,7 @@ const make = Effect.gen(function* () {
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.
-      hasPendingQuestion: observedQuestionCount(observation?.blockingQuestions) > 0,
+      hasPendingQuestion,
       ...(waitReason === undefined ? {} : { waitReason }),
       pendingApproval: null,
       waitTimedOut,
@@ -3773,6 +3818,28 @@ const make = Effect.gen(function* () {
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);
+    }),
+    listTasks: Effect.fn("OrchestratorMcpService.listTasks")(function* (callerScope, input = {}) {
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope, "task_list");
+      return yield* readParentTaskRoster(scope, input, {
+        threadManagement,
+        remoteDelegation,
+        loadParentSubagents: (threadId) =>
+          loadThreadRecords(threadId, ["subagents"]).pipe(Effect.map(({ subagents }) => subagents)),
+        hasOutgoingDependencies: (threadId) =>
+          resultDependencies === undefined
+            ? Effect.succeed(false)
+            : resultDependencies.duties(threadId).pipe(
+                NodeSqliteClient.readOnly,
+                Effect.map((duties) => duties.outgoing > 0),
+                Effect.mapError(unavailable),
+              ),
+        delegatedTaskRun,
+        taskStatusForRun,
+        pendingTaskApproval,
+        mapThreadManagementError: threadManagementFailure,
+      });
     }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");

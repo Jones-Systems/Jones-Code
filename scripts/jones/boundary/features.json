@@ -4210,6 +4210,14 @@
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "packages/contracts/src/jones/hostStartAdmission.test.ts"
       ]
+    },
+    {
+      "id": "task-list-roster",
+      "scope": "Read-only side-effect-free task_list MCP roster tool with running-agent-aligned summary counts and explicit unknown liveness and lastEvidenceAt surfacing for missing or unverified local and remote delegated task runs.",
+      "tests": [
+        "packages/contracts/src/jones/taskRoster.test.ts",
+        "apps/server/src/jones/taskRoster/taskRoster.test.ts"
+      ]
     }
   ]
 }
