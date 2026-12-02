@@ -104,7 +104,7 @@ const receiverFixture = Effect.gen(function* () {
   const context = yield* Layer.build(
     Intake.layer.pipe(
       Layer.provideMerge(Admission.layerWithEvaluator(() => Effect.die("Unexpected evaluation"))),
-      Layer.provide(Layer.mock(ProviderInstanceRegistry)({})),
+      Layer.provide(Layer.mock(ProviderInstanceRegistry)({ getCatalogSource: () => undefined })),
     ),
   );
   const admissions = Context.get(context, Admission.RemoteAdmission);
