@@ -1555,14 +1555,15 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
   }),
 );
 
-it.effect("a worktree launch that omits startFromOrigin follows the new-worktree setting", () =>
+it.effect("an explicit worktree base preserves the caller's startFromOrigin choice", () =>
   Effect.gen(function* () {
     const cases = [
-      { setting: true, given: undefined, expected: true },
-      { setting: false, given: undefined, expected: false },
-      { setting: true, given: false, expected: false },
+      { setting: true, given: undefined },
+      { setting: false, given: undefined },
+      { setting: true, given: false },
+      { setting: false, given: true },
     ];
-    for (const { setting, given, expected } of cases) {
+    for (const { setting, given } of cases) {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
       const checked: Array<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"]> = [];
       const { projectId, dependencies } = yield* clientLaunchHarness({
@@ -1593,7 +1594,11 @@ it.effect("a worktree launch that omits startFromOrigin follows the new-worktree
         })
         .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
 
-      const strategy = { type: "worktree", baseRef: "main", startFromOrigin: expected };
+      const strategy = {
+        type: "worktree",
+        baseRef: "main",
+        ...(given === undefined ? {} : { startFromOrigin: given }),
+      };
       expect(checked).toEqual([strategy]);
       expect(launched.map((launch) => launch.workspaceStrategy)).toEqual([strategy]);
     }

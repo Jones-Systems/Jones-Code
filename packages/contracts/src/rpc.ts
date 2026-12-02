@@ -1,5 +1,10 @@
 import { WorkspaceRetirementAction } from "./jones/workspaceRetirement.ts";
-import { GetRepoFreshnessRpc, RefreshRepoFreshnessRpc } from "./jones/repoFreshnessRpc.ts";
+import {
+  CheckRepoFreshnessHealthRpc,
+  GetRepoFreshnessRpc,
+  RefreshRepoFreshnessRpc,
+  SubscribeRepoFreshnessHealthRpc,
+} from "./jones/repoFreshnessRpc.ts";
 import {
   ListLinkedThreadsRpc,
   LinkThreadsRpc,
@@ -602,6 +607,8 @@ export const WS_METHODS = {
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsGetRepoFreshness: GetRepoFreshnessRpc._tag,
   vcsRefreshRepoFreshness: RefreshRepoFreshnessRpc._tag,
+  vcsSubscribeRepoFreshnessHealth: SubscribeRepoFreshnessHealthRpc._tag,
+  vcsCheckRepoFreshnessHealth: CheckRepoFreshnessHealthRpc._tag,
   vcsListRefs: "vcs.listRefs",
   vcsCreateWorktree: "vcs.createWorktree",
   vcsRemoveWorktree: "vcs.removeWorktree",
@@ -2958,6 +2965,8 @@ export const WsRpcGroup = RpcGroup.make(
   ListLinkedThreadsRpc,
   GetRepoFreshnessRpc,
   RefreshRepoFreshnessRpc,
+  SubscribeRepoFreshnessHealthRpc,
+  CheckRepoFreshnessHealthRpc,
   LinkThreadsRpc,
   UnlinkThreadsRpc,
   AcceptThreadHandoffRpc,
