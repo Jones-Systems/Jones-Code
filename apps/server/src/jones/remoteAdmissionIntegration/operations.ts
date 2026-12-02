@@ -3,6 +3,7 @@ import { isPeerBookkeeping } from "../remoteAdmission/peerBookkeeping.ts";
 // Cancellation always remains available. Mutation metadata covers new intake
 // surfaces automatically; these observations do not start or change work.
 const observations = new Set([
+  "task_list",
   "task_status",
   "t3_thread_read",
   "t3_thread_wait",

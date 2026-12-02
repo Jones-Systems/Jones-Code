@@ -16,6 +16,41 @@ const RepoFreshnessAttempt = Schema.Union([
 ]);
 
 export const RepoFreshnessInput = Schema.Struct({ projectId: ProjectId });
+export const RepoFreshnessHealthActionInput = Schema.Struct({
+  ...RepoFreshnessInput.fields,
+  action: Schema.Literals(["check", "fast-forward"]),
+});
+
+export const RepoFreshnessBlocker = Schema.Literals([
+  "empty_index_or_no_checkout",
+  "dirty_worktree",
+  "non_default_branch",
+  "detached_head",
+  "diverged_or_ahead",
+  "fetch_or_auth_failed",
+  "checkout_policy",
+  "checkout_unverified",
+]);
+export type RepoFreshnessBlocker = typeof RepoFreshnessBlocker.Type;
+
+const LocalDefaultHealth = Schema.Struct({
+  branchName: Schema.NullOr(gitName),
+  aheadCount: Schema.NullOr(NonNegativeInt),
+  behindCount: Schema.NullOr(NonNegativeInt),
+  lastVerifiedAtMs: Schema.NullOr(NonNegativeInt),
+  autoPull: Schema.Boolean,
+  blocker: Schema.NullOr(RepoFreshnessBlocker),
+});
+export type LocalDefaultHealth = typeof LocalDefaultHealth.Type;
+
+export const RepoFreshnessProjectHealth = Schema.Struct({
+  projectId: ProjectId,
+  projectTitle: Schema.String,
+  checking: Schema.Boolean,
+  localDefault: Schema.NullOr(LocalDefaultHealth),
+});
+export type RepoFreshnessProjectHealth = typeof RepoFreshnessProjectHealth.Type;
+export const RepoFreshnessHealthSnapshot = Schema.Array(RepoFreshnessProjectHealth);
 
 export const RepoFreshnessStatus = Schema.Struct({
   projectId: ProjectId,
@@ -36,6 +71,7 @@ export const RepoFreshnessStatus = Schema.Struct({
   latestAttempt: Schema.NullOr(RepoFreshnessAttempt),
   freshness: Schema.Literals(["unknown", "fresh", "stale", "cadence-off"]),
   sampledAtMs: NonNegativeInt,
+  localDefault: Schema.optionalKey(LocalDefaultHealth),
 });
 export type RepoFreshnessStatus = typeof RepoFreshnessStatus.Type;
 

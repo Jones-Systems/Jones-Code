@@ -18,9 +18,12 @@ import {
   recordedMessage,
 } from "../jones/mcp/acceptedReplay.ts";
 import { readTaskNativeSession } from "../jones/taskContinuation/provenance.ts";
+import { deriveLocalTaskLiveness, deriveRemoteTaskLiveness } from "../jones/taskRoster/liveness.ts";
+import { readParentTaskRoster } from "../jones/taskRoster/readRoster.ts";
 import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SendIngress from "../jones/remoteDelegation/SendIngress.ts";
+import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
 import { unavailable } from "./threadAccess.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -90,6 +93,8 @@ import {
   type OrchestratorMcpTarget,
   type OrchestratorMcpTaskCancelInput,
   type OrchestratorMcpTaskCancelResult,
+  type OrchestratorMcpTaskListInput,
+  type OrchestratorMcpTaskListResult,
   type OrchestratorMcpUpdateScheduledTaskInput,
   type OrchestratorMcpListScheduledTasksInput,
   type ProjectId,
@@ -273,6 +278,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     taskId: NodeId,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly listTasks: (
+    scope: McpInvocationScope,
+    input?: OrchestratorMcpTaskListInput,
+  ) => Effect.Effect<OrchestratorMcpTaskListResult, OrchestratorMcpFailure>;
   readonly cancelTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpTaskCancelInput,
@@ -1530,6 +1539,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const hostAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
   const autoAccountRouter = yield* makeMcpAutoAccountSelector;
   const delegatedTaskLanes = yield* KeyedLock.make<CommandId>();
 
@@ -2374,6 +2384,44 @@ const make = Effect.gen(function* () {
       Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
       Effect.mapError(threadManagementFailure),
     );
+    const hasPendingQuestion =
+      !isTerminalTaskStatus(status) &&
+      childControls.runtimeRequests.some(
+        (request) =>
+          request.kind === "user_input" &&
+          request.status === "pending" &&
+          request.responseCapability.type === "live",
+      );
+    const pendingApproval =
+      isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
+        ? null
+        : pendingTaskApproval(childControls, task.id, childRun);
+    const activeRun = ThreadManagementService.latestActiveRun({
+      runs: followupRuns ?? childControls.runs,
+    });
+    const { liveness, lastEvidenceAt } = deriveLocalTaskLiveness({
+      task,
+      childLoaded: true,
+      childRun,
+      effectiveRun: taskResultRun ?? childRun,
+      activeRun,
+      status,
+      workState,
+      hasPendingQuestion,
+      pendingApproval,
+      childThreadUpdatedAt: childControls.thread.updatedAt,
+      providerThreads: childControls.providerThreads,
+      providerTurns: childControls.providerTurns,
+      runtimeRequests: childControls.runtimeRequests,
+    });
+    const taskHostAdmission =
+      !isTerminalTaskStatus(status) &&
+      (status === "starting" || status === "queued" || childRun?.status === "preparing")
+        ? yield* hostAdmission.getHoldStatus({
+            threadId: task.childThreadId,
+            runId: childRun?.id ?? null,
+          })
+        : undefined;
     const result = {
       taskId: task.id,
       childThreadId: task.childThreadId,
@@ -2385,6 +2433,8 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState,
+      liveness,
+      lastEvidenceAt,
       hasPendingChildRuns: hasPendingChildRuns(childProjection, childRun),
       providerInstanceId: modelSelection.instanceId,
       model: modelSelection.model,
@@ -2392,6 +2442,7 @@ const make = Effect.gen(function* () {
       options: modelSelection.options ?? [],
       summary: derivedResult,
       ...(nativeSession === undefined ? {} : { nativeSession }),
+      ...(taskHostAdmission === undefined ? {} : { hostAdmission: taskHostAdmission }),
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
       latestTerminalStatus:
@@ -2401,18 +2452,8 @@ const make = Effect.gen(function* () {
         latestTerminalResultContextTransferId === resultContextTransferId
           ? null
           : latestTerminalResultContextTransferId,
-      hasPendingQuestion:
-        !isTerminalTaskStatus(status) &&
-        childControls.runtimeRequests.some(
-          (request) =>
-            request.kind === "user_input" &&
-            request.status === "pending" &&
-            request.responseCapability.type === "live",
-        ),
-      pendingApproval:
-        isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
-          ? null
-          : pendingTaskApproval(childControls, task.id, childRun),
+      hasPendingQuestion,
+      pendingApproval,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
@@ -2528,9 +2569,12 @@ const make = Effect.gen(function* () {
     acknowledgeTerminal: boolean,
     refreshRemoteProgress: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const remoteRunStatus =
+      task.result === null ? yield* remoteDelegation.runStatus(scope, task) : null;
+    const observedAt = remoteRunStatus !== null ? yield* DateTime.now : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? remoteRunStatus === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2596,6 +2640,16 @@ const make = Effect.gen(function* () {
     const waitReason = awaitingAdmission
       ? yield* remoteDelegation.unboundWaitReason(task)
       : observedWaitReason(observation);
+    const hasPendingQuestion = observedQuestionCount(observation?.blockingQuestions) > 0;
+    const { liveness, lastEvidenceAt } = deriveRemoteTaskLiveness({
+      task,
+      status,
+      remoteRunStatus,
+      awaitingAdmission,
+      hasPendingQuestion,
+      waitReason,
+      observedAt,
+    });
     return {
       taskId: task.id,
       childThreadId: null,
@@ -2609,6 +2663,8 @@ const make = Effect.gen(function* () {
       childNodeId: task.id,
       status,
       workState: terminal ? "result_available" : "working",
+      liveness,
+      lastEvidenceAt,
       hasPendingChildRuns: observation?.childProgress?.hasPendingChildRuns ?? false,
       ...(observation === undefined ? {} : { remoteObservation: observation }),
       providerInstanceId: task.providerInstanceId,
@@ -2636,7 +2692,7 @@ const make = Effect.gen(function* () {
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.
-      hasPendingQuestion: observedQuestionCount(observation?.blockingQuestions) > 0,
+      hasPendingQuestion,
       ...(waitReason === undefined ? {} : { waitReason }),
       pendingApproval: null,
       waitTimedOut,
@@ -3052,6 +3108,7 @@ const make = Effect.gen(function* () {
                   : "continue",
           workspaceStrategy,
           modelSelection: existing.modelSelection,
+          modelSelectionChanged: false,
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,
           createdBy: existing.createdBy,
@@ -3285,6 +3342,7 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const hostStartAdmission = yield* hostAdmission.snapshot;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3299,6 +3357,7 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
+        ...(hostStartAdmission === undefined ? {} : { hostStartAdmission }),
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const enabledForCaller =
@@ -3761,6 +3820,28 @@ const make = Effect.gen(function* () {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);
     }),
+    listTasks: Effect.fn("OrchestratorMcpService.listTasks")(function* (callerScope, input = {}) {
+      yield* requireCapability(callerScope);
+      const scope = yield* requireThreadScope(callerScope, "task_list");
+      return yield* readParentTaskRoster(scope, input, {
+        threadManagement,
+        remoteDelegation,
+        loadParentSubagents: (threadId) =>
+          loadThreadRecords(threadId, ["subagents"]).pipe(Effect.map(({ subagents }) => subagents)),
+        hasOutgoingDependencies: (threadId) =>
+          resultDependencies === undefined
+            ? Effect.succeed(false)
+            : resultDependencies.duties(threadId).pipe(
+                NodeSqliteClient.readOnly,
+                Effect.map((duties) => duties.outgoing > 0),
+                Effect.mapError(unavailable),
+              ),
+        delegatedTaskRun,
+        taskStatusForRun,
+        pendingTaskApproval,
+        mapThreadManagementError: threadManagementFailure,
+      });
+    }),
     cancelTask: Effect.fn("OrchestratorMcpService.cancelTask")(function* (callerScope, input) {
       const scope = yield* requireThreadScope(callerScope, "task_cancel");
       yield* requireCapability(scope);
@@ -3820,6 +3901,10 @@ const make = Effect.gen(function* () {
                 ),
               );
       const stopChild = Effect.gen(function* () {
+        yield* hostAdmission.cancelHeld({
+          threadId: childThreadId,
+          runId: current.childRunId,
+        });
         const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
         const reason = agentStopReason(input.reason);
         const command = {
@@ -4607,12 +4692,24 @@ const make = Effect.gen(function* () {
           }
         }
       }
+      const latestRun = recentRuns[0];
+      const threadHostAdmission =
+        latestRun !== undefined &&
+        (latestRun.status === "preparing" ||
+          latestRun.status === "starting" ||
+          latestRun.status === "queued")
+          ? yield* hostAdmission.getHoldStatus({
+              threadId: target.thread.id,
+              runId: latestRun.runId,
+            })
+          : undefined;
       return {
         thread: { ...thread, ...dependencyRoster },
         recentRuns,
         items,
         remoteMessagePolicy: ObservationSupport.linkedMessagePolicy,
         ...(remoteObservation === undefined ? {} : { remoteObservation }),
+        ...(threadHostAdmission === undefined ? {} : { hostAdmission: threadHostAdmission }),
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
@@ -4954,6 +5051,7 @@ const make = Effect.gen(function* () {
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
+        yield* hostAdmission.cancelHeld({ threadId: input.threadId });
         const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-stop" });
         const reason = agentStopReason(input.reason);
         // The cause goes to the log; the caller learns only that the stop failed.

@@ -93,7 +93,7 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
     const swap = host.swapIoBytesPerSecond;
     const swapMiB = swap === undefined ? undefined : swap / 1024 ** 2;
     const ramHealth = swapMiB === undefined ? "unavailable" : swapMiB > 10 ? "warning" : "healthy";
-    const ram = swapMiB === undefined ? UNAVAILABLE_READING : `${swapMiB.toFixed(1)} mb/s`;
+    const ram = swapMiB === undefined ? UNAVAILABLE_READING : `${swapMiB.toFixed(1)} MiB/s swap`;
     const health = cpuHealth === "healthy" && ramHealth === "warning" ? "warning" : cpuHealth;
     return {
       health,
@@ -112,7 +112,7 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
   const ram =
     availableMemoryBytes === undefined
       ? UNAVAILABLE_READING
-      : String(Math.round(availableMemoryBytes / 1024 ** 3));
+      : `${Math.round(availableMemoryBytes / 1024 ** 3)} GiB avail`;
   const health =
     availableMemoryBytes === undefined
       ? cpuHealth

@@ -249,6 +249,7 @@ describe("scheduled task batched edits", () => {
       input: expect.objectContaining({
         id: "task",
         requireExisting: true,
+        modelSelectionChanged: false,
         enabled: false,
         schedule: { type: "interval", everyMs: 3_600_000 },
       }),

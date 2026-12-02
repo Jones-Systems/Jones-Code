@@ -4,6 +4,24 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "mobile-ux-polish",
+      "tests": [
+        "apps/mobile/app.config.test.ts",
+        "apps/mobile/src/connection/storage.test.ts",
+        "apps/mobile/src/features/projects/AddProjectScreen.test.ts",
+        "apps/mobile/src/features/settings/environmentOrder.test.ts",
+        "apps/mobile/src/features/threads/thread-row-emphasis.test.ts",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "packages/client-runtime/src/connection/registry.test.ts",
+        "packages/client-runtime/src/platform/storageDocument.test.ts",
+        "packages/client-runtime/src/state/presentation.test.ts"
+      ],
+      "scope": "Mobile shows the Working shelf at normal emphasis, puts it first, and keeps the settled page at the end. The Orchestrator uses themed sheets and project and environment metadata. Settings reorders the saved catalog while preserving each environment's routes and the live connection instances. Archive and Add Project use the catalog's order. Shared catalog and presentation changes keep persistence and selection in their existing owners. Only the Jones TestFlight iOS Home Screen icon uses the J3 asset."
+    },
+    {
       "id": "account-auto-routing",
       "tests": [
         "apps/server/src/jones/accountRouting/policy.test.ts",
@@ -1338,6 +1356,7 @@
       "id": "persistent-private-services",
       "tests": [
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
+        "apps/server/src/jones/cloud/serviceLog.test.ts",
         "apps/server/src/jones/hostService/HostService.test.ts",
         "apps/server/src/jones/hostService/cli.test.ts",
         "apps/server/src/jones/hostService/artifactVerification.test.ts",
@@ -1352,7 +1371,7 @@
         "apps/server/src/jones/hostService/systemBootService.test.ts",
         "apps/server/src/jones/hostService/releasePolicy.test.ts"
       ],
-      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification."
+      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors."
     },
     {
       "id": "preview-companion-host",
@@ -1964,10 +1983,14 @@
     {
       "id": "scheduled-task-model-settings",
       "tests": [
+        "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
+        "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
-        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts"
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts",
+        "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
-      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses."
+      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload."
     },
     {
       "id": "scheduled-wake-coalescing",
@@ -2100,6 +2123,10 @@
     {
       "id": "remote-admission",
       "tests": [
+        "apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts",
+        "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/jones/runtime/RuntimeStop.test.ts",
+        "apps/server/src/project/ProjectService.test.ts",
         "apps/server/src/http.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts",
         "apps/web/src/jones/remoteAdmission/ReviewClientsCoordinator.browser.test.tsx",
@@ -2587,17 +2614,18 @@
         "apps/server/src/jones/git/repoFreshnessLaunch.test.ts",
         "apps/web/src/jones/composer/firstSendWorktree.test.ts"
       ],
-      "scope": "Server-owned project-ID status, awaitable live refresh, server-activated polling and optional project cadence. Physical Git targets share a single in-flight check, which selects the remote-advertised default branch and materializes its exact SHA without moving tracking refs or a checkout. Status retains prior success through failures until it becomes stale, and binds it to the current configured remote."
+      "scope": "Physical Git targets share an in-flight remote default check. The server measures local default-branch divergence and checkout blockers per project, including when automatic pulls are disabled. Project use and launch feed bounded checks. Automatic and requested fast-forwards use the same checkout guards. Independent worktree launches and MCP handoffs use the verified default commit while explicit bases preserve their source selection."
     },
     {
       "id": "repo-freshness-controls",
       "tests": [
         "apps/server/src/jones/repoFreshness/wsHandlers.test.ts",
+        "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
         "apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx",
         "packages/client-runtime/src/jones/repoFreshness.test.ts",
         "packages/contracts/src/jones/repoFreshness.test.ts"
       ],
-      "scope": "Project-ID repository freshness RPCs advertise an optional capability and use read scope for status and source-control write for live refresh. The shared client checks the selected session's descriptor. Web and Electron renderer controls read only while visible, age the last verification locally, report the manual attempt separately, and edit the cadence for the exact registered checkout. Shared hooks register the RPC and capability and place the controls in the existing project Git settings and thread Version Control section."
+      "scope": "Optional repository freshness capabilities preserve mixed-version clients. The renderer's project and thread controls read project status and edit cadence. The root notification subscribes to per-environment local default-branch health, groups incidents, persists dismissals, and clears rows after verified recovery. Freshness reads use orchestration read scope and live actions require source-control write scope."
     },
     {
       "id": "vcs-cache-efficiency",
@@ -4197,6 +4225,22 @@
         "scripts/jones/performance/lifecycle.node-test.mjs",
         "scripts/jones/performance/runtime-binding.node-test.mjs",
         "scripts/jones/performance/sources.node-test.mjs"
+      ]
+    },
+    {
+      "id": "host-start-admission",
+      "scope": "Shared destination-owned host start admission broker, batch cooldown, macOS swap hold, reserved control/owner lanes, and MCP hold-status contracts.",
+      "tests": [
+        "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "packages/contracts/src/jones/hostStartAdmission.test.ts"
+      ]
+    },
+    {
+      "id": "task-list-roster",
+      "scope": "Read-only side-effect-free task_list MCP roster tool with running-agent-aligned summary counts and explicit unknown liveness and lastEvidenceAt surfacing for missing or unverified local and remote delegated task runs.",
+      "tests": [
+        "packages/contracts/src/jones/taskRoster.test.ts",
+        "apps/server/src/jones/taskRoster/taskRoster.test.ts"
       ]
     }
   ]

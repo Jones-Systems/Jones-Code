@@ -165,6 +165,9 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
       remove: Effect.fn("Fixture.remove")(() => Effect.die("Unexpected removal")),
       removeRoute: Effect.fn("Fixture.removeRoute")(() => Effect.die("Unexpected removal")),
       reorderRoutes: Effect.fn("Fixture.reorderRoutes")(() => Effect.die("Unexpected reorder")),
+      reorderEnvironments: Effect.fn("Fixture.reorderEnvironments")(() =>
+        Effect.die("Unexpected environment reorder"),
+      ),
       removeRelayEnvironments: Effect.fn("Fixture.removeRelayEnvironments")(() =>
         Effect.die("Unexpected removal"),
       ),

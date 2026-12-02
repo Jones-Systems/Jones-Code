@@ -9,6 +9,7 @@ export function SettingsDragHandle(props: {
   readonly title: string;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly longPressDuration?: number;
   readonly onStart: () => void;
   readonly onMove: (translation: number) => void;
   readonly onEnd: (translation: number, cancelled: boolean) => void;
@@ -22,15 +23,18 @@ export function SettingsDragHandle(props: {
   );
   // The worklets plugin copies the values these callbacks close over when the gesture is built,
   // so the drop reads its translation from the final event rather than a tracked variable.
-  const [gesture] = useState(() =>
-    Gesture.Pan()
+  const [gesture] = useState(() => {
+    const pan = Gesture.Pan()
       .minDistance(0)
       .shouldCancelWhenOutside(false)
       .runOnJS(true)
       .onStart(() => onStart())
       .onUpdate((event) => onMove(event.translationY))
-      .onFinalize((event, success) => onEnd(event.translationY, !success)),
-  );
+      .onFinalize((event, success) => onEnd(event.translationY, !success));
+    return props.longPressDuration === undefined
+      ? pan
+      : pan.activateAfterLongPress(props.longPressDuration);
+  });
   return (
     <GestureDetector gesture={gesture}>
       <View

@@ -38,6 +38,7 @@ import {
   putConnectionCredentialInCatalog,
   removeConnectionProfileFromCatalog,
   setRoutesInCatalog,
+  reorderEnvironmentsInCatalog,
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeConnectionFromCatalog,
@@ -97,6 +98,31 @@ const REMOTE_TOKEN = new TokenStore.RemoteDpopAccessToken({
 });
 
 describe("ConnectionCatalogDocument", () => {
+  it("reorders listed environments and keeps other targets and route preference", () => {
+    const second = new RelayConnectionTarget({
+      environmentId: EnvironmentId.make("second"),
+      label: "Second",
+    });
+    const third = new RelayConnectionTarget({
+      environmentId: EnvironmentId.make("third"),
+      label: "Third",
+    });
+    const document = {
+      ...EMPTY_CONNECTION_CATALOG_DOCUMENT,
+      targets: [BEARER_TARGET, second, RELAY_TARGET, third],
+      disabledEnvironmentIds: [ENVIRONMENT_ID],
+    };
+    const ordered = reorderEnvironmentsInCatalog(document, [
+      second.environmentId,
+      ENVIRONMENT_ID,
+      second.environmentId,
+      EnvironmentId.make("removed"),
+    ]);
+    expect(ordered.targets).toEqual([second, BEARER_TARGET, RELAY_TARGET, third]);
+    expect(ordered.disabledEnvironmentIds).toBe(document.disabledEnvironmentIds);
+    expect(reorderEnvironmentsInCatalog(ordered, [second.environmentId])).toBe(ordered);
+  });
+
   it("keeps unrelated saved credentials readable by a client without direct DPoP support", () => {
     const directId = EnvironmentId.make("direct-dpop-environment");
     const directTarget = new BearerConnectionTarget({

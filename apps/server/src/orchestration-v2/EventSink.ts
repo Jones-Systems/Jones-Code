@@ -1,4 +1,8 @@
 import {
+  makeQuestionAnswerStore,
+  type QuestionAnswerBinding,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
+import {
   type RecordedLifecycleEvent as OrchestrationV2DomainEvent,
   type RecordedStoredLifecycleEvent as OrchestrationV2StoredEvent,
 } from "./RecordedTypes.ts";
@@ -531,6 +535,7 @@ export interface EventSinkV2Shape {
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
     readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
+    readonly questionAnswer?: QuestionAnswerBinding;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -718,6 +723,7 @@ const layerBase: Layer.Layer<
           }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
         : Effect.void;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const questionAnswers = makeQuestionAnswerStore(sql);
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
     const eventStore = yield* EventStore.EventStoreV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -2440,6 +2446,8 @@ const layerBase: Layer.Layer<
             });
           if (!privateDelete) {
             yield* commandReceipts.upsert(receipt);
+            if (input.questionAnswer !== undefined)
+              yield* questionAnswers.record(input.questionAnswer, sequence);
             if (input.scopedStop !== undefined)
               yield* taskStops.record({
                 ...input.scopedStop,

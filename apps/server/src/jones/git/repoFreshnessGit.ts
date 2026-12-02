@@ -1,6 +1,8 @@
 import { GitCommandError } from "@t3tools/contracts";
+import type { LocalDefaultHealth } from "@t3tools/contracts/jones/repoFreshness";
 import * as Effect from "effect/Effect";
 
+import type { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import { invalidRemoteFetch, type makeRemoteFetchBinding } from "./remoteFetchObservation.ts";
 import type {
   RepoFreshnessCheckout,
@@ -23,11 +25,27 @@ export interface RepoFreshnessRemote {
   readonly remoteName: string;
   readonly checkoutIdentity: string | null;
   readonly check: Effect.Effect<VerifiedRepoDefault, GitCommandError>;
+  readonly inspectCheckout: (
+    verified: VerifiedRepoDefault,
+    checkout?: RepoFreshnessCheckout,
+  ) => Effect.Effect<Pick<LocalDefaultHealth, "aheadCount" | "behindCount" | "blocker">>;
   readonly updateCheckout: (
     verified: VerifiedRepoDefault,
     authorize: Effect.Effect<RepoFreshnessCheckoutSkipReason | null>,
   ) => Effect.Effect<RepoFreshnessCheckout>;
 }
+
+export const verifyRepositoryWorktreeBase = Effect.fn("RepoFreshness.verifyRepositoryWorktreeBase")(
+  function* (git: GitVcsDriver["Service"], cwd: string) {
+    const remote = yield* git.resolveRepoFreshnessRemote(cwd);
+    if (remote === null) return null;
+    const verified = yield* remote.check;
+    return {
+      refName: verified.commitSha,
+      baseRefName: `refs/remotes/${verified.remoteName}/${verified.branchName}`,
+    };
+  },
+);
 
 export const fetchRepoDefault = Effect.fn("GitVcsDriver.fetchRepoDefault")(function* (
   bound: BoundRemote,

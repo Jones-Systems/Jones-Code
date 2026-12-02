@@ -82,6 +82,7 @@ const create = Effect.fnUntraced(function* (
   branch: string,
   repositories?: ReadonlyArray<{ readonly path: string }>,
   baseBranch?: string,
+  startFromOrigin = false,
 ) {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const plan = yield* taskFolders.plan({ projectId, repositories });
@@ -91,7 +92,7 @@ const create = Effect.fnUntraced(function* (
     branch,
     projectStart: { refName: "main", baseRefName: "main" },
     baseBranch,
-    startFromOrigin: false,
+    startFromOrigin,
     projectCommands: "permitted",
   });
 });
@@ -876,6 +877,20 @@ it.live("starts each repository from the base branch where it has one", () =>
       assert.equal(
         yield* head(path.join(unset.taskFolder.root, "web"), "HEAD"),
         yield* head(web, "main"),
+      );
+
+      const remote = path.join(tmp, "web-origin.git");
+      yield* run(web, "checkout", "-b", "trunk-seed", "origin/main");
+      yield* run(web, "commit", "--allow-empty", "-m", "new default branch");
+      yield* run(web, "push", "origin", "HEAD:refs/heads/trunk");
+      yield* run(web, "checkout", "main");
+      yield* run(tmp, `--git-dir=${remote}`, "symbolic-ref", "HEAD", "refs/heads/trunk");
+      // Leave the origin/HEAD cache pointing at main. The new task uses the
+      // remote's advertised default even though the local default is still main.
+      const independent = yield* create("remote-default", [{ path: web }], undefined, true);
+      assert.equal(
+        yield* head(path.join(independent.taskFolder.root, "web"), "HEAD"),
+        yield* head(web, "trunk-seed"),
       );
     }),
   ),

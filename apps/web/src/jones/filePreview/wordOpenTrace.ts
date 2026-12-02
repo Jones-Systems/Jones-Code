@@ -15,6 +15,9 @@ interface WordOpenTraceTarget {
   readonly post: (phase: WordOpenPhase) => void;
 }
 
+/** The name a window gives a document worker to have it trace from boot, before any open arrives. */
+export const wordOpenTraceWorkerName = "jones-word-open-trace";
+
 /** Opt-in worker diagnostics carry phase metadata only, never document contents. */
 export function createWordOpenTrace(enabled: boolean, target?: WordOpenTraceTarget) {
   if (!enabled) return undefined;
