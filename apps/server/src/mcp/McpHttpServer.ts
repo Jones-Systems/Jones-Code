@@ -1,3 +1,5 @@
+import * as WorkspaceInspection from "../jones/workspaceInspection/WorkspaceInspection.ts";
+import * as WorkspaceInspectionTools from "../jones/workspaceInspection/tools.ts";
 import * as DocumentSections from "../jones/documentSections/DocumentSections.ts";
 import * as DocumentRepositoryAccess from "../jones/documentSections/DocumentRepositoryAccess.ts";
 import * as GoalControl from "../jones/goals/GoalControl.ts";
@@ -1804,6 +1806,10 @@ export const layerTools = Layer.mergeAll(
   DecisionSnapshotToolkitRegistrationLive,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
+  toolkitRegistration(
+    WorkspaceInspectionTools.toolkit,
+    WorkspaceInspectionTools.handlersLayer,
+  ).pipe(Layer.provide(WorkspaceInspection.layer)),
   layerThreadToolkit,
   layerWorkflowToolkit,
   Layer.unwrap(

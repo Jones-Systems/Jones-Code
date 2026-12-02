@@ -1,3 +1,4 @@
+import { makePeerLinkSourceReadGrants } from "../jones/persistence/PeerLinkSourceReadGrants.ts";
 import {
   AuthSessionId,
   AuthAdministrativeScopes,
@@ -593,6 +594,15 @@ export const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const authSessions = yield* AuthSessions.AuthSessionRepository;
   const sql = yield* SqlClient.SqlClient;
+  const recordInspectionPeer = (sessionId: AuthSessionId) =>
+    inspectionGrants
+      .record(sessionId)
+      .pipe(
+        Effect.catch(() =>
+          Effect.logWarning("Could not record a peer for worktree reading settings."),
+        ),
+      );
+  const inspectionGrants = makePeerLinkSourceReadGrants(sql);
   const presentation = yield* makeSessionPresentation;
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32),
@@ -818,6 +828,7 @@ export const make = Effect.gen(function* () {
             })
           : authSessions.create(sessionRecord).pipe(Effect.as([] as ReadonlyArray<AuthSessionId>))
       ).pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ sessionId, cause })));
+      if (claims.plk === 1) yield* recordInspectionPeer(sessionId);
       if (claims.jkt) latestSessionByProofKey.set(claims.jkt, sessionId);
       if (replacedSessionIds.length > 0) {
         yield* Ref.update(connectedSessionsRef, (current) => {
@@ -955,6 +966,7 @@ export const make = Effect.gen(function* () {
         });
       }
 
+      if (claims.plk === 1) yield* recordInspectionPeer(claims.sid);
       return {
         sessionId: claims.sid,
         token,

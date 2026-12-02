@@ -1,3 +1,4 @@
+import { InboundWorkspaceInspectionSettings } from "~/jones/workspaceInspection/InboundWorkspaceInspectionSettings";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkBackBlockLabel,
@@ -135,6 +136,7 @@ export function LinkedEnvironmentsSettings({
           />
         ))
       )}
+      <InboundWorkspaceInspectionSettings environmentId={environmentId} />
     </SettingsSection>
   );
 }

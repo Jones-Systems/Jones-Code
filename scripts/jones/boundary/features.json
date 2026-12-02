@@ -4,6 +4,19 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "workspace-inspection",
+      "tests": [
+        "apps/server/src/jones/workspaceInspection/WorkspaceInspection.integration.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.browser.test.tsx",
+        "apps/web/src/components/settings/LinkedEnvironmentsSettings.browser.test.tsx"
+      ],
+      "scope": "The receiving environment enrolls inbound peer sessions with worktree reads disabled, checks the current grant and project exclusions per request, and discloses bounded Git and file results only for thread-attributed worktrees."
+    },
+    {
       "id": "mobile-ux-polish",
       "tests": [
         "apps/mobile/app.config.test.ts",

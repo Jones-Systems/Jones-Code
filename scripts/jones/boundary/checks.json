@@ -2,6 +2,23 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-workspace-inspection",
+      "tests": [
+        "apps/server/src/jones/workspaceInspection/WorkspaceInspection.integration.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/web/src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.browser.test.tsx",
+        "apps/web/src/components/settings/LinkedEnvironmentsSettings.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/workspaceInspection/WorkspaceInspection.integration.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/web/src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.browser.test.tsx apps/web/src/components/settings/LinkedEnvironmentsSettings.browser.test.tsx",
+        "vp run --filter t3 --filter @t3tools/web --filter @t3tools/contracts --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-mobile-ux-polish",
       "tests": [
         "apps/mobile/app.config.test.ts",

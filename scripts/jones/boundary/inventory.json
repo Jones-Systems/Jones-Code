@@ -7,6 +7,8 @@
   },
   "baseline": "102d382c006be39f89d5c6d0aa66c8b09c0ac528",
   "paths": {
+    "docs/user/remote-access.md": "accepted-shared",
+    "scripts/jones/boundary/fragments/workspace-inspection.json": "jones-owned",
     "apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx": "accepted-shared",
     "apps/mobile/src/features/connection/ConnectionEnvironmentRow.tsx": "accepted-shared",
     "apps/mobile/src/features/projects/AddProjectScreen.test.ts": "jones-tests-in-upstream",

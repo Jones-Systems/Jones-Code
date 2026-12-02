@@ -131,6 +131,20 @@ ends, as for any delegated task. It keeps following the task across restarts.
 If the other machine revokes the link, or the link is removed here, the task
 fails with that reason.
 
+### Share thread worktrees with a linked machine
+
+On the machine that holds the worktrees, open **Settings → Environments →
+Linked environments → Inbound worktree access**. Find the paired machine.
+Choose **Excluded projects** to keep particular projects private, then turn on
+**Allow reading thread worktrees (read-only)**. An existing pairing appears
+after it next connects.
+
+The peer can then ask for a thread's Git status, changes, or files, including
+checkouts used by its subagents. For example, ask your VPS agent to show the
+uncommitted changes for a specific thread on your laptop. The laptop applies its
+Git ignore rules and withholds protected file paths. Turn the switch off to
+revoke access. A new pairing starts with worktree reading off.
+
 ### Jones Code: evaluate and review incoming requests
 
 On the receiving machine, open **Settings → Connections → Background remote

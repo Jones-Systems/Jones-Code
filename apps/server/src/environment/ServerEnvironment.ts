@@ -1,3 +1,4 @@
+import { WORKSPACE_INSPECTION_VERSION } from "@t3tools/contracts/jones/workspaceInspection";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
 import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
@@ -241,6 +242,7 @@ export const make = Effect.gen(function* () {
       queueDispatch: QUEUE_DISPATCH_CAPABILITY,
       threadAttention: THREAD_ATTENTION_CAPABILITY,
       linkedThreads: LINKED_THREADS_CAPABILITY,
+      workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
       repoFreshness: true,
       repoFreshnessHealth: true,
       workQueueMetadata: true,
