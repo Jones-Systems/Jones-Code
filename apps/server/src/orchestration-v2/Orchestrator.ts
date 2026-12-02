@@ -3230,7 +3230,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const [taskId] = source.taskIds;
       if (source.taskIds.length !== 1 || taskId === undefined) return true;
       const observation = yield* remoteObservationHooks
-        .readRemoteTaskObservation(threadId, taskId)
+        .readRemoteTaskObservation(threadId, taskId, { requireOpen: true })
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       return !RemoteObservationHooks.remoteNotices(observation).some(
         ({ requestId }) =>
