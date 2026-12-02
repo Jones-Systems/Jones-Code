@@ -655,6 +655,57 @@ it.effect("a linked peer that is renamed shows its new name", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect.each(["reachable", "refused", "revoked", "relinked", "unreachable"] as const)(
+  "lookup preserves the persisted link when the peer is %s",
+  (state) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop);
+        const pair = Effect.gen(function* () {
+          const pairing = yield* b.auth.issuePairingCredential();
+          yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
+        });
+        yield* pair;
+        const generation = Option.getOrThrow(yield* a.links.currentGeneration(box.environmentId));
+        if (state === "relinked") yield* pair;
+        if (state === "revoked") {
+          const [session] = yield* linkedSessions(b);
+          yield* b.auth.revokeSession(session!.sessionId);
+        }
+        yield* Ref.set(
+          b.descriptor,
+          state === "unreachable" ? laptop : descriptorOf(box.environmentId, "Renamed Box"),
+        );
+        yield* a.sql`CREATE TEMP TABLE lookup_link_updates (label TEXT)`;
+        yield* a.sql`CREATE TEMP TRIGGER capture_lookup_link_updates AFTER UPDATE ON jones_peer_environment_links BEGIN INSERT INTO lookup_link_updates VALUES (NEW.label); END`;
+        const links = a.sql`SELECT * FROM jones_peer_environment_links`;
+        const before = yield* links;
+        const probes = yield* Ref.get(b.probes);
+        const lookup = a.peer.call({
+          environmentId: box.environmentId,
+          expectedGeneration: generation,
+          recordLinkMetadata: false,
+          tool: state === "refused" ? "refuse" : "probe",
+          arguments: {},
+          limits: { runtimeMode: "auto", interactionMode: "default" },
+          success: Probe,
+        });
+        if (state === "reachable") expect(yield* lookup).toMatchObject({ modes: "auto/default" });
+        else {
+          const failure = yield* lookup.pipe(Effect.flip);
+          if (state === "relinked") expect(failure.message).toContain("not dispatched");
+          else if (state === "refused") expect(failure.code).toBe("thread_not_found");
+          else if (state === "revoked") expect(failure.message).toContain("revoked there");
+          else expect(failure.message).toContain("did not answer");
+        }
+        expect(yield* a.sql`SELECT * FROM lookup_link_updates`).toEqual([]);
+        expect(yield* links).toEqual(before);
+        if (state === "relinked") expect(yield* Ref.get(b.probes)).toBe(probes);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "a link forgotten while it resolves says it is not linked, not that it lost its credential",
   () =>

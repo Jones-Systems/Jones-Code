@@ -217,6 +217,7 @@ const makeFixture = Effect.gen(function* () {
             } as never;
           }
           if (tool.name === "t3_delegated_launch_lookup") {
+            assert.isFalse(options?.recordLinkMetadata);
             assert.deepEqual<unknown>(input, {
               wireRequestId: forwardedRequestId(
                 envelope.scope.requestNamespace,

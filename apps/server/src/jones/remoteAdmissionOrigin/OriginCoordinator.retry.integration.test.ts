@@ -63,83 +63,91 @@ const launchResult: Review.RemoteAdmissionLaunchResult = {
   recordedAt: timestamp,
   reasonCode: "created",
 };
-const memory = Layer.effectDiscard(
-  Effect.gen(function* () {
-    yield* migration;
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`CREATE TABLE jones_thread_result_fences (origin_environment_id TEXT, operation_id TEXT, generation INTEGER)`;
-    yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, archived_at TEXT, deleted_at TEXT)`;
-    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('waiter',NULL,NULL)`;
-    yield* sql`CREATE TABLE synthetic_wake_receipts (command_id TEXT PRIMARY KEY, message_id TEXT UNIQUE)`;
-    const store = makeOriginStore(sql);
-    const root: ObservationRow = {
-      observation_key: "root",
-      peer_environment_id: environmentId,
-      link_generation: peer.generation,
-      session_id: peer.receiverSessionId,
-      client_request_id: "original-key",
-      receiver_namespace: "client:session-1",
-      kind: "launch",
-      root_observation_key: "root",
-      predecessor_observation_key: null,
-      admission_id: "root-admission",
-      attempt_id: null,
-      recovered_revision: null,
-      return_binding_json: JSON.stringify({
-        rootObservationKey: "root",
-        originThreadId: "waiter",
-        returnRouteKey: "root",
-        waiterGeneration: 0,
-        waiterRunId: null,
-      }),
-      intent_json: JSON.stringify({
-        phase: "prepared",
-        fingerprint: "root-digest",
-        registered: true,
-        acknowledged: false,
-        limits: callerLimits,
-      }),
-      result_json: null,
-      state: "intent",
-      created_at: timestamp,
-      updated_at: timestamp,
-      terminal_at: null,
-    };
-    yield* sql.withTransaction(store.prepareInTransaction(root));
-    yield* sql.withTransaction(
-      store.completeLaunchInTransaction(
-        root,
-        { version: 1, kind: "refusal", code: "remote_admission_denied", message: "Refused" },
-        timestamp,
-      ),
-    );
-    yield* sql.withTransaction(
-      store.prepareInTransaction({
-        ...root,
-        observation_key: retryKey,
-        client_request_id: attempt.attemptId,
-        receiver_namespace: "admission-retry:root-admission",
-        kind: "retry",
-        predecessor_observation_key: "root",
-        admission_id: attempt.childAdmissionId,
-        attempt_id: attempt.attemptId,
+const memory = (seedRetry: boolean) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* migration;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE jones_thread_result_fences (origin_environment_id TEXT, operation_id TEXT, generation INTEGER)`;
+      yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, archived_at TEXT, deleted_at TEXT)`;
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('waiter',NULL,NULL)`;
+      yield* sql`CREATE TABLE synthetic_wake_receipts (command_id TEXT PRIMARY KEY, message_id TEXT UNIQUE)`;
+      const store = makeOriginStore(sql);
+      const root: ObservationRow = {
+        observation_key: "root",
+        peer_environment_id: environmentId,
+        link_generation: peer.generation,
+        session_id: peer.receiverSessionId,
+        client_request_id: "original-key",
+        receiver_namespace: "client:session-1",
+        kind: "launch",
+        root_observation_key: "root",
+        predecessor_observation_key: null,
+        admission_id: "root-admission",
+        attempt_id: null,
+        recovered_revision: null,
+        return_binding_json: JSON.stringify({
+          rootObservationKey: "root",
+          originThreadId: "waiter",
+          returnRouteKey: "root",
+          waiterGeneration: 0,
+          waiterRunId: null,
+        }),
         intent_json: JSON.stringify({
           phase: "prepared",
-          fingerprint: attempt.attemptId,
-          registered: false,
+          fingerprint: "root-digest",
+          registered: true,
           acknowledged: false,
           limits: callerLimits,
         }),
-      }),
-    );
-  }),
-).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
+        result_json: null,
+        state: "intent",
+        created_at: timestamp,
+        updated_at: timestamp,
+        terminal_at: null,
+      };
+      yield* sql.withTransaction(store.prepareInTransaction(root));
+      yield* sql.withTransaction(
+        store.completeLaunchInTransaction(
+          root,
+          { version: 1, kind: "refusal", code: "remote_admission_denied", message: "Refused" },
+          timestamp,
+        ),
+      );
+      if (seedRetry)
+        yield* sql.withTransaction(
+          store.prepareInTransaction({
+            ...root,
+            observation_key: retryKey,
+            client_request_id: attempt.attemptId,
+            receiver_namespace: "admission-retry:root-admission",
+            kind: "retry",
+            predecessor_observation_key: "root",
+            admission_id: attempt.childAdmissionId,
+            attempt_id: attempt.attemptId,
+            intent_json: JSON.stringify({
+              phase: "prepared",
+              fingerprint: attempt.attemptId,
+              registered: false,
+              acknowledged: false,
+              limits: callerLimits,
+            }),
+          }),
+        );
+    }),
+  ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
 const regression = (
   advanced: "claimed" | "completed",
   replaceOnReply = false,
   loseAck = false,
-  recovery?: "expired" | "replaced" | "stopped" | "isolated" | "provisional",
+  recovery?:
+    | "expired"
+    | "replaced"
+    | "stopped"
+    | "isolated"
+    | "provisional"
+    | "stopped-before-discovery",
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -377,9 +385,14 @@ const regression = (
         }),
       ).pipe(Effect.provide(Layer.fresh(Coordinator.layer).pipe(Layer.provide(dependencies))));
 
-    if (recovery === "isolated" || recovery === "provisional") {
+    if (
+      recovery === "isolated" ||
+      recovery === "provisional" ||
+      recovery === "stopped-before-discovery"
+    ) {
       const root = (yield* store.get("root"))!;
       const binding = returnBinding(root);
+      yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES ('second-waiter',NULL,NULL)`;
       yield* sql.withTransaction(
         store.prepareInTransaction({
           ...root,
@@ -391,16 +404,23 @@ const regression = (
           terminal_at: null,
           return_binding_json: JSON.stringify({
             ...binding,
+            originThreadId: "second-waiter",
             rootObservationKey: "second",
             returnRouteKey: "second",
           }),
         }),
       );
+      if (recovery === "stopped-before-discovery")
+        yield* sql`INSERT INTO jones_thread_result_fences VALUES ('local-waiter','waiter',1)`;
       yield* round(Deferred.await(ackRetried));
       expect((yield* store.get("second"))?.state).toBe("delivered");
-      expect((yield* store.get(retryKey))?.state).toBe("intent");
+      if (recovery === "stopped-before-discovery") {
+        expect(yield* store.get(retryKey)).toBeUndefined();
+        expect(registrations).toEqual([]);
+      } else expect((yield* store.get(retryKey))?.state).toBe("intent");
       expect(observations).toBe(1);
       expect(acknowledgments).toBe(1);
+      expect(yield* sql`SELECT * FROM synthetic_wake_receipts`).toHaveLength(1);
       return;
     }
     if (recovery !== undefined) {
@@ -455,7 +475,7 @@ const regression = (
     expect(launches).toBe(1);
     expect(acknowledgments).toBe(loseAck ? 2 : 1);
     expect((yield* sql`SELECT * FROM synthetic_wake_receipts`).length).toBe(1);
-  }).pipe(Effect.provide(memory));
+  }).pipe(Effect.provide(memory(recovery !== "stopped-before-discovery")));
 
 it.effect.each(["claimed", "completed"] as const)(
   "reconciles a lost accepted registration after %s and origin restart without discovery",
@@ -472,4 +492,8 @@ it.effect("retrying a lost wake acknowledgement commits only one wake receipt", 
 it.effect.each(["expired", "replaced", "stopped", "isolated", "provisional"] as const)(
   "retains origin delivery when its peer or another row is %s",
   (recovery) => regression("completed", false, false, recovery),
+);
+
+it.effect("delivers a second waiter's result when Stop fences a newly discovered retry", () =>
+  regression("completed", false, false, "stopped-before-discovery"),
 );

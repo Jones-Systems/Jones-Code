@@ -287,8 +287,9 @@ const make = Effect.gen(function* () {
       if (result._tag === "Failure") {
         const { code, remoteAdmission, message } = result.failure;
         if (
-          code === "remote_admission_denied" &&
-          (remoteAdmission?.status === "denied" || remoteAdmission?.status === "cancelled")
+          code === "request_conflict" ||
+          (code === "remote_admission_denied" &&
+            (remoteAdmission?.status === "denied" || remoteAdmission?.status === "cancelled"))
         ) {
           delivery = "rejected";
           detail = message;

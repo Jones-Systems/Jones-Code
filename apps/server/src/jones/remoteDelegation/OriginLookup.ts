@@ -110,7 +110,11 @@ export const makeOriginLookup = (
       client: undefined,
       issuedAt: 0,
     };
-    const options = { existingTask: true, expectedGeneration: linkGeneration } as const;
+    const options = {
+      existingTask: true,
+      expectedGeneration: linkGeneration,
+      recordLinkMetadata: false,
+    } as const;
     const { features } = yield* forwarding.call(scope, capabilities, environmentId, {}, options);
     if (features.delegatedLaunchLookupVersion !== DELEGATED_LAUNCH_LOOKUP_VERSION) return undefined;
     const observed = yield* forwarding.call(

@@ -4309,7 +4309,7 @@ it.effect(
 );
 
 it.effect.each(["unsupported", "unavailable", "mismatched"] as const)(
-  "task_status leaves terminal delivery unacknowledged when fresh progress is %s",
+  "task_status retains stored progress and leaves terminal delivery unacknowledged when fresh progress is %s",
   (failure) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -4351,8 +4351,18 @@ it.effect.each(["unsupported", "unavailable", "mismatched"] as const)(
         expect(status.structuredContent).toMatchObject({
           status: "completed",
           summary: "Original completed result.",
+          latestTerminalRunId: boxRunId,
+          remoteObservation: {
+            environmentId: box.environmentId,
+            threadId: delegated.remoteChild.threadId,
+            originalRunId: boxRunId,
+            childProgress: {
+              hasPendingChildRuns: false,
+              latestTerminalRunId: boxRunId,
+              latestTerminalStatus: "completed",
+            },
+          },
         });
-        expect(status.structuredContent).not.toHaveProperty("remoteObservation");
         const after = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents.find(
           (task) => task.id === delegated.taskId,
         )!;

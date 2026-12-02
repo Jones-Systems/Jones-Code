@@ -312,32 +312,36 @@ const make = Effect.gen(function* () {
       const predecessor = rows.find((row) => row.admission_id === attempt.predecessorAdmissionId);
       if (!root || !predecessor || !(yield* store.anchor(root.root_observation_key))) continue;
       const timestamp = yield* now;
-      const row = yield* sql.withTransaction(
-        store.prepareInTransaction({
-          ...root,
-          observation_key: key,
-          kind: "retry",
-          root_observation_key: root.root_observation_key,
-          predecessor_observation_key: predecessor.observation_key,
-          client_request_id: attempt.attemptId,
-          receiver_namespace: `admission-retry:${attempt.predecessorAdmissionId}`,
-          admission_id: attempt.childAdmissionId,
-          attempt_id: attempt.attemptId,
-          result_json: null,
-          state: "intent",
-          created_at: timestamp,
-          updated_at: timestamp,
-          terminal_at: null,
-          intent_json: encodeIntent({
-            phase: "prepared",
-            fingerprint: attempt.attemptId,
-            registered: false,
-            acknowledged: false,
-            limits: intent(root).limits ?? Bindings.protocolLimits,
-          }),
+      const row: ObservationRow = {
+        ...root,
+        observation_key: key,
+        kind: "retry",
+        root_observation_key: root.root_observation_key,
+        predecessor_observation_key: predecessor.observation_key,
+        client_request_id: attempt.attemptId,
+        receiver_namespace: `admission-retry:${attempt.predecessorAdmissionId}`,
+        admission_id: attempt.childAdmissionId,
+        attempt_id: attempt.attemptId,
+        result_json: null,
+        state: "intent",
+        created_at: timestamp,
+        updated_at: timestamp,
+        terminal_at: null,
+        intent_json: encodeIntent({
+          phase: "prepared",
+          fingerprint: attempt.attemptId,
+          registered: false,
+          acknowledged: false,
+          limits: intent(root).limits ?? Bindings.protocolLimits,
         }),
+      };
+      yield* isolateRow(
+        row,
+        sql.withTransaction(store.prepareInTransaction(row)).pipe(
+          Effect.flatMap((prepared) => registerRetry(peer, prepared)),
+          Effect.asVoid,
+        ),
       );
-      yield* isolateRow(row, registerRetry(peer, row).pipe(Effect.asVoid));
     }
     for (const notice of status.notices) {
       if (!(yield* current(peer))) return;

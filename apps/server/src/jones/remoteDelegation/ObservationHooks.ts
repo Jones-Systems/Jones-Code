@@ -185,11 +185,14 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
       .withTransaction(
         Effect.gen(function* () {
           const task = (yield* readTask(parentThreadId, taskId))?.task;
-          if (task === undefined || !isOpen(task)) return undefined;
+          if (task === undefined) return undefined;
           const row = yield* readRow(parentThreadId, taskId);
           if (row === undefined) return undefined;
           const observation = yield* decodeObservation(row.observation_json);
-          return matches(task, observation) ? observation : undefined;
+          return matches(task, observation) &&
+            (isOpen(task) || observation.childProgress !== undefined)
+            ? observation
+            : undefined;
         }),
       )
       .pipe(Effect.mapError(failed));
