@@ -6,16 +6,12 @@ import { BaseSequencer, type TestSpecification } from "vite-plus/test/node";
 
 import { DISCOVERED_SERVER_SPECS } from "../../../../scripts/jones/server-shard-weights/capture.ts";
 import {
-  resolveSequencerWeight,
+  loadRuntimeWeights,
   TIMINGS_PATH_ENV,
   WEIGHTS_PATH_ENV,
+  wallSecondsFor,
 } from "../../../../scripts/jones/server-shard-weights/envelope.ts";
-import shardWeights from "./shardWeights.json" with { type: "json" };
-
-// Use the recorded median for new files.
-const UNRECORDED_FILE_SECONDS = 0.6;
-
-const recordedSeconds: Readonly<Record<string, number>> = shardWeights;
+import { loadFixedWeights } from "../../../../scripts/jones/server-shard-weights/fixed.ts";
 
 // Include import time (~1/3 of CI shards) in weights; derive identical splits so each file runs once.
 export class WeightedShardSequencer extends BaseSequencer {
@@ -24,13 +20,12 @@ export class WeightedShardSequencer extends BaseSequencer {
       Object.assign(this.ctx, { [DISCOVERED_SERVER_SPECS]: files.slice() });
     }
     const { index, count } = this.ctx.config.shard ?? { index: 1, count: 1 };
-    const secondsOf = process.env[WEIGHTS_PATH_ENV]
-      ? resolveSequencerWeight(process.env, recordedSeconds)
-      : (key: string) => recordedSeconds[key] ?? UNRECORDED_FILE_SECONDS;
+    const path = process.env[WEIGHTS_PATH_ENV];
+    const { weights } = path ? loadRuntimeWeights(process.env, path) : loadFixedWeights();
     const weighted = files
       .map((spec) => {
         const key = NodePath.relative(this.ctx.config.root, spec.moduleId).replaceAll("\\", "/");
-        return { spec, key, seconds: secondsOf(key) };
+        return { spec, key, seconds: wallSecondsFor(weights, key) };
       })
       .toSorted((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 

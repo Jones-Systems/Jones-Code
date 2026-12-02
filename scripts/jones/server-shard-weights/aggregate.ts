@@ -1,6 +1,7 @@
 import {
   CAPTURE_IDENTITY_FILES,
   CAPTURE_SCHEMA,
+  LEGACY_CAPTURE_IDENTITY_FILES,
   type CaptureFilters,
   type CaptureHeader,
   type CaptureModule,
@@ -23,6 +24,7 @@ import {
   serializeWeightsEnvelope,
   type WeightsEnvelope,
 } from "./envelope.ts";
+import { FIXED_WEIGHTS_PATH } from "./fixed.ts";
 
 export type TimingRejectionCode =
   | "no-captures"
@@ -204,7 +206,9 @@ function parseHeader(value: Record<string, unknown>): CaptureHeader {
   const header = shape(value, HEADER_KEYS, "header");
   const runner = shape(header.runner, ["image", "imageVersion", "release"], "runner");
   const tools = shape(header.tools, ["node", "vitest", "vitePlus"], "tools");
-  const identities = shape(header.identities, CAPTURE_IDENTITY_FILES, "identities");
+  const hasFixedMap = Object.hasOwn(record(header.identities, "identities"), FIXED_WEIGHTS_PATH);
+  const identityFiles = hasFixedMap ? CAPTURE_IDENTITY_FILES : LEGACY_CAPTURE_IDENTITY_FILES;
+  const identities = shape(header.identities, identityFiles, "identities");
   const manifest = paths(header.manifest, "manifest");
   if (manifest.length === 0 || manifest.length > MAX_WEIGHT_ENTRIES) {
     reject("malformed", "manifest size out of range");
@@ -234,7 +238,7 @@ function parseHeader(value: Record<string, unknown>): CaptureHeader {
       vitePlus: nonEmpty(tools.vitePlus, "tools.vitePlus"),
     },
     identities: Object.fromEntries(
-      CAPTURE_IDENTITY_FILES.map((path) => [
+      identityFiles.map((path) => [
         path,
         string(identities[path], `identity of ${path}`, DIGEST_PATTERN),
       ]),
@@ -247,6 +251,12 @@ function parseHeader(value: Record<string, unknown>): CaptureHeader {
   if (result.shardIndex > result.shardCount) reject("malformed", "shard index exceeds shard count");
   if (result.checkoutSha !== result.githubSha) {
     reject("source-mismatch", "the checkout is not the commit the run was triggered for");
+  }
+  if (
+    result.weightsInput.mode === "checked-in" &&
+    result.weightsInput.digest !== result.identities[FIXED_WEIGHTS_PATH]
+  ) {
+    reject("source-mismatch", "the captured weights digest does not match the fixed map identity");
   }
   return result;
 }

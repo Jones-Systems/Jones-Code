@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 
 import type { WeightsInput } from "./envelope.ts";
+import { FIXED_WEIGHTS_PATH } from "./fixed.ts";
 
 /** One shard's timing capture: a header, module events, then a terminal record, one per line. */
 export const CAPTURE_SCHEMA = "jones.server-shard-timings/v1";
@@ -9,8 +10,7 @@ export const CAPTURE_SCHEMA = "jones.server-shard-timings/v1";
 /** Carries pre-shard discovery on the Vitest context across config and reporter module loaders. */
 export const DISCOVERED_SERVER_SPECS = Symbol.for("jones.server-shard-timings.discovered-specs");
 
-/** Files whose bytes decide how the server suite is discovered, sharded and measured. */
-export const CAPTURE_IDENTITY_FILES = [
+const COMMON_IDENTITY_FILES = [
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
@@ -18,10 +18,22 @@ export const CAPTURE_IDENTITY_FILES = [
   "apps/server/package.json",
   "apps/server/vite.config.ts",
   "apps/server/src/testUtils/weightedShardSequencer.ts",
-  "apps/server/src/testUtils/shardWeights.json",
   "scripts/jones/ci-test-progress-reporter.ts",
   "scripts/jones/server-shard-weights/capture.ts",
   "scripts/jones/server-shard-weights/envelope.ts",
+] as const;
+
+/** Pre-fixed-map captures fingerprinted the upstream test-time map. */
+export const LEGACY_CAPTURE_IDENTITY_FILES = [
+  ...COMMON_IDENTITY_FILES,
+  "apps/server/src/testUtils/shardWeights.json",
+] as const;
+
+/** Files whose bytes decide how the server suite is discovered, sharded and measured. */
+export const CAPTURE_IDENTITY_FILES = [
+  ...COMMON_IDENTITY_FILES,
+  FIXED_WEIGHTS_PATH,
+  "scripts/jones/server-shard-weights/fixed.ts",
 ] as const;
 
 /**

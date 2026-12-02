@@ -1730,7 +1730,7 @@
         "apps/server/src/jones/testShards/weightedShardSequencer.jones.test.ts",
         "apps/server/src/jones/platformCompatibility/testUtils/weightedShardSequencer.test.ts"
       ],
-      "scope": "Automatic CI wall-time capture, complete disjoint shard aggregation and read-only reuse of validated main-run weights. One selection applies to every shard; checked-in fallback preserves legacy semantics. Eight shards are the default; manual six through nine selections retain complete discovery. Current-head job receipts expose the per-job budget."
+      "scope": "Complete serial CI wall-time capture and disjoint shard aggregation. Unpinned runs use the reviewed map at the tested revision, which the selector, timings and per-file cache bind by digest. Offline refresh reproduces each training input from complete first-attempt main captures. Explicit pins validate the named main run and artifact. Eight shards are the default and manual counts from six through nine retain complete discovery."
     },
     {
       "id": "provider-update-trust",

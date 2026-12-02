@@ -10,6 +10,8 @@ import {
   readRunSummary,
   testResultDirectory,
 } from "../../lib/cached-tests.ts";
+import { WEIGHTS_DIGEST_ENV, WEIGHTS_PATH_ENV } from "../server-shard-weights/envelope.ts";
+import { loadFixedWeights } from "../server-shard-weights/fixed.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const server = NodePath.join(root, "apps/server");
@@ -297,11 +299,17 @@ function compare(env) {
     .split("\n")
     .map((line) => JSON.parse(line));
   const end = timings.at(-1);
+  const timingsWeights =
+    state.weights === "checked-in"
+      ? { mode: "checked-in", digest: loadFixedWeights().digest }
+      : { mode: "runtime", digest: state.weights };
   if (
     header.checkoutSha !== state.commit ||
     header.runId !== state.run ||
     header.runAttempt !== Number(state.attempt) ||
     [header.shardIndex, header.shardCount].join("/") !== state.shard ||
+    header.weightsInput?.mode !== timingsWeights.mode ||
+    header.weightsInput?.digest !== timingsWeights.digest ||
     end?.type !== "terminal" ||
     end.unhandledErrorCount !== 0 ||
     !Number.isFinite(end.elapsedMs) ||
@@ -385,19 +393,25 @@ export function rolloutCacheKeys(shard, fingerprint, env) {
   return { prefix, key: prefix + GITHUB_RUN_ID + "-" + GITHUB_RUN_ATTEMPT };
 }
 
-function fingerprintInputs() {
+function fingerprintInputs(weightsDigest) {
   const files = [
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     ".github/workflows/ci.yml",
     "vite.config.ts",
     "apps/server/vite.config.ts",
+    "apps/server/src/testUtils/weightedShardSequencer.ts",
     "scripts/lib/cached-tests.ts",
     "scripts/lib/sharded-tests.ts",
     "scripts/jones/ci/server-result-cache.mjs",
+    "scripts/jones/server-shard-weights/envelope.ts",
+    "scripts/jones/server-shard-weights/fixed.ts",
   ];
   return digest(
-    JSON.stringify(files.map((file) => digest(NodeFS.readFileSync(NodePath.join(root, file))))),
+    JSON.stringify([
+      weightsDigest,
+      ...files.map((file) => digest(NodeFS.readFileSync(NodePath.join(root, file)))),
+    ]),
   );
 }
 
@@ -410,10 +424,11 @@ async function selectRollout(env) {
   if (files.length === 0 || new Set(files).size !== files.length) {
     throw new Error("Expected a nonempty shard without duplicate files");
   }
-  const keys = rolloutCacheKeys(shard, fingerprintInputs(), env);
+  const weightsDigest = env[WEIGHTS_PATH_ENV] ? env[WEIGHTS_DIGEST_ENV] : loadFixedWeights().digest;
+  const keys = rolloutCacheKeys(shard, fingerprintInputs(weightsDigest), env);
   NodeFS.writeFileSync(
     NodePath.join(env.JONES_RESULT_CACHE_DIR, "selection.json"),
-    JSON.stringify({ ...keys, shard, files }),
+    JSON.stringify({ ...keys, shard, files, weightsDigest }),
   );
   NodeFS.appendFileSync(
     env.GITHUB_OUTPUT,
@@ -469,7 +484,9 @@ export function combineCaseReports(reports) {
 function executeRollout(env) {
   const started = Date.now();
   const work = env.JONES_RESULT_CACHE_DIR;
-  const { key, prefix, shard, files } = readJson(NodePath.join(work, "selection.json"));
+  const { key, prefix, shard, files, weightsDigest } = readJson(
+    NodePath.join(work, "selection.json"),
+  );
   const archivePath = NodePath.join(env.VITE_CACHE_PATH, "server-result-receipt.json");
   const restoredKey = env.JONES_RESULT_CACHE_RESTORED_KEY;
   const restored = restoredKey
@@ -522,7 +539,7 @@ function executeRollout(env) {
         key,
         restoredKey: restoredKey || null,
         ...producer,
-        weightsDigest: env.JONES_SERVER_SHARD_WEIGHTS_DIGEST ?? null,
+        weightsDigest,
         shard,
         elapsedMs: Date.now() - started,
         audit: audit?.file ?? null,

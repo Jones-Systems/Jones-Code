@@ -10,15 +10,16 @@ import {
   WEIGHTS_DIGEST_ENV,
   WEIGHTS_PATH_ENV,
   manifestDigest,
-  resolveSequencerWeight,
+  loadRuntimeWeights,
   serializeWeightsEnvelope,
+  wallSecondsFor,
   weightsDigest,
 } from "../../../../../scripts/jones/server-shard-weights/envelope.ts";
-import shardWeights from "../../testUtils/shardWeights.json" with { type: "json" };
+import fixedWeights from "../../../../../scripts/jones/server-shard-weights/fixed-weights.json" with { type: "json" };
 import { WeightedShardSequencer } from "../../testUtils/weightedShardSequencer.ts";
 
 const root = "/repo/apps/server";
-const recordedSeconds: Readonly<Record<string, number>> = shardWeights;
+const recordedSeconds: Readonly<Record<string, number>> = fixedWeights.weights;
 const files = [
   ...Object.keys(recordedSeconds),
   ...Array.from({ length: 120 }, (_, i) => `src/fast${i}.test.ts`),
@@ -36,8 +37,8 @@ async function partition(paths: readonly string[], count: number): Promise<strin
   );
 }
 
-/** Upstream defaults use recorded wall seconds and 0.6 seconds for unrecorded files. */
-function upstreamPartition(paths: readonly string[], count: number): string[][] {
+/** Independent calculation from the committed wall times and 0.6s default. */
+function expectedPartition(paths: readonly string[], count: number): string[][] {
   const weighted = paths
     .map((key) => ({ key, seconds: recordedSeconds[key] ?? 0.6 }))
     .toSorted((a, b) => b.seconds - a.seconds || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -104,17 +105,18 @@ afterEach(() => {
 
 describe("WeightedShardSequencer weight sources", () => {
   it.each([1, 6, 8])("keeps the checked-in partition over %i shards", async (count) => {
-    expect(await partition(files, count)).toEqual(upstreamPartition(files, count));
+    expect(await partition(files, count)).toEqual(expectedPartition(files, count));
   });
 
   it("treats an empty weights path as unset", async () => {
     vi.stubEnv(WEIGHTS_PATH_ENV, "");
-    expect(await partition(files, 6)).toEqual(upstreamPartition(files, 6));
+    expect(await partition(files, 6)).toEqual(expectedPartition(files, 6));
   });
 
   it("reads runtime weights as wall seconds and charges unknown files 0.6s", () => {
     useRuntimeWeights({ "src/a.test.ts": 4.5, "src/b.test.ts": 0 });
-    const secondsOf = resolveSequencerWeight(process.env, recordedSeconds);
+    const { weights } = loadRuntimeWeights(process.env, process.env[WEIGHTS_PATH_ENV]!);
+    const secondsOf = (key: string) => wallSecondsFor(weights, key);
 
     expect(secondsOf("src/a.test.ts")).toBe(4.5);
     expect(secondsOf("src/b.test.ts")).toBe(0);
@@ -122,13 +124,11 @@ describe("WeightedShardSequencer weight sources", () => {
     expect(secondsOf("constructor")).toBe(0.6);
   });
 
-  it("reads the checked-in map as recorded test time plus overhead", () => {
+  it("reads checked-in seconds as wall time and charges unknown files 0.6s", () => {
     const [recorded] = Object.keys(recordedSeconds);
-    const secondsOf = resolveSequencerWeight({}, recordedSeconds);
-
-    expect(secondsOf(recorded!)).toBe((recordedSeconds[recorded!] ?? 0) + 0.25);
-    expect(secondsOf("src/unknown.test.ts")).toBe(0.25);
-    expect(secondsOf("constructor")).toBe(0.25);
+    expect(wallSecondsFor(recordedSeconds, recorded!)).toBe(recordedSeconds[recorded!]);
+    expect(wallSecondsFor(recordedSeconds, "src/unknown.test.ts")).toBe(0.6);
+    expect(wallSecondsFor(recordedSeconds, "constructor")).toBe(0.6);
   });
 
   it("places files by their runtime weights", async () => {

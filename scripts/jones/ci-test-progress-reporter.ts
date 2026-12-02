@@ -37,6 +37,7 @@ import {
   weightsDigest,
   type WeightsInput,
 } from "./server-shard-weights/envelope.ts";
+import { loadFixedWeights } from "./server-shard-weights/fixed.ts";
 
 type ProgressEntity = TestModule | TestSuite | TestCase;
 type TimingContext = Vitest & { [DISCOVERED_SERVER_SPECS]?: ReadonlyArray<TestSpecification> };
@@ -299,7 +300,7 @@ function invocationFilters(
 /** The weights the shard sequencer is using, read from the same file it reads. */
 function weightsInput(): WeightsInput {
   const path = process.env[WEIGHTS_PATH_ENV];
-  if (!path) return { mode: "checked-in" };
+  if (!path) return { mode: "checked-in", digest: loadFixedWeights().digest };
   const digest = weightsDigest(NodeFS.readFileSync(path, "utf8"));
   if (digest !== process.env[WEIGHTS_DIGEST_ENV]) {
     throw new Error(`${WEIGHTS_PATH_ENV} does not match ${WEIGHTS_DIGEST_ENV}`);

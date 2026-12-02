@@ -16,15 +16,11 @@ export const MAX_WEIGHTS_BYTES = 1_000_000;
 export const MAX_WEIGHT_ENTRIES = 10_000;
 export const MAX_WEIGHT_SECONDS = 600;
 
-// The checked-in map records test time only. CI spends about 0.2s per server
-// test file on imports and setup, which those recorded times leave out.
-const CHECKED_IN_OVERHEAD_SECONDS = 0.25;
-// Runtime weights are measured wall time, imports included, so a file without
-// one is charged as a typical fast file.
+// Wall time includes imports. Charge a typical fast file's cost for new files.
 const UNKNOWN_FILE_SECONDS = 0.6;
 
 export type WeightsInput =
-  | { mode: "checked-in" }
+  | { mode: "checked-in"; digest?: string }
   | { mode: "runtime"; sourceRunId: string; digest: string };
 
 export interface WeightsSource {
@@ -103,7 +99,7 @@ export function manifestDigest(paths: readonly string[]): string {
   return sha256(paths.toSorted(compareStrings).join("\n") + "\n");
 }
 
-function text(value: unknown, what: string, pattern?: RegExp): string {
+export function text(value: unknown, what: string, pattern?: RegExp): string {
   if (typeof value !== "string" || value === "" || (pattern && !pattern.test(value))) {
     fail(`invalid ${what}`);
   }
@@ -122,18 +118,48 @@ export const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 export const RUN_ID_PATTERN = /^[1-9][0-9]{0,19}$/;
 
 export function parseWeightsInput(value: unknown): WeightsInput {
-  const mode = object(value, "weightsInput").mode;
+  const input = object(value, "weightsInput");
+  const { mode } = input;
   if (mode === "checked-in") {
+    if (Object.hasOwn(input, "digest")) {
+      exactObject(input, ["mode", "digest"], "weightsInput");
+      return { mode, digest: text(input.digest, "weightsInput.digest", DIGEST_PATTERN) };
+    }
+    // Older combined weights and timing captures did not record this digest.
     exactObject(value, ["mode"], "weightsInput");
     return { mode };
   }
   if (mode !== "runtime") fail("unknown weightsInput mode");
-  const input = exactObject(value, ["mode", "sourceRunId", "digest"], "weightsInput");
+  exactObject(input, ["mode", "sourceRunId", "digest"], "weightsInput");
   return {
     mode: "runtime",
     sourceRunId: text(input.sourceRunId, "weightsInput.sourceRunId", RUN_ID_PATTERN),
     digest: text(input.digest, "weightsInput.digest", DIGEST_PATTERN),
   };
+}
+
+export function parseWeightMap(value: unknown): Record<string, number> {
+  const entries: [string, number][] = [];
+  for (const [key, seconds] of Object.entries(object(value, "weights"))) {
+    try {
+      safeRelativePath(key);
+    } catch {
+      fail(`unsafe path ${JSON.stringify(key)}`);
+    }
+    if (
+      typeof seconds !== "number" ||
+      !Number.isFinite(seconds) ||
+      seconds < 0 ||
+      seconds > MAX_WEIGHT_SECONDS
+    ) {
+      fail(`weight for ${key} out of range`);
+    }
+    entries.push([key, seconds]);
+  }
+  if (entries.length === 0 || entries.length > MAX_WEIGHT_ENTRIES) {
+    fail("weight count out of range");
+  }
+  return Object.fromEntries(entries.toSorted(([a], [b]) => compareStrings(a, b)));
 }
 
 /** Parses and fully validates a combined weights file. Throws on any problem. */
@@ -165,27 +191,8 @@ export function parseWeightsEnvelope(input: string): WeightsEnvelope {
     ],
     "source",
   );
-  const entries: [string, number][] = [];
-  for (const [key, seconds] of Object.entries(object(envelope.weights, "weights"))) {
-    try {
-      safeRelativePath(key);
-    } catch {
-      fail(`unsafe path ${JSON.stringify(key)}`);
-    }
-    if (
-      typeof seconds !== "number" ||
-      !Number.isFinite(seconds) ||
-      seconds < 0 ||
-      seconds > MAX_WEIGHT_SECONDS
-    ) {
-      fail(`weight for ${key} out of range`);
-    }
-    entries.push([key, seconds]);
-  }
-  if (entries.length === 0 || entries.length > MAX_WEIGHT_ENTRIES) {
-    fail("weight count out of range");
-  }
-  const keys = entries.map(([key]) => key);
+  const weights = parseWeightMap(envelope.weights);
+  const keys = Object.keys(weights);
   const result: WeightsEnvelope = {
     schema: WEIGHTS_SCHEMA,
     semantics: "wall-seconds",
@@ -202,7 +209,7 @@ export function parseWeightsEnvelope(input: string): WeightsEnvelope {
       manifestDigest: text(source.manifestDigest, "manifestDigest", DIGEST_PATTERN),
       weightsInput: parseWeightsInput(source.weightsInput),
     },
-    weights: Object.fromEntries(entries.toSorted(([a], [b]) => compareStrings(a, b))),
+    weights,
   };
   if (result.source.fileCount !== keys.length) fail("fileCount does not match the weights");
   if (result.source.manifestDigest !== manifestDigest(keys)) {
@@ -214,14 +221,7 @@ export function parseWeightsEnvelope(input: string): WeightsEnvelope {
 /** Same input, same bytes: fixed key order, sorted weights, trailing newline. Validates it. */
 export function serializeWeightsEnvelope(envelope: WeightsEnvelope): string {
   const { source } = envelope;
-  const weightsInput =
-    source.weightsInput.mode === "runtime"
-      ? {
-          mode: "runtime",
-          sourceRunId: source.weightsInput.sourceRunId,
-          digest: source.weightsInput.digest,
-        }
-      : { mode: "checked-in" };
+  const weightsInput = parseWeightsInput(source.weightsInput);
   const output = `${JSON.stringify(
     {
       schema: envelope.schema,
@@ -250,20 +250,11 @@ export function serializeWeightsEnvelope(envelope: WeightsEnvelope): string {
   return output;
 }
 
-/**
- * Without a weights file, use recorded test time plus fixed overhead.
- * With one, use measured wall seconds and a typical cost for unknown files.
- * A named file that is missing, invalid or digest-mismatched throws; shards never silently use different weights.
- */
-export function resolveSequencerWeight(
+/** A pinned map must match the selected bytes. */
+export function loadRuntimeWeights(
   env: Readonly<Record<string, string | undefined>>,
-  checkedIn: Readonly<Record<string, number>>,
-): (key: string) => number {
-  const path = env[WEIGHTS_PATH_ENV];
-  if (!path) {
-    return (key) =>
-      (Object.hasOwn(checkedIn, key) ? (checkedIn[key] ?? 0) : 0) + CHECKED_IN_OVERHEAD_SECONDS;
-  }
+  path: string,
+): WeightsEnvelope {
   const expectedDigest = env[WEIGHTS_DIGEST_ENV];
   if (!expectedDigest) throw new Error(`${WEIGHTS_DIGEST_ENV} must accompany ${WEIGHTS_PATH_ENV}`);
   if (NodeFS.statSync(path).size > MAX_WEIGHTS_BYTES) fail("file exceeds the size limit");
@@ -271,6 +262,9 @@ export function resolveSequencerWeight(
   if (weightsDigest(input) !== expectedDigest) {
     throw new Error(`${WEIGHTS_PATH_ENV} does not match ${WEIGHTS_DIGEST_ENV}`);
   }
-  const { weights } = parseWeightsEnvelope(input);
-  return (key) => (Object.hasOwn(weights, key) ? (weights[key] ?? 0) : UNKNOWN_FILE_SECONDS);
+  return parseWeightsEnvelope(input);
+}
+
+export function wallSecondsFor(weights: Readonly<Record<string, number>>, key: string): number {
+  return Object.hasOwn(weights, key) ? (weights[key] ?? 0) : UNKNOWN_FILE_SECONDS;
 }

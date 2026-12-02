@@ -2,8 +2,23 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { TimingRejection, aggregateServerShardCaptures, type ShardOverhead } from "./aggregate.ts";
-import { serializeWeightsEnvelope, weightsDigest } from "./envelope.ts";
+import {
+  TimingRejection,
+  aggregateServerShardCaptures,
+  parseCapture,
+  type ShardOverhead,
+} from "./aggregate.ts";
+import {
+  MAX_WEIGHTS_BYTES,
+  parseWeightsEnvelope,
+  parseWeightsInput,
+  serializeWeightsEnvelope,
+  weightsDigest,
+  type WeightsSource,
+} from "./envelope.ts";
+import { loadFixedWeights } from "./fixed.ts";
+import { generateFixedWeights } from "./generate.ts";
+import { WEIGHTS_FILE_NAME } from "./select.ts";
 
 /** One shard's capture file, inside its `server-timings-a<attempt>-s<i>-of-<n>` artifact. */
 export const CAPTURE_FILE_NAME = "server-timings.ndjson";
@@ -45,8 +60,13 @@ export type AggregateOutcome =
       overhead: ShardOverhead[];
     };
 
+type CaptureSource = Pick<
+  WeightsSource,
+  "runId" | "runAttempt" | "repository" | "headSha" | "weightsInput"
+>;
+
 /**
- * Decides whether this run's captures become the next runs' weights. A run whose
+ * Decides whether this run's captures can supply weights. A run whose
  * server tests did not all pass, or a rerun attempt that repeated only some
  * shards, is simply not a measurement. Passing shards whose captures fail the
  * strict checks are a CI defect and fail the job.
@@ -60,6 +80,27 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
     };
   }
   const rejected = (reason: string) => ({ status: "rejected", exitCode: 1, reason }) as const;
+  const { mode, digest, sourceRunId } = inputs.selection;
+  let expectedInput: ReturnType<typeof parseWeightsInput>;
+  try {
+    expectedInput = parseWeightsInput(
+      mode === "runtime" ? { mode, sourceRunId, digest } : digest ? { mode, digest } : { mode },
+    );
+  } catch (error) {
+    return rejected(error instanceof Error ? error.message : String(error));
+  }
+  const sourceMismatch = (source: CaptureSource) =>
+    [
+      source.runId === inputs.runId ? undefined : "run ID",
+      source.runAttempt === inputs.runAttempt ? undefined : "attempt",
+      source.repository === inputs.repository ? undefined : "repository",
+      source.headSha === inputs.sha ? undefined : "head SHA",
+      JSON.stringify(source.weightsInput) === JSON.stringify(expectedInput)
+        ? undefined
+        : "weights input",
+    ].filter((field) => field !== undefined);
+  const wrongSource = (fields: string[]) =>
+    rejected(`source-mismatch: captures record a different ${fields.join(", ")}`);
   const cacheReceipts = inputs.cacheReceipts ?? new Map<number, string>();
   for (const [shard, bytes] of cacheReceipts) {
     if (inputs.captures.has(shard)) return rejected(`conflicting evidence for shard ${shard}`);
@@ -71,7 +112,7 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
         receipt.run !== inputs.runId ||
         receipt.attempt !== String(inputs.runAttempt) ||
         receipt.shard !== `${shard}/${inputs.shardCount}` ||
-        receipt.weightsDigest !== (inputs.selection.digest || null)
+        receipt.weightsDigest !== (digest || null)
       )
         return rejected(`invalid cache receipt for shard ${shard}`);
     } catch {
@@ -79,6 +120,24 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
     }
   }
   const shards = inputs.captures.size + cacheReceipts.size;
+  // Even when the run produces no new weights, fresh shards must agree with
+  // the selector. Cache receipts and partial reruns cannot hide a different map.
+  if (shards < inputs.shardCount || cacheReceipts.size > 0) {
+    for (const [shard, text] of inputs.captures) {
+      try {
+        const [header] = parseCapture(text);
+        if (header?.type !== "header") return rejected(`missing header for shard ${shard}`);
+        const mismatch = sourceMismatch({ ...header, headSha: header.githubSha });
+        if (header.shardIndex !== shard || header.shardCount !== inputs.shardCount) {
+          mismatch.push("shard identity");
+        }
+        if (mismatch.length > 0) return wrongSource(mismatch);
+      } catch (error) {
+        if (error instanceof TimingRejection) return rejected(error.message);
+        throw error;
+      }
+    }
+  }
   if (shards < inputs.shardCount && inputs.runAttempt > 1) {
     return {
       status: "ineligible",
@@ -107,26 +166,8 @@ export function decideAggregate(inputs: AggregateInputs): AggregateOutcome {
     throw error;
   }
   const { source } = result.envelope;
-  const expectedInput =
-    inputs.selection.mode === "runtime"
-      ? {
-          mode: "runtime",
-          sourceRunId: inputs.selection.sourceRunId,
-          digest: inputs.selection.digest,
-        }
-      : { mode: "checked-in" };
-  const mismatch = [
-    source.runId === inputs.runId ? undefined : "run ID",
-    source.runAttempt === inputs.runAttempt ? undefined : "attempt",
-    source.repository === inputs.repository ? undefined : "repository",
-    source.headSha === inputs.sha ? undefined : "head SHA",
-    JSON.stringify(source.weightsInput) === JSON.stringify(expectedInput)
-      ? undefined
-      : "weights input",
-  ].filter((field) => field !== undefined);
-  if (mismatch.length > 0) {
-    return rejected(`source-mismatch: captures record a different ${mismatch.join(", ")}`);
-  }
+  const mismatch = sourceMismatch(source);
+  if (mismatch.length > 0) return wrongSource(mismatch);
   const text = serializeWeightsEnvelope(result.envelope);
   return {
     status: "published",
@@ -196,6 +237,20 @@ function required(name: string): string {
 }
 
 function main(): number {
+  if (process.argv[2] === "--generate-fixed") {
+    const inputs = process.argv.slice(3).map((directory) => {
+      const path = NodePath.join(directory, "server-shard-weights-a1", WEIGHTS_FILE_NAME);
+      if (NodeFS.statSync(path).size > MAX_WEIGHTS_BYTES) {
+        throw new Error(`Training weights in ${directory} exceed the size limit`);
+      }
+      const weightsText = NodeFS.readFileSync(path, "utf8");
+      const { source } = parseWeightsEnvelope(weightsText);
+      const captures = readCaptures(directory, { attempt: 1, shardCount: source.shardCount });
+      return { weightsText, captures: [...captures.values()] };
+    });
+    process.stdout.write(generateFixedWeights(inputs));
+    return 0;
+  }
   const testResult = process.env.TEST_SERVER_RESULT ?? "";
   const shardCount = Number(process.env.SHARD_COUNT);
   const runAttempt = Number(required("GITHUB_RUN_ATTEMPT"));
@@ -206,6 +261,19 @@ function main(): number {
   try {
     const directory = testResult === "success" ? required("CAPTURES_DIR") : null;
     const attempt = { attempt: runAttempt, shardCount };
+    const mode = process.env.WEIGHTS_MODE ?? "";
+    const digest = process.env.WEIGHTS_DIGEST ?? "";
+    const sourceRunId = process.env.WEIGHTS_SOURCE_RUN_ID ?? "";
+    if (
+      directory &&
+      mode === "checked-in" &&
+      (sourceRunId || digest !== loadFixedWeights().digest)
+    ) {
+      throw new TimingRejection(
+        "source-mismatch",
+        "the selected digest does not match the fixed map at this checkout",
+      );
+    }
     outcome = decideAggregate({
       testResult,
       shardCount,
@@ -213,11 +281,7 @@ function main(): number {
       runId: required("GITHUB_RUN_ID"),
       repository: required("GITHUB_REPOSITORY"),
       sha: required("GITHUB_SHA"),
-      selection: {
-        mode: process.env.WEIGHTS_MODE ?? "",
-        digest: process.env.WEIGHTS_DIGEST ?? "",
-        sourceRunId: process.env.WEIGHTS_SOURCE_RUN_ID ?? "",
-      },
+      selection: { mode, digest, sourceRunId },
       // Only read captures when the tests passed; a failed run is not measured.
       captures: directory ? readCaptures(directory, attempt) : new Map(),
       cacheReceipts: directory

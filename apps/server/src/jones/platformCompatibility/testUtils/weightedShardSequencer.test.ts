@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { TestSpecification, Vitest } from "vite-plus/test/node";
 
-import shardWeights from "../../../testUtils/shardWeights.json" with { type: "json" };
+import fixedWeights from "../../../../../../scripts/jones/server-shard-weights/fixed-weights.json" with { type: "json" };
 import { WeightedShardSequencer } from "../../../testUtils/weightedShardSequencer.ts";
 
 // CI shards may name a runtime weights file; these cases cover the checked-in map.
 vi.stubEnv("JONES_SERVER_SHARD_WEIGHTS_PATH", "");
 
 const root = "/repo/apps/server";
-const recordedSeconds: Readonly<Record<string, number>> = shardWeights;
+const recordedSeconds: Readonly<Record<string, number>> = fixedWeights.weights;
 const recorded = Object.keys(recordedSeconds);
 const files = [...recorded, ...Array.from({ length: 300 }, (_, i) => `src/fast${i}.test.ts`)];
 const specs = files.map((file) => ({ moduleId: `${root}/${file}` }) as TestSpecification);
