@@ -58,6 +58,7 @@ import * as Launch from "./launchTransport.ts";
 import * as Handoff from "./handoff.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
+import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
 import remoteSendReceiptsMigration from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import { acceptingSendReceipts } from "../remoteDelegation/RemoteDelegation.testkit.ts";
 import { RecordedAppThreadJson } from "../../orchestration-v2/RecordedTypes.ts";
@@ -203,8 +204,10 @@ function fixture(
               updatedAt: "now",
               acceptedAt: null,
             };
-            return Effect.succeed({ link, outcome: "recorded" });
+            return Effect.succeed({ link, outcome: "recorded", revision: 1 });
           },
+          recordMirrorStatus: ({ mutation, reverse }) =>
+            Effect.succeed({ ...mutation.link, reverse }),
         })
       : Layer.succeed(Links.LinkedThreads, options.links),
   );
@@ -221,9 +224,9 @@ const encodeEffectFromJsonStringRecordedAppThreadJson = Schema.encodeEffect(
   Schema.fromJsonString(RecordedAppThreadJson),
 );
 
-it.effect(
-  "a forwarded handoff retry preserves the receiver tombstone and manual relink remains possible",
-  () => {
+it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const)(
+  "mirrored continuations preserve the newest explicit action with %s",
+  (scenario) => {
     const away = EnvironmentId.make("away");
     const from = { environmentId: here, threadId: origin };
     const to = { environmentId: away, threadId: target };
@@ -242,6 +245,7 @@ it.effect(
             Layer.effectDiscard(
               Effect.gen(function* () {
                 yield* migration;
+                yield* mirrorRevision;
                 const sql = yield* SqlClient.SqlClient;
                 yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
                 const encodeThread = encodeEffectFromJsonStringRecordedAppThreadJson;
@@ -271,23 +275,29 @@ it.effect(
         },
       };
       const toolkit = Toolkit.make(ThreadLinkTool);
-      const receiverContext = yield* Layer.build(
-        McpHttpServer.toolkitRegistration(
-          toolkit,
-          toLayer(toolkit, { t3_thread_link: threadLinkHandler }),
-        ).pipe(
-          Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
-          Layer.provide(
-            Layer.mergeAll(
-              threads,
-              Layer.succeed(Links.LinkedThreads, receiver),
-              Layer.mock(Orchestrator.OrchestratorMcpService)({}),
-              Layer.mock(Forwarding.PeerForwarding)({}),
+      const toolContext = (
+        links: Links.LinkedThreads["Service"],
+        forwarding?: Forwarding.PeerForwarding["Service"],
+      ) =>
+        Layer.build(
+          McpHttpServer.toolkitRegistration(
+            toolkit,
+            toLayer(toolkit, { t3_thread_link: threadLinkHandler }),
+          ).pipe(
+            Layer.provideMerge(InProcessMcp.layerInProcessMcpServer),
+            Layer.provide(
+              Layer.mergeAll(
+                threads,
+                Layer.succeed(Links.LinkedThreads, links),
+                Layer.mock(Orchestrator.OrchestratorMcpService)({}),
+                forwarding === undefined
+                  ? Layer.mock(Forwarding.PeerForwarding)({})
+                  : Layer.succeed(Forwarding.PeerForwarding, forwarding),
+              ),
             ),
           ),
-        ),
-      );
-      const server = Context.get(receiverContext, McpServer.McpServer);
+        );
+      const receiverContext = yield* toolContext(receiver);
       const client = McpSchema.McpServerClient.of({
         clientId: 1,
         protocolVersion: "2025-06-18",
@@ -300,15 +310,20 @@ it.effect(
         },
         getClient: Effect.die("unused"),
       });
-      const invoke = (args: unknown) =>
-        server
+      const callLink = (
+        context: typeof receiverContext,
+        invocation: Invocation.McpInvocationScope,
+        links: Links.LinkedThreads["Service"],
+        args: unknown,
+      ) =>
+        Context.get(context, McpServer.McpServer)
           .callTool({ name: "t3_thread_link", arguments: args as Record<string, unknown> })
           .pipe(
-            Effect.provideService(Invocation.McpInvocationContext, remoteScope),
+            Effect.provideService(Invocation.McpInvocationContext, invocation),
             Effect.provideService(McpSchema.McpServerClient, client),
-            Effect.provide(receiverContext),
+            Effect.provide(context),
             // An actual peer request owns receiver services, never the forwarding caller's store.
-            Effect.provideService(Links.LinkedThreads, receiver),
+            Effect.provideService(Links.LinkedThreads, links),
             Effect.flatMap((response) => {
               const text = response.content
                 .map((part) => (part.type === "text" ? part.text : ""))
@@ -318,7 +333,11 @@ it.effect(
                 : decodeLinkResult(text);
             }),
           );
+      const invoke = (args: unknown) => callLink(receiverContext, remoteScope, receiver, args);
       const payloads: Record<string, unknown>[] = [];
+      const peerCommitted = yield* Deferred.make<void>();
+      const releaseReply = yield* Deferred.make<void>();
+      let holdReply = false;
       const forwarding = Context.get(
         yield* Layer.build(
           Forwarding.layer.pipe(
@@ -341,7 +360,17 @@ it.effect(
                       remoteScope,
                       encodeLinkedMessageOrigin(request.origin!),
                     )!;
-                    return invoke(request.arguments) as never;
+                    const held = holdReply;
+                    holdReply = false;
+                    return invoke(request.arguments).pipe(
+                      Effect.tap(() =>
+                        held
+                          ? Deferred.succeed(peerCommitted, undefined).pipe(
+                              Effect.andThen(Deferred.await(releaseReply)),
+                            )
+                          : Effect.void,
+                      ),
+                    ) as never;
                   },
                 }),
               ),
@@ -350,18 +379,68 @@ it.effect(
         ),
         Forwarding.PeerForwarding,
       );
+      let sends = 0;
       const f = fixture(undefined, {
         links: source,
         forwarding: (caller, tool, environmentId, request) =>
           tool.name === "t3_thread_link"
             ? forwarding.call(caller, tool, environmentId, request)
-            : Effect.succeed({ delivery: "queued" } as never),
+            : Effect.sync(() => {
+                sends++;
+                return { delivery: "queued" } as never;
+              }),
       });
       const handoff = (yield* Layer.build(f.layer)).pipe(Context.get(Handoff.ThreadHandoff));
       const request = {
         ...input,
         to: { type: "existing" as const, environmentId: away, threadId: target },
       };
+      if (scenario !== "retry") {
+        const sourceContext = yield* toolContext(source, forwarding);
+        const local = (args: unknown) => callLink(sourceContext, scope, source, args);
+        const link = { action: "link", kind: "continuation", from, to };
+        const unlink = {
+          action: "unlink",
+          linkId: linkedThreadIdentity("continuation", from, to).linkId,
+        };
+        const relink = scenario === "unlink first";
+        if (relink) yield* local(link);
+        holdReply = true;
+        const delayed = (
+          scenario === "handoff first"
+            ? handoff.execute(request, gate).pipe(Effect.provide(f.layer))
+            : local(relink ? unlink : link)
+        ).pipe(Effect.forkScoped);
+        const firstReply = yield* delayed;
+        yield* Deferred.await(peerCommitted);
+        const latest = yield* local(relink ? link : unlink);
+        expect(latest.mirror.state).toBe("recorded");
+        yield* Deferred.succeed(releaseReply, undefined);
+        const delivered = yield* Fiber.join(firstReply);
+        const user = { type: "user" as const };
+        const onSource = (yield* source.list(user, { thread: from })).links;
+        const onReceiver = (yield* receiver.list(user, { thread: to })).links;
+        expect(onSource.map((copy) => [copy.linkId, copy.reverse])).toEqual(
+          relink ? [[unlink.linkId, "recorded"]] : [],
+        );
+        expect(onReceiver.map((copy) => [copy.linkId, copy.reverse])).toEqual(
+          relink ? [[unlink.linkId, "recorded"]] : [],
+        );
+        if (scenario === "handoff first") {
+          expect(delivered).toMatchObject({
+            delivery: "queued",
+            link: null,
+            mirror: { state: "recorded" },
+          });
+          expect(sends).toBe(1);
+          expect(
+            (yield* source
+              .link(user, { kind: "continuation", from, to, basis: "handoff" })
+              .pipe(Effect.flip)).reason,
+          ).toBe("not_found");
+        }
+        return;
+      }
       const first = yield* handoff.execute(request, gate).pipe(Effect.provide(f.layer));
       expect(first.mirror.state).toBe("recorded");
       expect((yield* receiver.list({ type: "user" }, { thread: to })).links).toHaveLength(1);
@@ -942,6 +1021,7 @@ it.effect(
     const database = Layer.effectDiscard(
       Effect.gen(function* () {
         yield* migration;
+        yield* mirrorRevision;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
         const payload = yield* encodeEffectFromJsonStringRecordedAppThreadJson(

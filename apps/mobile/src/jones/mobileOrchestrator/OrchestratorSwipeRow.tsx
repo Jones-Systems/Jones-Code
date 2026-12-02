@@ -28,7 +28,7 @@ export function OrchestratorSwipeRow(props: {
       threadKey={`orchestrator:${scopedThreadKey(thread.environmentId, thread.id)}`}
       threadTitle={thread.title}
       resetKey={`${hide.kind}:${hide.token}`}
-      backgroundColor={colors["--color-grouped-card"]}
+      backgroundColor={colors[hidden ? "--color-grouped-card" : "--color-screen"]}
       fullSwipeWidth={props.width}
       fullSwipeAction="primary"
       onDelete={noop}

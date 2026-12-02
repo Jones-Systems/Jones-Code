@@ -32,7 +32,12 @@ export const makeReviewRetention = (
     yield* sql`DELETE FROM jones_remote_admission_blocked_events WHERE last_at < ${cutoff}`;
     yield* sql`DELETE FROM jones_remote_admission_blocked_summaries WHERE last_at < ${cutoff}`;
     yield* sql`DELETE FROM jones_remote_admission_blocked_event_keys WHERE last_at < ${cutoff}`;
-    yield* sql`DELETE FROM jones_remote_admission_attempts WHERE terminal_at < ${cutoff} AND state IN ('completed','refused','expired')`;
+    yield* sql`DELETE FROM jones_remote_admission_attempts AS attempt
+      WHERE terminal_at < ${cutoff} AND state IN ('completed','refused','expired')
+      AND (observation_key IS NULL OR EXISTS (
+        SELECT 1 FROM jones_remote_admission_observation_acks ack
+        WHERE ack.session_id=attempt.session_id AND ack.kind='retry'
+          AND ack.observation_key=attempt.observation_key AND ack.admission_id=attempt.child_admission_id))`;
     yield* sql`INSERT OR IGNORE INTO jones_remote_admission_notice_tombstones
       (receiver_environment_id,admission_id,recovered_revision,session_id,evidence_digest,disposition)
       SELECT receiver_environment_id,admission_id,recovered_revision,session_id,evidence_digest,state

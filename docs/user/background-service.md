@@ -84,6 +84,11 @@ Run `t3 service status` on the host to see the log path and health checks:
 | `service-disabled` / `service-stopped` | Check the log and `systemctl --user status t3code.service`, then run `t3 service install`.                                                      |
 | `restart-pending`                      | Run `t3 service restart` to switch to the newly installed version.                                                                              |
 
+On Linux and macOS, the boot-service launcher rotates its output at 10 MiB.
+For earlier boot messages, look next to `boot-service.log` for
+`boot-service.log.1`, `.2`, and `.3`, newest first. An oversized log from an
+older launcher keeps its latest 10 MiB when the new launcher starts.
+
 For T3 Connect issues, see [T3 Connect troubleshooting](./t3-connect-troubleshooting.md).
 
 ## Reclaim database space

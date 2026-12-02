@@ -917,6 +917,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 });
 
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
+  readonly inWorkingShelf: boolean;
   readonly secondaryWorkstreamLabel?: string;
   readonly onOpenWorkstreams?: (thread: EnvironmentThreadShell) => void;
   readonly thread: EnvironmentThreadShell;
@@ -1053,7 +1054,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
-  const recede = shouldRecedeThreadRow({ status, selected });
+  const recede = shouldRecedeThreadRow({ status, selected, inWorkingShelf: props.inWorkingShelf });
   const pendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),

@@ -2,6 +2,28 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-mobile-ux-polish",
+      "tests": [
+        "apps/mobile/app.config.test.ts",
+        "apps/mobile/src/connection/storage.test.ts",
+        "apps/mobile/src/features/projects/AddProjectScreen.test.ts",
+        "apps/mobile/src/features/settings/environmentOrder.test.ts",
+        "apps/mobile/src/features/threads/thread-row-emphasis.test.ts",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "packages/client-runtime/src/connection/registry.test.ts",
+        "packages/client-runtime/src/platform/storageDocument.test.ts",
+        "packages/client-runtime/src/state/presentation.test.ts"
+      ],
+      "commands": [
+        "vp test run --no-file-parallelism apps/mobile/app.config.test.ts apps/mobile/src/connection/storage.test.ts apps/mobile/src/features/projects/AddProjectScreen.test.ts apps/mobile/src/features/settings/environmentOrder.test.ts apps/mobile/src/features/threads/thread-row-emphasis.test.ts apps/mobile/src/features/threads/threadListV2.test.ts apps/mobile/src/features/workstreams/listProjection.test.ts apps/mobile/src/jones/mobileOrchestrator/queues.test.ts apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts packages/client-runtime/src/connection/registry.test.ts packages/client-runtime/src/platform/storageDocument.test.ts packages/client-runtime/src/state/presentation.test.ts",
+        "vp run --filter @t3tools/mobile --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-account-auto-routing",
       "tests": [
         "apps/server/src/jones/accountRouting/policy.test.ts",
@@ -2241,6 +2263,7 @@
       "id": "jones-persistent-private-services",
       "tests": [
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
+        "apps/server/src/jones/cloud/serviceLog.test.ts",
         "apps/server/src/cloud/bootService.test.ts",
         "apps/server/src/cloud/pinnedRuntime.test.ts",
         "apps/server/src/cloud/selfUpdate.test.ts",
@@ -2267,7 +2290,7 @@
         "apps/server/src/jones/hostService/systemBootService.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/jones/cloud/launcherPointer.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/cloud/launcherPointer.test.ts apps/server/src/jones/cloud/serviceLog.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "vp run --filter @t3tools/tailscale typecheck",
         "vp run --filter @t3tools/scripts typecheck",
@@ -3114,11 +3137,17 @@
     {
       "id": "jones-scheduled-task-model-settings",
       "tests": [
+        "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
+        "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
-        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts"
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts",
+        "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
       "commands": [
-        "vp test run apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx apps/mobile/src/features/settings/scheduledTaskDraft.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web test src/components/settings/ScheduledTasksSettings.browser.test.tsx --project browser --maxWorkers=1 --no-file-parallelism",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -6549,6 +6578,16 @@
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/jones/taskRoster.test.ts apps/server/src/jones/taskRoster/taskRoster.test.ts",
         "vp run --filter @t3tools/contracts --filter t3 --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-laptop-manual-install-staging",
+      "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
+      "commands": [
+        "vp test run scripts/jones/updates/stage-laptop-manual-install.test.ts --maxWorkers=1",
+        "vp lint scripts/jones/updates/stage-laptop-manual-install.ts scripts/jones/updates/stage-laptop-manual-install.test.ts",
+        "vp run --filter @t3tools/scripts typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     }

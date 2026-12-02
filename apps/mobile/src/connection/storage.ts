@@ -37,6 +37,7 @@ function targetPersistenceError(
     | "set-compatibility-hint"
     | "register-connection"
     | "set-connection-routes"
+    | "reorder-environments"
     | "remove-connection"
     | "set-connection-enabled",
   error: ConnectionTransientError,
@@ -92,6 +93,10 @@ export const layer = Layer.effectContext(
               Effect.mapError((error) => targetPersistenceError("set-connection-routes", error)),
             ),
       ),
+      reorderEnvironments: (orderedEnvironmentIds) =>
+        catalog
+          .reorderEnvironments(orderedEnvironmentIds)
+          .pipe(Effect.mapError((error) => targetPersistenceError("reorder-environments", error))),
       remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")((environmentId) =>
         catalog
           .update((document) => removeConnectionFromCatalog(document, environmentId))

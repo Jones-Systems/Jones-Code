@@ -116,9 +116,9 @@ can hold the request for owner review there.
 Use **Input** for thread approvals and questions and **Done** for unsettled
 threads that finished in the last three hours. Swipe a queue row to hide it,
 or expand **Hidden** to restore it. In the thread view, swipe right for the
-next thread and left for the previous one. **Composer** returns to the same draft. When the
-paired server lacks a recent completion timestamp or tool result, those
-states stay unavailable in the mobile view.
+next thread and left for the previous one. **Composer** returns to the same
+draft. When the paired server lacks a recent completion timestamp or tool
+result, those states stay unavailable in the mobile view.
 
 Relay is optional for direct pairing. Keep the Clerk and Relay variables unset
 in the local and EAS environments for a direct-only build. A Relay build needs

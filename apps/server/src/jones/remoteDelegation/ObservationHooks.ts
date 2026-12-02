@@ -202,6 +202,26 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
         }),
       )
       .pipe(Effect.mapError(failed));
+  const signalObservation = Effect.fn("RemoteTaskObservation.signal")(function* (
+    parentThreadId: ThreadId,
+    task: OrchestrationV2Subagent,
+  ) {
+    yield* sink.write({
+      events: [
+        {
+          id: yield* ids.allocate.event({}),
+          type: "subagent.updated",
+          threadId: parentThreadId,
+          ...(task.runId === null ? {} : { runId: task.runId }),
+          nodeId: task.id,
+          driver: task.driver,
+          occurredAt: yield* DateTime.now,
+          payload: task,
+        },
+      ],
+    });
+    yield* sql`UPDATE jones_remote_task_observations SET signal_pending = 0 WHERE parent_thread_id = ${parentThreadId} AND task_id = ${task.id}`;
+  });
   const observeRemoteTask = (input: ObservationInput) =>
     executor
       .withLock(
@@ -234,21 +254,7 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
           );
           if (task === undefined) return;
           // Commit the sparse observation first. A crash before signaling retains signal_pending for retry.
-          yield* sink.write({
-            events: [
-              {
-                id: yield* ids.allocate.event({}),
-                type: "subagent.updated",
-                threadId: input.parentThreadId,
-                ...(task.runId === null ? {} : { runId: task.runId }),
-                nodeId: task.id,
-                driver: task.driver,
-                occurredAt: yield* DateTime.now,
-                payload: task,
-              },
-            ],
-          });
-          yield* sql`UPDATE jones_remote_task_observations SET signal_pending = 0 WHERE parent_thread_id = ${input.parentThreadId} AND task_id = ${input.taskId}`;
+          yield* signalObservation(input.parentThreadId, task);
         }),
       )
       .pipe(Effect.mapError(failed));
@@ -267,6 +273,7 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
           if (!matches(task, observation)) return;
           const open =
             isOpen(task) && parent.thread.deletedAt === null && parent.thread.archivedAt === null;
+          if (open && row.signal_pending === 1) yield* signalObservation(parentThreadId, task);
           const questions = open ? remoteNotices(observation) : [];
           const notices = [...(yield* decodeNotices(row.notices_json))];
           const saveNotices = () =>
@@ -346,12 +353,9 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
     const rows = yield* sql<{
       parent_thread_id: ThreadId;
       task_id: NodeId;
-      // Present whenever signal_pending is 1, which is the only time it is read.
-      observation_json: string;
       signal_pending: number;
       owed: number;
     }>`SELECT parent_thread_id, task_id, signal_pending,
-        CASE WHEN signal_pending = 1 THEN observation_json END AS observation_json,
         notices_json != '[]' AS owed
       FROM jones_remote_task_observations ORDER BY parent_thread_id, task_id`;
     // One read per parent, however many of its tasks have rows.
@@ -386,12 +390,6 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
           continue;
         }
       }
-      if (row.signal_pending === 1)
-        yield* observeRemoteTask({
-          parentThreadId: row.parent_thread_id,
-          taskId: row.task_id,
-          observation: yield* decodeObservation(row.observation_json),
-        });
       yield* reconcileRemoteTaskQuestions(row.parent_thread_id, row.task_id);
     }
   }).pipe(Effect.mapError(failed));

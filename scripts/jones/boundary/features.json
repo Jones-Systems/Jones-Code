@@ -4,6 +4,24 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "mobile-ux-polish",
+      "tests": [
+        "apps/mobile/app.config.test.ts",
+        "apps/mobile/src/connection/storage.test.ts",
+        "apps/mobile/src/features/projects/AddProjectScreen.test.ts",
+        "apps/mobile/src/features/settings/environmentOrder.test.ts",
+        "apps/mobile/src/features/threads/thread-row-emphasis.test.ts",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "packages/client-runtime/src/connection/registry.test.ts",
+        "packages/client-runtime/src/platform/storageDocument.test.ts",
+        "packages/client-runtime/src/state/presentation.test.ts"
+      ],
+      "scope": "Mobile shows the Working shelf at normal emphasis, puts it first, and keeps the settled page at the end. The Orchestrator uses themed sheets and project and environment metadata. Settings reorders the saved catalog while preserving each environment's routes and the live connection instances. Archive and Add Project use the catalog's order. Shared catalog and presentation changes keep persistence and selection in their existing owners. Only the Jones TestFlight iOS Home Screen icon uses the J3 asset."
+    },
+    {
       "id": "account-auto-routing",
       "tests": [
         "apps/server/src/jones/accountRouting/policy.test.ts",
@@ -1345,6 +1363,7 @@
       "id": "persistent-private-services",
       "tests": [
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
+        "apps/server/src/jones/cloud/serviceLog.test.ts",
         "apps/server/src/jones/hostService/HostService.test.ts",
         "apps/server/src/jones/hostService/cli.test.ts",
         "apps/server/src/jones/hostService/artifactVerification.test.ts",
@@ -1359,7 +1378,7 @@
         "apps/server/src/jones/hostService/systemBootService.test.ts",
         "apps/server/src/jones/hostService/releasePolicy.test.ts"
       ],
-      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification."
+      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors."
     },
     {
       "id": "preview-companion-host",
@@ -1971,10 +1990,14 @@
     {
       "id": "scheduled-task-model-settings",
       "tests": [
+        "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx",
+        "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
-        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts"
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts",
+        "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
-      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses."
+      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload."
     },
     {
       "id": "scheduled-wake-coalescing",
@@ -4226,6 +4249,11 @@
         "packages/contracts/src/jones/taskRoster.test.ts",
         "apps/server/src/jones/taskRoster/taskRoster.test.ts"
       ]
+    },
+    {
+      "id": "laptop-manual-install-staging",
+      "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
+      "scope": "Standalone operator script stages a manual Laptop install from a verified Mac desktop artifact: descriptor, checksum, DMG and strict signature checks; helper materialized from the artifact's exact source commit; hash-bound plan built with that helper's own app digest and bundle identity. It prints the helper's inspect and apply commands and never stops, installs or launches anything. The test runs the materialized helper's real manual-install inspect against synthetic apps. No product entry point, helper, updater or installation change."
     }
   ]
 }
