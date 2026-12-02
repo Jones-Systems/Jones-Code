@@ -125,6 +125,7 @@ export interface ReviewState {
   authorityRevision: number;
   view: View;
   page: Page | null;
+  policyRevision: string | null;
   loading: boolean;
   error: string | null;
   pending: ReadonlySet<string>;
@@ -139,12 +140,40 @@ export interface ReviewState {
   selectedAccessFromId: string | null;
   accessSelectionRevision: number;
 }
-export function createReviewController(client: ReviewClient) {
+export interface BulkDecisionResult {
+  readonly succeeded: number;
+  readonly skipped: number;
+  readonly failed: number;
+}
+export interface ClearOlderResult extends BulkDecisionResult {
+  readonly matched: number;
+}
+function waitForAbortOrDelay(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+export function createReviewController(
+  client: ReviewClient,
+  options?: { readonly feedRetryBaseMs?: number; readonly feedRetryMaxMs?: number },
+) {
+  const feedRetryBaseMs = options?.feedRetryBaseMs ?? 2_000;
+  const feedRetryMaxMs = options?.feedRetryMaxMs ?? 30_000;
   let state: ReviewState = {
     capabilities: null,
     authorityRevision: 0,
     view: "current",
     page: null,
+    policyRevision: null,
     loading: false,
     error: null,
     pending: new Set(),
@@ -192,6 +221,7 @@ export function createReviewController(client: ReviewClient) {
       capabilities,
       authorityRevision: state.authorityRevision + 1,
       page: null,
+      policyRevision: null,
       selectedItem: null,
       selectedAccess: null,
       selectedAccessFromId: null,
@@ -346,6 +376,7 @@ export function createReviewController(client: ReviewClient) {
         acceptAccess(refreshedAccess);
       publish({
         page: { ...page, records, access },
+        policyRevision: page.policyRevision,
         uncertain,
         loadFailed: false,
         currentHeldCount: page.counts.currentHeldAdmissions,
@@ -381,6 +412,7 @@ export function createReviewController(client: ReviewClient) {
     const attention = await client.page("current");
     if (signal.aborted || ordinal !== readOrdinal || epoch !== mutationEpoch) return;
     publish({
+      policyRevision: attention.policyRevision,
       incoming: attention.records.filter((item) => !item.blocked && item.record.status === "held"),
       currentHeldCount: attention.counts.currentHeldAdmissions,
     });
@@ -409,7 +441,8 @@ export function createReviewController(client: ReviewClient) {
       if (!item || item.record.status !== "held" || state.loadFailed) return;
       if (
         input.input.decision === "approve" &&
-        item.record.envelope.receiverPolicy.revision !== state.page?.policyRevision
+        item.record.envelope.receiverPolicy.revision !==
+          (state.policyRevision ?? state.page?.policyRevision)
       )
         return;
       if (input.input.grant && (!item.grantEligible || !state.capabilities.features.has("grants")))
@@ -509,6 +542,155 @@ export function createReviewController(client: ReviewClient) {
     }
     await load();
   };
+  const decideMany = async (
+    items: readonly Item[],
+    decision: "approve" | "deny",
+    duration?: Duration | "once",
+  ): Promise<BulkDecisionResult> => {
+    if (
+      !state.capabilities?.canDecide ||
+      !state.capabilities.features.has("reviewV2") ||
+      state.loadFailed ||
+      state.policyBarrier
+    ) {
+      return { succeeded: 0, skipped: items.length, failed: 0 };
+    }
+    const grantsSupported = state.capabilities.features.has("grants");
+    const activePolicyRevision = state.policyRevision ?? state.page?.policyRevision ?? null;
+    const seen = new Set<string>();
+    const eligible: Item[] = [];
+    let skipped = 0;
+    for (const item of items) {
+      const key = bindingKey(item.record);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (
+        item.record.status !== "held" ||
+        state.pending.has(key) ||
+        state.uncertain.has(key) ||
+        (decision === "approve" &&
+          item.record.envelope.receiverPolicy.revision !== activePolicyRevision)
+      ) {
+        skipped += 1;
+        continue;
+      }
+      eligible.push(item);
+    }
+    if (eligible.length === 0) {
+      return { succeeded: 0, skipped, failed: 0 };
+    }
+    ++mutationEpoch;
+    const keys = eligible.map((item) => bindingKey(item.record));
+    publish({ pending: new Set([...state.pending, ...keys]), error: null });
+    let succeeded = 0;
+    let failed = 0;
+    let nextIndex = 0;
+    const concurrency = Math.min(4, eligible.length);
+    const worker = async () => {
+      while (nextIndex < eligible.length) {
+        const index = nextIndex++;
+        const item = eligible[index]!;
+        const key = bindingKey(item.record);
+        const grant =
+          decision === "approve" &&
+          duration !== undefined &&
+          duration !== "once" &&
+          grantsSupported &&
+          item.grantEligible
+            ? { durationSeconds: duration }
+            : undefined;
+        const input: Mutation = {
+          action: "decide",
+          input: {
+            id: item.record.id,
+            bindingDigest: item.record.bindingDigest,
+            decision,
+            ...(grant ? { grant } : {}),
+          },
+        };
+        try {
+          const result = await client.mutate(input);
+          if (result.item) {
+            committed.set(bindingKey(result.item.record), result.item);
+            acceptItem(result.item);
+          }
+          if (result.access) {
+            acceptAccess(result.access, result.access.id);
+          }
+          succeeded += 1;
+        } catch (error) {
+          failed += 1;
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "conflict"
+          ) {
+            publish({
+              uncertain: new Set([...state.uncertain, key]),
+              error: "State changed elsewhere. Review the exact current binding before deciding.",
+            });
+            const current = await client
+              .lookup(item.record.id, item.record.bindingDigest)
+              .catch(() => null);
+            if (current && bindingKey(current.record) === key) acceptItem(current);
+          } else {
+            publish({
+              uncertain: new Set([...state.uncertain, key]),
+              error: "Outcome unknown. Do not repeat this action; refresh its exact binding.",
+            });
+          }
+        } finally {
+          const pending = new Set(state.pending);
+          pending.delete(key);
+          publish({ pending });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    await load();
+    return { succeeded, skipped, failed };
+  };
+  const denyOlderThan = async (
+    cutoffMs: number,
+    view: "current" | "blocked" = "current",
+  ): Promise<ClearOlderResult> => {
+    if (
+      !Number.isFinite(cutoffMs) ||
+      !state.capabilities?.canDecide ||
+      !state.capabilities.features.has("reviewV2") ||
+      state.loadFailed ||
+      state.policyBarrier
+    ) {
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+    }
+    const collected = new Map<string, Item>();
+    let pageCursor: string | undefined;
+    const maxPages = 25;
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
+      let currentPage: Page;
+      try {
+        currentPage = await client.page(view, pageCursor);
+      } catch {
+        break;
+      }
+      for (const item of currentPage.records) {
+        if (item.record.status !== "held") continue;
+        const createdMs = Date.parse(item.record.createdAt);
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) {
+          collected.set(bindingKey(item.record), item);
+        }
+      }
+      if (!currentPage.nextCursor || currentPage.nextCursor === pageCursor) break;
+      pageCursor = currentPage.nextCursor;
+    }
+    const targets = [...collected.values()];
+    if (targets.length === 0) {
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+    }
+    const result = await decideMany(targets, "deny");
+    return { matched: targets.length, ...result };
+  };
   return {
     getSnapshot: () => state,
     subscribe: (notify: () => void) => {
@@ -519,6 +701,8 @@ export function createReviewController(client: ReviewClient) {
     },
     load,
     mutate,
+    decideMany,
+    denyOlderThan,
     lookupAccess,
     setAttentionPersistence(value: AttentionPersistence) {
       if (persistence) return;
@@ -585,26 +769,45 @@ export function createReviewController(client: ReviewClient) {
         // The head cursor still prevents first-load replay of old creation results.
         await reconcileFeed(owner.signal);
         let historyReset = false;
+        let retryDelayMs = feedRetryBaseMs;
         while (!owner.signal.aborted) {
           let batch: ChangeBatch;
           try {
             batch = await client.changes(cursor, owner.signal);
+            retryDelayMs = feedRetryBaseMs;
+            if (
+              state.error ===
+              "Receiver result updates are unavailable. Refresh Requests for current evidence."
+            ) {
+              publish({ error: null });
+            }
           } catch (error) {
+            if (owner.signal.aborted) break;
             const expiredHistory =
               typeof error === "object" &&
               error !== null &&
               "code" in error &&
               error.code === "history_unavailable";
-            if (!expiredHistory || historyReset || owner.signal.aborted) throw error;
-            // A rejected retained cursor is unavailable history, never evidence
-            // that a decision or launch had no effect. Preserve attention and
-            // uncertainty, restart once at head, and reconcile the current pages.
-            historyReset = true;
-            const head = await client.head();
-            if (owner.signal.aborted) break;
-            cursor = head;
-            persistAttention();
-            await reconcileFeed(owner.signal);
+            if (expiredHistory && !historyReset) {
+              // A rejected retained cursor is unavailable history, never evidence
+              // that a decision or launch had no effect. Preserve attention and
+              // uncertainty, restart once at head, and reconcile the current pages.
+              historyReset = true;
+              const head = await client.head();
+              if (owner.signal.aborted) break;
+              cursor = head;
+              persistAttention();
+              await reconcileFeed(owner.signal);
+              continue;
+            }
+            publish({
+              error:
+                "Receiver result updates are unavailable. Refresh Requests for current evidence.",
+            });
+            const shouldRetry = await waitForAbortOrDelay(retryDelayMs, owner.signal);
+            if (!shouldRetry || owner.signal.aborted) break;
+            retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
+            await reconcileFeed(owner.signal).catch(() => undefined);
             continue;
           }
           if (owner.signal.aborted) break;

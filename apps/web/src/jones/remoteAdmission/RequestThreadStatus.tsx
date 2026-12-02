@@ -22,7 +22,7 @@ export function RequestThreadStatus({
   const status = resolveThreadStatusPill({ thread: shell });
   const started = resolveWorkingStartedAt(shell);
   return (
-    <span className="ml-auto inline-flex items-center justify-end gap-1 text-right text-xs">
+    <span className="ml-auto inline-flex shrink-0 items-center justify-end gap-1 text-right text-xs">
       {status ? <ThreadStatusLabel status={status} /> : null}
       {status?.label === "Working" && started && Number.isFinite(Date.parse(started)) ? (
         <span className="tabular-nums">
