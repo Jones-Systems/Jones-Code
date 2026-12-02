@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -111,22 +112,29 @@ it.effect("a command id reused concurrently for two threads succeeds for only on
     assert.equal(models[winner], "gpt-6");
     assert.equal(models[loser], "gpt-5.1-codex");
 
+    const eventSink = yield* EventSink.EventSinkV2;
+    const noOpCommandId = CommandId.make("command:shared-noop");
     const noOpArrived = yield* Ref.make(0);
     const bothNoOpsArrived = yield* Deferred.make<void>();
-    const getThreadRecords = projections.getThreadRecords;
-    using _records = vi.spyOn(projections, "getThreadRecords").mockImplementation((...args) =>
-      Effect.gen(function* () {
-        if ((yield* Ref.updateAndGet(noOpArrived, (count) => count + 1)) === 2) {
-          yield* Deferred.succeed(bothNoOpsArrived, undefined);
-        }
-        yield* Deferred.await(bothNoOpsArrived);
-        return yield* getThreadRecords(...args);
-      }),
-    );
+    const { commitCommand } = eventSink;
+    // Wait after both plans have released their read snapshots and before either can write a receipt.
+    const awaitBothNoOps = Effect.gen(function* () {
+      if ((yield* Ref.updateAndGet(noOpArrived, (count) => count + 1)) === 2) {
+        yield* Deferred.succeed(bothNoOpsArrived, undefined);
+      }
+      yield* Deferred.await(bothNoOpsArrived);
+    });
+    using _commit = vi
+      .spyOn(eventSink, "commitCommand")
+      .mockImplementation((input) =>
+        input.commandId === noOpCommandId
+          ? awaitBothNoOps.pipe(Effect.andThen(commitCommand(input)))
+          : commitCommand(input),
+      );
     const closeShare = (threadId: ThreadId) =>
       orchestrator.dispatch({
         type: "thread.guest-share.close",
-        commandId: CommandId.make("command:shared-noop"),
+        commandId: noOpCommandId,
         threadId,
       });
     const noOpExits = yield* Effect.forEach(

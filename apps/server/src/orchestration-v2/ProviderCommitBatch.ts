@@ -339,13 +339,28 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
               for (const replaced of superseded) yield* replaced.cancel;
               continue;
             }
-            const outcome = yield* (units.length > 1 ? isolate(job.execute) : job.execute).pipe(
+            let jobFailure: CommitBatchError | undefined;
+            const execute = job.execute.pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  jobFailure = error;
+                }),
+              ),
+            );
+            const outcome = yield* (units.length > 1 ? isolate(execute) : execute).pipe(
               Effect.exit,
             );
             outcomes.set(job, outcome);
             if (Exit.isFailure(outcome)) {
               job.stream.owner.active = false;
-              if (units.length === 1) return yield* Effect.failCause(outcome.cause);
+              // Only a job error returned unchanged by the savepoint can leave the prefix
+              // eligible to commit. Failed savepoint controls can leave partial writes in it.
+              const isolated =
+                jobFailure !== undefined &&
+                outcome.cause.reasons.every(
+                  (reason) => Cause.isFailReason(reason) && reason.error === jobFailure,
+                );
+              if (units.length === 1 || !isolated) return yield* Effect.failCause(outcome.cause);
             }
           }
         });

@@ -1206,7 +1206,6 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
     Effect.gen(function* () {
       const projects = yield* ProjectService.ProjectService;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1281,37 +1280,36 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       yield* deleteThread(sourceThreadId);
       assert.deepEqual(yield* pagesOnDisk, [true, true, false]);
 
-      // Pause deletion inside its locked plan, after reading the source records.
+      // Pause deletion with both command locks held and before opening its read snapshot.
       // The fork and project delete must each wait before deciding against this state.
-      const firstPlanned = yield* Deferred.make<void>();
+      const firstLocked = yield* Deferred.make<void>();
       const releaseFirst = yield* Deferred.make<void>();
       const blocked = yield* Queue.unbounded<void>();
-      const readRecords = projections.getThreadRecords;
-      const gateDeletionRead: typeof readRecords = (threadId, fields, filter) =>
-        readRecords(threadId, fields, filter).pipe(
-          Effect.tap(() =>
-            threadId === first && fields.some((field) => field === "subagents")
-              ? Deferred.succeed(firstPlanned, undefined).pipe(
-                  Effect.andThen(Deferred.await(releaseFirst)),
-                )
-              : Effect.void,
-          ),
-        );
-      const recordsSpy = vi
-        .spyOn(projections, "getThreadRecords")
-        .mockImplementation(gateDeletionRead);
       const deletionHeld = yield* Ref.make(false);
       const requestsHeld = (held: Effect.Effect<boolean>) =>
-        Effect.all([Deferred.isDone(firstPlanned), held]).pipe(
-          Effect.flatMap(([planned, isHeld]) =>
-            planned && isHeld ? Queue.offer(blocked, undefined) : Effect.void,
+        Effect.all([Deferred.isDone(firstLocked), held]).pipe(
+          Effect.flatMap(([locked, isHeld]) =>
+            locked && isHeld ? Queue.offer(blocked, undefined) : Effect.void,
           ),
         );
       const { withLock, withDeletionLock } = executor;
       const observeLock: ThreadCommandExecutor.ThreadCommandExecutor["Service"]["withLock"] = (
         key,
         effect,
-      ) => requestsHeld(Effect.succeed(key === first)).pipe(Effect.andThen(withLock(key, effect)));
+      ) =>
+        requestsHeld(Effect.succeed(key === first)).pipe(
+          Effect.andThen(
+            withLock(
+              key,
+              key === first
+                ? Deferred.succeed(firstLocked, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseFirst)),
+                    Effect.andThen(effect),
+                  )
+                : effect,
+            ),
+          ),
+        );
       const observeDeletion: ThreadCommandExecutor.ThreadCommandExecutor["Service"]["withDeletionLock"] =
         (effect) =>
           requestsHeld(Ref.get(deletionHeld)).pipe(
@@ -1332,7 +1330,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         const firstFiber = yield* deleteThread(first).pipe(
           Effect.forkChild({ startImmediately: true }),
         );
-        yield* Deferred.await(firstPlanned);
+        yield* Deferred.await(firstLocked);
         const forkFiber = yield* fork(first, firstRun.runId, ThreadId.make("html-fork-late")).pipe(
           Effect.match({
             onSuccess: () => "created",
@@ -1354,7 +1352,6 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           Effect.sync(() => {
             lockSpy.mockRestore();
             deletionSpy.mockRestore();
-            recordsSpy.mockRestore();
           }),
         ),
       );

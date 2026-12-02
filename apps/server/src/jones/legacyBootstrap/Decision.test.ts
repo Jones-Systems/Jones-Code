@@ -3,6 +3,7 @@ import { CommandId, EventId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
@@ -13,6 +14,29 @@ import * as Storage from "./Storage.ts";
 import { withRetainedRecords } from "./Decision.ts";
 
 const decodeThread = Schema.decodeEffect(RecordedAppThreadJson);
+
+it.effect("retained-record snapshots reuse the writer's transaction", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const storage = Storage.make(sql);
+    yield* sql`CREATE TEMP TABLE snapshot_test (value TEXT NOT NULL)`;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const writer = Option.getOrThrow(yield* Effect.serviceOption(sql.transactionService));
+        yield* sql`INSERT INTO snapshot_test VALUES ('uncommitted')`;
+        yield* storage.readSnapshot(
+          Effect.gen(function* () {
+            const active = Option.getOrThrow(yield* Effect.serviceOption(sql.transactionService));
+            assert.strictEqual(active, writer);
+            assert.deepStrictEqual(yield* sql`SELECT value FROM snapshot_test`, [
+              { value: "uncommitted" },
+            ]);
+          }),
+        );
+      }),
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
 
 it.effect(
   "memory projections keep private metadata in their explicit adapter through ordinary updates and public snapshots",

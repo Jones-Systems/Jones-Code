@@ -3395,6 +3395,7 @@
         "apps/server/src/jones/workspace/searchWorkerProxy.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
         "apps/server/src/orchestration-v2/ProjectionStore.test.ts",
+        "apps/server/src/orchestration-v2/ProviderCommitBatch.test.ts",
         "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
         "apps/server/src/serverRuntimeStartup.test.ts",
         "apps/server/src/workspace/WorkspaceEntries.test.ts",
