@@ -217,14 +217,10 @@ async function routeLaptop(
   assertLaptopRoute(read.state, expected);
   const current = read.state.current;
   if (current?.target.sourceSha !== target.sourceSha) {
-    const overlap =
-      retainedRecoveryIssue(read.state, read.state.laptop.environmentId) ??
-      store
-        .get()
-        .previewSelection.map((device) => retainedRecoveryIssue(read.state, device.environmentId))
-        .find((issue) => issue !== undefined);
+    const overlap = retainedRecoveryIssue(read.state, read.state.laptop.environmentId);
     if (overlap !== undefined) throw new Error(overlap);
   }
+  const previewSelection = store.get().previewSelection;
   const request =
     current?.target.sourceSha === target.sourceSha
       ? {
@@ -238,7 +234,7 @@ async function routeLaptop(
           type: "start" as const,
           origin,
           target,
-          select: store.get().previewSelection,
+          select: previewSelection,
           laptop: { action, ...(review === undefined ? {} : { review }) },
         };
   const result = await (dispatch === undefined
@@ -246,9 +242,34 @@ async function routeLaptop(
       ? bridge.installPlan(request)
       : requestInstallPlan(request, binding)
     : dispatch(request, read.state));
+  const skipped =
+    request.type === "start" && result.refused === undefined
+      ? (result.applied ?? []).flatMap(({ environmentId, result: outcome, reason }) => {
+          if (outcome !== "not-selectable") return [];
+          const device = previewSelection.find(
+            (selection) => selection.environmentId === environmentId,
+          );
+          if (device === undefined) return [];
+          return [
+            m(msg("Skipped {label}. {reason}"), {
+              label: device.label,
+              reason: reason ?? m(msg("An earlier plan still needs recovery on this device.")),
+            }),
+          ];
+        })
+      : [];
+  const skippedMessage =
+    skipped.length === 0
+      ? null
+      : m(
+          msg(
+            "{action, select, download {Laptop download started.} other {Laptop installation started.}} {skipped} Review Recovery history for the skipped devices.",
+          ),
+          { action, skipped: skipped.join(" ") },
+        );
   store.update({
     native: result.state,
-    error: result.refused?.message ?? null,
+    error: result.refused?.message ?? skippedMessage,
     showLast: false,
     ...(result.refused === undefined ? { previewSelection: [] } : {}),
   });
@@ -547,7 +568,7 @@ export async function handOffJonesTargets(
   });
 }
 
-function retainedRecoveryIssue(
+export function retainedRecoveryIssue(
   state: JonesInstallPlanState,
   environmentId: EnvironmentId | undefined,
 ) {

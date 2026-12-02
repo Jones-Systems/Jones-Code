@@ -38,7 +38,12 @@ import {
 } from "./presentation";
 import { Elapsed, HeardAgo } from "./Elapsed";
 import { ProgressSteps } from "./ProgressSteps";
-import { desktopCanPreviewInstallPlan, selectionFor, targetForDesktop } from "./entrypoints";
+import {
+  desktopCanPreviewInstallPlan,
+  retainedRecoveryIssue,
+  selectionFor,
+  targetForDesktop,
+} from "./entrypoints";
 import {
   confirmClosedPlan,
   installPlanServices,
@@ -191,6 +196,7 @@ function InstallStatusPlan({
   const descriptionId = useId();
   if (view.plan === null || snapshot.native === null) return null;
   const plan = view.plan;
+  const native = snapshot.native;
   const editing = draft !== null && draft.planId === plan.planId && !view.readOnly;
   const selected = editing
     ? draft!.selected
@@ -205,16 +211,23 @@ function InstallStatusPlan({
   const choices = ids.map((environmentId) => {
     const device = devices.get(environmentId);
     const member = plan.devices.find((d) => d.environmentId === environmentId);
-    const selection = device === undefined ? undefined : selectionFor(device);
     const locked = member !== undefined && deviceSelectionLocked(plan, member);
+    const recoveryHeld =
+      !view.archived &&
+      !locked &&
+      (view.preview || member?.membership !== "selected") &&
+      retainedRecoveryIssue(native, environmentId) !== undefined;
+    const selection = device === undefined || recoveryHeld ? undefined : selectionFor(device);
     const reason = locked
       ? "Open device details for recovery options."
-      : selection === undefined
-        ? (device?.observation.message ??
-          (device?.canOperate === false
-            ? "This session cannot change updates."
-            : "Fresh operations and enrollment capability are required."))
-        : undefined;
+      : recoveryHeld
+        ? messages(msg("Review this device in Recovery history first."))
+        : selection === undefined
+          ? (device?.observation.message ??
+            (device?.canOperate === false
+              ? "This session cannot change updates."
+              : "Fresh operations and enrollment capability are required."))
+          : undefined;
     const row = view.rows.find((r) => r.environmentId === environmentId);
     const active = deviceStatusActive(device?.observation, member);
     const health = snapshot.pollHealth[environmentId];
@@ -229,6 +242,7 @@ function InstallStatusPlan({
       label: member?.label ?? device?.label ?? "Device",
       selection,
       locked,
+      recoveryHeld,
       reason,
       row,
       device,
@@ -790,7 +804,7 @@ function InstallStatusPlan({
             {choices.map((choice) => {
               const { environmentId, label, row, device, attention } = choice;
               if (!overview && focusedDevice !== environmentId) return null;
-              const included = selected.has(environmentId);
+              const included = selected.has(environmentId) && !(editing && choice.recoveryHeld);
               const silent =
                 attention.kind === "unreachable" || attention.kind === "restart-silent";
               const text = editing
@@ -1467,7 +1481,7 @@ function InstallStatusPlan({
             </div>
           ) : null}
           {snapshot.error || snapshot.native.readOnly || snapshot.nativeRefusal ? (
-            <p role="status" className="px-2 py-1 text-2xs text-muted-foreground">
+            <p role="status" className="px-2 py-1 text-2xs text-warning">
               {snapshot.native.readOnly?.message ?? snapshot.nativeRefusal ?? snapshot.error}
             </p>
           ) : null}

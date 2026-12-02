@@ -6,6 +6,7 @@ import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,
   JonesInstallPlanResult,
+  JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import { act, render, type Screen } from "../../../test/render";
@@ -16,7 +17,7 @@ import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { bindInstallPlanServices, type InstallPlanServices } from "./services";
 import { STATUS_POLL_CADENCE } from "@t3tools/client-runtime/jones/install-plan";
 import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
-import { handOffJonesTargets, routeInstallStatusPill } from "./entrypoints";
+import { handOffJonesTargets, routeInstallStatusPill, selectionFor } from "./entrypoints";
 import { createScriptedInstallPlan, FIXTURE_HOSTS } from "../updates/fixtures/install-preview-plan";
 
 const source = "a".repeat(40);
@@ -76,6 +77,7 @@ async function setup(
     declineManualClosure?: boolean;
     loseManualClosureReply?: boolean;
     recoveryHistory?: boolean;
+    retainedFollower?: (typeof FIXTURE_HOSTS)[number];
     bindAfterMount?: boolean;
     now?: () => number;
   } = {},
@@ -94,8 +96,28 @@ async function setup(
     ...(options.recoveryHistory ? { recoveryHistory: true } : {}),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
+  const retainedFollower = options.retainedFollower;
+  const withRetainedRecovery = (state: JonesInstallPlanState): JonesInstallPlanState =>
+    retainedFollower === undefined
+      ? state
+      : {
+          ...state,
+          view: { ...state.view, recoveryHistory: 1 },
+          recoveryHistory: [
+            {
+              planId: fixtureRecoveryToken,
+              revision: 2,
+              targetVersion: "0.1.0-fixture.1",
+              closedAt: "2026-10-27T04:00:00.000Z",
+              pendingLaptop: false,
+              pendingDevices: [retainedFollower],
+            },
+          ],
+        };
   const bridge = {
-    installPlan: async (request: Parameters<typeof fixture.request>[0]) => {
+    installPlan: async (
+      request: Parameters<typeof fixture.request>[0],
+    ): Promise<JonesInstallPlanResult> => {
       if (
         options.refuseCleanupReport &&
         request.type === "report" &&
@@ -109,12 +131,34 @@ async function setup(
             message: "Fixture plan storage refused the receipt.",
           },
         };
+      if (request.type === "start" && retainedFollower !== undefined) {
+        calls.push({ action: "fixture-start-with-retained-recovery", input: request });
+        const select = request.select.filter(
+          (device) => device.environmentId !== retainedFollower.environmentId,
+        );
+        const result = await fixture.request({ ...request, select });
+        const state = withRetainedRecovery(result.state);
+        if (result.refused !== undefined || select.length === request.select.length)
+          return { ...result, state };
+        return {
+          ...result,
+          state,
+          applied: [
+            {
+              environmentId: retainedFollower.environmentId,
+              result: "not-selectable",
+              reason: "An earlier plan still needs recovery on this device.",
+            },
+          ],
+        };
+      }
       const result = await fixture.request(request);
       if (options.loseManualClosureReply && request.type === "close-after-manual-install")
         throw new Error("Fixture lost the closure response.");
-      return result;
+      return { ...result, state: withRetainedRecovery(result.state) };
     },
-    onInstallPlan: fixture.onInstallPlan,
+    onInstallPlan: (listener: (state: JonesInstallPlanState) => void) =>
+      fixture.onInstallPlan((state) => listener(withRetainedRecovery(state))),
     getUpdateState: async () => desktop,
     onUpdateState: (listener: (value: DesktopUpdateState) => void) => {
       updates.add(listener);
@@ -301,6 +345,64 @@ describe("Install status receipt fixture", () => {
       "VPS",
     ]);
     expect(world.fixture.snapshot().current).toBeNull();
+  });
+
+  it("starts Laptop and skips a stale selection held in Recovery history", async () => {
+    const vps = FIXTURE_HOSTS[0]!;
+    const mini = FIXTURE_HOSTS[1]!;
+    await using world = await setup({ retainedFollower: vps });
+    const { screen, fixture, calls } = world;
+    const previewSelection = fixture.store
+      .get()
+      .devices.filter(
+        ({ environmentId }) =>
+          environmentId === vps.environmentId || environmentId === mini.environmentId,
+      )
+      .flatMap((device) => selectionFor(device) ?? []);
+    expect(previewSelection.map((device) => device.label)).toEqual(["VPS", "Mini"]);
+    await act(() => fixture.store.update({ previewSelection }));
+    expect(fixture.store.get().native?.recoveryHistory?.[0]).toMatchObject({
+      pendingLaptop: false,
+      pendingDevices: [vps],
+    });
+
+    await click(screen, "Edit");
+    const vpsCheckbox = screen.getByRole("checkbox", { name: "Include VPS" });
+    await expect.element(vpsCheckbox).toBeDisabled();
+    await expect
+      .element(vpsCheckbox)
+      .toHaveAccessibleDescription("Review this device in Recovery history first.");
+    await expect
+      .element(screen.getByText("Review this device in Recovery history first.", { exact: true }))
+      .toBeVisible();
+    await click(screen, "All");
+    await expect.element(vpsCheckbox).not.toBeChecked();
+    await expect.element(screen.getByRole("checkbox", { name: "Include Mini" })).toBeChecked();
+    await click(screen, "Cancel");
+
+    await click(screen, "Download on Laptop");
+    const notice = screen.getByRole("status").filter({ hasText: "Skipped VPS" });
+    await expect.element(notice).toBeVisible();
+    await expect
+      .element(notice)
+      .toHaveTextContent(
+        "Laptop download started. Skipped VPS. An earlier plan still needs recovery on this device. Review Recovery history for the skipped devices.",
+      );
+    expect(calls.filter(({ action }) => action === "fixture-start-with-retained-recovery")).toEqual(
+      [
+        {
+          action: "fixture-start-with-retained-recovery",
+          input: expect.objectContaining({
+            type: "start",
+            select: previewSelection,
+            laptop: { action: "download" },
+          }),
+        },
+      ],
+    );
+    expect(calls.filter(({ action }) => action === "fixture-laptop-download")).toHaveLength(1);
+    expect(fixture.snapshot().current?.devices.map((device) => device.label)).toEqual(["Mini"]);
+    expect(fixture.store.get().previewSelection).toEqual([]);
   });
 
   it("stops local scheduling and reconciles exact earlier recovery with a newer plan open", async () => {
