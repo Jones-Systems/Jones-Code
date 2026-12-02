@@ -2947,14 +2947,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       | "startup before claim"
       | "startup after claim"
       | "startup with stopped session",
+    linked = false,
   ) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const sql = yield* SqlClient.SqlClient;
       const now = yield* DateTime.now;
-      const fixture = `runtime-lost-answer:${delivery.replaceAll(" ", "-")}`;
+      const fixture = `runtime-lost-answer:${delivery.replaceAll(" ", "-")}${linked ? ":linked" : ""}`;
       const threadId = ThreadId.make(fixture);
       // Projected as attached, but no live session holds it, so every delivery fails.
       const providerSessionId = ProviderSessionId.make(`${fixture}:session`);
@@ -3041,15 +3043,32 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           },
         ],
       });
-      const commandId = CommandId.make(`${fixture}:answer`);
+      const binding = linked
+        ? { admissionId: fixture, bindingDigest: "b".repeat(64), threadId, requestId }
+        : undefined;
+      const commandId = binding
+        ? questionAnswerCommandId(binding)
+        : CommandId.make(`${fixture}:answer`);
       const answers = { color: "Blue" };
-      yield* orchestrator.dispatch({
-        type: "runtime-request.respond",
-        commandId,
-        threadId,
-        requestId,
-        answers,
-      });
+      yield* orchestrator
+        .dispatch({ type: "runtime-request.respond", commandId, threadId, requestId, answers })
+        .pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+      const noticeId = CommandId.make(`${commandId}:delivery-failed`);
+      if (linked) {
+        const unproven = yield* orchestrator
+          .dispatch({
+            type: "runtime-request.delivery.fail",
+            commandId: noticeId,
+            threadId,
+            requestId,
+          })
+          .pipe(Effect.flip);
+        assert.equal(unproven._tag, "OrchestratorCommandRejectedError");
+        assert.deepEqual(
+          yield* sql`SELECT status FROM orchestration_command_receipts WHERE command_id = ${noticeId}`,
+          [],
+        );
+      }
       const errors = orchestrator
         .getThreadProjection(threadId)
         .pipe(
@@ -3058,7 +3077,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
       const callbackFailed = delivery === "worker failure" || delivery === "failed notice commit";
       if (callbackFailed) {
-        const sql = yield* SqlClient.SqlClient;
         if (delivery === "failed notice commit") {
           yield* sql`
             CREATE TRIGGER reject_answer_delivery_notice BEFORE INSERT ON orchestration_events
@@ -3130,6 +3148,18 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           : "Answer delivery not confirmed",
       );
       assert.equal(failed.messages.length, 0);
+      if (linked) {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("startup");
+        assert.deepEqual(
+          yield* sql`SELECT status FROM orchestration_command_receipts WHERE command_id = ${noticeId}`,
+          [{ status: "accepted" }],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT event_type FROM orchestration_events WHERE command_id = ${noticeId}`,
+          [{ event_type: "turn-item.updated" }],
+        );
+      }
     });
 
   it.effect.each([
@@ -3140,7 +3170,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     "startup with stopped session",
   ] as const)(
     "reports an answer without confirmed delivery and keeps it resolved after %s",
-    checkLiveAnswerDelivery,
+    (delivery) => checkLiveAnswerDelivery(delivery),
+  );
+
+  it.effect.each(["worker failure", "startup before claim", "startup after claim"] as const)(
+    "records one reserved linked-answer delivery notice after %s",
+    (delivery) => checkLiveAnswerDelivery(delivery, true),
   );
 
   it.effect("dismisses message-capable questions directly and while settling", () =>

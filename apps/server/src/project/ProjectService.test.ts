@@ -1,4 +1,5 @@
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
+import { questionAnswerCommandId } from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Queue from "effect/Queue";
@@ -12,6 +13,7 @@ import {
   ProjectId,
   type ProjectTrackedFolder,
   ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -632,6 +634,52 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.deepEqual(events, []);
       assert.deepEqual(Option.getOrThrow(yield* service.getById(projectId)).scripts, []);
     }),
+  );
+
+  it.effect.each(["accepted", "rejected"] as const)(
+    "cannot claim a linked-answer ID on the %s project receipt path",
+    (status) =>
+      Effect.gen(function* () {
+        const service = yield* ProjectService.ProjectService;
+        const sql = yield* SqlClient.SqlClient;
+        const commandId = questionAnswerCommandId({
+          admissionId: `project-receipt-${status}`,
+          bindingDigest: "c".repeat(64),
+          threadId: ThreadId.make("thread:linked-answer"),
+          requestId: "request:linked-answer",
+        });
+        const projectId = ProjectId.make(`project:linked-answer-${status}`);
+        const project = { projectId, title: "Reserved", workspaceRoot: `/work/reserved-${status}` };
+        if (status === "rejected") {
+          yield* service.create({ ...project, commandId: CommandId.make("seed:reserved-project") });
+        }
+        const mutation =
+          status === "accepted"
+            ? service.create({ ...project, commandId })
+            : service.update({
+                commandId,
+                projectId,
+                scripts: [
+                  {
+                    id: "Not.Valid",
+                    name: "Invalid",
+                    command: "true",
+                    icon: "play",
+                    runOnWorktreeCreate: false,
+                  },
+                ],
+              });
+        const failure = yield* mutation.pipe(Effect.flip);
+        assert.equal(failure._tag, "ProjectOperationError");
+        assert.deepEqual(
+          yield* sql`SELECT status FROM orchestration_command_receipts WHERE command_id = ${commandId}`,
+          [],
+        );
+        assert.deepEqual(
+          yield* sql`SELECT sequence FROM orchestration_events WHERE command_id = ${commandId}`,
+          [],
+        );
+      }),
   );
 
   it.effect("saves a project's actions where Settings reads them", () =>

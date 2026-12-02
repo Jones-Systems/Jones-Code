@@ -3312,6 +3312,8 @@
       "tests": [
         "apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/jones/runtime/RuntimeStop.test.ts",
+        "apps/server/src/project/ProjectService.test.ts",
         "apps/server/src/http.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/reviewHttp.test.ts",
@@ -3346,7 +3348,7 @@
       ],
       "commands": [
         "vp test run apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts -t 'commits a linked question binding atomically' --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/project/ProjectService.test.ts apps/server/src/jones/runtime/RuntimeStop.test.ts -t 'commits a linked question binding atomically|records one reserved linked-answer delivery notice|cannot claim a linked-answer ID' --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/http.test.ts apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts apps/server/src/jones/remoteAdmissionIntegration/reviewHttp.test.ts packages/client-runtime/src/jones/remoteAdmission/controller.test.ts packages/client-runtime/src/jones/remoteAdmission/reviewHttp.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/remoteAdmission/ReviewClientsCoordinator.browser.test.tsx src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx src/jones/remoteAdmission/ReviewPage.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/reactCompilerCoverage.test.ts -t \"compiles apps/web/src/jones/remoteAdmission/useAdmission.ts\" --maxWorkers=1 --no-file-parallelism",

@@ -70,7 +70,7 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
 import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
-import { answerDeliveryFailureCommandId } from "../jones/orchestration/LiveAnswerRecovery.ts";
+import { reportLiveAnswerDeliveryFailure } from "../jones/orchestration/LiveAnswerRecovery.ts";
 import {
   makeWakeSteerOutcomes,
   wakeSteerRedeliveryId,
@@ -1114,21 +1114,18 @@ export const layerExecutor: Layer.Layer<
                 Effect.tapCause((cause) =>
                   willRetry || Cause.hasInterruptsOnly(cause)
                     ? Effect.void
-                    : threads
-                        .dispatch({
-                          type: "runtime-request.delivery.fail",
-                          commandId: answerDeliveryFailureCommandId(effect.commandId),
-                          threadId: effect.threadId,
-                          requestId,
-                        })
-                        .pipe(
-                          Effect.catchCause((recordCause) =>
-                            Effect.logWarning("Failed to record answer delivery failure", {
-                              effectId: effect.id,
-                              cause: recordCause,
-                            }),
-                          ),
+                    : reportLiveAnswerDeliveryFailure(threads.dispatch, {
+                        commandId: effect.commandId,
+                        threadId: effect.threadId,
+                        requestId,
+                      }).pipe(
+                        Effect.catchCause((recordCause) =>
+                          Effect.logWarning("Failed to record answer delivery failure", {
+                            effectId: effect.id,
+                            cause: recordCause,
+                          }),
                         ),
+                      ),
                 ),
                 Effect.mapError(
                   (cause) =>

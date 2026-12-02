@@ -1,4 +1,4 @@
-import { CommandId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type RuntimeRequestId, type ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -21,6 +21,48 @@ export const LinkedQuestionAnswerCommand = Context.Reference<QuestionAnswerBindi
 export const isQuestionAnswerCommandId = (id: CommandId) => id.startsWith(prefix);
 export const questionAnswerCommandId = (binding: QuestionAnswerBinding) =>
   CommandId.make(`${prefix}${binding.admissionId}:${binding.bindingDigest}`);
+
+export interface LiveAnswerResponse {
+  readonly commandId: CommandId;
+  readonly threadId: ThreadId;
+  readonly requestId: RuntimeRequestId;
+}
+
+export const LiveAnswerDeliverySource = Context.Reference<LiveAnswerResponse | undefined>(
+  "t3/jones/remoteAdmissionIntegration/LiveAnswerDeliverySource",
+  { defaultValue: () => undefined },
+);
+
+export const answerDeliveryFailureCommandId = (original: CommandId) =>
+  CommandId.make(`${original}:delivery-failed`);
+
+export const linkedAnswerCommandOwner = Effect.fnUntraced(function* (input: {
+  readonly commandId: CommandId;
+  readonly commandType: string;
+  readonly threadId: ThreadId;
+}): Effect.fn.Return<
+  { readonly requestId: string; readonly binding?: QuestionAnswerBinding } | undefined
+> {
+  if (input.commandType === "runtime-request.respond") {
+    const binding = yield* LinkedQuestionAnswerCommand;
+    if (
+      binding !== undefined &&
+      binding.threadId === input.threadId &&
+      questionAnswerCommandId(binding) === input.commandId
+    )
+      return { requestId: binding.requestId, binding };
+  }
+  if (input.commandType === "runtime-request.delivery.fail") {
+    const source = yield* LiveAnswerDeliverySource;
+    if (
+      source !== undefined &&
+      source.threadId === input.threadId &&
+      answerDeliveryFailureCommandId(source.commandId) === input.commandId
+    )
+      return { requestId: source.requestId };
+  }
+  return undefined;
+});
 
 export const makeQuestionAnswerStore = (sql: SqlClient.SqlClient) => {
   const present = makeJonesTablePresence(sql)("jones_remote_admission_question_answers");

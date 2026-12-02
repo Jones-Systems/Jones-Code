@@ -2102,6 +2102,8 @@
       "tests": [
         "apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+        "apps/server/src/jones/runtime/RuntimeStop.test.ts",
+        "apps/server/src/project/ProjectService.test.ts",
         "apps/server/src/http.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts",
         "apps/web/src/jones/remoteAdmission/ReviewClientsCoordinator.browser.test.tsx",

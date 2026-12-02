@@ -19,6 +19,7 @@
     "packages/provider-core/src/server/textGenerationOperations.ts",
     "apps/server/src/peer/RemoteDelegation.ts",
     "apps/server/src/peer/PeerForwarding.ts",
+    "apps/server/src/orchestration-v2/CommandReceiptStore.ts",
     "apps/server/src/orchestration-v2/DelegatedTaskQuestionReactor.ts",
     "apps/server/src/orchestration-v2/RestartBackgroundNote.ts"
   ],
@@ -44,6 +45,10 @@
       "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/CommandReceiptStore.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/EventSink.ts",
       "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     },
@@ -57,6 +62,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
+    },
+    {
+      "from": "apps/server/src/project/ProjectService.test.ts",
       "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     },
     {

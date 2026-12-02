@@ -1,8 +1,7 @@
 import {
   isQuestionAnswerCommandId,
-  LinkedQuestionAnswerCommand,
+  linkedAnswerCommandOwner,
   makeQuestionAnswerStore,
-  questionAnswerCommandId,
 } from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import {
   attributedTaskSend,
@@ -21910,22 +21909,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     checkout?: PreparationContext,
     admission?: Effect.Success<typeof captureCommandAdmission>,
   ): Effect.fn.Return<OrchestratorV2DispatchResult, OrchestratorV2Error> {
-    const questionAnswer = isQuestionAnswerCommandId(command.commandId)
-      ? yield* LinkedQuestionAnswerCommand
+    const reservedAnswerId = isQuestionAnswerCommandId(command.commandId);
+    const answerOwner = reservedAnswerId
+      ? yield* linkedAnswerCommandOwner({
+          commandId: command.commandId,
+          commandType: command.type,
+          threadId: commandThreadId(command),
+        })
       : undefined;
     if (
-      isQuestionAnswerCommandId(command.commandId) &&
-      (questionAnswer === undefined ||
-        command.type !== "runtime-request.respond" ||
-        command.commandId !== questionAnswerCommandId(questionAnswer) ||
-        command.threadId !== questionAnswer.threadId ||
-        command.requestId !== questionAnswer.requestId)
+      reservedAnswerId &&
+      (answerOwner === undefined ||
+        !("requestId" in command) ||
+        command.requestId !== answerOwner.requestId)
     )
       return yield* new OrchestratorCommandRejectedError({
         commandId: command.commandId,
         commandType: command.type,
         cause: "This command ID is reserved for its linked question answer.",
       });
+    const questionAnswer = answerOwner?.binding;
     const captured = admission ?? (yield* captureCommandAdmission);
     const accountLaunch =
       captured.accountLaunchIntent?.commandId === command.commandId
