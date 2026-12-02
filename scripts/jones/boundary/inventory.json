@@ -1241,6 +1241,7 @@
     "apps/server/src/mcp/toolkits/project/handlers.ts": "hook",
     "apps/server/src/mcp/toolkits/project/tools.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/mcp/toolkits/pullRequests/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/pullRequests/tools.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/thread/handlers.test.ts": "jones-owned",
     "apps/server/src/mcp/toolkits/thread/handlers.ts": "accepted-shared",
