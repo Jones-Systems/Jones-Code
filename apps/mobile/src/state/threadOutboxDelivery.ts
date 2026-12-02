@@ -1,5 +1,9 @@
 import { dispatcherBlockReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
-import { orchestratorDraftKey, recoverOrchestratorDraft } from "../jones/mobileOrchestrator/draft";
+import {
+  orchestratorDraftKey,
+  orchestratorRecoveryDraftKey,
+  recoverOrchestratorDraft,
+} from "../jones/mobileOrchestrator/draft";
 import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -555,21 +559,6 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (!canTransfer() || !isQueuedMessagePayloadCurrent(queuedMessage, revision)) {
         return "deferred" as const;
       }
-      if (queuedMessage.fromOrchestrator) {
-        recoverOrchestratorSubmission(
-          draftKey,
-          queuedMessage.messageId,
-          recoverOrchestratorDraft(queuedMessage.text),
-        );
-        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
-        if (!canTransfer()) return "deferred" as const;
-        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
-          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
-        );
-        if (!removed) return "deferred" as const;
-        setThreadComposerError(errorKey, message, queuedMessage.messageId);
-        return "restored" as const;
-      }
       const originalDraft = getComposerDraftSnapshot(draftKey);
       const existingAttachmentIds = new Set(
         originalDraft.attachments.map((attachment) => attachment.id),
@@ -589,6 +578,23 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           queuedMessage.messageId,
         );
         return "blocked" as const;
+      }
+      if (queuedMessage.fromOrchestrator) {
+        recoverOrchestratorSubmission(
+          draftKey,
+          queuedMessage.messageId,
+          recoverOrchestratorDraft(queuedMessage.text),
+          queuedMessage.attachments,
+          message,
+        );
+        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
+        if (!canTransfer()) return "deferred" as const;
+        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
+          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
+        );
+        if (!removed) return "deferred" as const;
+        setThreadComposerError(errorKey, message, queuedMessage.messageId);
+        return "restored" as const;
       }
 
       const withdraw = (merged: ComposerDraft) =>
@@ -1870,6 +1876,11 @@ export function createThreadOutboxDelivery(): {
               yield* storage("finalize-orchestrator-draft", head.messageId, async () => {
                 await waitForComposerDraftsLoaded();
                 finishOrchestratorSubmission(draftKey, head.messageId, true);
+                finishOrchestratorSubmission(
+                  orchestratorRecoveryDraftKey(head),
+                  head.messageId,
+                  true,
+                );
                 await flushComposerDrafts();
               }).pipe(Effect.catch(() => retryDelivery));
               if (

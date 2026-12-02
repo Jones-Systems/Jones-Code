@@ -29,6 +29,10 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
+import {
+  readOrchestratorHides,
+  type DurableOrchestratorHide,
+} from "../jones/mobileOrchestrator/hiddenItems";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -195,6 +199,7 @@ export interface Preferences {
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
+  readonly mobileOrchestratorHides?: readonly DurableOrchestratorHide[];
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
@@ -292,6 +297,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
+    mobileOrchestratorHides?: Preferences["mobileOrchestratorHides"];
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
@@ -488,6 +494,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.mobileOrchestratorTarget = orchestratorTarget;
   }
+  const orchestratorHides = readOrchestratorHides(parsed.mobileOrchestratorHides);
+  if (orchestratorHides !== undefined) preferences.mobileOrchestratorHides = orchestratorHides;
   if (typeof parsed.threadListSettledShelfExpanded === "boolean") {
     preferences.threadListSettledShelfExpanded = parsed.threadListSettledShelfExpanded;
   }

@@ -1,0 +1,204 @@
+import {
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  orchestratorDraftKey,
+  orchestratorRecoveryDraftKey,
+  orchestratorRequest,
+  readOrchestratorDraftKey,
+  readOrchestratorRequest,
+} from "./draft";
+import {
+  clarificationDraftKey,
+  dispatcherClarifications,
+  dispatcherContinuation,
+  uncertainDispatcherResend,
+} from "./requestRecovery";
+
+const now = DateTime.makeUnsafe("2026-12-02T07:34:00Z");
+const threadId = ThreadId.make("dispatcher");
+const messageId = MessageId.make("short-message");
+const requestId = RuntimeRequestId.make("clarify-short-message");
+const runId = RunId.make("original-run");
+const nodeId = NodeId.make("question-node");
+const received = "Okay. I'm seeing from that response or whatever, that likely it would be";
+const request = {
+  id: requestId,
+  nodeId,
+  providerTurnId: null,
+  nativeRequestRef: null,
+  kind: "user_input",
+  status: "pending",
+  responseCapability: { type: "message" },
+  createdAt: now,
+  resolvedAt: null,
+} satisfies OrchestrationV2RuntimeRequest;
+const question = {
+  id: "rest",
+  header: "Clarification",
+  question: "Please send the rest so I can route it.",
+  options: [],
+  allowCustomAnswer: true,
+  required: true,
+};
+const item = {
+  id: TurnItemId.make("question"),
+  threadId,
+  runId,
+  nodeId,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  ordinal: 0,
+  status: "completed",
+  title: null,
+  startedAt: now,
+  completedAt: now,
+  updatedAt: now,
+  type: "user_input_request",
+  requestId,
+  responseMode: "message",
+  questions: [question],
+} satisfies OrchestrationV2TurnItem;
+const original = {
+  id: messageId,
+  threadId,
+  role: "user" as const,
+  creationSource: "mobile" as const,
+  text: orchestratorRequest(received, "original-operation"),
+};
+const projection = {
+  thread: { id: threadId },
+  messages: [
+    original,
+    { ...original, id: MessageId.make("newer-message"), text: orchestratorRequest("Next", "next") },
+  ],
+  runs: [{ id: runId, userMessageId: messageId }],
+  runtimeRequests: [request],
+  turnItems: [item],
+};
+
+describe("dispatcher delivery recovery", () => {
+  it("retains exact whitespace and puts each original line inside the resend quote", () => {
+    const raw = " First line\n\n> Another line \n";
+    const routingText = orchestratorRequest(raw, "first-send");
+    const request = readOrchestratorRequest(routingText)!;
+    expect(request).toEqual({ id: "first-send", text: raw });
+    expect(uncertainDispatcherResend(request.id, request.text)).toBe(
+      "Attempting to resend this message — not sure if it was already received (original request first-send). Check whether it was already routed before acting:\n\n" +
+        ">  First line\n> \n> > Another line \n> ",
+    );
+    expect(routingText).toContain(
+      "dispatcher thread ID, the message ID, and a brief image description",
+    );
+    expect(routingText).toContain("reconcile routing under the original request ID before acting");
+    expect(routingText).toContain("If still unknown, hold and report the uncertain delivery.");
+  });
+
+  it("recognizes a recovery handoff for the same dispatcher without replacing its ordinary draft", () => {
+    const target = { environmentId: EnvironmentId.make("a"), threadId };
+    const key = orchestratorRecoveryDraftKey(target);
+    expect(key).not.toBe(orchestratorDraftKey(target));
+    expect(readOrchestratorDraftKey(key)).toEqual(target);
+  });
+});
+
+describe("mobile dispatcher prompt", () => {
+  it("passes the mobile posture to new threads and honors explicit autonomy", () => {
+    const prompt = orchestratorRequest("Take a look at the open PR.", "mobile-default");
+    expect(prompt).toContain(
+      "Apply this mobile default here and pass it in each new thread's launch message",
+    );
+    expect(prompt).toContain("low-interruption posture between Standard and Goal Autonomy");
+    expect(prompt).toContain("Explicit Goal Autonomy or no responses mode takes full precedence");
+    expect(prompt).toContain("Handle routine and reversible choices autonomously");
+  });
+
+  it("consults all three council seats before escalating a significant tradeoff", () => {
+    const prompt = orchestratorRequest("Improve the layout.", "mobile-council");
+    expect(prompt).toContain("Before asking about a nontrivial design or approach tradeoff");
+    expect(prompt).toContain(
+      "independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High)",
+    );
+    expect(prompt).toContain("Have Neon High synthesize and proceed if a clear winner emerges");
+    expect(prompt).toContain("Escalate via t3_request_user_response only when");
+    expect(prompt).toContain(
+      "a genuinely incomplete or cut-off message leaves owner intent missing",
+    );
+    expect(prompt).toContain("the council remains split on a high-stakes arbitrary preference");
+    expect(prompt).toContain("a real authority or safety boundary requires the owner");
+    expect(prompt).toContain(
+      "For missing intent, ask one free-text question (omit choices) and wait.",
+    );
+  });
+});
+
+describe("dispatcher clarification recovery", () => {
+  it("keeps the exact received text reachable from an older request", () => {
+    expect(dispatcherClarifications(projection)).toEqual([
+      {
+        text: received,
+        messageId,
+        routingRequestId: "original-operation",
+        requestId,
+        questionId: "rest",
+        question: question.question,
+      },
+    ]);
+  });
+
+  it("leaves structured and expired requests to the native thread flow", () => {
+    expect(
+      dispatcherClarifications({
+        ...projection,
+        turnItems: [
+          {
+            ...item,
+            questions: [{ ...question, options: [{ label: "Yes", description: "Confirm" }] }],
+          },
+        ],
+      })[0]?.questionId,
+    ).toBeNull();
+    expect(
+      dispatcherClarifications({
+        ...projection,
+        runtimeRequests: [{ ...request, status: "resolved" }],
+      }),
+    ).toEqual([]);
+    expect(
+      dispatcherClarifications({
+        ...projection,
+        messages: [{ ...original, text: "An ordinary message" }],
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps the original identities and text in the reply and isolates its draft", () => {
+    const [clarification] = dispatcherClarifications(projection);
+    if (!clarification) throw new Error("Expected clarification");
+    const expanded = received + " available when the build finishes.";
+    const answer = dispatcherContinuation(clarification, expanded);
+    expect(answer).toContain(messageId);
+    expect(answer).toContain(requestId);
+    expect(answer).toContain("original-operation");
+    expect(answer.split("\n\n").at(-1)).toBe(expanded);
+    expect(answer).not.toContain("Handle the following owner request");
+    expect(
+      clarificationDraftKey({ environmentId: EnvironmentId.make("a"), threadId }, requestId),
+    ).not.toEqual(
+      clarificationDraftKey({ environmentId: EnvironmentId.make("b"), threadId }, requestId),
+    );
+  });
+});
