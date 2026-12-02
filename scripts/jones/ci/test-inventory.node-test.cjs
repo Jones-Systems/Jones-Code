@@ -180,6 +180,8 @@ for (const option of [
   "'--'conditions",
   String.raw`\--conditions`,
   "--condi\\\ntions",
+  "$'--conditions'",
+  String.raw`$'\x2d-conditions'`,
   "--env-file",
   "--unknown-option",
 ]) {
@@ -294,6 +296,21 @@ test("escaped quotes keep the entire workflow test-name pattern out of file sele
     [
       "tools/a.node-test.mjs: .github/workflows/ci.yml neither runs this glob nor runs every test it matches",
     ],
+  );
+});
+
+test("a literal workflow block preserves indentation after a continued Node test switch", () => {
+  const workflow = [
+    "      - run: |",
+    "          node --test\\",
+    "            tools/a.node-test.mjs \\",
+    "            tools/b.node-test.mjs",
+  ].join("\n");
+  assert.deepEqual(
+    problemsFor({ ...base, ".github/workflows/ci.yml": workflow, "tools/b.node-test.mjs": "" }, [
+      entry("tools/*.node-test.mjs"),
+    ]),
+    [],
   );
 });
 

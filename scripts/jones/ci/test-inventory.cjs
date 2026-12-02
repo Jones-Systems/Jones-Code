@@ -196,7 +196,7 @@ const withoutComments = (text) =>
     .join("\n");
 
 function workflowTestArguments(source) {
-  const lines = withoutComments(source).split("\n");
+  const lines = source.split(/\r?\n/);
   const scripts = [];
   for (let index = 0; index < lines.length; index += 1) {
     const step = /^(\s*)(-\s+)?run:\s*(.*)$/.exec(lines[index]);
@@ -211,19 +211,56 @@ function workflowTestArguments(source) {
     const keyIndent = indent.length + (dash?.length ?? 0);
     while (index + 1 < lines.length) {
       const next = lines[index + 1];
-      if (next.trim() && next.search(/\S/) <= keyIndent) break;
-      block.push(next.trim());
+      if (next.trim() && next.match(/^ */)[0].length <= keyIndent) break;
+      block.push(next);
       index += 1;
     }
-    scripts.push(block.join(blockStyle === ">" ? " " : "\n"));
+    const firstContentLine = block.find((line) => /[^ ]/.test(line)) ?? "";
+    const baseIndent = firstContentLine.match(/^ */)[0].length;
+    scripts.push(block.map((line) => line.slice(baseIndent)).join(blockStyle === ">" ? " " : "\n"));
   }
   return runnerTestArguments(scripts);
 }
 
+const ANSI_C_ESCAPES = {
+  a: "\x07",
+  b: "\b",
+  e: "\x1b",
+  E: "\x1b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+  v: "\v",
+  "\\": "\\",
+  "'": "'",
+  '"': '"',
+  "?": "?",
+};
+
+function decodeAnsiCQuoted(text) {
+  const decoded = text.replace(
+    /\\(?:([0-7]{1,3})|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|c([ -~])|([\s\S]))/g,
+    (match, octal, hex, shortUnicode, longUnicode, control, escaped) => {
+      if (octal) return String.fromCharCode(Number.parseInt(octal, 8) & 0xff);
+      if (hex) return String.fromCharCode(Number.parseInt(hex, 16));
+      if (shortUnicode || longUnicode) {
+        const codePoint = Number.parseInt(shortUnicode ?? longUnicode, 16);
+        return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : match;
+      }
+      if (control)
+        return String.fromCharCode(control === "?" ? 0x7f : control.charCodeAt(0) & 0x1f);
+      return ANSI_C_ESCAPES[escaped] ?? match;
+    },
+  );
+  return decoded.split("\0", 1)[0];
+}
+
 function decodeShellWord(word) {
   return word.replace(
-    /'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
-    (_, singleQuoted, doubleQuoted, escaped) => {
+    /\$'((?:\\[\s\S]|[^'\\])*)'|'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
+    (_, ansiCQuoted, singleQuoted, doubleQuoted, escaped) => {
+      if (ansiCQuoted !== undefined) return decodeAnsiCQuoted(ansiCQuoted);
       if (singleQuoted !== undefined) return singleQuoted;
       if (doubleQuoted !== undefined)
         return doubleQuoted.replace(/\\([$`"\\\n])/g, (_, char) => (char === "\n" ? "" : char));
@@ -237,8 +274,9 @@ function runnerTestArguments(scripts, { allowVitest = true } = {}) {
   for (const script of scripts) {
     // Keep quoted text together so prose and command substitutions cannot stand in for a command.
     const tokens =
-      script.match(/(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'#\\])+|[;&|\n]|#[^\n]*/g) ??
-      [];
+      script.match(
+        /(?:\$'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|[^\s;&|"'#\\])+|[;&|\n]|#[^\n]*/g,
+      ) ?? [];
     const collect = (commandWords) => {
       const start = commandWords.findIndex((word) => !/^\w+=/.test(word));
       const [program, ...args] = commandWords
