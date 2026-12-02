@@ -516,13 +516,24 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree";
   if (input.accountRouting !== undefined && wantsDefaultWorktree)
     return yield* existingAccountRoutingWorkspaceRequired();
-  const strategy =
+  const requestedStrategy =
     wantsDefaultWorktree && project !== undefined && projectSettings !== undefined
       ? yield* defaultWorktreeStrategy(
           project.workspaceRoot,
           projectSettings.newWorktreesStartFromOrigin,
         )
       : workspaceStrategy;
+  // An omitted startFromOrigin follows the new-worktree setting, as the composer and
+  // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
+  const strategy =
+    projectSettings !== undefined &&
+    requestedStrategy?.type === "worktree" &&
+    requestedStrategy.startFromOrigin === undefined
+      ? {
+          ...requestedStrategy,
+          startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
+        }
+      : requestedStrategy;
   // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
   if (!replaying && strategy?.type === "worktree")
     yield* ThreadLaunch.ThreadLaunchService.pipe(
