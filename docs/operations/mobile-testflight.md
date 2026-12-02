@@ -101,13 +101,17 @@ Allow local network access if prompted. Verify connection to the intended
 environment, thread loading, and reconnect after relaunch. TestFlight has a
 separate app sandbox, so pair again in this app. [Remote access](../user/remote-access.md)
 
-Open **Orchestrator** and choose your Jarvis chat or create a dedicated
-dispatcher chat using a Jones Code server and a provider that loads its
-routing tools. Use Build mode. The dispatcher sends to threads in its home
-environment and to environments it can reach through its own links. Dictate
-or paste a request, then tap **Send**. Use the dispatcher’s receipt or chat
-to follow delivery. An observed route opens its destination. A linked
-environment can hold the request for owner review there.
+Open **Orchestrator** and choose your Jarvis chat or a dedicated dispatcher
+chat on a Jones Code server with a provider that loads its routing tools. Use
+Build mode. The app remembers your dispatcher. Use the same dispatcher to
+reach other environments through its links. Dictate or paste a request, then
+tap **Send**. The dispatcher is instructed to preserve settings on existing
+threads and use Gemini Mode for newly launched threads. A destination without
+an available Gemini provider needs your input.
+
+The Orchestrator card follows one request. Open the dispatcher chat to follow
+multiple sends. An observed route opens its destination. A linked environment
+can hold the request for owner review there.
 
 Use **Input** for thread approvals and questions and **Done** for unsettled
 threads that finished in the last hour. Swipe right for the next thread and

@@ -9,7 +9,12 @@ import { DateTime } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 
 import { makeRawThreadShell } from "../../test-fixtures";
-import { orchestratorOptionsKey, orchestratorRequest, recoverOrchestratorDraft } from "./draft";
+import {
+  orchestratorOptionsKey,
+  orchestratorRequest,
+  readOrchestratorRequest,
+  recoverOrchestratorDraft,
+} from "./draft";
 import {
   adjacentOrchestratorThread,
   FINISHED_WINDOW_MS,
@@ -85,9 +90,26 @@ describe("mobile Orchestrator queues", () => {
   it("includes routing instructions and preserves dictated punctuation and line breaks", () => {
     const text = "Check the open request.\nThen let me know where it went.";
     const request = orchestratorRequest(text, "command-routing-1");
-    expect(request).toContain("Workstream");
-    expect(request).toContain("command-routing-1");
+    expect(request).toContain("t3_thread_send with their existing settings");
+    expect(request).toContain("t3_thread_launch with Gemini Mode");
+    expect(request).toContain("Ask here if the route is ambiguous or Gemini is unavailable");
+    expect(readOrchestratorRequest(request)).toEqual({ id: "command-routing-1", text });
     expect(recoverOrchestratorDraft(request)).toBe(text);
     expect(recoverOrchestratorDraft(text)).toBe(text);
+  });
+
+  it("keeps recovering requests stored by the original mobile composer", () => {
+    const oldRequest = [
+      "Handle the following owner request as the Jones Code Orchestrator. ",
+      "Jones mobile routing request v1: old-command",
+      "Use the Jones Code thread and Workstream tools to resolve the destination from current evidence.",
+      "",
+      "First paragraph.\n\nSecond paragraph.",
+    ].join("\n");
+    expect(readOrchestratorRequest(oldRequest)).toEqual({
+      id: "old-command",
+      text: "First paragraph.\n\nSecond paragraph.",
+    });
+    expect(recoverOrchestratorDraft(oldRequest)).toBe("First paragraph.\n\nSecond paragraph.");
   });
 });
