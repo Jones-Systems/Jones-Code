@@ -76,16 +76,17 @@ export function ClearOlderRequestsPopover({
     : 0;
   const label = validAmount ? ageThresholdLabel(validAmount, unit) : "";
 
-  const handleConfirm = async () => {
+  const handleConfirm = () => {
     if (!validAmount || !thresholdMs || running) return;
     const exactCutoffMs = Date.now() - thresholdMs;
     setRunning(true);
-    try {
-      await onClearOlder(exactCutoffMs, label);
-      setOpen(false);
-    } finally {
-      setRunning(false);
-    }
+    void onClearOlder(exactCutoffMs, label)
+      .then(() => {
+        setOpen(false);
+      })
+      .finally(() => {
+        setRunning(false);
+      });
   };
 
   return (
@@ -169,9 +170,7 @@ export function ClearOlderRequestsPopover({
               size="compact"
               variant="destructive"
               disabled={!validAmount || running || (!hasMorePages && loadedMatchCount === 0)}
-              onClick={() => {
-                void handleConfirm();
-              }}
+              onClick={handleConfirm}
             >
               {running ? "Denying…" : "Deny older"}
             </Button>
