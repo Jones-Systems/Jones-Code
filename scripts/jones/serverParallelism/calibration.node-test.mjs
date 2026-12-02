@@ -434,11 +434,29 @@ async function ciReceipt(t, scope, overrides = {}) {
   return { result, receipt };
 }
 
+async function assertMatrixTallies(matrices) {
+  NodeAssert.deepEqual(
+    matrices.map(({ name }) => name),
+    ["calibration-matrix-laptop", "calibration-matrix-vps"],
+  );
+  for (const entry of matrices) {
+    const matrix = JSON.parse(await NodeFSP.readFile(entry.path, "utf8"));
+    NodeAssert.equal(entry.name, `calibration-matrix-${matrix.profile}`);
+    for (const field of ["usableBaselines", "expectedPairings", "predicates", "forms"])
+      NodeAssert.deepEqual(entry[field], matrix[field], `${entry.name} ${field}`);
+    NodeAssert.equal("pairings" in entry, false);
+  }
+}
+
 NodeTest.test(
   "calibration CI records incomplete churn evidence without a definitive recommendation",
   async (t) => {
     const { result, receipt } = await ciReceipt(t, "calibration", { missingChurn: true });
+    await assertMatrixTallies(receipt.matrices);
     NodeAssert.equal(receipt.matrices[0].complete, false);
+    NodeAssert.equal(receipt.matrices[0].predicates.churnThroughput.unknown, 10);
+    NodeAssert.equal(receipt.matrices[0].forms.churnDuration.everyWindow.unknown, 10);
+    NodeAssert.equal(receipt.matrices[1].predicates.churnThroughput.unknown, 0);
     NodeAssert.deepEqual(receipt.matrices[0].recommendation.churnDuration, {
       result: "inconclusive",
       form: null,
@@ -466,6 +484,7 @@ NodeTest.test(
     const { result, receipt } = await ciReceipt(t, "calibration");
     NodeAssert.equal(result.status, 0, result.stderr);
     NodeAssert.equal(receipt.outcome, "recorded");
+    await assertMatrixTallies(receipt.matrices);
     NodeAssert.equal(receipt.reports.length, 12);
     NodeAssert.ok(receipt.reports.every((report) => report.cleanupProved));
     NodeAssert.equal(receipt.predicates?.cleanupProved, true);

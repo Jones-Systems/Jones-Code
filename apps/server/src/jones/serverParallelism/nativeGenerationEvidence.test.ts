@@ -9,6 +9,7 @@ import type { NativePoolObservation } from "./resourceSamples.ts";
 import {
   NativeGenerationEvidence,
   PopulationSampling,
+  finalizeNativeGenerationEvidence,
   generationIdentity,
   type EvidenceGeneration,
 } from "./nativeGenerationEvidence.ts";
@@ -272,10 +273,7 @@ it("drains the final basis read before shutdown, then retains charges through ex
   f.holdJournal();
   const reading = f.evidence.checkpoint(record, "shutdown");
   await f.entered.promise;
-  const finish = (async () => {
-    await f.evidence.stopAndDrain();
-    await f.pool.shutdown();
-  })();
+  const finish = finalizeNativeGenerationEvidence(f.evidence, () => f.pool.shutdown());
   expect(record.exitCapturedAt).toBeUndefined();
   expect(record.poolReads).toHaveLength(1);
   f.release.resolve();
@@ -352,26 +350,51 @@ it("preserves cancelled basis work and closes admission without another grep", a
   await expect(f.qualify(f.handles[0]!, "shutdown")).rejects.toThrow("admission stopped");
 });
 
-it("allows emergency captured-child containment when an admitted observer stops answering", async () => {
+it("contains the captured child when abort and drain overlap a held evidence read", async () => {
   const f = fixture();
   await f.pool.ensure(f.handles[0]!);
   await f.qualify(f.handles[0]!, "warm-idle");
   const record = f.records[0]!;
   f.holdRead();
-  const reading = f.evidence.checkpoint(record, "churn");
-  const rejected = expect(reading).rejects.toThrow("Observation aborted");
+  f.holdExit();
+  f.holdJournal();
+  const reading = f.evidence.checkpoint(record, "churn").catch((cause: unknown) => cause);
   await f.entered.promise;
   f.abortObserver();
-  await rejected;
-  await f.evidence.stopAndDrain();
-  await f.pool.shutdown();
+  const failedDrain = finalizeNativeGenerationEvidence(f.evidence, () => f.pool.shutdown()).catch(
+    (cause: unknown) => cause,
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  expect(record.retirementStartedAt).toBeDefined();
+  await f.exitEntered.promise;
   expect(record.poolReads.at(-1)!.observation.error).toBe("native-pool-observation-aborted");
+  expect(record.journalRetiredAt).toBeUndefined();
+  expect(f.captured.has(record.pid!)).toBe(true);
+  f.exitRelease.resolve();
+  await f.journalEntered.promise;
   expect(record.exitCapturedAt).toBeDefined();
+  expect(record.journalRetiredAt).toBeUndefined();
+  f.journalRelease.resolve();
+  const failure = await reading;
+  expect(failure).toMatchObject({ message: "Observation aborted" });
+  expect(await failedDrain).toBe(failure);
   expect(record.journalRetiredAt).toBeDefined();
   expect(f.captured.size).toBe(0);
   // A late OS result cannot overwrite the failed receipt after containment.
   f.release.resolve();
   expect(record.nativePools.map((row) => row.status)).toEqual(["complete", "unavailable"]);
+});
+
+it("preserves both drain and shutdown errors when containment fails", async () => {
+  const f = fixture();
+  const drainFailure = new Error("evidence read failed");
+  const shutdownFailure = new Error("captured exit unavailable");
+  vi.spyOn(f.evidence, "stopAndDrain").mockRejectedValueOnce(drainFailure);
+  const shutdown = vi.fn().mockRejectedValue(shutdownFailure);
+  await expect(finalizeNativeGenerationEvidence(f.evidence, shutdown)).rejects.toMatchObject({
+    errors: [drainFailure, shutdownFailure],
+  });
+  expect(shutdown).toHaveBeenCalledTimes(1);
 });
 
 it.each([

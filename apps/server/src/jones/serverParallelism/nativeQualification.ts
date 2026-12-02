@@ -29,6 +29,7 @@ import {
 import {
   NativeGenerationEvidence,
   PopulationSampling,
+  finalizeNativeGenerationEvidence,
   type EvidenceGeneration,
 } from "./nativeGenerationEvidence.ts";
 import { observeSafely } from "./observations.ts";
@@ -733,6 +734,12 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
     }
   })();
   let shutdownProved = false;
+  const shutdown = async () => {
+    if (shutdownProved) return;
+    await supervisor.shutdown();
+    shutdownProved = true;
+    options.onShutdown?.();
+  };
   try {
     // All 8N keys are synthetic and bounded. The first 4N stay resident together.
     for (let key = 0; key < 8 * count; key++) {
@@ -964,9 +971,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
     setPhase("shutdown");
     await phaseCheckpoint();
     await generationEvidence.stopAndDrain();
-    await supervisor.shutdown();
-    shutdownProved = true;
-    options.onShutdown?.();
+    await shutdown();
     await sampleResources();
     stopped = true;
     samplingController.abort();
@@ -1215,13 +1220,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
     controller.abort();
     options.signal?.removeEventListener("abort", abort);
     try {
-      // The OS pool collectors are independently bounded. Drain already admitted
-      // reads before normal teardown, including the final generation's receipt.
-      await generationEvidence.stopAndDrain();
-      if (!shutdownProved) {
-        await supervisor.shutdown();
-        options.onShutdown?.();
-      }
+      await finalizeNativeGenerationEvidence(generationEvidence, shutdown);
     } finally {
       // Keep sampling throughout teardown. An uncertain retirement throws and
       // cannot produce a successful complete report.
