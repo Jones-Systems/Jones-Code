@@ -14,20 +14,26 @@ import {
 } from "@t3tools/client-runtime/model-traits";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
-import { Keyboard, useWindowDimensions, View } from "react-native";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Keyboard, Pressable, useWindowDimensions, View } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { ComposerSurface } from "../../components/ComposerSurface";
-import { ComposerActionButton, ComposerInlineControl } from "../../components/ComposerToolbar";
+import {
+  ComposerActionButton,
+  ComposerInlineControl,
+  ComposerToolbarButton,
+} from "../../components/ComposerToolbar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
+import { useSoftKeyboardShowing } from "../../features/keyboard/useSoftKeyboardShowing";
 import {
   ComposerDictationCancelAction,
   ComposerDictationError,
@@ -124,6 +130,12 @@ import { orchestratorThreadRef } from "./queues";
 import { isUnknownOrchestratorDelivery, uncertainDispatcherResend } from "./requestRecovery";
 import { useDispatcherClarification } from "./useDispatcherClarification";
 
+function dismissComposerKeyboard(editor: ComposerEditorHandle | null) {
+  // The native editor is a UITextView, outside React Native's TextInput focus tracking.
+  editor?.blur();
+  Keyboard.dismiss();
+}
+
 export function OrchestratorComposer(props: {
   readonly thread: EnvironmentThreadShell | undefined;
   readonly savedTarget: ScopedThreadRef | null;
@@ -189,6 +201,19 @@ export function OrchestratorComposer(props: {
     paddingBottom: composerKeyboardLift(-keyboardTranslation.value, coveredHeight),
   }));
   const inputRef = useRef<ComposerEditorHandle>(null);
+  const [focusedDraftKey, setFocusedDraftKey] = useState<string | null>(null);
+  const keyboardShowing = useSoftKeyboardShowing();
+  const editorFocused = focusedDraftKey !== null && focusedDraftKey === draftKey;
+  const showHideKeyboard = !props.hidden && (editorFocused || keyboardShowing);
+  const dismissKeyboard = useCallback(() => dismissComposerKeyboard(inputRef.current), []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases native editor focus when its retained view leaves the screen
+  useLayoutEffect(() => {
+    if (props.hidden) return;
+    // The ref can be detached during the commit that hides or replaces the editor.
+    const editor = inputRef.current;
+    return () => dismissComposerKeyboard(editor);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- draftKey also keys the native editor, so a replacement needs a new handle
+  }, [props.hidden, draftKey]);
   const readResetGeneration = useComposerDraftResetGeneration(draftKey);
   const optionsKey = target ? orchestratorOptionsKey(orchestratorThreadRef(target)) : null;
   const options = useComposerDraftSettings(optionsKey);
@@ -305,7 +330,7 @@ export function OrchestratorComposer(props: {
             : null;
   const openModelPicker = () => {
     if (!target || !optionsKey) return;
-    Keyboard.dismiss();
+    dismissKeyboard();
     navigation.dispatch(
       StackActions.push("ThreadSettingsSheet", {
         environmentId: target.environmentId,
@@ -317,13 +342,13 @@ export function OrchestratorComposer(props: {
   };
   const openDispatcher = () => {
     if (!target) return;
-    Keyboard.dismiss();
+    dismissKeyboard();
     navigation.dispatch(
       StackActions.push("ThreadInspectorFullscreen", orchestratorThreadRef(target)),
     );
   };
   const chooseThread = () => {
-    Keyboard.dismiss();
+    dismissKeyboard();
     setFeedback(null);
     setLastSubmitted(null);
     props.onChooseThread();
@@ -512,16 +537,21 @@ export function OrchestratorComposer(props: {
   const recoveryBlocked = saving || draftBlocked || voice.blocksSubmission || pendingImageCount > 0;
   const dismissNotice = (key: string) =>
     setDismissedNotices((current) => new Set([...current, key]));
+  const hideKeyboardButton = showHideKeyboard ? (
+    <ComposerToolbarButton
+      accessibilityLabel={gt("Hide keyboard")}
+      icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
+      showChevron={false}
+      onPress={dismissKeyboard}
+    />
+  ) : null;
 
   return (
     <View className="flex-1">
       <Animated.View style={[{ flex: 1 }, keyboardLift]}>
         {props.hidden ? null : (
-          <ScreenScrollView
-            className="flex-1 bg-screen"
-            contentInsetAdjustmentBehavior="automatic"
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
+          <OrchestratorStatusScroll
+            onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
             <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
               {props.leading}
@@ -712,7 +742,7 @@ export function OrchestratorComposer(props: {
                 <DispatcherReceipt thread={target} latestSubmitted={lastSubmitted} />
               ) : null}
             </View>
-          </ScreenScrollView>
+          </OrchestratorStatusScroll>
         )}
         <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
@@ -783,10 +813,13 @@ export function OrchestratorComposer(props: {
             <ComposerEditor
               key={draftKey}
               ref={inputRef}
-              autoFocus={clarification.active !== null || continuingUnknown}
               multiline
               value={text}
               onChangeText={(value) => setComposerDraftText(draftKey, value)}
+              onFocus={() => setFocusedDraftKey(draftKey)}
+              onBlur={() =>
+                setFocusedDraftKey((current) => (current === draftKey ? null : current))
+              }
               onSelectionChange={rememberSelection}
               onPasteContext={(paste) => {
                 if (inFlight.current) return;
@@ -828,56 +861,63 @@ export function OrchestratorComposer(props: {
               error={voice.state.phase === "error" ? voice.state.error : null}
               onDismiss={voice.cancel}
             />
-            {showsDictation ? (
-              <ComposerDictationToolbar showsDictation>
+            <OrchestratorDock onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}>
+              {showsDictation ? (
+                <ComposerDictationToolbar showsDictation>
+                  <View className="h-11 flex-row items-center">
+                    <ComposerDictationCancelAction
+                      presentation={dictation}
+                      onCancel={voice.cancel}
+                    />
+                    <ComposerDictationStatus
+                      audioLevels={voice.audioLevels}
+                      elapsedSeconds={voice.elapsedSeconds}
+                      phase={voice.state.phase}
+                      presentation={dictation}
+                    />
+                    {hideKeyboardButton}
+                    <ComposerDictationPrimaryAction
+                      state={voice.state}
+                      presentation={dictation}
+                      isAvailable={voice.isAvailable}
+                      disabled={saving}
+                      onStart={voice.start}
+                      onConfirm={voice.stop}
+                      onCancel={voice.cancel}
+                    />
+                  </View>
+                </ComposerDictationToolbar>
+              ) : (
+                // One fixed-height row: a long model name truncates instead of wrapping the controls.
                 <View className="h-11 flex-row items-center">
-                  <ComposerDictationCancelAction presentation={dictation} onCancel={voice.cancel} />
-                  <ComposerDictationStatus
-                    audioLevels={voice.audioLevels}
-                    elapsedSeconds={voice.elapsedSeconds}
-                    phase={voice.state.phase}
-                    presentation={dictation}
-                  />
-                  <ComposerDictationPrimaryAction
+                  <View className="min-w-0 flex-1 items-start">
+                    {target && !clarification.active ? (
+                      <ComposerInlineControl
+                        label={modelLabel}
+                        accessibilityLabel={gt("Choose dispatcher model")}
+                        maxWidth="100%"
+                        onPress={openModelPicker}
+                      />
+                    ) : null}
+                  </View>
+                  {hideKeyboardButton}
+                  <ComposerDictationStartAction
                     state={voice.state}
-                    presentation={dictation}
                     isAvailable={voice.isAvailable}
                     disabled={saving}
                     onStart={voice.start}
-                    onConfirm={voice.stop}
                     onCancel={voice.cancel}
                   />
+                  <ComposerActionButton
+                    accessibilityLabel={gt("Send")}
+                    icon="arrow.up"
+                    variant="primary"
+                    disabled={sendDisabled || saving}
+                    onPress={() => void send()}
+                  />
                 </View>
-              </ComposerDictationToolbar>
-            ) : (
-              // One fixed-height row: a long model name truncates instead of wrapping the controls.
-              <View className="h-11 flex-row items-center">
-                <View className="min-w-0 flex-1 items-start">
-                  {target && !clarification.active ? (
-                    <ComposerInlineControl
-                      label={modelLabel}
-                      accessibilityLabel={gt("Choose dispatcher model")}
-                      maxWidth="100%"
-                      onPress={openModelPicker}
-                    />
-                  ) : null}
-                </View>
-                <ComposerDictationStartAction
-                  state={voice.state}
-                  isAvailable={voice.isAvailable}
-                  disabled={saving}
-                  onStart={voice.start}
-                  onCancel={voice.cancel}
-                />
-                <ComposerActionButton
-                  accessibilityLabel={gt("Send")}
-                  icon="arrow.up"
-                  variant="primary"
-                  disabled={sendDisabled || saving}
-                  onPress={() => void send()}
-                />
-              </View>
-            )}
+              )}
+            </OrchestratorDock>
           </ComposerSurface>
         </View>
       </Animated.View>
@@ -925,5 +965,59 @@ export function OrchestratorComposer(props: {
       </View>
       <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
     </View>
+  );
+}
+
+function OrchestratorDock({
+  children,
+  onDismissKeyboard,
+}: {
+  readonly children: ReactNode;
+  readonly onDismissKeyboard: (() => void) | undefined;
+}) {
+  const swipe = useMemo(
+    () =>
+      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory.
+      Gesture.Pan()
+        .enabled(onDismissKeyboard !== undefined)
+        .runOnJS(true)
+        .activeOffsetY(20)
+        .failOffsetX([-16, 16])
+        .maxPointers(1)
+        .onEnd(({ translationX, translationY }, success) => {
+          if (success && translationY >= 28 && translationY > Math.abs(translationX)) {
+            onDismissKeyboard?.();
+          }
+        }),
+    [onDismissKeyboard],
+  );
+  return (
+    <GestureDetector gesture={swipe}>
+      <View collapsable={false}>{children}</View>
+    </GestureDetector>
+  );
+}
+
+function OrchestratorStatusScroll({
+  children,
+  onDismissKeyboard,
+}: {
+  readonly children: ReactNode;
+  readonly onDismissKeyboard: (() => void) | undefined;
+}) {
+  return (
+    <ScreenScrollView
+      className="flex-1 bg-screen"
+      contentInsetAdjustmentBehavior="automatic"
+      alwaysBounceVertical
+      keyboardDismissMode="on-drag"
+      keyboardShouldPersistTaps="always"
+      contentContainerStyle={{ flexGrow: 1 }}
+      onScrollBeginDrag={onDismissKeyboard}
+    >
+      <Pressable accessible={false} style={{ flexGrow: 1 }} onPress={onDismissKeyboard}>
+        {children}
+      </Pressable>
+    </ScreenScrollView>
   );
 }

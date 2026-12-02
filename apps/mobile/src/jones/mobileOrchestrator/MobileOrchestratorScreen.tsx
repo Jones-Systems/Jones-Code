@@ -1,6 +1,6 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
@@ -20,7 +20,7 @@ import {
 } from "./draft";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
-import { useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -44,6 +44,7 @@ import {
 import { useWorkspaceTabs } from "../../features/layout/workspace/WorkspaceTabsContext";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cn } from "../../lib/cn";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useProject, useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
@@ -73,6 +74,8 @@ export function MobileOrchestratorScreen() {
   const gt = useGT();
   const locale = useLocale();
   const navigation = useNavigation();
+  const screenFocused = useIsFocused();
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const [view, setView] = useAtom(orchestratorViewAtom);
   const { threads, queues, hideThread, restoreThread } = useOrchestratorQueues();
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -237,9 +240,7 @@ export function MobileOrchestratorScreen() {
           thread={routingThread}
           savedTarget={targetRef}
           setupMessage={setupMessage}
-          hidden={
-            view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
-          }
+          hidden={view !== "compose" || !tabActive || !screenFocused}
           coveredHeight={footerHeight}
           environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
           onAddEnvironment={
