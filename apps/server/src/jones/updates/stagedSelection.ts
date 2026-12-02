@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // The host retains one selection per active native binding; restart cannot silently select another build.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -157,7 +158,7 @@ export async function retainStagedSelection(
 ): Promise<void> {
   signal?.throwIfAborted();
   const path = selectionPath(selection.binding);
-  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(NodePath.dirname(path), { recursive: true });
   const prior = await readSelection(path);
   if (prior !== undefined) {
     if (!sameSelection(prior, selection))

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // Host adoption reads this receipt without opening the authenticated runtime store.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -21,7 +22,7 @@ export async function publishJonesUpdateCapabilityReceipt(
 ): Promise<void> {
   const directory = NodePath.join(receipt.baseDir, "runtime");
   const target = NodePath.join(directory, "jones-update-capability.json");
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   const prior = await NodeFSP.open(
     target,
     NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,

@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // Only the launcher acceptance queue publishes revocations or retires stage pointers.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodeCrypto from "node:crypto";
@@ -136,7 +137,7 @@ async function syncDirectory(path: string): Promise<void> {
 
 async function publishRevocation(directory: string, row: Revocation): Promise<void> {
   const parent = NodePath.dirname(directory);
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   await syncDirectory(parent);
   // Interrupted scratch writes remain outside the directory of authoritative records.
   const scratch = NodePath.join(parent, `.jones-revocation-${NodeCrypto.randomUUID()}.tmp`);

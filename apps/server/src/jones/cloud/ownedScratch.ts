@@ -2,6 +2,7 @@
 // Owned scratch for native staging. Extracted Darwin payloads contain `*.asar` files, and
 // Electron's patched `fs` treats those as directories, so recursive removal must use the
 // raw filesystem that qualified staging already uses for copying and hashing.
+import { makePrivateTempDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { bundleFileSystem } from "./qualifiedRuntime.ts";
@@ -45,7 +46,7 @@ export async function withOwnedScratch<A>(
   body: (scratchPath: string) => Promise<A>,
   remove: OwnedScratchRemover = ownedScratchRemover(),
 ): Promise<{ readonly value: A; readonly leftover?: OwnedScratchLeftover }> {
-  const scratchPath = await NodeFSP.mkdtemp(NodePath.join(parent, prefix));
+  const scratchPath = await makePrivateTempDirectory(NodePath.join(parent, prefix));
   let value: A;
   try {
     value = await body(scratchPath);

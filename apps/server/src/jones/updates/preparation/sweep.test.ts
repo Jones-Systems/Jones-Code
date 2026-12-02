@@ -42,7 +42,7 @@ const exists = (path: string) =>
     () => false,
   );
 async function file(path: string, content = "fixture"): Promise<void> {
-  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true, mode: 0o700 });
   await NodeFSP.writeFile(path, content, { mode: 0o600 });
 }
 /** An Actions download attempt, optionally published by a completion index at `published`. */
@@ -70,7 +70,7 @@ async function recordAllocation(
   mode: "private" | "legacy" = "private",
 ) {
   const scratch = NodePath.join(preparationJobsDirectory(fixture.base), handle);
-  await NodeFSP.mkdir(scratch, { recursive: true });
+  await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
   await file(
     NodePath.join(fixture.base, "runtime", "jones-preparation", "lifecycle", `${handle}.json`),
     JSON.stringify({

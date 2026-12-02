@@ -156,7 +156,7 @@ async function createFixture() {
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-system-control-test-")),
   );
   const directory = async (path: string) => {
-    await NodeFSP.mkdir(path, { recursive: true });
+    await NodeFSP.mkdir(path, { recursive: true, mode: 0o755 });
     await NodeFSP.chmod(path, 0o755);
   };
   const file = async (path: string, text: string) => {
