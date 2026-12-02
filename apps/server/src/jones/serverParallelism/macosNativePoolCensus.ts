@@ -157,6 +157,9 @@ export function makeMacNativePoolCensus(
         threads: referenceObservation.threads.length,
         referenceStatus: referenceObservation.status,
         ...(referenceObservation.error ? { referenceError: referenceObservation.error } : {}),
+        ...(referenceObservation.sampleFailure
+          ? { referenceFailure: referenceObservation.sampleFailure }
+          : {}),
         before: before.observation.raw,
         after: after.observation.raw,
         ...(before.failure ? { beforeFailure: before.failure } : {}),

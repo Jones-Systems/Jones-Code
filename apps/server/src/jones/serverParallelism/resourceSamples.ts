@@ -143,6 +143,19 @@ export type MacNativePoolCensusFailure =
       readonly reason: "helper-timeout" | "helper-signal" | "helper-output-limit" | "helper-error";
     };
 
+type MacSampleFailureStage = "scratch-create" | "output-stat" | "output-read";
+type MacSampleFailure =
+  | { readonly reason: "command-exit"; readonly exitCode: number }
+  | {
+      readonly reason:
+        | MacSampleFailureStage
+        | "command-timeout"
+        | "command-signal"
+        | "command-output-limit"
+        | "command-error"
+        | "output-size";
+    };
+
 export interface NativePoolObservation {
   readonly pid: number;
   readonly method: "linux-proc-task-comm" | "macos-sample" | "macos-proc-info";
@@ -154,6 +167,7 @@ export interface NativePoolObservation {
   }[];
   readonly raw: string;
   readonly error?: string;
+  readonly sampleFailure?: MacSampleFailure;
   readonly fastCensusFailure?: MacNativePoolCensusFailure;
 }
 export interface MacPerformanceCores {
@@ -183,7 +197,9 @@ export async function sampleMacPerformanceCores(): Promise<MacPerformanceCores> 
   }
 }
 
-/** Only named OS threads from one captured PID; no host-wide process discovery. */
+const macSampleOutputLimit = 4 * 1024 * 1024;
+
+/** OS thread headers from one captured PID; no host-wide process discovery. */
 export function parseMacNativeThreads(pid: number, raw: string): NativePoolObservation {
   const unavailable = (): NativePoolObservation => ({
     pid,
@@ -196,25 +212,48 @@ export function parseMacNativeThreads(pid: number, raw: string): NativePoolObser
   if (
     !Number.isSafeInteger(pid) ||
     pid <= 0 ||
-    raw.length > 4 * 1024 * 1024 ||
-    !new RegExp(`^Process:\\s+.+\\[${pid}\\]\\s*$`, "m").test(raw)
+    raw.length > macSampleOutputLimit ||
+    !new RegExp(`^Process:[ \\t]+.+\\[${pid}\\][ \\t]*$`, "m").test(raw)
   )
     return unavailable();
-  // sample's call-graph thread headers carry stable OS thread IDs, unlike stack frame rows.
-  const threads = [...raw.matchAll(/^\s*\d+ Thread_(0x[0-9a-f]+|[0-9]+):?\s+(.+)$/gim)].map(
-    (match) => ({ tid: match[1]!, name: match[2]!.trim() }),
+  // Restrict header separators to one line so frame rows and adjacent headers stay independent.
+  const threads = Array.from(
+    raw.matchAll(/^[ \t]*\d+[ \t]+Thread_(0x[0-9a-f]+|[0-9]+):?(?:[ \t]+(.*))?$/gim),
+    (match) => ({ tid: match[1]!, name: match[2]?.trim() || "<unnamed>" }),
   );
   if (threads.length === 0 || new Set(threads.map((row) => row.tid)).size !== threads.length)
     return unavailable();
-  // Unnamed main/runtime threads remain in the raw receipt; only exact names attest native pools.
+  // Unnamed threads count toward the population, while only exact names attest native pools.
   return { pid, method: "macos-sample", status: "complete", threads, raw };
+}
+
+function classifySampleCommandFailure(cause: unknown): MacSampleFailure {
+  const error = cause as NodeChildProcess.ExecFileException | undefined;
+  const code = error?.code;
+  if (typeof code === "number" && Number.isInteger(code) && code >= 1 && code <= 255)
+    return { reason: "command-exit", exitCode: code };
+  if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return { reason: "command-output-limit" };
+  // With maxBuffer ruled out, only the deadline can make execFile send SIGTERM.
+  if (error?.killed && error.signal === "SIGTERM") return { reason: "command-timeout" };
+  if (error?.signal) return { reason: "command-signal" };
+  return { reason: "command-error" };
 }
 
 export async function sampleNativePools(pid: number): Promise<NativePoolObservation> {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid captured PID");
   const method =
     HostProcess.Platform.defaultValue() === "linux" ? "linux-proc-task-comm" : "macos-sample";
+  const unavailable = (failure?: MacSampleFailure): NativePoolObservation => ({
+    pid,
+    method,
+    status: "unavailable",
+    threads: [],
+    raw: "",
+    error: "native-pool-observer-unavailable",
+    ...(failure ? { sampleFailure: failure } : {}),
+  });
   let scratch: string | undefined;
+  let stage: MacSampleFailureStage | "command" | undefined;
   try {
     if (HostProcess.Platform.defaultValue() === "linux") {
       const before = await NodeFSP.readFile(`/proc/${pid}/stat`, "utf8");
@@ -253,26 +292,24 @@ export async function sampleNativePools(pid: number): Promise<NativePoolObservat
       };
     }
     if (HostProcess.Platform.defaultValue() !== "darwin") throw new Error("Unsupported OS");
+    stage = "scratch-create";
     scratch = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-native-pools-"));
     const output = NodePath.join(scratch, "sample.txt");
     // Bounded, nonprivileged, exact captured PID. Failure never supplies a physical-CPU fallback.
+    stage = "command";
     await execute("/usr/bin/sample", [String(pid), "1", "10", "-file", output], {
       timeout: 3_000,
       maxBuffer: 64 * 1024,
     });
-    if ((await NodeFSP.stat(output)).size > 4 * 1024 * 1024)
-      throw new Error("Sample output exceeds bound");
+    stage = "output-stat";
+    if ((await NodeFSP.stat(output)).size > macSampleOutputLimit)
+      return unavailable({ reason: "output-size" });
+    stage = "output-read";
     const raw = await NodeFSP.readFile(output, "utf8");
     return parseMacNativeThreads(pid, raw);
-  } catch {
-    return {
-      pid,
-      method,
-      status: "unavailable",
-      threads: [],
-      raw: "",
-      error: "native-pool-observer-unavailable",
-    };
+  } catch (cause) {
+    if (stage === "command") return unavailable(classifySampleCommandFailure(cause));
+    return unavailable(stage ? { reason: stage } : undefined);
   } finally {
     if (scratch) await NodeFSP.rm(scratch, { recursive: true });
   }

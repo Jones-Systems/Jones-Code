@@ -11,7 +11,9 @@ import {
 } from "./diagnosticObservation.ts";
 import {
   parseLinuxThreadScheduling,
+  parseMacNativeThreads,
   parseMacProcessResources,
+  sampleNativePools,
   sampleProcesses,
   sampleCpuStats,
   processResourceSample,
@@ -192,14 +194,28 @@ it.each([false, true])(
 );
 
 it("keeps using the reference after the single retry fails", async () => {
-  const reference = vi.fn(async (pid: number) => unavailableReference(pid));
+  const reference = vi
+    .fn(async (pid: number) => unavailableReference(pid))
+    .mockResolvedValueOnce({
+      ...unavailableReference(123),
+      sampleFailure: { reason: "output-stat" },
+    })
+    .mockResolvedValueOnce({
+      ...unavailableReference(123),
+      sampleFailure: { reason: "output-read" },
+    });
   const read = vi.fn(async (pid: number) => census(pid));
   const sampler = makeMacNativePoolCensus("/fixture", reference, read);
 
-  expect(await sampler.sample(123)).toEqual(unavailableReference(123));
+  expect(await sampler.sample(123)).toEqual({
+    ...unavailableReference(123),
+    sampleFailure: { reason: "output-stat" },
+  });
   expect(sampler.comparison()).toMatchObject({
     verified: false,
-    initial: { referenceStatus: "unavailable" },
+    referenceStatus: "unavailable",
+    referenceFailure: { reason: "output-read" },
+    initial: { referenceStatus: "unavailable", referenceFailure: { reason: "output-stat" } },
   });
   expect(await sampler.sample(124)).toEqual(unavailableReference(124));
   expect(reference).toHaveBeenCalledTimes(3);
@@ -362,8 +378,7 @@ it("rejects a malformed header, unbound rows or inconsistent process totals", ()
   expect(parseMacProcessResources(macThreadTable, [123])).toBeUndefined();
 });
 
-it("parses only PID-attributed macOS sample thread headers, never stack names", async () => {
-  const { parseMacNativeThreads } = await import("./resourceSamples.ts");
+it("parses only PID-attributed macOS sample thread headers, never stack names", () => {
   const raw = `Sampling process 123 for 1 second
 Process: node [123]
 Call graph:
@@ -393,7 +408,28 @@ Call graph:
   );
 });
 
-const proc = vi.hoisted(() => ({ readFile: vi.fn(), readdir: vi.fn() }));
+it.each(["    + 100 start_wqthread (in libsystem_pthread.dylib)\n", ""])(
+  "keeps an unnamed macOS sample thread and the next header (intervening frame: %j)",
+  (frame) => {
+    const raw = `Process: node [123]\nCall graph:\n    100 Thread_0x1\n${frame}    100 Thread_0x2: fff-bg-0\n`;
+    expect(parseMacNativeThreads(123, raw)).toMatchObject({
+      status: "complete",
+      threads: [
+        { tid: "0x1", name: "<unnamed>" },
+        { tid: "0x2", name: "fff-bg-0" },
+      ],
+    });
+  },
+);
+
+const proc = vi.hoisted(() => ({
+  readFile: vi.fn(),
+  readdir: vi.fn(),
+  mkdtemp: vi.fn(),
+  stat: vi.fn(),
+  rm: vi.fn(),
+}));
+const execute = vi.hoisted(() => vi.fn(async () => ({ stdout: "100\n", stderr: "" })));
 vi.mock("node:fs/promises", async (original) => ({
   ...(await original<typeof import("node:fs/promises")>()),
   ...proc,
@@ -401,10 +437,96 @@ vi.mock("node:fs/promises", async (original) => ({
 vi.mock("node:child_process", async (original) => {
   const execFile = vi.fn();
   Object.defineProperty(execFile, Symbol.for("nodejs.util.promisify.custom"), {
-    value: async () => ({ stdout: "100\n", stderr: "" }),
+    value: execute,
   });
   return { ...(await original<typeof import("node:child_process")>()), execFile };
 });
+
+describe("macOS stack sample failures", () => {
+  const scratch = "/fixture/jones-native-pools-0";
+  const raw = [
+    "Process: node [123]",
+    "Call graph:",
+    "    100 Thread_0x10: fff-bg-0",
+    "    100 Thread_0x11: fff-bg-1",
+    "    100 Thread_0x12: fff-search-0",
+    "    100 Thread_0x13",
+    "    + 100 start_wqthread (in libsystem_pthread.dylib)",
+  ].join("\n");
+
+  beforeEach(() => {
+    vi.spyOn(HostProcess.Platform, "defaultValue").mockReturnValue("darwin");
+    proc.mkdtemp.mockReset().mockResolvedValue(scratch);
+    proc.stat.mockReset().mockResolvedValue({ size: raw.length });
+    proc.readFile.mockReset().mockResolvedValue(raw);
+    proc.rm.mockReset().mockResolvedValue(undefined);
+    execute.mockClear();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    [{ reason: "scratch-create" }, () => proc.mkdtemp.mockRejectedValueOnce(new Error("scratch"))],
+    [{ reason: "command-exit", exitCode: 5 }, () => execute.mockRejectedValueOnce({ code: 5 })],
+    [
+      { reason: "command-timeout" },
+      () => execute.mockRejectedValueOnce({ killed: true, signal: "SIGTERM" }),
+    ],
+    [
+      { reason: "command-signal" },
+      () => execute.mockRejectedValueOnce({ killed: false, signal: "SIGTERM" }),
+    ],
+    [
+      { reason: "command-output-limit" },
+      () => execute.mockRejectedValueOnce({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }),
+    ],
+    [{ reason: "output-stat" }, () => proc.stat.mockRejectedValueOnce(new Error("stat"))],
+    [
+      { reason: "output-size" },
+      () => proc.stat.mockResolvedValueOnce({ size: 4 * 1024 * 1024 + 1 }),
+    ],
+    [{ reason: "output-read" }, () => proc.readFile.mockRejectedValueOnce(new Error("read"))],
+  ] as const)("records %j as bounded unavailable evidence", async (sampleFailure, fail) => {
+    fail();
+    expect(await sampleNativePools(123)).toEqual({
+      ...unavailableReference(123),
+      sampleFailure,
+    });
+    if (sampleFailure.reason === "scratch-create") expect(proc.rm).not.toHaveBeenCalled();
+    else expect(proc.rm).toHaveBeenCalledExactlyOnceWith(scratch, { recursive: true });
+  });
+
+  it("retains a classified failed reference when the one retry verifies the census", async () => {
+    execute.mockRejectedValueOnce({ killed: true, signal: "SIGTERM" });
+    const read = vi.fn(async (pid: number) => census(pid));
+    const sampler = makeMacNativePoolCensus("/fixture/census", sampleNativePools, read);
+
+    expect(await sampler.sample(123)).toEqual({
+      ...unavailableReference(123),
+      sampleFailure: { reason: "command-timeout" },
+    });
+    expect(sampler.comparison()).toMatchObject({
+      verified: true,
+      reference: raw,
+      referenceStatus: "complete",
+      initial: {
+        verified: false,
+        reference: "",
+        referenceStatus: "unavailable",
+        referenceFailure: { reason: "command-timeout" },
+      },
+    });
+    expect(sampler.comparison()).not.toHaveProperty("referenceFailure");
+    expect((await sampler.sample(124)).method).toBe("macos-proc-info");
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledWith(
+      "/usr/bin/sample",
+      ["123", "1", "10", "-file", `${scratch}/sample.txt`],
+      { timeout: 3_000, maxBuffer: 64 * 1024 },
+    );
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+});
+
 const stat = (start = "10", cpu = 2) => {
   const fields = Array.from({ length: 22 }, () => "0");
   fields[11] = String(cpu);
