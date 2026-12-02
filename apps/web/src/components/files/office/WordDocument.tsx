@@ -17,31 +17,33 @@ import {
 } from "./word-protocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
+type Engine = ReturnType<typeof createWorkerClient<WordMethods>>;
+
 type Opened = {
   pages: readonly WordPageSize[];
   paint: PaintPage;
-  engine: ReturnType<typeof createWorkerClient<WordMethods>>;
+  engine: Engine;
 };
 
+/** The document worker, started before the file's bytes arrive, with the paint calls it serves. */
+type Started = { worker: Worker; engine: Engine; paint: PaintPage };
+
 export default function WordDocument(props: {
-  bytes: ArrayBuffer;
+  /** The prepared file. Absent while the file is still being fetched and prepared, when only the engine starts. */
+  bytes: ArrayBuffer | undefined;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
 }) {
   const { onError, bytes, onDetails } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and cancel its layout and painting requests when the document changes or unmounts.
+  const started = useRef<Started | undefined>(undefined);
+  // The worker starts with the viewer, not with the bytes, so its engine compiles while the file is fetched and
+  // prepared. Effects run in declaration order, so the effect that opens the bytes finds it started.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and its paint requests, and close them when the viewer unmounts.
   useEffect(() => {
-    const controller = new AbortController();
     const worker = new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
     const engine = createWorkerClient<WordMethods>(worker);
-    const fail = (error: unknown) => {
-      if (!controller.signal.aborted) onError(error);
-    };
-    worker.addEventListener("error", fail);
-    worker.addEventListener("messageerror", fail);
-    const buffer = bytes.slice(0);
     const paint = async (
       index: number,
       canvas: HTMLCanvasElement,
@@ -78,6 +80,26 @@ export default function WordDocument(props: {
       });
       if (!signal.aborted) await paint(index, canvas, scale, signal, true);
     };
+    started.current = { worker, engine, paint };
+    return () => {
+      started.current = undefined;
+      engine.close();
+    };
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the prepared bytes in the started worker and lay out the rest of the document, cancelling when the bytes change or the viewer unmounts.
+  useEffect(() => {
+    const ready = started.current;
+    if (!bytes || !ready) return;
+    const { worker, engine, paint } = ready;
+    const controller = new AbortController();
+    // Let file preparation handle its own failures and password prompts. The RPC client retains any earlier worker
+    // failure and returns it when the prepared bytes are sent.
+    const fail = (error: unknown) => {
+      if (!controller.signal.aborted) onError(error);
+    };
+    worker.addEventListener("error", fail, { signal: controller.signal });
+    worker.addEventListener("messageerror", fail, { signal: controller.signal });
+    const buffer = bytes.slice(0);
     void engine
       .call("open", { bytes: buffer }, { transfer: [buffer], signal: controller.signal })
       .then(async (first) => {
@@ -110,10 +132,7 @@ export default function WordDocument(props: {
         }
       })
       .catch(fail);
-    return () => {
-      controller.abort();
-      engine.close();
-    };
+    return () => controller.abort();
   }, [bytes, onDetails, onError]);
   if (!opened) return <FileSurfaceLoading />;
   const follow = (link: WordLink) => {

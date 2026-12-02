@@ -1,6 +1,7 @@
 import { act, render, stubGlobal, type Screen } from "../../../test/render";
 import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
+import { wordOpenTraceWorkerName } from "~/jones/filePreview/wordOpenTrace";
 import type { WordWorkerEvidence } from "~/jones/wordCiTrace";
 import "~/index.css";
 
@@ -30,12 +31,15 @@ vi.mock(import("./office/WordDocument"), async (original) => {
   const actual = await original();
   const { use } = await import("react");
   const { default: Zip } = await import("jszip");
+  const { FileSurfaceLoading } = await import("./fileSurfaceChrome");
   const texts = new WeakMap<ArrayBuffer, Promise<string>>();
   const read = (bytes: ArrayBuffer) =>
     Zip.loadAsync(bytes)
       .then((zip) => zip.file("word/document.xml")!.async("string"))
       .then((xml) => xml.replace(/<[^>]+>/g, " "));
-  function PreparedWordText({ bytes }: { bytes: ArrayBuffer }) {
+  function PreparedWordText({ bytes }: { bytes: ArrayBuffer | undefined }) {
+    // The real viewer mounts before the file is prepared, so its engine starts early.
+    if (!bytes) return <FileSurfaceLoading />;
     let text = texts.get(bytes);
     if (!text) texts.set(bytes, (text = read(bytes)));
     return <pre>{use(text)}</pre>;
@@ -52,7 +56,11 @@ vi.mock(import("./office/WordDocument"), async (original) => {
 
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
 import JSZip from "jszip";
-import { OFFICE_PREVIEW_MAX_COLUMNS, type OfficeWorkerResult } from "./officePreviewProtocol";
+import {
+  OFFICE_PREVIEW_MAX_BYTES,
+  OFFICE_PREVIEW_MAX_COLUMNS,
+  type OfficeWorkerResult,
+} from "./officePreviewProtocol";
 import { WORD_LIMITS } from "./officeArchive";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
 
@@ -1135,7 +1143,8 @@ it.each([60, 100])(
       "Worker",
       class extends NativeWorker {
         constructor(url: string | URL, options?: WorkerOptions) {
-          super(url, options);
+          // The document worker starts its engine as it boots, before any open arrives, so it traces from boot.
+          super(url, { ...options, name: wordOpenTraceWorkerName });
           const name = String(++workerCount) + ":" + String(url).split("/").pop();
           workerNames.set(this, name);
           record({ worker: name, event: "started" });
@@ -1186,10 +1195,7 @@ it.each([60, 100])(
             method?: string;
             type?: string;
             id?: number;
-            input?: { bytes: ArrayBuffer };
           };
-          if (data.method === "open" && data.input)
-            message = { ...data, input: { ...data.input, traceOpen: true } };
           record({
             worker: workerNames.get(this),
             event: "request",
@@ -1291,3 +1297,38 @@ it.each([60, 100])(
   },
   30_000,
 );
+
+it("rejects a Word file above the size limit before starting its workers", async () => {
+  const previousEngine = wordEngineFixture.actual;
+  wordEngineFixture.actual = true;
+  using _engine = {
+    [Symbol.dispose]() {
+      wordEngineFixture.actual = previousEngine;
+    },
+  };
+  const started = vi.fn();
+  const NativeWorker = Worker;
+  using _workers = stubGlobal(
+    "Worker",
+    class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        started(url);
+      }
+    },
+  );
+  await using screen = await render(
+    <AttachmentFilePreview
+      name="report.docx"
+      mimeType="application/octet-stream"
+      file={new Blob()}
+      sizeBytes={OFFICE_PREVIEW_MAX_BYTES + 1}
+    />,
+  );
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Preview limited to files under 50 MB.",
+    ),
+  );
+  expect(started).not.toHaveBeenCalled();
+});

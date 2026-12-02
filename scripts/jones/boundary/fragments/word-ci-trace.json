@@ -8,6 +8,9 @@
     "apps/web/src/jones/wordCiTrace.test.ts"
   ],
   "hookPaths": [
+    "apps/web/src/components/files/OpenXmlOfficeViewer.tsx",
+    "apps/web/src/components/files/officePreview.worker.ts",
+    "apps/web/src/components/files/office/WordDocument.tsx",
     "apps/web/src/components/files/office/document.worker.ts",
     "apps/web/src/components/files/AttachmentFilePreview.office.browser.test.tsx",
     "apps/web/test/browserSetup.ts"
@@ -33,6 +36,10 @@
     {
       "from": "apps/web/test/browserSetup.ts",
       "to": "apps/web/src/jones/wordCiTrace.ts"
+    },
+    {
+      "from": "apps/web/src/components/files/AttachmentFilePreview.office.browser.test.tsx",
+      "to": "apps/web/src/jones/filePreview/wordOpenTrace.ts"
     }
   ]
 }
