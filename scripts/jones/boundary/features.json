@@ -175,6 +175,7 @@
       "id": "workspace-lifecycle-dev-proof",
       "tests": [
         "apps/server/integration/jones-e2e/workspaceLifecycleDev.node-test.mjs",
+        "scripts/jones/ci/workspace-lifecycle-fixtures.node-test.mjs",
         "apps/server/src/provider/Drivers/ClaudeHome.test.ts",
         "apps/server/src/provider/Drivers/ClaudeDriver.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
@@ -262,9 +263,11 @@
         "apps/server/src/jones/workspaceRetirement/ClaimReconciliation.test.ts",
         "apps/server/src/jones/workspaceRetirement/OwnerAction.test.ts",
         "apps/server/src/jones/workspaceRetirement/ProjectScriptObservation.test.ts",
+        "apps/server/src/jones/workspaceRetirement/NativeObservation.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/NativeObservation.test.ts",
         "apps/server/src/jones/workspaceRetirement/ProcessCoverage.test.ts",
         "apps/server/src/jones/workspaceRetirement/Retirement.test.ts",
+        "apps/server/src/jones/workspaceRetirement/SettlementEligibility.test.ts",
         "apps/server/src/jones/workspaceRetirement/SettlementRecovery.test.ts",
         "apps/server/src/mcp/WorktreeMcpService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
@@ -1610,6 +1613,7 @@
         "apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts",
         "apps/desktop/src/jones/updates/updateChannels.test.ts",
         "apps/mobile/src/jones/updates/environmentMaintenance.test.ts",
+        "apps/mobile/src/jones/updates/SettingsEnvironmentDetailRouteScreen.test.tsx",
         "apps/mobile/src/features/settings/environment-maintenance.test.ts",
         "apps/server/src/jones/cloud/qualifiedDarwinRuntime.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",

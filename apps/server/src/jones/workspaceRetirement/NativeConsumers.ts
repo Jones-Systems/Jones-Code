@@ -31,13 +31,8 @@ const nativeIO: ServiceIO = {
             resolve(out);
             return;
           }
-          let reason = "native_service_manager_readback_unavailable";
-          if (file === "/bin/launchctl") {
-            if (error.killed || error.signal) reason = "launchd_readback_terminated";
-            else if (typeof error.code === "number") reason = `launchd_readback_exit_${error.code}`;
-          }
           reject(
-            Object.assign(new Error(reason), {
+            Object.assign(new Error("native_service_manager_readback_unavailable"), {
               code: error.code,
               killed: error.killed,
               signal: error.signal,
@@ -49,6 +44,15 @@ const nativeIO: ServiceIO = {
 };
 function uses(text: string, target: string) {
   return text.split(/[\s\0"'{};=]+/).some((p) => inside(p, target));
+}
+function launchdReadFailure(cause: unknown) {
+  const error = cause as NodeChildProcess.ExecFileException | undefined;
+  if (error?.killed || error?.signal) return new Error("launchd_readback_terminated");
+  return new Error(
+    typeof error?.code === "number"
+      ? `launchd_readback_exit_${error.code}`
+      : "native_service_manager_readback_unavailable",
+  );
 }
 function launchdServices(text: string) {
   const start = text.indexOf("services = {");
@@ -102,6 +106,7 @@ async function captureServices(
   const started = performance.now(),
     projections: string[] = [];
   let count = 0;
+  let launchdPhase: string | undefined;
   const remainingBudget = () => {
     const remaining = 5000 - (performance.now() - started);
     if (remaining <= 0) throw new Error("native_service_probe_budget_exceeded");
@@ -170,57 +175,74 @@ async function captureServices(
     } else if (platform === "darwin") {
       const uid = io.uid();
       if (uid === undefined) throw new Error("native_service_uid_unavailable");
-      for (const domain of [`user/${uid}`, `gui/${uid}`]) {
-        const readLabels = async () =>
-          launchdServices(await run("/bin/launchctl", ["print", domain]));
-        const readService = (label: string) =>
-          run("/bin/launchctl", ["print", `${domain}/${label}`]);
-        const labels = await readLabels();
-        if (count + labels.length > 2000) throw new Error("native_service_unit_bound_exceeded");
-        const inspected = new Map<string, string>();
-        let missing = false;
-        for (const label of labels) {
-          let output: string;
-          try {
-            output = await readService(label);
-          } catch (cause) {
-            const error = cause as NodeChildProcess.ExecFileException | undefined;
-            if (error?.code !== LAUNCHD_SERVICE_NOT_FOUND || error.killed || error.signal)
-              throw cause;
-            missing = true;
-            continue;
-          }
-          const projection = launchdPaths(output);
-          projections.push(projection);
-          inspected.set(label, projection);
-          count++;
-        }
-        if (missing) {
-          const refreshed = await readLabels();
-          if (refreshed.some((label) => !inspected.has(label)))
-            throw new Error("launchd_service_inventory_changed");
-          // An idle service can be replaced under the same label between listings.
-          for (const label of refreshed) {
-            const previous = inspected.get(label);
-            const current = launchdPaths(await readService(label));
-            if (!previous || current !== previous) {
-              projections.push(current);
-              throw new Error("launchd_service_definition_changed");
+      const readLaunchd = async (target: string, remaining: number) =>
+        io.command("/bin/launchctl", ["print", target], remaining);
+      let listed = 0;
+      for (const kind of ["user", "gui"]) {
+        const domain = `${kind}/${uid}`;
+        let previous: Map<string, string> | undefined;
+        for (let refreshes = 0; refreshes <= 2; refreshes++) {
+          launchdPhase = `launchd_${kind}_${previous ? "refresh_listing" : "initial_listing"}`;
+          const labels = launchdServices(
+            await readLaunchd(domain, remainingBudget()).catch((cause: unknown) => {
+              throw launchdReadFailure(cause);
+            }),
+          );
+          remainingBudget();
+          if (new Set(labels).size !== labels.length)
+            throw new Error("launchd_loaded_services_projection_malformed");
+          if (previous) {
+            // Only successful reads from the immediately preceding pass can prove survival.
+            for (const label of labels) {
+              if (!previous.has(label)) throw new Error("launchd_service_inventory_changed");
             }
+          } else {
+            listed += labels.length;
+            if (listed > 2000) throw new Error("native_service_unit_bound_exceeded");
+          }
+          launchdPhase = `launchd_${kind}_${previous ? "survivor_read" : "service_read"}`;
+          const inspected = new Map<string, string>();
+          let missing = false;
+          let changed = false;
+          for (const label of labels) {
+            const remaining = remainingBudget();
+            let output: string;
+            try {
+              output = await readLaunchd(`${domain}/${label}`, remaining);
+            } catch (cause) {
+              const error = cause as NodeChildProcess.ExecFileException | undefined;
+              if (error?.code !== LAUNCHD_SERVICE_NOT_FOUND || error.killed || error.signal)
+                throw launchdReadFailure(cause);
+              missing = true;
+              continue;
+            }
+            const projection = launchdPaths(output);
+            if (!previous || projection !== previous.get(label)) {
+              // Retain evidence from vanished services and from a changed definition.
+              projections.push(projection);
+              if (previous) changed = true;
+            }
+            inspected.set(label, projection);
+            count++;
           }
           remainingBudget();
+          if (changed) throw new Error("launchd_service_definition_changed");
+          if (!missing) break;
+          if (refreshes === 2) throw new Error("launchd_service_refresh_limit");
+          previous = inspected;
         }
       }
     } else throw new Error("native_service_manager_unsupported");
     return { ok: true, observedAt, projections };
   } catch (cause) {
+    const reason =
+      cause instanceof Error ? cause.message : "native_service_manager_observation_unavailable";
     return {
       ok: false,
       observedAt,
       projections,
       count,
-      reason:
-        cause instanceof Error ? cause.message : "native_service_manager_observation_unavailable",
+      reason: launchdPhase ? `${launchdPhase}: ${reason}` : reason,
     };
   }
 }
