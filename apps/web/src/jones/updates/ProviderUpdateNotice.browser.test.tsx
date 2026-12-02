@@ -8,8 +8,12 @@ import {
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { collectProviderUpdateCandidates } from "@t3tools/client-runtime/jones/provider-updates";
+import {
+  collectProviderUpdateCandidates,
+  type ProviderUpdateCandidate,
+} from "@t3tools/client-runtime/jones/provider-updates";
 import { AsyncResult } from "effect/reactivity";
+import { createContext, useContext } from "react";
 import type { useJonesProviderUpdates } from "./useProviderUpdates";
 import { ToastProvider, toastManager } from "~/components/ui/toast";
 
@@ -17,9 +21,12 @@ const state = vi.hoisted(() => ({
   updates: null as ReturnType<typeof useJonesProviderUpdates> | null,
   navigate: vi.fn(),
   updateEnvironment: vi.fn(async () => []),
-  updateAll: vi.fn(async (_options?: { quiet?: boolean }) => []),
+  updateAll: vi.fn<ReturnType<typeof useJonesProviderUpdates>["updateAll"]>(async () => []),
 }));
-vi.mock(import("./useProviderUpdates"), () => ({ useJonesProviderUpdates: () => state.updates! }));
+const UpdatesContext = createContext<ReturnType<typeof useJonesProviderUpdates> | null>(null);
+vi.mock(import("./useProviderUpdates"), () => ({
+  useJonesProviderUpdates: () => useContext(UpdatesContext) ?? state.updates!,
+}));
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
   useNavigate: () => state.navigate,
@@ -31,6 +38,16 @@ import { describeUpdateEverything } from "~/components/sidebar/updateEverything.
 
 const wsl = EnvironmentId.make("ui-update-wsl");
 const laptop = EnvironmentId.make("ui-update-laptop");
+
+function noticeWithUpdates() {
+  return (
+    <UpdatesContext.Provider value={state.updates}>
+      <ToastProvider>
+        <ProviderUpdateNotice />
+      </ToastProvider>
+    </UpdatesContext.Provider>
+  );
+}
 
 describe("Jones install handoff in the composed update dialog", () => {
   it("passes the exact chosen artifact from the build picker", async () => {
@@ -188,15 +205,40 @@ function publishGroups(group: ReturnType<typeof useJonesProviderUpdates>["groups
   };
 }
 
+function completedRun(
+  group: { environmentId: EnvironmentId; label: string },
+  target: ProviderUpdateCandidate,
+  status: "succeeded" | "failed" = "succeeded",
+  needsRestart = false,
+) {
+  return {
+    environmentId: group.environmentId,
+    machineLabel: group.label,
+    driver: target.driver,
+    instanceId: target.instanceId,
+    result: AsyncResult.success({
+      providers: [
+        {
+          ...target,
+          ...(needsRestart ? { installedVersion: "2.0.0" } : {}),
+          updateState: {
+            status,
+            startedAt: target.checkedAt,
+            finishedAt: target.checkedAt,
+            message: needsRestart ? "Restart the provider server to use the new version." : null,
+            output: null,
+          },
+        },
+      ],
+    }),
+  };
+}
+
 describe("current provider update notice rows", () => {
   it("keeps Update All in the footer, retains progress through collapse, and permits retry", async () => {
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
     state.updates = { ...updates(), noticeKey: "update-all-footer" };
-    const notice = () => (
-      <ToastProvider>
-        <ProviderUpdateNotice />
-      </ToastProvider>
-    );
+    state.updates.groups = state.updates.groups.slice(0, 1);
     let finish = () => {};
     const finished = new Promise<[]>((resolve) => {
       finish = () => resolve([]);
@@ -204,7 +246,7 @@ describe("current provider update notice rows", () => {
     state.updateAll.mockReset();
     state.updateAll.mockReturnValueOnce(finished);
     await using screen = await render(<ToastProvider />);
-    await screen.rerender(notice());
+    await screen.rerender(noticeWithUpdates());
     const all = page.getByRole("button", { name: "Update All", exact: true });
     await expect.element(all).toBeVisible();
     const footer = all.element().parentElement!;
@@ -230,31 +272,160 @@ describe("current provider update notice rows", () => {
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
     await toggle.click();
     await expect.element(pending).not.toBeInTheDocument();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    const spinner = toggle.element().querySelector("svg.lucide-loader-circle");
+    expect(spinner).not.toBeNull();
+    await expect.element(page.elementLocator(spinner!)).toBeVisible();
+    await expect.poll(() => getComputedStyle(spinner!).animationPlayState).toBe("running");
     await toggle.click();
     await expect.element(pending).toBeDisabled();
     const group = state.updates.groups[0]!;
+    const runs = [
+      completedRun(group, group.candidates[0]!),
+      completedRun(group, group.candidates[1]!, "failed"),
+    ];
     publishGroups({
       ...group,
       attempt: {
         generation: 1,
         machine: group,
         phase: "failed",
-        runs: [],
+        runs,
         message: "Synthetic update failed.",
       },
     });
     state.updates = { ...state.updates!, noticeKey: "update-all-footer-failed" };
-    await screen.rerender(notice());
+    await screen.rerender(noticeWithUpdates());
     await act(async () => {
       finish();
       await finished;
     });
     await expect.element(page.getByText("Synthetic update failed.", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByText("Codex · personal · updated", { exact: true }))
+      .toBeVisible();
+    await expect.element(page.getByText("Codex · work · failed", { exact: true })).toBeVisible();
+    expect(toggle.element().querySelector("svg.lucide-loader-circle")).toBeNull();
     await expect.element(all).toBeEnabled();
     state.updateAll.mockResolvedValueOnce([]);
     await all.click();
     expect(state.updateAll).toHaveBeenCalledTimes(2);
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
+  });
+
+  it("dismisses a minimized notice after all environments finish cleanly and shows a new offer", async () => {
+    localStorage.removeItem("t3code:provider-update-dismissals:v1");
+    const base = updates();
+    const remoteCandidates = collectProviderUpdateCandidates([provider("remote")]);
+    const remote = {
+      ...base.groups[1]!,
+      providers: remoteCandidates,
+      candidates: remoteCandidates,
+      allCandidates: remoteCandidates,
+    };
+    const local = base.groups[0]!;
+    const groups = [local, remote];
+    const { promise, resolve } = Promise.withResolvers<ReturnType<typeof completedRun>[]>();
+    state.updateAll.mockReset();
+    state.updateAll.mockReturnValueOnce(promise);
+    state.updates = { ...base, groups, machines: groups, noticeKey: "clean-completion" };
+    await using screen = await render(<ToastProvider />);
+    await screen.rerender(noticeWithUpdates());
+
+    await page.getByRole("button", { name: "Update All", exact: true }).click();
+    const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
+    await toggle.click();
+    for (const group of groups) {
+      publishGroups({
+        ...group,
+        attempt: {
+          generation: 1,
+          machine: group,
+          phase: "running",
+          runs: [],
+          message: "Updating providers…",
+        },
+      });
+    }
+    const localRuns = local.candidates.map((target) => completedRun(local, target));
+    publishGroups({
+      ...local,
+      attempt: {
+        generation: 1,
+        machine: local,
+        phase: "succeeded",
+        runs: localRuns,
+        message: "Providers updated.",
+      },
+    });
+    await screen.rerender(noticeWithUpdates());
+    await expect.element(toggle).toBeVisible();
+
+    const remoteRuns = remote.candidates.map((target) => completedRun(remote, target));
+    await act(async () => {
+      publishGroups({
+        ...remote,
+        attempt: {
+          generation: 1,
+          machine: remote,
+          phase: "succeeded",
+          runs: remoteRuns,
+          message: "Providers updated.",
+        },
+      });
+      resolve([...localRuns, ...remoteRuns]);
+    });
+    await screen.rerender(noticeWithUpdates());
+    await expect.element(toggle).not.toBeInTheDocument();
+    await screen.rerender(noticeWithUpdates());
+    await expect.element(toggle).not.toBeInTheDocument();
+
+    const offered = collectProviderUpdateCandidates([provider("new")]);
+    publishGroups({
+      ...state.updates.groups[0]!,
+      allCandidates: offered,
+      candidates: offered,
+    });
+    state.updates = { ...state.updates, noticeKey: "new-offer" };
+    await screen.rerender(noticeWithUpdates());
+    await expect.element(toggle).toBeVisible();
+    await expect.element(page.getByText("Codex · new", { exact: true })).toBeVisible();
+  });
+
+  it("keeps the notice open when a successful update needs a provider restart", async () => {
+    localStorage.removeItem("t3code:provider-update-dismissals:v1");
+    const base = updates();
+    const candidates = collectProviderUpdateCandidates([
+      { ...provider("opencode"), driver: ProviderDriverKind.make("opencode") },
+    ]);
+    const group = {
+      ...base.groups[0]!,
+      candidates,
+      allCandidates: candidates,
+      providers: candidates,
+    };
+    state.updates = { ...base, groups: [group], machines: [group], noticeKey: "restart-required" };
+    const { promise, resolve } = Promise.withResolvers<ReturnType<typeof completedRun>[]>();
+    state.updateAll.mockReset();
+    state.updateAll.mockReturnValueOnce(promise);
+    await using screen = await render(<ToastProvider />);
+    await screen.rerender(noticeWithUpdates());
+    await page.getByRole("button", { name: "Update All", exact: true }).click();
+    const runs = [completedRun(group, candidates[0]!, "succeeded", true)];
+    await act(async () => {
+      publishGroups({
+        ...group,
+        allCandidates: [],
+        candidates: [],
+        attempt: { generation: 1, machine: group, phase: "succeeded", runs, message: "Updated." },
+      });
+      state.updates = { ...state.updates!, noticeKey: "" };
+      resolve(runs);
+    });
+    await screen.rerender(noticeWithUpdates());
+    await expect
+      .element(page.getByText(/Restart the provider server to use the new version/))
+      .toBeVisible();
   });
 
   it.each(["manual", "disconnected", "permission", "running"])(
