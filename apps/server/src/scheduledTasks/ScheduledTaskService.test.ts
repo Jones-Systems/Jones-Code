@@ -30,7 +30,11 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorDispatchError,
+  OrchestratorProviderAdapterError,
+} from "../orchestration-v2/Orchestrator.ts";
+import { ProviderAdapterRegistryLookupError } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -932,6 +936,73 @@ it.effect("a refused dispatch records its refusal, and opaque causes stay generi
       for (const [cause, expected] of cases) {
         yield* Ref.set(failure, cause);
         const result = yield* service.runNow({ id: task.id });
+        assert.equal(result.task.lastRunStatus, "failed");
+        assert.equal(result.task.lastRunError, expected);
+      }
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a fresh launch records provider refusals without exposing opaque causes", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:test");
+    const instanceId = ProviderInstanceId.make("claudeAgent");
+    const commandId = CommandId.make("command:failed-launch");
+    const disabled = new ThreadManagementService.ThreadManagementProviderInstanceDisabledError({
+      projectId,
+      instanceId,
+    });
+    const unavailable = new ProviderAdapterRegistryLookupError({ instanceId });
+    const adapterError = (cause: unknown) =>
+      new OrchestratorProviderAdapterError({ commandId, providerInstanceId: instanceId, cause });
+    const wrap = (cause: unknown) =>
+      new ThreadLaunchService.ThreadLaunchError({
+        commandId,
+        projectId,
+        operation: "dispatch-message",
+        cause,
+      });
+    const opaque = wrap(adapterError(new Error("private-provider-detail")));
+    const launchFailure = yield* Ref.make(opaque);
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: () => Ref.get(launchFailure).pipe(Effect.flatMap(Effect.fail)),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+          }),
+          NodeCrypto.layer,
+          Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:provider-refused"),
+        title: "Review guidance",
+        prompt: "Check for updates",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId, model: "claude-sonnet-5-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      for (const [error, expected] of [
+        [wrap(disabled), disabled.message],
+        [wrap(adapterError(unavailable)), unavailable.message],
+        [opaque, opaque.message],
+      ] as const) {
+        yield* Ref.set(launchFailure, error);
+        const result = yield* service.runNow({ id: task.id });
+        assert.equal(result.threadId, null);
         assert.equal(result.task.lastRunStatus, "failed");
         assert.equal(result.task.lastRunError, expected);
       }

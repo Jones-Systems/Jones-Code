@@ -106,6 +106,7 @@ function InboundGrantRow({
     saving.current = true;
     setBusy(true);
     setFailed(false);
+    let succeeded: boolean;
     try {
       const result = await setGrant({
         environmentId,
@@ -116,13 +117,15 @@ function InboundGrantRow({
           excludedProjectIds,
         },
       });
-      if (result._tag === "Failure") {
-        setFailed(true);
-        refresh();
-      }
-    } finally {
-      saving.current = false;
-      setBusy(false);
+      succeeded = result._tag === "Success";
+    } catch {
+      succeeded = false;
+    }
+    saving.current = false;
+    setBusy(false);
+    if (!succeeded) {
+      setFailed(true);
+      refresh();
     }
   };
   const allowLabel = gt("Allow reading thread worktrees (read-only)");

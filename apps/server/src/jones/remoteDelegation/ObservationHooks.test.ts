@@ -16,7 +16,9 @@ import {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -83,13 +85,27 @@ const fixture = Effect.gen(function* () {
   });
   const missingParent = yield* Ref.make(false);
   const failSignal = yield* Ref.make(false);
+  const beforeLock = yield* Ref.make<Effect.Effect<void>>(Effect.void);
   const signals = yield* Ref.make(0);
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
   const dispatch = (command: OrchestrationV2ServerCommand) =>
     Ref.update(commands, (seen) => [...seen, command]);
   const dependencies = Layer.mergeAll(
     IdAllocator.layer,
-    ThreadCommandExecutor.layer,
+    Layer.effect(
+      ThreadCommandExecutor.ThreadCommandExecutor,
+      Effect.gen(function* () {
+        const executor = yield* ThreadCommandExecutor.make;
+        return {
+          ...executor,
+          withLock: (id, effect) =>
+            Ref.getAndSet(beforeLock, Effect.void).pipe(
+              Effect.flatten,
+              Effect.andThen(executor.withLock(id, effect)),
+            ),
+        };
+      }),
+    ),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
       getThreadRecords: () =>
         Ref.get(missingParent).pipe(
@@ -132,7 +148,17 @@ const fixture = Effect.gen(function* () {
   );
   const context = yield* Layer.build(dependencies);
   const build = ObservationHooks.make(dispatch).pipe(Effect.provide(context));
-  return { sql, parent, missingParent, failSignal, signals, commands, build, hooks: yield* build };
+  return {
+    sql,
+    parent,
+    missingParent,
+    failSignal,
+    beforeLock,
+    signals,
+    commands,
+    build,
+    hooks: yield* build,
+  };
 });
 const database = NodeSqliteClient.layer({ filename: ":memory:" });
 
@@ -177,6 +203,56 @@ it.effect(
         expect(yield* Ref.get(f.signals)).toBe(1);
       }),
     ).pipe(Effect.provide(database)),
+);
+
+it.effect("startup recovery signals only the latest saved observation under the parent lock", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* migration;
+      const f = yield* fixture;
+      yield* Ref.set(f.failSignal, true);
+      expect((yield* f.hooks.observeRemoteTask(input).pipe(Effect.result))._tag).toBe("Failure");
+      yield* Ref.set(f.failSignal, false);
+      const scanned = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      yield* Ref.set(
+        f.beforeLock,
+        Deferred.succeed(scanned, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      const restarted = yield* f.build;
+      const recovering = yield* restarted.recoverRemoteTaskQuestions.pipe(Effect.forkScoped);
+      yield* Deferred.await(scanned);
+      const newer: RemoteTaskObservation = {
+        ...observation,
+        blockingQuestions: {
+          resumeToken: "question-2",
+          requests: [
+            { requestId: RuntimeRequestId.make("request:new"), runId: observation.originalRunId },
+          ],
+        },
+      };
+      yield* f.hooks.observeRemoteTask({ ...input, observation: newer });
+      yield* f.hooks.reconcileRemoteTaskQuestions(parentThreadId, taskId);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(recovering);
+      for (let pass = 0; pass < 2; pass++) {
+        expect(yield* f.hooks.readRemoteTaskObservation(parentThreadId, taskId)).toEqual(newer);
+        expect(yield* Ref.get(f.signals)).toBe(1);
+        expect(yield* f.sql`SELECT signal_pending FROM jones_remote_task_observations`).toEqual([
+          { signal_pending: 0 },
+        ]);
+        const commands = yield* Ref.get(f.commands);
+        // The fixture collects dispatch attempts; identical command IDs share one durable receipt.
+        expect(new Set(commands.map((command) => command.commandId)).size).toBe(1);
+        for (const command of commands)
+          expect(command).toMatchObject({
+            type: "message.dispatch",
+            text: expect.stringContaining("request:new"),
+          });
+        if (pass === 0) yield* restarted.recoverRemoteTaskQuestions;
+      }
+    }),
+  ).pipe(Effect.provide(database)),
 );
 
 it.effect.each(["resolved", "cancelled", "interrupted"] as const)(

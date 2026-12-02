@@ -317,6 +317,18 @@ describe("scheduled-task form save and reopen", () => {
     },
   );
 
+  it("records whether an edit changed the saved launch selection before applying defaults", () => {
+    const draft = editDraft(legacyTask);
+    const titleOnly = scheduledTaskUpsertInputFromDraft({ ...draft, title: "Renamed" });
+    expect(titleOnly?.modelSelectionChanged).toBe(false);
+
+    const withChangedOptions = scheduledTaskUpsertInputFromDraft({
+      ...draft,
+      modelSelection: { ...legacyTask.modelSelection, options: [{ id: "effort", value: "high" }] },
+    });
+    expect(withChangedOptions?.modelSelectionChanged).toBe(true);
+  });
+
   it.each([true, false])("keeps automatic base omitted with origin %s", (startFromOrigin) => {
     const task: ScheduledTask = {
       ...legacyTask,
@@ -335,6 +347,7 @@ describe("scheduled-task form save and reopen", () => {
       prompt: task.prompt,
       projectId: task.projectId,
       modelSelection: task.modelSelection,
+      modelSelectionChanged: false,
       schedule: task.schedule,
       enabled: task.enabled,
       threadId: task.threadId,

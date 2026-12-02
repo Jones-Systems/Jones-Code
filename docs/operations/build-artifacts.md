@@ -226,7 +226,8 @@ These facts hold for the DMG above and affect any install or update plan:
   update its admission record, so that build refuses to start. Use the Jones updater or the
   [native helper's manual-install route](../../apps/desktop/src/jones/updates/jonesNativeHelperSource.ts)
   (`--inspect-manual-install` and `--manual-install`) with an approved,
-  hash-bound plan. To see a startup refusal while no Jones Code process is
+  hash-bound plan; [the fleet update runbook](./fleet-update.md#laptop-manual-install)
+  stages that plan from a verified artifact. To see a startup refusal while no Jones Code process is
   running, use this terminal command:
 
   ```bash

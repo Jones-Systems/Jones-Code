@@ -847,12 +847,6 @@ export const make = Effect.gen(function* () {
       threads.readRemoteTaskObservation === undefined
         ? undefined
         : yield* threads.readRemoteTaskObservation(parentThreadId, taskId);
-    if (previousObservation !== undefined && threads.observeRemoteTask !== undefined)
-      yield* threads.observeRemoteTask({
-        parentThreadId,
-        taskId,
-        observation: previousObservation,
-      });
     if (previousObservation !== undefined && threads.reconcileRemoteTaskQuestions !== undefined)
       yield* threads.reconcileRemoteTaskQuestions(parentThreadId, taskId);
     const endedHere = threads

@@ -320,6 +320,24 @@ describe("ScheduledTasksSettings", () => {
     },
   );
 
+  it("marks a title-only edit as keeping the stored launch selection", async () => {
+    const selection = setupEffortTask();
+    await using _screen = await render(<ScheduledTasksSettings />);
+    await editScheduledTask();
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Renamed");
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          title: "Renamed",
+          modelSelection: selection,
+          modelSelectionChanged: false,
+        }),
+      }),
+    );
+  });
+
   it("saves a changed effort and drops options when switching models", async () => {
     const selection = setupEffortTask();
     await using _screen = await render(<ScheduledTasksSettings />);
@@ -333,6 +351,7 @@ describe("ScheduledTasksSettings", () => {
       expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
         environmentId,
         input: expect.objectContaining({
+          modelSelectionChanged: true,
           modelSelection: {
             ...selection,
             options: expect.arrayContaining([{ id: "reasoningEffort", value: "low" }]),
@@ -352,6 +371,7 @@ describe("ScheduledTasksSettings", () => {
       expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
         environmentId,
         input: expect.objectContaining({
+          modelSelectionChanged: true,
           modelSelection: { instanceId: selection.instanceId, model: "plain" },
         }),
       }),

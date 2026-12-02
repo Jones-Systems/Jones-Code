@@ -112,6 +112,7 @@ describe("Jones build status", () => {
       environmentId: EnvironmentId.make("generic-connections-test"),
       phase: "staged" as const,
       stagedHandle: "retained",
+      provenance: available.provenance!,
       capability: { ...available.capability, exactSource: true, replaceStaged: true },
       migrationPlan: { pendingUpstream: [42], pendingJones: [7] },
       alternativeCandidate: {
@@ -140,11 +141,12 @@ describe("Jones build status", () => {
       expect(screen.container.scrollWidth).toBeLessThanOrEqual(360);
       await act(async () => buttonNamed(screen.container, "Details").click());
       expect(screen.container.textContent).toContain(
-        "Downloaded migrations1 upstream, 1 Jones pending",
+        `Pending at preflight1 upstream, 1 Jones · Downloaded ${retained.provenance.version}`,
       );
       expect(screen.container.textContent).toContain(
         "Alternative migrationsChecked after download",
       );
+      expect(screen.container.scrollWidth).toBeLessThanOrEqual(360);
       await act(async () => buttonNamed(screen.container, "Replace download").click());
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining("0368cbb"));
       expect(confirm).toHaveBeenCalledWith(expect.stringContaining("fffffff"));
@@ -434,6 +436,36 @@ describe("Jones build status", () => {
     expect(container.textContent).toContain("Update status is temporarily unavailable; retrying.");
     expect(buttonNamed(container, "Download").getAttribute("aria-disabled")).toBe("true");
     expect(buttonNamed(container, "Check").disabled).toBe(true);
+  });
+
+  it.each(["committed", "rolled-back"] as const)(
+    "attributes the %s preflight plan to its attempt when a newer build is offered",
+    async (status) => {
+      const outcome = { ...available.outcome!, status };
+      await using screen = await renderStatus({
+        state: {
+          ...available,
+          outcome,
+          migrationPlan: { pendingUpstream: [42], pendingJones: [7] },
+        },
+      });
+      await act(async () => buttonNamed(screen.container, "Details").click());
+      expect(screen.container.textContent).toContain("Available0368cbb");
+      expect(screen.container.textContent).toContain(
+        `Pending at preflight1 upstream, 1 Jones · Last update target ${outcome.targetVersion}`,
+      );
+    },
+  );
+
+  it("reports a zero preflight plan and omits the row when the host sends no plan", async () => {
+    await using screen = await renderStatus({
+      state: { ...available, migrationPlan: { pendingUpstream: [], pendingJones: [] } },
+    });
+    await act(async () => buttonNamed(screen.container, "Details").click());
+    expect(screen.container.textContent).toContain("Pending at preflight0 upstream, 0 Jones");
+    await screen.rerender(statusUi({ state: available }));
+    expect(screen.container.textContent).toContain("Last update");
+    expect(screen.container.textContent).not.toContain("Pending at preflight");
   });
 
   const noProvenance = {

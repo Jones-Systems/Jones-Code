@@ -372,6 +372,7 @@
     "apps/mobile/src/features/review/shikiReviewHighlighter.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx": "hook",
     "apps/mobile/src/features/settings/SettingsFollowUpRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.test.tsx": "jones-tests-in-upstream",
     "apps/mobile/src/features/settings/SettingsScheduledTasksRouteScreen.tsx": "accepted-shared",
     "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/settings/scheduledTaskDraft.ts": "accepted-shared",
@@ -671,6 +672,7 @@
     "apps/server/src/jones/cloud/qualifiedWriterObserverSocket.test.ts": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedWriterObserverSocket.ts": "jones-owned",
     "apps/server/src/jones/cloud/serviceLog.ts": "jones-owned",
+    "apps/server/src/jones/cloud/serviceLog.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailover.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailover.ts": "jones-owned",
@@ -2174,6 +2176,7 @@
     "apps/mobile/src/i18n/translations/fr.json": "generated",
     "apps/mobile/src/i18n/translations/ja.json": "generated",
     "apps/mobile/src/i18n/translations/ko.json": "generated",
+    "apps/mobile/src/i18n/translations/pl.json": "generated",
     "apps/mobile/src/i18n/translations/pt-BR.json": "generated",
     "apps/mobile/src/i18n/translations/ru.json": "generated",
     "apps/mobile/src/i18n/translations/sv.json": "generated",
@@ -2583,6 +2586,7 @@
     "packages/contracts/src/resourceTelemetry.ts": "accepted-shared",
     "packages/contracts/src/rpc.test.ts": "jones-tests-in-upstream",
     "packages/contracts/src/rpc.ts": "accepted-shared",
+    "packages/contracts/src/scheduledTask.ts": "accepted-shared",
     "packages/contracts/src/server.ts": "accepted-shared",
     "packages/contracts/src/settings.test.ts": "jones-tests-in-upstream",
     "packages/contracts/src/settings.ts": "hook",
@@ -4078,7 +4082,10 @@
     "packages/client-runtime/src/state/threadHistoryHttp.ts": "hook",
     "packages/issue-tracker-jira/package.json": "accepted-shared",
     "packages/issue-tracker-jira/vite.config.ts": "hook",
-    "patches/effect@4.1.6.patch": "accepted-shared"
+    "patches/effect@4.1.6.patch": "accepted-shared",
+    "scripts/jones/updates/stage-laptop-manual-install.ts": "jones-owned",
+    "scripts/jones/updates/stage-laptop-manual-install.test.ts": "jones-owned",
+    "docs/operations/fleet-update.md": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

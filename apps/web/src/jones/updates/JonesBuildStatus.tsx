@@ -17,6 +17,7 @@ import type {
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import { ArrowRightIcon } from "lucide-react";
+import { useGT } from "gt-react";
 import { useId, useState, type ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -184,6 +185,7 @@ export function JonesBuildStatus({
   readonly operation?: JonesBuildOperation | undefined;
   readonly onRequest: (request: JonesBuildRequest) => void;
 }) {
+  const gt = useGT();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
   const styles = LAYOUTS[layout];
@@ -230,6 +232,16 @@ export function JonesBuildStatus({
   const busy = pending || presentation.busy || freshness !== "fresh";
   const provenance = state.provenance;
   const outcome = state.outcome;
+  const migrationPlan = state.migrationPlan;
+  const downloadedBuild = candidate?.version ?? candidate?.sourceSha;
+  const preflightTarget =
+    state.stagedHandle !== undefined
+      ? downloadedBuild === undefined
+        ? gt("Downloaded build")
+        : gt("Downloaded {build}", { build: downloadedBuild })
+      : outcome === undefined
+        ? undefined
+        : gt("Last update target {version}", { version: outcome.targetVersion });
   const installedRef = {
     version: state.currentVersion ?? "",
     startedAt: state.currentBuildStartedAt,
@@ -617,12 +629,13 @@ export function JonesBuildStatus({
                   <CopyableValue label="update ID" value={state.updateId} />
                 </DetailItem>
               ) : null}
-              {state.migrationPlan !== undefined ? (
-                <DetailItem
-                  label={alternative === undefined ? "Migrations" : "Downloaded migrations"}
-                >
-                  {state.migrationPlan.pendingUpstream.length} upstream,{" "}
-                  {state.migrationPlan.pendingJones.length} Jones pending
+              {migrationPlan !== undefined ? (
+                <DetailItem label={gt("Pending at preflight")}>
+                  {gt("{upstream} upstream, {jones} Jones", {
+                    upstream: migrationPlan.pendingUpstream.length,
+                    jones: migrationPlan.pendingJones.length,
+                  })}
+                  {preflightTarget === undefined ? null : ` · ${preflightTarget}`}
                 </DetailItem>
               ) : null}
               {alternative !== undefined ? (
