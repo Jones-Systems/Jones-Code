@@ -42,6 +42,7 @@ describe("first-send Git freshness", () => {
         }),
       ).toEqual({
         projectCwd: "/repo",
+        startFromOrigin: false,
         ...(repositories === undefined ? {} : { repositories }),
       });
     }
@@ -74,7 +75,7 @@ describe("first-send Git freshness", () => {
       ).toEqual({
         projectCwd: "/repo",
         repositories: [],
-        ...(startFromOrigin ? { startFromOrigin: true } : {}),
+        startFromOrigin,
       });
     }
   });
@@ -94,6 +95,7 @@ describe("first-send Git freshness", () => {
         projectCwd: "/repo",
         baseBranch,
         repositories: [],
+        startFromOrigin: false,
       });
     }
   });
@@ -108,6 +110,7 @@ describe("first-send Git freshness", () => {
     ).toEqual({
       projectCwd: "/repo",
       baseBranch: "work/parent",
+      startFromOrigin: false,
     });
     expect(resolveFirstSendWorktreePreparation({ ...draft, startFromOrigin: true })).toEqual({
       projectCwd: "/repo",

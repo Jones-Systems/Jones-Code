@@ -1,5 +1,6 @@
 import { installSelectedSyntheticPresentation } from "./jones/testing/SyntheticPresentation.ts";
 import * as ThreadMetadataReads from "./jones/orchestration/threadMetadataReads.ts";
+import * as RepoFreshness from "./jones/git/RepoFreshness.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Option from "effect/Option";
 import * as PlannedUpdateContinuity from "./jones/updates/PlannedUpdateContinuityService.ts";
@@ -693,10 +694,23 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+    const repoFreshness = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
     const autoPullEnabledProjects = Effect.gen(function* () {
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
-      yield* autoPullProjects(projects, settings);
+      if (Option.isNone(repoFreshness)) return yield* autoPullProjects(projects, settings);
+      yield* Effect.forEach(
+        projects.filter(
+          (project) =>
+            project.archivedAt == null &&
+            resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
+        ),
+        ({ id }) =>
+          repoFreshness.value
+            .refresh(id)
+            .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true)),
+        { concurrency: 2, discard: true },
+      );
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),

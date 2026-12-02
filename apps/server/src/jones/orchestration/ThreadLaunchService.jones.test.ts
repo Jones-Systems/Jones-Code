@@ -767,6 +767,9 @@ it.effect.each([
   { mode: "fetch-now", fails: false, sync: true, missing: false },
   { mode: "fetch-now", fails: true, sync: false, missing: false },
   { mode: "fetch-now", fails: false, sync: false, missing: true },
+  { mode: "independent", fails: false, sync: false, missing: false },
+  { mode: "independent", fails: true, sync: false, missing: false },
+  { mode: "independent", fails: false, sync: false, missing: true },
 ] as const)(
   "prepares $mode with fetch failure $fails, primary sync $sync, and missing commit $missing",
   ({ mode, fails, sync, missing }) => {
@@ -800,10 +803,17 @@ it.effect.each([
       }),
     );
     const ordinaryFetch = vi.fn(() => Effect.die("must use the selected freshness mode"));
-    const rejected = fails || (mode === "fetch-now" && missing);
+    const rejected = fails || (mode !== "verified" && missing);
     const preparedBase = missing ? "HEAD" : "refs/remotes/origin/main";
     const harness = makeHarness({
-      repoFreshness: { status: read, checkForLaunch, refresh },
+      repoFreshness: {
+        status: read,
+        checkForLaunch,
+        refresh,
+        activateWorkspace: () => Effect.void,
+        health: Stream.empty,
+        checkHealth: () => Effect.die("not a notification action"),
+      },
       fetchWorktreeBaseCommit: ordinaryFetch,
       hasCommit: ({ refName }) =>
         Effect.succeed(!missing || (refName !== verified.commitSha && refName !== newer.commitSha)),
@@ -817,7 +827,11 @@ it.effect.each([
           command: "command:freshness-base",
           thread: "thread:freshness-base",
           message: "Use the verified base",
-          workspace: { type: "worktree", branch: "feature", baseFreshness: mode },
+          workspace: {
+            type: "worktree",
+            branch: "feature",
+            ...(mode === "independent" ? {} : { baseFreshness: mode }),
+          },
         }),
         ...(sync ? { syncPrimaryOnFreshFetch: true as const } : {}),
       });
@@ -831,7 +845,7 @@ it.effect.each([
       );
       assert.lengthOf(ordinaryFetch.mock.calls, 0);
       assert.lengthOf(read.mock.calls, mode === "verified" ? 1 : 0);
-      assert.lengthOf(checkForLaunch.mock.calls, mode === "fetch-now" && !sync ? 1 : 0);
+      assert.lengthOf(checkForLaunch.mock.calls, mode !== "verified" && !sync ? 1 : 0);
       assert.lengthOf(refresh.mock.calls, mode === "fetch-now" && sync ? 1 : 0);
       assert.lengthOf(harness.createWorktree.mock.calls, rejected ? 0 : 1);
       const snapshot = yield* tracker.get(launched.threadId);

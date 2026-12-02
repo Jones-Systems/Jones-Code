@@ -41,6 +41,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { verifyRepositoryWorktreeBase } from "../jones/git/repoFreshnessGit.ts";
 import * as TaskFolderTeardown from "../jones/taskFolderTeardown/Teardown.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -71,6 +72,7 @@ export interface TaskFolderPlan {
   readonly projectRoot: string;
   readonly realProjectRoot: string;
   readonly projectIsRepository: boolean;
+  readonly hasCustomCreate?: boolean;
   readonly anchor: string;
   /** The tracked Git folders that get a worktree. */
   readonly repositories: ReadonlyArray<ProjectTrackedFolder>;
@@ -766,11 +768,8 @@ const make = Effect.gen(function* () {
     );
     // A project that lays its own thread folder out gets one even with nothing else to check out.
     // An explicit choice still goes through the checks below, so it is refused, not dropped.
-    if (
-      tracked.length === 0 &&
-      (input.repositories ?? []).length === 0 &&
-      (yield* worktreeLayout(projectRoot)) === null
-    )
+    const layout = yield* worktreeLayout(projectRoot);
+    if (tracked.length === 0 && (input.repositories ?? []).length === 0 && layout === null)
       return null;
     // A repository on another Windows drive has no place in the folder; only choosing it fails.
     const { anchor, unreachable } = layoutAnchor(
@@ -830,6 +829,7 @@ const make = Effect.gen(function* () {
         .realPath(projectRoot)
         .pipe(Effect.mapError(fail("plan", "Could not verify the project folder"))),
       projectIsRepository: yield* isRepository(projectRoot),
+      hasCustomCreate: layout?.create !== undefined,
       anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       trackedRepositories: reachable.map((folder) => folder.path),
@@ -874,6 +874,10 @@ const make = Effect.gen(function* () {
     startFromOrigin: boolean,
     baseBranch?: string,
   ) {
+    if (startFromOrigin && (baseBranch === undefined || baseBranch === "HEAD")) {
+      const verified = yield* verifyRepositoryWorktreeBase(gitDriver, cwd);
+      if (verified !== null) return verified;
+    }
     // Clients send `HEAD` when no base was chosen; as a name it would match `origin/HEAD`.
     const wanted = baseBranch?.replace(/^refs\/heads\//, "").replace(/^origin\//, "");
     const defaultBranch =

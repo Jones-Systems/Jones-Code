@@ -2587,17 +2587,18 @@
         "apps/server/src/jones/git/repoFreshnessLaunch.test.ts",
         "apps/web/src/jones/composer/firstSendWorktree.test.ts"
       ],
-      "scope": "Server-owned project-ID status, awaitable live refresh, server-activated polling and optional project cadence. Physical Git targets share a single in-flight check, which selects the remote-advertised default branch and materializes its exact SHA without moving tracking refs or a checkout. Status retains prior success through failures until it becomes stale, and binds it to the current configured remote."
+      "scope": "Physical Git targets share an in-flight remote default check. The server measures local default-branch divergence and checkout blockers per project, including when automatic pulls are disabled. Project use and launch feed bounded checks. Automatic and requested fast-forwards use the same checkout guards. Independent worktree launches and MCP handoffs use the verified default commit while explicit bases preserve their source selection."
     },
     {
       "id": "repo-freshness-controls",
       "tests": [
         "apps/server/src/jones/repoFreshness/wsHandlers.test.ts",
+        "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
         "apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx",
         "packages/client-runtime/src/jones/repoFreshness.test.ts",
         "packages/contracts/src/jones/repoFreshness.test.ts"
       ],
-      "scope": "Project-ID repository freshness RPCs advertise an optional capability and use read scope for status and source-control write for live refresh. The shared client checks the selected session's descriptor. Web and Electron renderer controls read only while visible, age the last verification locally, report the manual attempt separately, and edit the cadence for the exact registered checkout. Shared hooks register the RPC and capability and place the controls in the existing project Git settings and thread Version Control section."
+      "scope": "Optional repository freshness capabilities preserve mixed-version clients. The renderer's project and thread controls read project status and edit cadence. The root notification subscribes to per-environment local default-branch health, groups incidents, persists dismissals, and clears rows after verified recovery. Freshness reads use orchestration read scope and live actions require source-control write scope."
     },
     {
       "id": "vcs-cache-efficiency",

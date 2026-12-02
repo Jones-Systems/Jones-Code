@@ -542,6 +542,10 @@ const layerGit = Layer.empty.pipe(
   Layer.provideMerge(GitVcsDriver.layer),
 );
 
+const layerRepoFreshness = RepoFreshness.layer.pipe(
+  Layer.provide(Layer.merge(ProjectStore.layer, GitVcsDriver.layer)),
+);
+
 const layerGitWorkflow = GitWorkflowService.layer.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(layerGit),
@@ -581,6 +585,7 @@ const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(
     VcsStatusBroadcaster.layer.pipe(
       Layer.provide(layerGitWorkflow),
+      Layer.provide(layerRepoFreshness),
       // The orchestration runtime also consumes the broadcaster (run
       // finalization), so the policy cannot read the store from the runtime's
       // output.
@@ -880,7 +885,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     Layer.mergeAll(MilestoneHub.layer, layerTaskFolders, LayoutCommandApprovalWrites.layer),
   ),
-  Layer.provideMerge(RepoFreshness.layer),
+  Layer.provideMerge(layerRepoFreshness),
   Layer.provideMerge(
     RuntimeLayer.layerEventInfrastructure.pipe(Layer.provide(DependencyChanges.layer)),
   ),

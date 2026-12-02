@@ -3,6 +3,7 @@ import { RemoteAdmissionNotifications } from "../jones/remoteAdmission/RemoteAdm
 import { ReviewClientsCoordinator } from "../jones/remoteAdmission/ReviewClientsCoordinator";
 import { SettlementNotificationCoordinator } from "../jones/settlementNotifications/SettlementNotificationCoordinator";
 import { ProviderUpdateNotice } from "../jones/updates/ProviderUpdateNotice";
+import { RepoFreshnessNotice } from "../jones/repoFreshness/RepoFreshnessNotice";
 import { PendingSendsCoordinator } from "../jones/pendingSends/PendingSendsCoordinator";
 import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -212,6 +213,7 @@ function RootRouteBranch() {
       <SnapShotCoordinator />
       <PendingSendsCoordinator />
       <ProviderUpdateNotice />
+      <RepoFreshnessNotice />
       <SettlementNotificationCoordinator />
       <ReviewClientsCoordinator />
       <RemoteAdmissionNotifications />

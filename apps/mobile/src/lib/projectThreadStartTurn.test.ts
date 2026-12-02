@@ -37,6 +37,7 @@ describe("project thread worktree bootstrap", () => {
       expect(input.bootstrap.prepareWorktree).toEqual({
         projectCwd: spec.projectCwd,
         branch: spec.worktreeBranchName,
+        startFromOrigin: false,
       });
       expect(input.bootstrap.createThread.branch).toBeNull();
       expect(input.bootstrap.runSetupScript).toBe(true);
@@ -182,6 +183,7 @@ describe("project thread title", () => {
       projectCwd: "/workspace",
       baseBranch: "HEAD",
       branch: "t3/new",
+      startFromOrigin: false,
       repositories: [{ path: "/workspace/api" }],
     });
   });

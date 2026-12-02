@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Compare physical checkout and index identities with nanosecond timestamps.
 import * as NodeFSP from "node:fs/promises";
 
+import type { RepoFreshnessBlocker } from "@t3tools/contracts/jones/repoFreshness";
 import * as Effect from "effect/Effect";
 import type * as Path from "effect/Path";
 
@@ -11,10 +12,13 @@ export type RepoFreshnessCheckoutSkipReason =
   | "target-unavailable"
   | "target-changed"
   | "verification-failed"
+  | "inspection-only"
   | "auto-pull-disabled"
   | "cadence-disabled"
   | "not-checkout-root"
   | "wrong-branch"
+  | "detached-head"
+  | "empty-index"
   | "upstream-mismatch"
   | "checkout-policy"
   | "checkout-busy"
@@ -34,6 +38,15 @@ export const skipRepoFreshnessCheckout = (
 ): RepoFreshnessCheckout => ({ status: "skipped", reason });
 
 type Location = { readonly cwd: string; readonly gitDir: string; readonly gitCommonDir: string };
+type CheckoutInput = {
+  readonly location: Location;
+  readonly path: Path.Path;
+  readonly execute: GitVcsDriver["Service"]["execute"];
+  readonly verified: VerifiedRepoDefault;
+  readonly revalidate: Effect.Effect<boolean>;
+  readonly verifyPhysical: Effect.Effect<boolean>;
+  readonly platform: NodeJS.Platform;
+};
 
 const missing = (cause: unknown) =>
   typeof cause === "object" && cause !== null && "code" in cause && cause.code === "ENOENT";
@@ -114,7 +127,10 @@ const indexState = (location: Location, path: Path.Path) =>
     if (markers.some((value) => value !== null)) return { reason: "checkout-busy" } as const;
     if (state.some((value) => value !== null && (!value.isFile() || value.ino === 0n)))
       return { reason: "index-unverified" } as const;
-    return { fingerprint: state.map(stamp).join("\0") };
+    return {
+      fingerprint: state.map(stamp).join("\0"),
+      emptyIndexFile: (state[0]?.size ?? 0n) === 0n,
+    };
   }).pipe(Effect.orElseSucceed(() => ({ reason: "index-unverified" }) as const));
 
 const safeReadConfig = [
@@ -138,31 +154,115 @@ const hasCheckoutHooks = (directory: string, path: Path.Path) =>
     return entries.some((entry) => entry !== null);
   }).pipe(Effect.orElseSucceed(() => true));
 
+const checkoutBlocker = (result: RepoFreshnessCheckout): RepoFreshnessBlocker | null => {
+  if (result.status !== "skipped") return null;
+  switch (result.reason) {
+    case "empty-index":
+    case "not-checkout-root":
+      return "empty_index_or_no_checkout";
+    case "dirty-checkout":
+      return "dirty_worktree";
+    case "wrong-branch":
+      return "non_default_branch";
+    case "detached-head":
+      return "detached_head";
+    case "local-commits":
+      return "diverged_or_ahead";
+    case "auto-pull-disabled":
+      return null;
+    case "upstream-mismatch":
+    case "checkout-policy":
+      return "checkout_policy";
+    default:
+      return "checkout_unverified";
+  }
+};
+
+export const inspectRepoFreshnessCheckout = Effect.fn("GitVcsDriver.inspectRepoFreshnessCheckout")(
+  function* (input: CheckoutInput, hasCheckout: boolean, checkout?: RepoFreshnessCheckout) {
+    const { execute, location, verified } = input;
+    const ref = `refs/heads/${verified.branchName}`;
+    const counts = yield* execute({
+      operation: "GitVcsDriver.inspectRepoFreshnessCheckout",
+      cwd: location.cwd,
+      args: [
+        "--no-replace-objects",
+        "rev-list",
+        "--left-right",
+        "--count",
+        `${ref}...${verified.commitSha}`,
+        "--",
+      ],
+      env: {
+        LC_ALL: "C",
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_ALLOW_PROTOCOL: "",
+        GIT_DIR: location.gitDir,
+        GIT_COMMON_DIR: location.gitCommonDir,
+      },
+      timeoutMs: 5_000,
+      maxOutputBytes: 256,
+    }).pipe(Effect.option);
+    const match =
+      counts._tag === "Some" && !counts.value.stdoutTruncated
+        ? /^(\d+)\t(\d+)\n$/.exec(counts.value.stdout)
+        : null;
+    const aheadCount = Number(match?.[1]);
+    const behindCount = Number(match?.[2]);
+    if (!Number.isSafeInteger(aheadCount) || !Number.isSafeInteger(behindCount))
+      return {
+        aheadCount: null,
+        behindCount: null,
+        blocker: hasCheckout ? "checkout_unverified" : "empty_index_or_no_checkout",
+      } as const;
+    const blocker =
+      aheadCount > 0
+        ? "diverged_or_ahead"
+        : !hasCheckout
+          ? "empty_index_or_no_checkout"
+          : behindCount === 0
+            ? null
+            : checkoutBlocker(
+                checkout ?? (yield* updateRepoFreshnessCheckout({ ...input, mode: "inspect" })),
+              );
+    return { aheadCount, behindCount, blocker } as const;
+  },
+);
+
 export const updateRepoFreshnessCheckout = Effect.fn("GitVcsDriver.updateRepoFreshnessCheckout")(
-  function* (input: {
-    readonly location: Location;
-    readonly path: Path.Path;
-    readonly execute: GitVcsDriver["Service"]["execute"];
-    readonly verified: VerifiedRepoDefault;
-    readonly revalidate: Effect.Effect<boolean>;
-    readonly verifyPhysical: Effect.Effect<boolean>;
-    readonly authorize: Effect.Effect<RepoFreshnessCheckoutSkipReason | null>;
-    readonly invalidate: Effect.Effect<void>;
-    readonly platform: NodeJS.Platform;
-  }): Effect.fn.Return<RepoFreshnessCheckout> {
+  function* (
+    input: CheckoutInput &
+      (
+        | { readonly mode: "inspect" }
+        | {
+            readonly mode: "update";
+            readonly authorize: Effect.Effect<RepoFreshnessCheckoutSkipReason | null>;
+            readonly invalidate: Effect.Effect<void>;
+          }
+      ),
+  ): Effect.fn.Return<RepoFreshnessCheckout> {
     const { location, path, execute, verified } = input;
     const { cwd, gitDir, gitCommonDir } = location;
     const operation = "GitVcsDriver.updateRepoFreshnessCheckout";
     const { branchName, commitSha, remoteName } = verified;
     const ref = `refs/heads/${branchName}`;
     const offlineEnv = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" };
-    const selectors = { GIT_DIR: gitDir, GIT_COMMON_DIR: gitCommonDir, GIT_WORK_TREE: cwd };
+    const selectors = {
+      GIT_DIR: gitDir,
+      GIT_COMMON_DIR: gitCommonDir,
+      GIT_WORK_TREE: cwd,
+      GIT_INDEX_FILE: path.join(gitDir, "index"),
+    };
     const read = (args: readonly string[], discovered = false, maxOutputBytes = 256 * 1024) =>
       execute({
         operation,
         cwd,
         args: [...safeReadConfig, ...args],
-        env: discovered ? offlineEnv : { ...offlineEnv, ...selectors },
+        env: {
+          ...offlineEnv,
+          ...(discovered ? {} : selectors),
+          GIT_OPTIONAL_LOCKS: "0",
+        },
         allowNonZeroExit: true,
         maxOutputBytes,
         timeoutMs: 10_000,
@@ -202,6 +302,14 @@ export const updateRepoFreshnessCheckout = Effect.fn("GitVcsDriver.updateRepoFre
     )
       return skipRepoFreshnessCheckout("not-checkout-root");
 
+    const symbolicHead = yield* read(["symbolic-ref", "--quiet", "--no-recurse", "HEAD"]);
+    if (symbolicHead._tag === "Some" && symbolicHead.value.exitCode === 1)
+      return skipRepoFreshnessCheckout("detached-head");
+    if (output(symbolicHead) !== `${ref}\n`)
+      return skipRepoFreshnessCheckout(
+        output(symbolicHead) === null ? "checkout-changed" : "wrong-branch",
+      );
+
     const worktrees = output(yield* read(["worktree", "list", "--porcelain", "-z"]));
     if (!worktrees?.endsWith("\0\0")) return skipRepoFreshnessCheckout("checkout-changed");
     const registered = worktrees
@@ -224,6 +332,24 @@ export const updateRepoFreshnessCheckout = Effect.fn("GitVcsDriver.updateRepoFre
 
     const before = yield* indexState(location, path);
     if ("reason" in before) return skipRepoFreshnessCheckout(before.reason);
+
+    const flags = output(yield* read(["ls-files", "-v", "-z"], false, 8 * 1024 * 1024));
+    if (before.emptyIndexFile || flags === "") {
+      const tree = yield* read(["ls-tree", "--name-only", "-z", head]);
+      if (tree._tag === "Some" && tree.value.exitCode === 0 && tree.value.stdout !== "")
+        return skipRepoFreshnessCheckout("empty-index");
+      if (output(tree) === null) return skipRepoFreshnessCheckout("index-unverified");
+    }
+    if (
+      flags === null ||
+      (flags !== "" &&
+        (!flags.endsWith("\0") ||
+          flags
+            .slice(0, -1)
+            .split("\0")
+            .some((row) => !row.startsWith("H "))))
+    )
+      return skipRepoFreshnessCheckout("index-unverified");
 
     const config = yield* read([
       "config",
@@ -285,18 +411,6 @@ export const updateRepoFreshnessCheckout = Effect.fn("GitVcsDriver.updateRepoFre
       if (output(ancestor) !== "") return skipRepoFreshnessCheckout("checkout-changed");
     }
 
-    const flags = output(yield* read(["ls-files", "-v", "-z"], false, 8 * 1024 * 1024));
-    if (
-      flags === null ||
-      (flags !== "" &&
-        (!flags.endsWith("\0") ||
-          flags
-            .slice(0, -1)
-            .split("\0")
-            .some((row) => !row.startsWith("H "))))
-    )
-      return skipRepoFreshnessCheckout("index-unverified");
-
     // Keep the worktree scan last. Status's explicit options ignore user settings that hide dirt.
     const status = output(
       yield* read([
@@ -322,19 +436,20 @@ export const updateRepoFreshnessCheckout = Effect.fn("GitVcsDriver.updateRepoFre
       )
     )
       return skipRepoFreshnessCheckout("dirty-checkout");
-    const permission = yield* input.authorize;
+    // Custom checkout policy stays under the user's control.
+    if (
+      head !== commitSha &&
+      (values(`${branchConfig}.mergeoptions`).some((value) => value.trim() !== "") ||
+        (hooksPath !== nullDevice && (yield* hasCheckoutHooks(hooksDir, path))))
+    )
+      return skipRepoFreshnessCheckout("checkout-policy");
+    const permission = input.mode === "update" ? yield* input.authorize : null;
     if (permission !== null) return skipRepoFreshnessCheckout(permission);
     const after = yield* indexState(location, path);
     if ("reason" in after) return skipRepoFreshnessCheckout(after.reason);
     if (after.fingerprint !== before.fingerprint || !(yield* input.verifyPhysical))
       return skipRepoFreshnessCheckout("checkout-changed");
-    if (head === commitSha) return { status: "already-current" };
-    // Custom checkout policy stays under the user's control.
-    if (
-      values(`${branchConfig}.mergeoptions`).some((value) => value.trim() !== "") ||
-      (hooksPath !== nullDevice && (yield* hasCheckoutHooks(hooksDir, path)))
-    )
-      return skipRepoFreshnessCheckout("checkout-policy");
+    if (head === commitSha || input.mode === "inspect") return { status: "already-current" };
 
     const merge = yield* execute({
       operation,

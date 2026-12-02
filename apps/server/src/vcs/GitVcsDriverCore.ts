@@ -86,6 +86,7 @@ import {
 } from "../jones/git/remoteFetchObservation.ts";
 import {
   captureRepoFreshnessCheckout,
+  inspectRepoFreshnessCheckout,
   skipRepoFreshnessCheckout,
   updateRepoFreshnessCheckout,
 } from "../jones/git/repoFreshnessCheckout.ts";
@@ -2750,6 +2751,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             (yield* captureRepoFreshnessCheckout(cwd, current, path)) === checkoutIdentity
           );
         });
+        const checkoutInput = {
+          execute,
+          location: bound,
+          path,
+          platform: hostPlatform,
+          revalidate,
+          verifyPhysical: captureRepoFreshnessCheckout(cwd, bound, path).pipe(
+            Effect.map((identity) => identity === checkoutIdentity),
+          ),
+        };
         return {
           identity: bound.identity,
           remoteName,
@@ -2764,6 +2775,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               return selected;
             }),
           ),
+          inspectCheckout: (verified, checkout) =>
+            withCheckoutWriter(
+              path.normalize(bound.cwd),
+              withCommonGitWriter(
+                gitCommonDir,
+                inspectRepoFreshnessCheckout(
+                  { ...checkoutInput, verified },
+                  checkoutIdentity !== null,
+                  checkout,
+                ),
+              ),
+            ),
           updateCheckout: (verified, authorize) =>
             checkoutIdentity === null
               ? Effect.succeed(skipRepoFreshnessCheckout("not-checkout-root"))
@@ -2774,15 +2797,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                     withRemoteFetchWriter(
                       writerKey,
                       updateRepoFreshnessCheckout({
-                        execute,
-                        location: bound,
-                        path,
-                        platform: hostPlatform,
+                        ...checkoutInput,
+                        mode: "update",
                         verified,
-                        revalidate,
-                        verifyPhysical: captureRepoFreshnessCheckout(cwd, bound, path).pipe(
-                          Effect.map((identity) => identity === checkoutIdentity),
-                        ),
                         authorize,
                         invalidate: Effect.suspend(() =>
                           Effect.all(

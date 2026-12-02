@@ -153,9 +153,10 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
 const NON_REPOSITORY_FATAL =
   /^fatal: (?:not a git repository|gitfile does not point to a valid repository)/im;
 
-/** Branches from the checkout's current branch, as the composer does; a checkout with no commit or a detached HEAD stays shared. */
+/** Defaults to the remote branch when requested, or the current branch when starting locally. */
 const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(function* (
   workspaceRoot: string,
+  startFromOrigin: boolean,
 ): Effect.fn.Return<
   OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined,
   OrchestratorMcpFailure,
@@ -181,6 +182,7 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   if (commit?.exitCode === 1 || (commit !== null && NON_REPOSITORY_FATAL.test(commit.stderr)))
     return undefined;
   if (commit?.exitCode !== 0) return yield* unreadable;
+  if (startFromOrigin) return { type: "worktree" as const, startFromOrigin };
   // symbolic-ref skips the index, so a held index lock cannot drop the launch into the shared checkout.
   const head = yield* git
     .execute({
@@ -194,7 +196,7 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   if (head?.exitCode === 1) return undefined;
   const branch = head?.exitCode === 0 ? head.stdout.trim() : "";
   if (branch.length === 0) return yield* unreadable;
-  return { type: "worktree" as const, baseRef: branch };
+  return { type: "worktree" as const, baseRef: branch, startFromOrigin };
 });
 
 /** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
@@ -514,21 +516,13 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree";
   if (input.accountRouting !== undefined && wantsDefaultWorktree)
     return yield* existingAccountRoutingWorkspaceRequired();
-  const requestedStrategy =
-    wantsDefaultWorktree && project !== undefined
-      ? yield* defaultWorktreeStrategy(project.workspaceRoot)
-      : workspaceStrategy;
-  // An omitted startFromOrigin follows the new-worktree setting, as the composer and
-  // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
   const strategy =
-    projectSettings !== undefined &&
-    requestedStrategy?.type === "worktree" &&
-    requestedStrategy.startFromOrigin === undefined
-      ? {
-          ...requestedStrategy,
-          startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
-        }
-      : requestedStrategy;
+    wantsDefaultWorktree && project !== undefined && projectSettings !== undefined
+      ? yield* defaultWorktreeStrategy(
+          project.workspaceRoot,
+          projectSettings.newWorktreesStartFromOrigin,
+        )
+      : workspaceStrategy;
   // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
   if (!replaying && strategy?.type === "worktree")
     yield* ThreadLaunch.ThreadLaunchService.pipe(

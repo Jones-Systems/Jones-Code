@@ -13396,5 +13396,21 @@
   "1b590d57b0cf5594": "Moved · refresh for current state",
   "4d19049a1140c1f4": "{handedOff} handed off · total unknown",
   "f83c3f403f1f4074": "{handedOff} of {total} handed off",
-  "bb2142e90e9a8f60": "Handed off"
+  "bb2142e90e9a8f60": "Handed off",
+  "4267db3831e2867c": "The checkout or its Git index is missing or empty.",
+  "b0fe0b87211b42b6": "The checkout has uncommitted changes.",
+  "6029a60b09248956": "The project checkout is on another branch.",
+  "2e373361882db3fe": "The project checkout has a detached HEAD.",
+  "fb4afe1299911b12": "The local branch has commits outside the remote default branch.",
+  "d832ee04ae4c2227": "The remote check failed. The count is from the last verified check.",
+  "1357f830f4bbfb5f": "The checkout’s Git configuration requires a manual update.",
+  "2e2bc9775a502bea": "The checkout could not be verified for a safe update.",
+  "d592975e7e602fc9": "{environment} · {branch} · {count, plural, one {{count} commit behind} other {{count} commits behind}}",
+  "c99096df3c0b1b7f": "{count, plural, one {Checking {count} project…} other {Checking {count} projects…}}",
+  "0e4ab5234985848d": "{count, plural, one {{count} project behind or blocked on {branch}} other {{count} projects behind or blocked on {branch}}}",
+  "ede74696ebce267d": "{count} projects behind or blocked on their default branches",
+  "5b0118a220f01692": "Automatic pull is off.",
+  "ff7d5cdc159712f0": "Check now",
+  "3985fe53fc016114": "Fast-forward",
+  "6d87a4b42f4fa703": "Open project"
 }

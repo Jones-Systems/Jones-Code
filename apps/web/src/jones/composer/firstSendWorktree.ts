@@ -51,6 +51,6 @@ export function resolveFirstSendWorktreePreparation(input: {
   return {
     ...preparation,
     ...(input.baseBranch !== null ? { baseBranch: input.baseBranch } : {}),
-    ...(input.startFromOrigin ? { startFromOrigin: true } : {}),
+    startFromOrigin: input.startFromOrigin,
   };
 }

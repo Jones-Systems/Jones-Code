@@ -242,6 +242,7 @@ export const make = Effect.gen(function* () {
       threadAttention: THREAD_ATTENTION_CAPABILITY,
       linkedThreads: LINKED_THREADS_CAPABILITY,
       repoFreshness: true,
+      repoFreshnessHealth: true,
       workQueueMetadata: true,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
