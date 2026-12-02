@@ -100,6 +100,7 @@ export function createRepoFreshnessAtoms<R, E>(
 }
 
 const BEHIND_THRESHOLD = 50;
+export const REPO_FRESHNESS_BEHIND_DURATION_MS = 12 * 60 * 60 * 1_000;
 
 type EnvironmentRepoHealth = RepoFreshnessProjectHealth & {
   readonly environmentId: EnvironmentId;
@@ -119,6 +120,7 @@ type RepoFreshnessDismissal = {
   readonly branchName: string;
   readonly behindCount: number;
   readonly blocker: LocalDefaultHealth["blocker"];
+  readonly dismissedAtMs?: number;
 };
 
 const incidentKey = (row: EnvironmentRepoHealth) =>
@@ -127,6 +129,7 @@ const incidentKey = (row: EnvironmentRepoHealth) =>
 export function repoFreshnessIncidents(
   rows: ReadonlyArray<EnvironmentRepoHealth>,
   dismissed: ReadonlyArray<RepoFreshnessDismissal>,
+  nowMs: number,
 ) {
   const prior = new Map(dismissed.map((entry) => [entry.key, entry]));
   const resolvedKeys = new Set<string>();
@@ -136,7 +139,23 @@ export function repoFreshnessIncidents(
     if (health === null || health.branchName === null || health.behindCount === null) continue;
     const { branchName, behindCount, blocker } = health;
     const key = incidentKey(row);
-    if (behindCount < BEHIND_THRESHOLD && (behindCount === 0 || blocker === null)) {
+    if (blocker === "non_default_branch" || blocker === "detached_head") {
+      resolvedKeys.add(key);
+      continue;
+    }
+    if (behindCount === 0) {
+      resolvedKeys.add(key);
+      continue;
+    }
+    if (health.behindSinceMs !== undefined) {
+      if (
+        health.behindSinceMs === null ||
+        nowMs - health.behindSinceMs < REPO_FRESHNESS_BEHIND_DURATION_MS
+      ) {
+        resolvedKeys.add(key);
+        continue;
+      }
+    } else if (behindCount < BEHIND_THRESHOLD) {
       resolvedKeys.add(key);
       continue;
     }
@@ -145,14 +164,23 @@ export function repoFreshnessIncidents(
       previous !== undefined &&
       previous.branchName === branchName &&
       (blocker === null || blocker === previous.blocker) &&
-      behindCount < previous.behindCount + BEHIND_THRESHOLD
+      (previous.dismissedAtMs !== undefined
+        ? nowMs - previous.dismissedAtMs < REPO_FRESHNESS_BEHIND_DURATION_MS
+        : behindCount < previous.behindCount + BEHIND_THRESHOLD)
     )
       continue;
     visible.push({ ...row, key, localDefault: { ...health, branchName, behindCount } });
   }
-  visible.sort(
-    (a, b) => b.localDefault.behindCount - a.localDefault.behindCount || a.key.localeCompare(b.key),
-  );
+  visible.sort((a, b) => {
+    const aSince = a.localDefault.behindSinceMs;
+    const bSince = b.localDefault.behindSinceMs;
+    if (typeof aSince === "number" && typeof bSince === "number" && aSince !== bSince) {
+      return aSince - bSince;
+    }
+    if (typeof aSince === "number" && typeof bSince !== "number") return -1;
+    if (typeof aSince !== "number" && typeof bSince === "number") return 1;
+    return b.localDefault.behindCount - a.localDefault.behindCount || a.key.localeCompare(b.key);
+  });
   return { visible, resolvedKeys };
 }
 

@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -257,5 +258,81 @@ it("shows per-environment provider breakdown and descendant active total on hove
     expect(bodyText).toContain("🏡");
     expect(bodyText).toContain("Laptop");
     expect(bodyText).toContain("1 Antigravity");
+  });
+});
+
+it("positions the hover card beside the compact summary anchor instead of centered above a full-width row", async () => {
+  state.environments = [
+    {
+      environmentId: "laptop-env",
+      label: "Laptop",
+      displayLabel: "Laptop",
+      serverConfig: { environment: { platform: { machine: "laptop" } } },
+    },
+  ];
+  state.providersByEnvironment = new Map([
+    ["laptop-env", [{ instanceId: "codex-1", driver: "codex", displayName: "Wallace Codex" }]],
+  ]);
+  state.shells = [];
+
+  function WideRowHarness() {
+    const anchorRef = useRef<HTMLSpanElement | null>(null);
+    return (
+      <div className="p-8">
+        <SubagentGroupHoverTooltip
+          parentEnvironmentId={EnvironmentId.make("laptop-env")}
+          label="3 subagents"
+          statusSummary="3 working"
+          anchor={anchorRef}
+          agents={[
+            {
+              providerInstanceId: ProviderInstanceId.make("codex-1"),
+              driver: ProviderDriverKind.make("codex"),
+              status: "running",
+              childThreadId: ThreadId.make("laptop-1"),
+            },
+          ]}
+          trigger={
+            <button
+              type="button"
+              style={{ width: 680 }}
+              className="flex items-center justify-between py-2 text-left"
+            >
+              <span
+                ref={anchorRef}
+                data-testid="summary-anchor"
+                className="mr-auto inline-flex items-center gap-2 pr-1"
+              >
+                3 subagents
+              </span>
+              <span>3m 45s</span>
+            </button>
+          }
+        />
+      </div>
+    );
+  }
+
+  await using screen = await renderTest(
+    <TooltipProvider delay={0}>
+      <WideRowHarness />
+    </TooltipProvider>,
+    { router: false },
+  );
+
+  const anchor = screen.container.querySelector('[data-testid="summary-anchor"]')!;
+  const trigger = screen.container.querySelector("button")!;
+  await userEvent.hover(anchor);
+
+  await vi.waitFor(() => {
+    const popup = document.body.querySelector<HTMLElement>('[data-slot="tooltip-popup"]');
+    expect(popup).not.toBeNull();
+    const anchorRect = anchor.getBoundingClientRect();
+    const triggerRect = trigger.getBoundingClientRect();
+    const popupRect = popup!.getBoundingClientRect();
+    expect(triggerRect.width).toBeGreaterThanOrEqual(600);
+    expect(popupRect.left).toBeGreaterThanOrEqual(anchorRect.right);
+    expect(popupRect.left - anchorRect.right).toBeLessThanOrEqual(16);
+    expect(Math.abs(popupRect.top - anchorRect.top)).toBeLessThanOrEqual(16);
   });
 });

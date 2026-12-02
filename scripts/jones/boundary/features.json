@@ -112,6 +112,7 @@
     {
       "id": "mobile-orchestrator",
       "tests": [
+        "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",

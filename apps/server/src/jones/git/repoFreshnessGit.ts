@@ -24,11 +24,14 @@ export interface RepoFreshnessRemote {
   readonly identity: string;
   readonly remoteName: string;
   readonly checkoutIdentity: string | null;
+  readonly isPrimaryCheckout: boolean;
   readonly check: Effect.Effect<VerifiedRepoDefault, GitCommandError>;
   readonly inspectCheckout: (
     verified: VerifiedRepoDefault,
     checkout?: RepoFreshnessCheckout,
-  ) => Effect.Effect<Pick<LocalDefaultHealth, "aheadCount" | "behindCount" | "blocker">>;
+  ) => Effect.Effect<
+    Pick<LocalDefaultHealth, "aheadCount" | "behindCount" | "behindSinceMs" | "blocker">
+  >;
   readonly updateCheckout: (
     verified: VerifiedRepoDefault,
     authorize: Effect.Effect<RepoFreshnessCheckoutSkipReason | null>,

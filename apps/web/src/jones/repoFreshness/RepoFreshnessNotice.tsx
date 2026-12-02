@@ -14,7 +14,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, GitBranchIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { Button } from "../../components/ui/button";
 import { Spinner } from "../../components/ui/spinner";
@@ -37,8 +37,24 @@ const dismissalsSchema = Schema.Array(
     branchName: Schema.String,
     behindCount: Schema.Number,
     blocker: Schema.NullOr(RepoFreshnessBlocker),
+    dismissedAtMs: Schema.optionalKey(Schema.Number),
   }),
 );
+
+const MINUTE_MS = 60_000;
+const subscribeMinuteClock = (onChange: () => void) => {
+  const timer = setInterval(onChange, MINUTE_MS);
+  return () => clearInterval(timer);
+};
+const getMinuteSnapshot = () => Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+
+function formatBehindDuration(behindSinceMs: number, nowMs: number): string {
+  const elapsedHours = Math.max(1, Math.floor((nowMs - behindSinceMs) / (60 * 60 * 1_000)));
+  if (elapsedHours >= 24) {
+    return `${Math.floor(elapsedHours / 24)}d`;
+  }
+  return `${elapsedHours}h`;
+}
 
 const blockerText = {
   empty_index_or_no_checkout: msg("The checkout or its Git index is missing or empty."),
@@ -51,13 +67,19 @@ const blockerText = {
   checkout_unverified: msg("The checkout could not be verified for a safe update."),
 } satisfies Record<RepoFreshnessBlocker, ReturnType<typeof msg>>;
 
-function HealthRow({ row }: { readonly row: RepoFreshnessIncident }) {
+function HealthRow({
+  row,
+  nowMs,
+}: {
+  readonly row: RepoFreshnessIncident;
+  readonly nowMs: number;
+}) {
   const gt = useGT();
   const m = useMessages();
   const check = useAtomCommand(repoFreshness.checkHealth);
   const openProject = useNewThreadHandler();
   const canWrite = useEnvironmentScope(row.environmentId, AuthSourceControlWriteScope);
-  const { branchName, aheadCount, behindCount, blocker } = row.localDefault;
+  const { branchName, aheadCount, behindCount, behindSinceMs, blocker } = row.localDefault;
   const run = (action: "check" | "fast-forward") => {
     const target = repoFreshnessTarget(row);
     void check({ ...target, input: { ...target.input, action } });
@@ -66,14 +88,24 @@ function HealthRow({ row }: { readonly row: RepoFreshnessIncident }) {
     <li aria-label={row.projectTitle} className="border-t border-border/60 py-2">
       <div className="wrap-break-word font-medium">{row.projectTitle}</div>
       <div className="wrap-break-word text-muted-foreground">
-        {gt(
-          "{environment} · {branch} · {count, plural, one {{count} commit behind} other {{count} commits behind}}",
-          {
-            environment: row.environmentLabel,
-            branch: branchName,
-            count: behindCount,
-          },
-        )}
+        {typeof behindSinceMs === "number"
+          ? gt(
+              "{environment} · {branch} · {duration} behind · {count, plural, one {{count} commit} other {{count} commits}}",
+              {
+                environment: row.environmentLabel,
+                branch: branchName,
+                duration: formatBehindDuration(behindSinceMs, nowMs),
+                count: behindCount,
+              },
+            )
+          : gt(
+              "{environment} · {branch} · {count, plural, one {{count} commit behind} other {{count} commits behind}}",
+              {
+                environment: row.environmentLabel,
+                branch: branchName,
+                count: behindCount,
+              },
+            )}
       </div>
       {blocker !== null ? (
         <div className="text-muted-foreground">{m(blockerText[blocker])}</div>
@@ -108,7 +140,13 @@ function HealthRow({ row }: { readonly row: RepoFreshnessIncident }) {
   );
 }
 
-function HealthToastBody({ rows }: { readonly rows: ReadonlyArray<RepoFreshnessIncident> }) {
+function HealthToastBody({
+  rows,
+  nowMs,
+}: {
+  readonly rows: ReadonlyArray<RepoFreshnessIncident>;
+  readonly nowMs: number;
+}) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(true);
   const detailsId = useId();
@@ -144,7 +182,7 @@ function HealthToastBody({ rows }: { readonly rows: ReadonlyArray<RepoFreshnessI
       <div id={detailsId} hidden={!expanded}>
         <ul className="mt-2 max-h-[45vh] overflow-y-auto text-xs">
           {rows.map((row) => (
-            <HealthRow key={row.key} row={row} />
+            <HealthRow key={row.key} row={row} nowMs={nowMs} />
           ))}
         </ul>
       </div>
@@ -168,6 +206,7 @@ export function RepoFreshnessNotice() {
     [],
     dismissalsSchema,
   );
+  const nowMs = useSyncExternalStore(subscribeMinuteClock, getMinuteSnapshot, getMinuteSnapshot);
   const { visible, resolvedKeys } = repoFreshnessIncidents(
     targets.flatMap((environment, index) => {
       const result = health[index];
@@ -180,6 +219,7 @@ export function RepoFreshnessNotice() {
       }));
     }),
     dismissed,
+    nowMs,
   );
   const active = useRef<string | null>(null);
 
@@ -216,11 +256,12 @@ export function RepoFreshnessNotice() {
       type: "warning",
       timeout: 0,
       data: {
-        bodyContent: <HealthToastBody rows={visible} />,
+        bodyContent: <HealthToastBody rows={visible} nowMs={nowMs} />,
         explicitDismissOnly: true,
         hideCopyButton: true,
         onClose: () => {
           const keys = new Set(visible.map(({ key }) => key));
+          const dismissedAtMs = Date.now();
           setDismissed((previous) => [
             ...previous.filter(({ key }) => !keys.has(key)),
             ...visible.map(({ key, localDefault: { branchName, behindCount, blocker } }) => ({
@@ -228,6 +269,7 @@ export function RepoFreshnessNotice() {
               branchName,
               behindCount,
               blocker,
+              dismissedAtMs,
             })),
           ]);
           active.current = null;
@@ -236,6 +278,6 @@ export function RepoFreshnessNotice() {
     });
     if (existing === null) active.current = toastManager.add(options);
     else toastManager.update(existing, options);
-  }, [visible, dismissed, setDismissed, resolvedKeys, gt]);
+  }, [visible, dismissed, setDismissed, resolvedKeys, gt, nowMs]);
   return null;
 }

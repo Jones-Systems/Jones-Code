@@ -16,6 +16,7 @@ export type RepoFreshnessCheckoutSkipReason =
   | "auto-pull-disabled"
   | "cadence-disabled"
   | "not-checkout-root"
+  | "linked-worktree"
   | "wrong-branch"
   | "detached-head"
   | "empty-index"
@@ -213,8 +214,41 @@ export const inspectRepoFreshnessCheckout = Effect.fn("GitVcsDriver.inspectRepoF
       return {
         aheadCount: null,
         behindCount: null,
+        behindSinceMs: null,
         blocker: hasCheckout ? "checkout_unverified" : "empty_index_or_no_checkout",
       } as const;
+    let behindSinceMs: number | null = null;
+    if (behindCount > 0) {
+      const log = yield* execute({
+        operation: "GitVcsDriver.inspectRepoFreshnessCheckout",
+        cwd: location.cwd,
+        args: [
+          "--no-replace-objects",
+          "log",
+          "--first-parent",
+          "--format=%ct",
+          "--max-count=10000",
+          `${ref}..${verified.commitSha}`,
+          "--",
+        ],
+        env: {
+          LC_ALL: "C",
+          GIT_NO_LAZY_FETCH: "1",
+          GIT_ALLOW_PROTOCOL: "",
+          GIT_DIR: location.gitDir,
+          GIT_COMMON_DIR: location.gitCommonDir,
+        },
+        timeoutMs: 5_000,
+        maxOutputBytes: 256 * 1024,
+      }).pipe(Effect.option);
+      if (log._tag === "Some" && !log.value.stdoutTruncated) {
+        const lastLine = log.value.stdout.trim().split("\n").at(-1)?.trim();
+        if (lastLine !== undefined && /^\d+$/.test(lastLine)) {
+          const ms = Number(lastLine) * 1_000;
+          if (Number.isSafeInteger(ms) && ms >= 0) behindSinceMs = ms;
+        }
+      }
+    }
     const blocker =
       aheadCount > 0
         ? "diverged_or_ahead"
@@ -225,7 +259,7 @@ export const inspectRepoFreshnessCheckout = Effect.fn("GitVcsDriver.inspectRepoF
             : checkoutBlocker(
                 checkout ?? (yield* updateRepoFreshnessCheckout({ ...input, mode: "inspect" })),
               );
-    return { aheadCount, behindCount, blocker } as const;
+    return { aheadCount, behindCount, behindSinceMs, blocker } as const;
   },
 );
 
@@ -243,6 +277,8 @@ export const updateRepoFreshnessCheckout = Effect.fn("GitVcsDriver.updateRepoFre
   ): Effect.fn.Return<RepoFreshnessCheckout> {
     const { location, path, execute, verified } = input;
     const { cwd, gitDir, gitCommonDir } = location;
+    if (path.relative(gitDir, gitCommonDir) !== "")
+      return skipRepoFreshnessCheckout("linked-worktree");
     const operation = "GitVcsDriver.updateRepoFreshnessCheckout";
     const { branchName, commitSha, remoteName } = verified;
     const ref = `refs/heads/${branchName}`;
