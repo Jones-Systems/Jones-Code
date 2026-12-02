@@ -3,6 +3,11 @@ import * as Schema from "effect/Schema";
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "../baseSchemas.ts";
 
 export const WORKSPACE_INSPECTION_VERSION = "jones.workspace-inspection/v1" as const;
+export const WORKSPACE_FETCH_VERSION = "jones.workspace-fetch/v1" as const;
+export const WORKSPACE_SNAPSHOT_ROUTE = "/api/peer-link/workspace-snapshot";
+export const WORKSPACE_SNAPSHOT_MEDIA_TYPE = "application/vnd.jones.workspace-snapshot";
+export const MAX_WORKSPACE_BUNDLE_BYTES = 50 * 1024 * 1024;
+export const MAX_WORKSPACE_MANIFEST_BYTES = 1024 * 1024;
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const pageOffset = count.check(Schema.isLessThanOrEqualTo(100_000));
@@ -163,3 +168,56 @@ export const WorkReadResult = Schema.Union([
   Schema.Struct({ ...readFields, kind: Schema.Literals(["symlink", "omitted"]) }),
 ]);
 export type WorkReadResult = typeof WorkReadResult.Type;
+
+const snapshotInput = {
+  threadId: ThreadId.check(Schema.isMaxLength(512)),
+  checkoutId: Schema.optionalKey(checkoutId),
+  worktreePath: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
+  includeWorkingTree: Schema.optionalKey(Schema.Boolean),
+};
+export const WorkspaceSnapshotInput = Schema.Struct(snapshotInput);
+export type WorkspaceSnapshotInput = typeof WorkspaceSnapshotInput.Type;
+
+export const WorkFetchInput = Schema.Struct({
+  ...snapshotInput,
+  // environmentId is reserved for tools that execute on the peer.
+  sourceEnvironmentId: EnvironmentId,
+  projectId: Schema.optionalKey(ProjectId),
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+});
+export type WorkFetchInput = typeof WorkFetchInput.Type;
+
+const commit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+const summary = {
+  baseCommit: commit,
+  snapshotHead: commit,
+  stagedRestored: count,
+  workingTreeRestored: count,
+  redactedCount: count,
+  omissions: Schema.Array(
+    Schema.Struct({
+      // Protected or unsafe names have the same disclosure limits as Phase 1.
+      path: Schema.NullOr(path),
+      reason: Schema.Union([OmissionReason, Schema.Literals(["submodule", "lfs_pointer"])]),
+    }),
+  ).check(Schema.isMaxLength(20_000)),
+};
+
+export const WorkspaceSnapshotManifest = Schema.Struct({
+  ...summary,
+  version: Schema.Literal(WORKSPACE_FETCH_VERSION),
+  repository: checkoutId,
+  stagedCommit: commit,
+  workingCommit: commit,
+  bundleBytes: count.check(Schema.isBetween({ minimum: 1, maximum: MAX_WORKSPACE_BUNDLE_BYTES })),
+  bundleSha256: checkoutId,
+});
+export type WorkspaceSnapshotManifest = typeof WorkspaceSnapshotManifest.Type;
+
+export const WorkFetchResult = Schema.Struct({
+  ...summary,
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  localCopy: Schema.Literal(true),
+});
+export type WorkFetchResult = typeof WorkFetchResult.Type;

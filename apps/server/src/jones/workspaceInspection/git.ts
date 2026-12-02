@@ -21,18 +21,20 @@ const gitEnvironment = (): NodeJS.ProcessEnv => ({
 });
 
 interface Options {
-  readonly input?: string;
+  readonly input?: string | Uint8Array;
   readonly limit?: number;
   readonly global?: boolean;
   readonly checkIgnore?: boolean;
   readonly allowMissing?: boolean;
+  readonly indexFile?: string;
 }
 
-export function makeGit(deadline: number, signal: AbortSignal) {
+// Write-capable commands are used only against explicitly owned snapshot destinations.
+export function makeBoundedGit(deadline: number, signal: AbortSignal, stepMs: number) {
   const environment = gitEnvironment();
   const bytes = (root: string, args: readonly string[], options: Options = {}) =>
     new Promise<Buffer>((resolve, reject) => {
-      const timeout = Math.min(2500, deadline - performance.now());
+      const timeout = Math.floor(Math.min(stepMs, deadline - performance.now()));
       if (timeout <= 0 || signal.aborted) {
         reject(new Error("Git inspection deadline elapsed."));
         return;
@@ -57,7 +59,11 @@ export function makeGit(deadline: number, signal: AbortSignal) {
           ...args,
         ],
         {
-          env: options.global ? { ...environment, GIT_CONFIG_GLOBAL: undefined } : environment,
+          env: {
+            ...environment,
+            ...(options.global ? { GIT_CONFIG_GLOBAL: undefined } : {}),
+            ...(options.indexFile === undefined ? {} : { GIT_INDEX_FILE: options.indexFile }),
+          },
           encoding: "buffer",
           timeout,
           killSignal: "SIGKILL",
@@ -89,7 +95,7 @@ export function makeGit(deadline: number, signal: AbortSignal) {
   };
 }
 
-export type Git = ReturnType<typeof makeGit>;
+export type Git = ReturnType<typeof makeBoundedGit>;
 
 export const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const nul = (value: string) => value.split("\0").filter((item) => item !== "");

@@ -145,6 +145,20 @@ uncommitted changes for a specific thread on your laptop. The laptop applies its
 Git ignore rules and withholds protected file paths. Turn the switch off to
 revoke access. A new pairing starts with worktree reading off.
 
+From the destination, an agent with local full access in Default mode can use
+`t3_work_fetch` to copy a linked thread's snapshot into a new local Git
+worktree. The destination project must have the same origin repository and
+already contain the shared base commit. Pick a descendant checkout with its
+`checkoutId` from `t3_work_status`. The copy keeps the original commits and
+restores staged and unstaged changes separately. Set `includeWorkingTree` to
+`false` for a committed-only copy. The source thread and checkout stay live.
+
+The transfer reports exclusions and supports bundles up to 50 MiB. Protected
+names are redacted. Excluded files already tracked at the shared base can
+appear as staged removals in the copy. If an unpushed commit contains an
+excluded or unsupported file, the snapshot is refused so the original
+history remains intact.
+
 ### Jones Code: evaluate and review incoming requests
 
 On the receiving machine, open **Settings → Connections → Background remote

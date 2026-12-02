@@ -1,4 +1,7 @@
-import { WORKSPACE_INSPECTION_VERSION } from "@t3tools/contracts/jones/workspaceInspection";
+import {
+  WORKSPACE_FETCH_VERSION,
+  WORKSPACE_INSPECTION_VERSION,
+} from "@t3tools/contracts/jones/workspaceInspection";
 import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "../jones/remoteDelegation/LaunchLookup.ts";
 import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
 import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
@@ -3428,6 +3431,7 @@ const make = Effect.gen(function* () {
           incrementalThreadRead: true,
           threadContentEvidence: THREAD_CONTENT_EVIDENCE_CAPABILITY,
           workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
+          workspaceFetchVersion: WORKSPACE_FETCH_VERSION,
           structuredWorkflowOutput: true,
           remoteTaskObservationVersion: ObservationSupport.version,
           remoteTaskNamedSettlementVersion: REMOTE_TASK_NAMED_SETTLEMENT_VERSION,

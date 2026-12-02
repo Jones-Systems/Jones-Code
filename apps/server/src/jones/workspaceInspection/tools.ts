@@ -2,19 +2,26 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   WorkDiffInput,
   WorkDiffResult,
+  WorkFetchInput,
+  WorkFetchResult,
   WorkReadInput,
   WorkReadResult,
   WorkStatusInput,
   WorkStatusResult,
 } from "@t3tools/contracts/jones/workspaceInspection";
-import { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
-import { WorkspaceInspection } from "./WorkspaceInspection.ts";
+import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import * as Fetch from "./WorkspaceFetch.ts";
+import * as Inspection from "./WorkspaceInspection.ts";
 
+const WorkspaceInspection = Inspection.WorkspaceInspection;
 const dependencies = [McpInvocationContext.McpInvocationContext, WorkspaceInspection];
+export const servicesLayer = Layer.merge(Inspection.layer, Fetch.layer);
 
 export const toolkit = Toolkit.make(
   Tool.make("t3_work_status", {
@@ -50,6 +57,23 @@ export const toolkit = Toolkit.make(
   })
     .annotate(Tool.Readonly, true)
     .annotate(Tool.Idempotent, true),
+  Tool.make("t3_work_fetch", {
+    description:
+      "Copy a linked thread's Git snapshot into a new local worktree. Requires local full-access/default and an enabled inbound worktree reading grant on the source. Pass sourceEnvironmentId and threadId, optionally a checkoutId from t3_work_status or its worktreePath. includeWorkingTree defaults to true and restores staged and unstaged state separately. The source checkout stays live.",
+    parameters: WorkFetchInput,
+    success: WorkFetchResult,
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [
+      McpInvocationContext.McpInvocationContext,
+      Fetch.WorkspaceFetch,
+      Threads.ThreadManagementService,
+    ],
+  })
+    .annotate(Tool.Readonly, false)
+    .annotate(Tool.Idempotent, false)
+    .annotate(Tool.Destructive, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
 );
 
 const handlers = {
@@ -72,6 +96,13 @@ const handlers = {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const inspection = yield* WorkspaceInspection;
       return yield* inspection.read(scope, input);
+    }),
+  ),
+  t3_work_fetch: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const fetcher = yield* Fetch.WorkspaceFetch;
+      return yield* fetcher.fetch(scope, input, check);
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof toolkit.tools>;
