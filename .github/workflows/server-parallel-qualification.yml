@@ -268,6 +268,7 @@ jobs:
           targets: ${{ matrix.rust_target }}
 
       - name: Build the macOS resource helpers
+        id: mac_helpers
         if: matrix.os == 'macos' && (env.JONES_SP_SCOPE == 'source-evidence' || env.JONES_SP_SCOPE == 'full')
         run: |
           set -euo pipefail
@@ -388,7 +389,11 @@ jobs:
           PY_ROUTE
 
       - name: Measure selected qualification scope serially
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (env.JONES_SP_SCOPE != 'observer-control' || steps.control_preflight.outcome == 'success') }}
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          (env.JONES_SP_SCOPE != 'observer-control' || steps.control_preflight.outcome == 'success') &&
+          (matrix.os != 'macos' || (env.JONES_SP_SCOPE != 'source-evidence' && env.JONES_SP_SCOPE != 'full') ||
+          steps.mac_helpers.outcome == 'success') }}
         env:
           CONTROL_PRIOR_DIRECTORY: ${{ steps.control_preflight.outputs.prior_directory }}
         run: |

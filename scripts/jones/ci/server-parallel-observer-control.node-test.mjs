@@ -5,6 +5,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeVM from "node:vm";
 import { validateDiagnosticAdmission } from "../serverParallelism/observer-diagnostic.mjs";
 
 const repository = NodePath.resolve(import.meta.dirname, "../../..");
@@ -743,5 +744,48 @@ NodeTest.test(
       "utf8",
     );
     NodeAssert.match(ci, /node --test --test-concurrency=1 scripts\/jones\/ci\/\*\.node-test\.\*/);
+  },
+);
+
+NodeTest.test(
+  "hosted macOS measurement requires its resource helpers for source and full",
+  async () => {
+    const workflow = await NodeFSP.readFile(NodePath.join(repository, workflowName), "utf8");
+    const measure = workflow.match(
+      /- name: Measure selected qualification scope serially\n        if: (?:>-\n\s+)?\$\{\{([\s\S]*?)\}\}/,
+    );
+    NodeAssert.ok(measure);
+    const canMeasure = (os, scope, helper, control = "skipped") =>
+      NodeVM.runInNewContext(
+        measure[1],
+        {
+          cancelled: () => false,
+          matrix: { os },
+          env: { JONES_SP_SCOPE: scope },
+          steps: {
+            setup: { outcome: "success" },
+            mac_helpers: { outcome: helper },
+            control_preflight: { outcome: control },
+          },
+        },
+        { timeout: 1000 },
+      );
+    for (const scope of ["source-evidence", "full"]) {
+      for (const outcome of ["success", "failure", "skipped"]) {
+        NodeAssert.equal(
+          canMeasure("macos", scope, outcome),
+          outcome === "success",
+          `${scope} ${outcome}`,
+        );
+      }
+      NodeAssert.equal(canMeasure("linux", scope, "skipped"), true, `Linux ${scope}`);
+    }
+    NodeAssert.equal(canMeasure("macos", "observer-cadence", "skipped"), true);
+    NodeAssert.equal(canMeasure("linux", "observer-control", "skipped", "success"), true);
+    NodeAssert.equal(canMeasure("linux", "observer-control", "skipped", "failure"), false);
+    NodeAssert.match(
+      workflow,
+      /- name: Build the macOS resource helpers\n        id: mac_helpers\n/,
+    );
   },
 );

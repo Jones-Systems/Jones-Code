@@ -44,7 +44,7 @@ function clockNow() {
   return now.getTime();
 }
 
-function fixture(count: 2 | 3 = 2) {
+function fixture(count: 2 | 3 = 2, sampleResources = async () => {}) {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"],
   });
@@ -84,6 +84,7 @@ function fixture(count: 2 | 3 = 2) {
     },
     resources: async () => {
       resources.push("full-resource-row");
+      await sampleResources();
     },
   });
   const pool = new ComputeSupervisor({
@@ -396,6 +397,49 @@ it("preserves both drain and shutdown errors when containment fails", async () =
   });
   expect(shutdown).toHaveBeenCalledTimes(1);
 });
+
+it.each([false, true])(
+  "drains the held sibling after a checkpoint rejects (sibling rejects: %s)",
+  async (siblingRejects) => {
+    const sampleResources = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const f = fixture(2, sampleResources);
+    await f.pool.ensure(f.handles[0]!);
+    await f.qualify(f.handles[0]!, "warm-idle");
+    const record = f.records[0]!;
+    const first = Promise.withResolvers<void>();
+    const sibling = Promise.withResolvers<void>();
+    const failure = new Error("first resource read failed");
+    const siblingFailure = new Error("sibling resource read failed");
+    sampleResources.mockReturnValueOnce(first.promise).mockReturnValueOnce(sibling.promise);
+    const failedRead = f.evidence.checkpoint(record, "first");
+    const siblingRead = f.evidence.checkpoint(record, "sibling");
+    const shutdown = vi.fn(() => f.pool.shutdown());
+    const finish = finalizeNativeGenerationEvidence(f.evidence, shutdown).catch(
+      (cause: unknown) => cause,
+    );
+
+    first.reject(failure);
+    try {
+      await expect(failedRead).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sampleResources).toHaveBeenCalledTimes(3);
+      expect(shutdown).not.toHaveBeenCalled();
+    } finally {
+      if (siblingRejects) sibling.reject(siblingFailure);
+      else sibling.resolve();
+    }
+
+    if (siblingRejects) {
+      await expect(siblingRead).rejects.toBe(siblingFailure);
+      expect(await finish).toBeInstanceOf(AggregateError);
+      expect(await finish).toMatchObject({ errors: [failure, siblingFailure] });
+    } else {
+      await siblingRead;
+      expect(await finish).toBe(failure);
+    }
+    expect(shutdown).toHaveBeenCalledTimes(1);
+  },
+);
 
 it.each([
   "fault",

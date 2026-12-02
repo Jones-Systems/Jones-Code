@@ -270,7 +270,13 @@ export class NativeGenerationEvidence {
 
   async stopAndDrain() {
     this.accepting = false;
-    await Promise.all(this.pending);
+    const pending = [...this.pending];
+    const settled = await Promise.allSettled(pending);
+    const failures = settled.flatMap((result) =>
+      result.status === "rejected" ? [result.reason as unknown] : [],
+    );
+    if (failures.length > 1) throw new AggregateError(failures, "Evidence checkpoints failed");
+    if (failures.length === 1) throw failures[0];
   }
 }
 
