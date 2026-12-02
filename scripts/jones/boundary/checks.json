@@ -6573,6 +6573,16 @@
         "vp run --filter @t3tools/contracts --filter t3 --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-laptop-manual-install-staging",
+      "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
+      "commands": [
+        "vp test run scripts/jones/updates/stage-laptop-manual-install.test.ts --maxWorkers=1",
+        "vp lint scripts/jones/updates/stage-laptop-manual-install.ts scripts/jones/updates/stage-laptop-manual-install.test.ts",
+        "vp run --filter @t3tools/scripts typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
