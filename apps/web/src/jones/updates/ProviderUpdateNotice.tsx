@@ -1,9 +1,13 @@
 import { Toast } from "@base-ui/react/toast";
 import { useNavigate } from "@tanstack/react-router";
-import { providerUpdateNotificationKey } from "@t3tools/client-runtime/jones/provider-updates";
+import {
+  isProviderUpdateActive,
+  providerUpdateNotificationKey,
+} from "@t3tools/client-runtime/jones/provider-updates";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { PROVIDER_DISPLAY_NAMES, type EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import { T } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
@@ -12,10 +16,30 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { getProviderUpdateRunOutcome } from "~/components/ProviderUpdateLaunchNotification.logic";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
-import { providerUpdatePresentationAttempt } from "./providerUpdateController";
+import {
+  providerUpdatePresentationAttempt,
+  type ProviderUpdateAttempt,
+} from "./providerUpdateController";
 import { useJonesProviderUpdates } from "./useProviderUpdates";
 
 const providerUpdateDismissalsSchema = Schema.Struct({ keys: Schema.Array(Schema.String) });
+
+type ProviderUpdateGroups = ReturnType<typeof useJonesProviderUpdates>["groups"];
+
+function hasRunningUpdates(groups: ProviderUpdateGroups) {
+  return groups.some(
+    (group) =>
+      group.attempt?.phase === "running" ||
+      (group.connected && group.providers.some(isProviderUpdateActive)),
+  );
+}
+
+function hasRestartInstructions(attempt: ProviderUpdateAttempt) {
+  return attempt.runs.some((run) => {
+    const outcome = getProviderUpdateRunOutcome(run);
+    return outcome.status === "updated" && outcome.message !== null;
+  });
+}
 
 export function ProviderUpdateEnvironmentRows() {
   const updates = useJonesProviderUpdates();
@@ -96,7 +120,7 @@ export function ProviderUpdateEnvironmentRows() {
               <p role="status" className="text-xs text-muted-foreground">
                 {pending
                   ? `${attempt.runs.length}/${targets.length} provider updates finished`
-                  : attempt?.phase === "succeeded"
+                  : attempt?.phase === "succeeded" && !hasRestartInstructions(attempt)
                     ? "Providers updated"
                     : attempt
                       ? "Update needs attention"
@@ -133,6 +157,9 @@ export function ProviderUpdateEnvironmentRows() {
                         : pending
                           ? " · updating"
                           : ""}
+                      {outcome?.status === "updated" && outcome.message ? (
+                        <p className="text-warning">{outcome.message}</p>
+                      ) : null}
                     </li>
                   );
                 })}
@@ -161,7 +188,7 @@ function ProviderUpdateToastBody() {
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const detailsId = useId();
-  const pending = submitting || updates.groups.some((group) => group.attempt?.phase === "running");
+  const pending = submitting || hasRunningUpdates(updates.groups);
   const canUpdate = updates.machines.length > 0 && updates.canManage;
   const updateAll = async () => {
     if (inFlight.current || pending || !canUpdate) return;
@@ -180,7 +207,13 @@ function ProviderUpdateToastBody() {
         className="flex min-w-0 w-full items-start gap-2 rounded-sm pr-5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         onClick={() => setExpanded((previous) => !previous)}
       >
-        <TriangleAlertIcon aria-hidden className="h-lh w-4 shrink-0 text-warning" />
+        <span className="flex h-lh w-4 shrink-0 items-center">
+          {pending ? (
+            <Spinner size="md" aria-hidden />
+          ) : (
+            <TriangleAlertIcon aria-hidden className="size-4 text-warning" />
+          )}
+        </span>
         <Toast.Title
           render={<span />}
           className="min-w-0 flex-1 wrap-break-word font-medium"
@@ -192,6 +225,9 @@ function ProviderUpdateToastBody() {
           <ChevronRightIcon aria-hidden className="h-lh w-3.5 shrink-0" />
         )}
       </button>
+      <span role="status" className="sr-only">
+        {pending ? <T>Updating…</T> : null}
+      </span>
       <div id={detailsId} hidden={!expanded}>
         <Toast.Description
           render={<div />}
@@ -203,7 +239,6 @@ function ProviderUpdateToastBody() {
             Settings
           </Toast.Action>
           <Button size="xs" disabled={pending || !canUpdate} onClick={() => void updateAll()}>
-            {pending ? <Spinner size="sm" aria-hidden="true" /> : null}
             {pending ? "Updating…" : "Update All"}
           </Button>
         </div>
@@ -247,15 +282,28 @@ export function ProviderUpdateNotice() {
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the imperative toast manager with committed update groups and dismissal preferences.
   useEffect(() => {
+    if (isAnySettling && !settleGraceElapsed) return;
+    const running = hasRunningUpdates(groups);
     if (
-      (isAnySettling && !settleGraceElapsed) ||
+      !running &&
+      groups.length > 0 &&
+      groups.every((group) => {
+        const attempt = providerUpdatePresentationAttempt(group.attempt, group.allCandidates);
+        return attempt?.phase === "succeeded" && !hasRestartInstructions(attempt);
+      })
+    ) {
+      if (active.current) toastManager.close(active.current.id);
+      active.current = null;
+      return;
+    }
+    if (
       !noticeKey ||
       dismissed.keys.includes(noticeKey) ||
       (legacyPrimaryKey !== null && dismissed.keys.includes(legacyPrimaryKey)) ||
       active.current?.key === noticeKey
     )
       return;
-    if (active.current && groups.some((group) => group.attempt?.phase === "running")) return;
+    if (active.current && running) return;
     const key = noticeKey;
     const options = stackedThreadToast({
       type: "warning",
