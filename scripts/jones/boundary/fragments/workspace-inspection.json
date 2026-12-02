@@ -1,0 +1,41 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "workspace-inspection",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/workspaceInspection/",
+    "apps/web/src/jones/workspaceInspection/",
+    "packages/client-runtime/src/jones/workspaceInspection/"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/auth/SessionStore.ts",
+      "to": "apps/server/src/jones/persistence/PeerLinkSourceReadGrants.ts"
+    },
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/workspaceInspection.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/workspaceInspection/WorkspaceInspection.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/workspaceInspection/tools.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/workspaceInspection.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx",
+      "to": "apps/web/src/jones/workspaceInspection/InboundWorkspaceInspectionSettings.tsx"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/workspaceInspectionRpc.ts"
+    }
+  ]
+}

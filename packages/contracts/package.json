@@ -19,6 +19,10 @@
       "types": "./src/relay.ts",
       "import": "./src/relay.ts"
     },
+    "./jones/workspaceInspection": {
+      "types": "./src/jones/workspaceInspection.ts",
+      "import": "./src/jones/workspaceInspection.ts"
+    },
     "./jones/remoteAdmissionReview": {
       "types": "./src/jones/remoteAdmissionReview.ts",
       "import": "./src/jones/remoteAdmissionReview.ts"
