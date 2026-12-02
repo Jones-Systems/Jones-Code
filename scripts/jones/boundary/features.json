@@ -474,6 +474,17 @@
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
     },
     {
+      "id": "linked-readonly-inspection",
+      "tests": [
+        "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
+        "apps/server/src/pullRequest/PullRequestService.test.ts",
+        "apps/server/src/jones/linkedThreads/LinkedThreads.test.ts",
+        "apps/server/src/jones/linkedThreads/forwarding.test.ts",
+        "apps/server/src/jones/linkedThreads/registration.test.ts"
+      ],
+      "scope": "Shared MCP schemas and handlers add optional target selection for pull request reads. The shared forge service owns checkout resolution and exact repository filtering before provider listing, including tracked repositories. Existing shared tests reuse the real toolkit and provider harnesses. Jones-owned thread links use the local thread projection for environment reads and retain linked origin checks for mirrored foreign subjects. The linked MCP regression exercises all four mutation refusals."
+    },
+    {
       "id": "native-stack-projection-order",
       "tests": ["apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts"],
       "scope": "The existing MCP projection harness verifies the reported seven-layer GitHub membership, stale saved layer lists, appended top and every native position. Runtime ordering stays in the shared upstream resolver; a test in the existing harness exercises the actual list_thread_pull_requests interface without duplicating it."

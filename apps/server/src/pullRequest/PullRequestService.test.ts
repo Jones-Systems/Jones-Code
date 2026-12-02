@@ -434,6 +434,19 @@ it.effect(
           .toSorted(),
         ["p1 acme/api#2", "p1 acme/web#1"],
       );
+      const addressed = yield* service.addressedRepository("ACME/Web", undefined);
+      assert.strictEqual(addressed?.host, "github.com");
+      assert.strictEqual(addressed?.project.workspaceRoot, "/ws/web");
+      const scoped = yield* service.list({
+        state: "open",
+        projectId: "p1" as ProjectId,
+        host: "github.com",
+        repository: "ACME/Web",
+      });
+      assert.deepStrictEqual(
+        scoped.entries.map(({ repository, number }) => [repository, number]),
+        [["acme/web", 1]],
+      );
       const { stats } = yield* service.listStats({
         refs: [
           { projectId: "p1" as ProjectId, repository: "acme/web", number: 7 },
@@ -1023,7 +1036,7 @@ it.effect("tells two hosts of one kind apart in the switcher and the filter", ()
           id: "p2",
           title: "on the enterprise install",
           workspaceRoot: "/b",
-          repository: "ping/two",
+          repository: "ping/one",
           host: "ghe.example.com",
         }),
       ],
@@ -1053,6 +1066,11 @@ it.effect("tells two hosts of one kind apart in the switcher and the filter", ()
       scoped.entries.map((entry) => [entry.host, entry.number]),
       [["ghe.example.com", 2]],
     );
+    const ambiguous = yield* Effect.flip(service.addressedRepository("ping/one", undefined));
+    assert.match(ambiguous.message, /Specify the host/);
+    const addressed = yield* service.addressedRepository("ping/one", "GHE.EXAMPLE.COM");
+    assert.strictEqual(addressed?.project.workspaceRoot, "/b");
+    assert.isUndefined(yield* service.addressedRepository("ping/one", "missing.example.com"));
   }),
 );
 

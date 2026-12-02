@@ -173,6 +173,8 @@ const VIEWER_CACHE_CAPACITY = 32;
 
 export type PullRequestError = PullRequestUnavailableError | PullRequestOperationError;
 
+type RepositoryPullRequestListInput = PullRequestListInput & { readonly repository?: string };
+
 const routingCredential = Context.Reference<{
   readonly credentialFingerprint: string;
   readonly viewer: string;
@@ -187,7 +189,7 @@ export class PullRequestService extends Context.Service<
       input: PullRequestCiStatusInput,
     ) => Effect.Effect<PullRequestCiStatusResult, PullRequestError>;
     readonly list: (
-      input: PullRequestListInput,
+      input: RepositoryPullRequestListInput,
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
     readonly listStats: (
       input: PullRequestListStatsInput,
@@ -269,6 +271,13 @@ export class PullRequestService extends Context.Service<
     readonly addressedProject: (
       projectId: ProjectId,
     ) => Effect.Effect<OrchestrationProjectShell | undefined, PullRequestError>;
+    readonly addressedRepository: (
+      repository: string,
+      host: string | undefined,
+    ) => Effect.Effect<
+      { readonly project: OrchestrationProjectShell; readonly host: string } | undefined,
+      PullRequestError
+    >;
     readonly threadComments: (
       input: PullRequestThreadCommentsInput,
     ) => Effect.Effect<PullRequestThreadCommentsResult, PullRequestError>;
@@ -424,6 +433,22 @@ function parseListCursor(raw: string): ListCursor | null {
 
 function listCursorKey(host: string, repository: string): string {
   return `${host} ${repository.toLowerCase()}`;
+}
+
+function matchesRepository(project: SupportedProject, repository: string): boolean {
+  const wanted = repository.toLowerCase();
+  const key = project.repositoryKey ?? project.project.repositoryIdentity?.canonicalKey;
+  return (
+    project.repository.toLowerCase() === wanted ||
+    key?.slice(key.indexOf("/") + 1).toLowerCase() === wanted
+  );
+}
+
+function addressedCheckout({ project, kind }: SupportedProject): OrchestrationProjectShell {
+  const identity = project.repositoryIdentity;
+  return identity == null || identity.provider === kind
+    ? project
+    : { ...project, repositoryIdentity: { ...identity, provider: kind } };
 }
 
 // Preserve exclusions across slices sharing a timestamp to avoid redelivery.
@@ -1223,13 +1248,26 @@ export const make = Effect.gen(function* () {
         const root = projects.find((project) => project.id === projectId);
         // One of several tracked repositories is no default for a pull request named by number.
         const own = supported.find((candidate) => candidate.project === root);
-        if (own === undefined) return root;
-        const identity = own.project.repositoryIdentity;
-        return identity == null || identity.provider === own.kind
-          ? own.project
-          : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
+        return own === undefined ? root : addressedCheckout(own);
       }),
     );
+
+  const addressedRepository: PullRequestService["Service"]["addressedRepository"] = Effect.fn(
+    "PullRequestService.addressedRepository",
+  )(function* (repository, host) {
+    const { supported } = yield* listWorkspaceProjects(host === undefined ? {} : { host });
+    const matches = supported.filter((project) => matchesRepository(project, repository));
+    if (matches.length > 1) {
+      return yield* new PullRequestOperationError({
+        operation: "resolveRepository",
+        detail: `More than one checkout matches ${repository}. Specify the host and full repository path.`,
+      });
+    }
+    const match = matches[0];
+    return match === undefined
+      ? undefined
+      : { project: addressedCheckout(match), host: match.host };
+  });
 
   const changes: PullRequestService["Service"]["changes"] = (input) =>
     Stream.unwrap(
@@ -1452,12 +1490,13 @@ export const make = Effect.gen(function* () {
     const involvement = input.involvement ?? "all";
     const epochAtStart = epochCounter;
     const continuation = yield* decodeCursors(input.cursors);
-    const {
-      supported: projects,
-      unimplemented,
-      viewerRoots,
-      refinedProjectIdsByHost,
-    } = yield* listWorkspaceProjects(input);
+    const { supported, unimplemented, viewerRoots, refinedProjectIdsByHost } =
+      yield* listWorkspaceProjects(input);
+    const repository = input.repository;
+    const projects =
+      repository === undefined
+        ? supported
+        : supported.filter((project) => matchesRepository(project, repository));
     const projectCounts = new Map<string, number>();
     for (const { host } of projects) {
       projectCounts.set(host, (projectCounts.get(host) ?? 0) + 1);
@@ -3356,6 +3395,7 @@ export const make = Effect.gen(function* () {
         projectId,
         projectIds,
         host,
+        repository,
         limit,
         query,
         cursorEntries,
@@ -3366,6 +3406,7 @@ export const make = Effect.gen(function* () {
         ReadonlyArray<string | ReadonlyArray<string> | null> | null,
         string | null,
         ReadonlyArray<string> | null,
+        string | null,
         string | null,
         number | null,
         string | null,
@@ -3378,10 +3419,11 @@ export const make = Effect.gen(function* () {
         ...(projectId === null ? {} : { projectId }),
         ...(projectIds === null ? {} : { projectIds }),
         ...(host === null ? {} : { host }),
+        ...(repository === null ? {} : { repository }),
         ...(limit === null ? {} : { limit }),
         ...(query === null ? {} : { query }),
         ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
-      } as PullRequestListInput);
+      } as RepositoryPullRequestListInput);
     },
     {
       capacity: LIST_CACHE_CAPACITY,
@@ -3406,6 +3448,7 @@ export const make = Effect.gen(function* () {
       input.projectId ?? null,
       input.projectIds === undefined ? null : [...input.projectIds].sort(),
       input.host ?? null,
+      input.repository?.toLowerCase() ?? null,
       input.limit ?? null,
       // Hosts' search answers canonically equivalent text differently (GitHub: "café" vs NFD).
       input.query?.normalize("NFC") ?? null,
@@ -4356,6 +4399,7 @@ export const make = Effect.gen(function* () {
     changes,
     servesProject,
     addressedProject,
+    addressedRepository,
     preview: credentialCached(preview),
     threadComments,
     diff: credentialCached(diff),
