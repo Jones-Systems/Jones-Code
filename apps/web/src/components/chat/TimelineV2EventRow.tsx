@@ -8,7 +8,7 @@ import {
   summarizeSubagentStatuses,
 } from "@t3tools/client-runtime/state/subagent-display";
 import { useGT, useMessages } from "gt-react";
-import { memo, use, useState } from "react";
+import { memo, use, useRef, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collapsible";
@@ -92,6 +92,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
   const gt = useGT();
   const m = useMessages();
   const groupId = `subagent-group:${row.id}`;
+  const summaryAnchorRef = useRef<HTMLSpanElement | null>(null);
   const [expanded, setExpanded] = useState(() =>
     ctx.workGroupViewState.expandedEntries.has(groupId),
   );
@@ -144,6 +145,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
           label={label}
           statusSummary={statusSummary}
           elapsed={<SubagentElapsed agent={subagentGroupTiming(agents)} />}
+          anchor={summaryAnchorRef}
           trigger={
             <CollapsibleTrigger
               aria-label={label}
@@ -155,32 +157,37 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
                   : "text-muted-foreground opacity-55",
               )}
             >
-              <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden>
-                {agents.slice(0, 3).map(({ item, status, remoteChild }) => (
-                  <EnvironmentSubagentAvatar
-                    key={item.id}
-                    environmentId={ctx.activeThreadEnvironmentId}
-                    providerInstanceId={item.providerInstanceId}
-                    driver={item.driver}
-                    remote={remoteChild}
-                    status={agents.length === 1 ? status : undefined}
-                  />
-                ))}
-                {agents.length > 3 ? (
-                  <span className="relative inline-flex size-6 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground ring-2 ring-background">
-                    +{agents.length - 3}
+              <span
+                ref={summaryAnchorRef}
+                className="mr-auto inline-flex min-w-0 items-center gap-2.5 pr-1"
+              >
+                <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden>
+                  {agents.slice(0, 3).map(({ item, status, remoteChild }) => (
+                    <EnvironmentSubagentAvatar
+                      key={item.id}
+                      environmentId={ctx.activeThreadEnvironmentId}
+                      providerInstanceId={item.providerInstanceId}
+                      driver={item.driver}
+                      remote={remoteChild}
+                      status={agents.length === 1 ? status : undefined}
+                    />
+                  ))}
+                  {agents.length > 3 ? (
+                    <span className="relative inline-flex size-6 items-center justify-center rounded-full bg-muted text-3xs font-medium text-muted-foreground ring-2 ring-background">
+                      +{agents.length - 3}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold">{label}</span>
+                  <span
+                    className={cn(
+                      "block truncate text-3xs text-muted-foreground",
+                      summary.active ? "text-info" : summary.failed && "text-destructive",
+                    )}
+                  >
+                    {statusSummary}
                   </span>
-                ) : null}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-xs font-semibold">{label}</span>
-                <span
-                  className={cn(
-                    "block truncate text-3xs text-muted-foreground",
-                    summary.active ? "text-info" : summary.failed && "text-destructive",
-                  )}
-                >
-                  {statusSummary}
                 </span>
               </span>
               <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
