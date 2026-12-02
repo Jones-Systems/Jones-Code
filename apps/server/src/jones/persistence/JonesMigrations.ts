@@ -107,7 +107,8 @@ import JonesMigration0175 from "./Migrations/175_JonesProjectRootRecovery.ts";
 import JonesMigration0176 from "./Migrations/176_JonesAutoAccountBindings.ts";
 import JonesMigration0177 from "./Migrations/177_JonesDirectRemoteChildSends.ts";
 import JonesMigration0178 from "./Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
-import JonesMigration0179 from "./Migrations/179_JonesSlotPools.ts";
+import JonesMigration0179 from "./Migrations/179_JonesThreadLinkMirrorRevision.ts";
+import JonesMigration0180 from "./Migrations/180_JonesSlotPools.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -189,7 +190,8 @@ export const jonesMigrationEntries = [
   [176, "AutoAccountBindings", JonesMigration0176],
   [177, "DirectRemoteChildSends", JonesMigration0177],
   [178, "RemoteAdmissionQuestionAnswers", JonesMigration0178],
-  [179, "SlotPools", JonesMigration0179],
+  [179, "ThreadLinkMirrorRevision", JonesMigration0179],
+  [180, "SlotPools", JonesMigration0180],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

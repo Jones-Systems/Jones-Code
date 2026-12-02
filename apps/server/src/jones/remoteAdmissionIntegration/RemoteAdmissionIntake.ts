@@ -630,7 +630,13 @@ const make = Effect.gen(function* () {
               )
                 continue;
               if (
-                (yield* sql`SELECT 1 FROM jones_remote_admission_attempts WHERE (child_admission_id=${row.id} OR predecessor_admission_id=${row.id}) AND state IN ('prepared','origin_registered','claimed')`)
+                (yield* sql`SELECT 1 FROM jones_remote_admission_attempts AS attempt
+                  WHERE ((child_admission_id=${row.id} OR predecessor_admission_id=${row.id})
+                    AND state IN ('prepared','origin_registered','claimed'))
+                  OR (child_admission_id=${row.id} AND observation_key IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM jones_remote_admission_observation_acks ack
+                    WHERE ack.session_id=attempt.session_id AND ack.kind='retry'
+                      AND ack.observation_key=attempt.observation_key AND ack.admission_id=attempt.child_admission_id))`)
                   .length
               )
                 continue;

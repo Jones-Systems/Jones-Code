@@ -154,10 +154,14 @@ export const makeOriginLookup = (
       (intent.status === "denied" &&
         intent.admission?.firstExactHold === true &&
         (intent.admission.status === "denied" || intent.admission.status === "cancelled"));
+    const closedUnboundLaunch = child === undefined && intent.status === "stopped";
     let receiverThreadId = child?.threadId ?? saved?.threadId ?? null;
     let receiverRunId = child?.runId ?? saved?.runId ?? null;
     const remote =
-      !closedLocally && receiverRunId === null && intent.launchStarted
+      !closedLocally &&
+      !(closedUnboundLaunch && receiverThreadId !== null) &&
+      receiverRunId === null &&
+      intent.launchStarted
         ? yield* receiver(intent).pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
     if (
@@ -172,6 +176,7 @@ export const makeOriginLookup = (
     if (noEffect && receiverThreadId !== null) return { ...unknown, localTask };
     const stopDuty =
       noEffect ||
+      closedUnboundLaunch ||
       child?.stoppedThere === true ||
       (status === null && task !== undefined && child?.stoppedThere !== false)
         ? "none"
