@@ -22,7 +22,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { authorize, assertedBy, type LinkActor } from "./authorization.ts";
+import { authorize, assertedBy, requireLocalLinkThread, type LinkActor } from "./authorization.ts";
 import { linkedThreadIdentity, sameEndpoint } from "./identity.ts";
 import * as Repository from "./repository.ts";
 
@@ -235,17 +235,18 @@ const make = Effect.gen(function* () {
     actor: LinkActor,
     input: LinkedThreadsListInput,
   ): Effect.fn.Return<LinkedThreadsListResult, LinkedThreadsError, ServiceRequirements> {
-    if (actor.type === "linked" && actor.origin === null)
+    const localSubject = input.thread.environmentId === here;
+    if (!localSubject && actor.type === "linked" && actor.origin === null)
       return yield* new LinkedThreadsError({
         reason: "forbidden",
         message: "A linked caller needs a bound origin thread.",
       });
-    // A remote subject is permitted only when this environment holds a touching local copy.
-    if (input.thread.environmentId === here)
-      yield* authorize(actor, here, [input.thread], { read: true });
+    // Local subjects follow environment read access, like thread reads. Foreign subjects use
+    // only touching copies and still require the linked origin and endpoint checks below.
+    if (localSubject) yield* requireLocalLinkThread(input.thread.threadId);
     const limit = input.limit ?? 100;
     const rows = yield* Repository.touching(here, input.thread, limit + 1);
-    if (input.thread.environmentId !== here) {
+    if (!localSubject) {
       if (rows.length === 0)
         return { environmentId: here, links: [], siblings: [], truncated: false };
       for (const row of rows) {
