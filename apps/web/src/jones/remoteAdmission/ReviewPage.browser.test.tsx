@@ -679,11 +679,12 @@ it("shows received timestamp on request cards, supports shift-click range select
         envelope: {
           ...base.envelope,
           payload: {
-            ...base.envelope.payload,
             params: {
               title,
               message: title,
             },
+            invocation: { client: { label: "Synthetic VPS" } },
+            target: { projects: [{ workspaceRoot: "/synthetic/project" }] },
           },
         },
       }),
