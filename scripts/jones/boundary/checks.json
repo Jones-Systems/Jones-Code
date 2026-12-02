@@ -2,6 +2,28 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-mobile-ux-polish",
+      "tests": [
+        "apps/mobile/app.config.test.ts",
+        "apps/mobile/src/connection/storage.test.ts",
+        "apps/mobile/src/features/projects/AddProjectScreen.test.ts",
+        "apps/mobile/src/features/settings/environmentOrder.test.ts",
+        "apps/mobile/src/features/threads/thread-row-emphasis.test.ts",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "packages/client-runtime/src/connection/registry.test.ts",
+        "packages/client-runtime/src/platform/storageDocument.test.ts",
+        "packages/client-runtime/src/state/presentation.test.ts"
+      ],
+      "commands": [
+        "vp test run --no-file-parallelism apps/mobile/app.config.test.ts apps/mobile/src/connection/storage.test.ts apps/mobile/src/features/projects/AddProjectScreen.test.ts apps/mobile/src/features/settings/environmentOrder.test.ts apps/mobile/src/features/threads/thread-row-emphasis.test.ts apps/mobile/src/features/threads/threadListV2.test.ts apps/mobile/src/features/workstreams/listProjection.test.ts apps/mobile/src/jones/mobileOrchestrator/queues.test.ts apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts packages/client-runtime/src/connection/registry.test.ts packages/client-runtime/src/platform/storageDocument.test.ts packages/client-runtime/src/state/presentation.test.ts",
+        "vp run --filter @t3tools/mobile --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-account-auto-routing",
       "tests": [
         "apps/server/src/jones/accountRouting/policy.test.ts",

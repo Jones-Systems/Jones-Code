@@ -1851,15 +1851,15 @@ describe("mobile Workstream projection", () => {
     expect(
       result.filter((item) => item.type === "v2-workstream").map((item) => [item.name, item.count]),
     ).toEqual([
-      ["Delivery", 2],
       ["Unassigned", 1],
+      ["Delivery", 2],
     ]);
     expect(
       result.filter((item) => item.type === "v2-thread").map((item) => key(item.item.thread)),
-    ).toEqual([key(first), key(second), key(otherEnvironment)]);
-    const shortcut = threadJumpTarget(result, "thread.jump.2");
+    ).toEqual([key(otherEnvironment), key(first), key(second)]);
+    const shortcut = threadJumpTarget(result, "thread.jump.3");
     expect(shortcut?.type === "v2-thread" ? shortcut.item.thread : null).toBe(second);
-    const otherShortcut = threadJumpTarget(result, "thread.jump.3");
+    const otherShortcut = threadJumpTarget(result, "thread.jump.1");
     expect(otherShortcut?.type === "v2-thread" ? otherShortcut.item.thread : null).toBe(
       otherEnvironment,
     );
@@ -1941,8 +1941,8 @@ describe("mobile Workstream projection", () => {
     expect(result.filter((item) => item.type === "v2-workstream")).toMatchObject([
       { name: "Delivery", count: 1 },
     ]);
-    expect(result.findIndex((item) => item.type === "v2-working-shelf")).toBe(2);
-    expect(result[3]).toMatchObject({ type: "v2-thread", item: { thread: second } });
+    expect(result[0]).toBe(shelf);
+    expect(result[1]).toMatchObject({ type: "v2-thread", item: { thread: second } });
   });
 
   it("retains native order when grouping is off and keeps the pending and parked tail intact", () => {

@@ -131,8 +131,10 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   useRemoteEnvironmentRuntime: () => ({ connectionState: "connected" }),
   useRemoteConnectionStatus: () => ({
     connectedEnvironments: state.environments.map((environment) => ({
-      environmentId: environment.environmentId,
+      ...environment,
       connectionState: state.connectionStates[environment.environmentId] ?? "connected",
+      connectionError: null,
+      connectionErrorTraceId: null,
     })),
   }),
   useSavedRemoteConnections: () => ({
@@ -931,15 +933,15 @@ describe("local folder path", () => {
     expect(screen.path).toBe("~/b");
   });
 
-  it("keeps a typed path when the default host drops out and comes back", async () => {
+  it("defaults to the first saved host and keeps its typed path across a disconnect", async () => {
     await using screen = mountLocalFolder();
     await screen.render();
-    expect(screen.path).toBe("~/");
+    expect(screen.path).toBe("/work/");
     await screen.type("~/code/app");
 
-    state.connectionStates = { "another-environment": "offline" };
+    state.connectionStates = { environment: "offline" };
     await screen.render();
-    expect(screen.path).toBe("/work/");
+    expect(screen.path).toBe("~/");
 
     state.connectionStates = {};
     await screen.render();

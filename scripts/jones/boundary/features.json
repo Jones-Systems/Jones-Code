@@ -4,6 +4,24 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "mobile-ux-polish",
+      "tests": [
+        "apps/mobile/app.config.test.ts",
+        "apps/mobile/src/connection/storage.test.ts",
+        "apps/mobile/src/features/projects/AddProjectScreen.test.ts",
+        "apps/mobile/src/features/settings/environmentOrder.test.ts",
+        "apps/mobile/src/features/threads/thread-row-emphasis.test.ts",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "packages/client-runtime/src/connection/registry.test.ts",
+        "packages/client-runtime/src/platform/storageDocument.test.ts",
+        "packages/client-runtime/src/state/presentation.test.ts"
+      ],
+      "scope": "Mobile shows the Working shelf at normal emphasis, puts it first, and keeps the settled page at the end. The Orchestrator uses themed sheets and project and environment metadata. Settings reorders the saved catalog while preserving each environment's routes and the live connection instances. Archive and Add Project use the catalog's order. Shared catalog and presentation changes keep persistence and selection in their existing owners. Only the Jones TestFlight iOS Home Screen icon uses the J3 asset."
+    },
+    {
       "id": "account-auto-routing",
       "tests": [
         "apps/server/src/jones/accountRouting/policy.test.ts",
