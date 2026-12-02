@@ -12,14 +12,19 @@ the remote while it is running, even when the app is closed. The last checked ti
 check, including when the commit stays the same. The result becomes stale after five minutes at the
 two-minute interval, or after 12 minutes and 30 seconds at the five-minute interval.
 
-New worktrees using **Default branch** start from the last verified commit. They use a local base
-when a verified commit is unavailable. Choose **Fetch latest now** when a change has just landed and
-you want the worktree to use a fresh remote check. You can also use **Fetch latest now** in the
-project's source-control controls before starting a thread.
+Independent worktrees verify the remote default commit when remote fetching is enabled and you
+leave the base unselected.
+Projects with **Automatic fetch** can also start from the last verified commit. Choose
+**Fetch latest now** to refresh that commit before creating a worktree. A selected branch or commit
+uses the base you chose.
 
 With **Automatically pull** enabled for the project checkout, a successful check can fast-forward
-its clean default branch. A dirty checkout, a different branch, or a branch with local-only
-commits stays as it is.
+its clean default branch. A dirty checkout, a different branch, a missing or empty Git index, or
+a branch with local-only commits stays as it is.
+
+Web and desktop show a grouped notification when an active project is at least 50 commits behind
+or is behind and blocked. Use **Check now** to verify its current state or **Fast-forward** when
+the checkout is safe to update. A verified recovery clears the project from the notification.
 
 ## Review turn changes
 

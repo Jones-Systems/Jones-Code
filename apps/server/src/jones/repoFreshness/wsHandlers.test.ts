@@ -8,13 +8,20 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 
 import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import * as RepoFreshness from "../git/RepoFreshness.ts";
 import * as RepoFreshnessWs from "./wsHandlers.ts";
 
-const methods = [WS_METHODS.vcsGetRepoFreshness, WS_METHODS.vcsRefreshRepoFreshness] as const;
+const methods = [
+  WS_METHODS.vcsGetRepoFreshness,
+  WS_METHODS.vcsRefreshRepoFreshness,
+  WS_METHODS.vcsCheckRepoFreshnessHealth,
+  WS_METHODS.vcsSubscribeRepoFreshnessHealth,
+] as const;
 const group = WsRpcGroup.omit(
   ...Array.from(WsRpcGroup.requests.keys()).filter(
     (
@@ -52,6 +59,15 @@ describe("repository freshness RPC authorization", () => {
       const handlers = group.toLayer(RepoFreshnessWs.make()).pipe(
         Layer.provide(
           Layer.succeed(RepoFreshness.RepoFreshness, {
+            activateWorkspace: () => Effect.void,
+            health: Stream.make([
+              { projectId, projectTitle: "Fixture", checking: false, localDefault: null },
+            ]),
+            checkHealth: (id, action) =>
+              Effect.sync(() => {
+                calls.push([action, id]);
+                return { status: snapshot(id, second), checkout: { status: "updated" } as const };
+              }),
             status: (id) =>
               Effect.sync(() => {
                 calls.push(["status", id]);
@@ -78,6 +94,16 @@ describe("repository freshness RPC authorization", () => {
         requiredPermission: AuthSourceControlWriteScope,
       });
       expect(calls).toEqual([]);
+      expect(
+        yield* reader[WS_METHODS.vcsCheckRepoFreshnessHealth]({
+          projectId,
+          action: "fast-forward",
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthSourceControlWriteScope });
+      const health = yield* reader[WS_METHODS.vcsSubscribeRepoFreshnessHealth]({}).pipe(
+        Stream.runHead,
+      );
+      expect(Option.getOrUndefined(health)).toMatchObject([{ projectId, projectTitle: "Fixture" }]);
       expect(yield* reader[WS_METHODS.vcsGetRepoFreshness]({ projectId })).toMatchObject({
         projectId,
         latestVerified: first,
@@ -98,9 +124,16 @@ describe("repository freshness RPC authorization", () => {
         status: { projectId, latestAttempt: { status: "succeeded", verification: second } },
         checkout: { status: "skipped", reason: "auto-pull-disabled" },
       });
+      expect(
+        yield* writer[WS_METHODS.vcsCheckRepoFreshnessHealth]({
+          projectId,
+          action: "fast-forward",
+        }),
+      ).toMatchObject({ checkout: { status: "updated" } });
       expect(calls).toEqual([
         ["status", projectId],
         ["refresh", projectId],
+        ["fast-forward", projectId],
       ]);
     }),
   );

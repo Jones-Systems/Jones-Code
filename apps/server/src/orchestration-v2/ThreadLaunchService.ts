@@ -458,6 +458,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   const hostAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
   const autoStrategy = yield* AutoLaunchStrategy.make;
   const resolveFreshWorktreeBase = yield* RepoFreshnessLaunch.make();
+  const resolveIndependentBase = yield* RepoFreshnessLaunch.makeIndependent();
+  const activateProject = yield* RepoFreshnessLaunch.makeProjectUse();
   const metadataReads = yield* Effect.serviceOption(ThreadMetadataReads.ThreadMetadataReads);
   // Retain the service's database and lifetime. Lazy legacy construction must
   // not borrow a request fiber's context when it first executes.
@@ -1137,10 +1139,19 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           }).pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         }
         const mode = input.workspaceStrategy.baseFreshness;
-        if (mode === "fetch-now") yield* setupTracker.stageStatus(threadId, "fetch", "running");
+        const independent =
+          mode === undefined &&
+          projectIsRepository &&
+          taskPlan?.hasCustomCreate !== true &&
+          input.workspaceStrategy.baseRef === undefined &&
+          input.workspaceStrategy.startFromOrigin !== false;
+        if (mode === "fetch-now" || independent)
+          yield* setupTracker.stageStatus(threadId, "fetch", "running");
         const freshness =
           mode === undefined
-            ? undefined
+            ? independent
+              ? yield* resolveIndependentBase(input.projectId, input.workspaceStrategy)
+              : undefined
             : yield* resolveFreshWorktreeBase(
                 input.projectId,
                 mode,
@@ -1159,7 +1170,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           yield* setupTracker.stageStatus(
             threadId,
             "fetch",
-            mode === "fetch-now" ? "done" : "skipped",
+            mode !== "verified" ? "done" : "skipped",
             freshness.detail,
           );
         }
@@ -1174,6 +1185,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         let baseRefName = requestedBaseRef;
         const remote =
           projectIsRepository &&
+          freshness === undefined &&
           mode === undefined &&
           input.workspaceStrategy.startFromOrigin === true
             ? yield* git
@@ -1184,7 +1196,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                 .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)))
             : null;
         const shouldFetch = remote !== null;
-        if (mode === undefined) {
+        if (mode === undefined && freshness === undefined) {
           yield* setupTracker.stageStatus(threadId, "fetch", shouldFetch ? "running" : "skipped");
         }
         let fetchedBase = false;
@@ -1216,7 +1228,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               refName: startRef === "-" ? "@{-1}" : startRef,
             })
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId))));
-        if (!recordedBaseResolves && mode === "fetch-now") {
+        if (!recordedBaseResolves && freshness?.status === "selected" && mode !== "verified") {
           const detail =
             "The verified remote commit is no longer available in the project repository.";
           yield* setupTracker.stageStatus(threadId, "fetch", "failed", detail);
@@ -1352,7 +1364,9 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               branch: branch!,
               projectStart: { refName: startRef, baseRefName },
               baseBranch: input.workspaceStrategy.baseRef,
-              startFromOrigin: input.workspaceStrategy.startFromOrigin === true,
+              startFromOrigin:
+                input.workspaceStrategy.startFromOrigin ??
+                input.workspaceStrategy.baseRef === undefined,
               projectCommands: projectCommandsNow,
               projectProgress: {
                 ...progress,
@@ -2437,6 +2451,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         needsAdmission || (resumeAllocation && input.workspaceStrategy.type === "auto")
           ? yield* resolveLaunchProject(input)
           : null;
+      if (project !== null) yield* activateProject(project.workspaceRoot);
       if (
         fixedWorkspace !== undefined &&
         project !== null &&

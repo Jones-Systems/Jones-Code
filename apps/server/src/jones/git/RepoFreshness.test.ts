@@ -110,7 +110,7 @@ it.effect(
 
       // Real Git owns these waits, so they use the live clock; the TestClock stays where it is.
       const SIGNAL_TIMEOUT = "30 seconds";
-      const MAX_TICK_STEPS = 15;
+      const MAX_TICK_STEPS = 35;
       const diagnostics = Effect.gen(function* () {
         const testClockMs = yield* Clock.currentTimeMillis;
         return (
@@ -230,6 +230,18 @@ it.effect(
             commitSha: remoteSha,
           });
           expect(first.checkout).toEqual({ status: "skipped", reason: "wrong-branch" });
+          expect(first.status.localDefault).toMatchObject({
+            branchName: "trunk",
+            aheadCount: 0,
+            behindCount: 1,
+            autoPull: true,
+            blocker: "non_default_branch",
+          });
+          expect(joined.status.localDefault).toMatchObject({
+            behindCount: 1,
+            autoPull: false,
+            blocker: "non_default_branch",
+          });
           expect(joined.checkout).toEqual({ status: "skipped", reason: "auto-pull-disabled" });
           expect(advertisements).toBe(1);
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localSha);
@@ -248,6 +260,41 @@ it.effect(
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localSha);
           expect(advertisements).toBe(2);
           expect(fetches).toBe(1);
+
+          yield* git(repo, "switch", "--detach", localSha);
+          expect(
+            (yield* service.checkHealth(primary.id, "check")).status.localDefault,
+          ).toMatchObject({
+            behindCount: 1,
+            blocker: "detached_head",
+          });
+          yield* git(repo, "switch", "trunk");
+          const index = path.join(repo, ".git", "index");
+          const parkedIndex = path.join(scratch, "saved-index");
+          yield* fs.rename(index, parkedIndex);
+          expect(yield* service.checkHealth(primary.id, "fast-forward")).toMatchObject({
+            checkout: { status: "skipped", reason: "empty-index" },
+            status: { localDefault: { behindCount: 1, blocker: "empty_index_or_no_checkout" } },
+          });
+          expect(yield* fs.exists(index)).toBe(false);
+          expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("base\n");
+          yield* fs.writeFileString(index, "");
+          expect(
+            (yield* service.checkHealth(primary.id, "check")).status.localDefault,
+          ).toMatchObject({
+            blocker: "empty_index_or_no_checkout",
+          });
+          expect(yield* fs.readFileString(index)).toBe("");
+          yield* fs.remove(index);
+          yield* git(repo, "read-tree", "--empty");
+          expect(
+            (yield* service.checkHealth(primary.id, "check")).status.localDefault,
+          ).toMatchObject({
+            behindCount: 1,
+            blocker: "empty_index_or_no_checkout",
+          });
+          expect((yield* git(repo, "ls-files")).stdout).toBe("");
+          yield* fs.rename(parkedIndex, index);
 
           const nestedRefresh = yield* service.refresh(nested.id);
           expect(nestedRefresh.status.latestAttempt?.status).toBe("succeeded");
@@ -274,6 +321,10 @@ it.effect(
             .pipe(Effect.orDie);
           const dirty = yield* service.refresh(primary.id);
           expect(dirty.checkout).toEqual({ status: "skipped", reason: "dirty-checkout" });
+          expect(dirty.status.localDefault).toMatchObject({
+            behindCount: 1,
+            blocker: "dirty_worktree",
+          });
           expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("local edit\n");
           yield* fs.writeFileString(path.join(repo, "tracked"), "base\n");
 
@@ -334,6 +385,7 @@ it.effect(
           const synced = yield* service.refresh(primary.id);
           const syncProcesses = processes - beforeSync.processes;
           expect(synced.checkout).toEqual({ status: "updated" });
+          expect(synced.status.localDefault).toMatchObject({ behindCount: 0, blocker: null });
           expect(advertisements - beforeSync.advertisements).toBe(1);
           expect(fetches - beforeSync.fetches).toBe(0);
           expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("remote\n");
@@ -355,8 +407,8 @@ it.effect(
           expect({ launchProcesses, syncProcesses, unchangedProcesses }).toMatchInlineSnapshot(`
             {
               "launchProcesses": 18,
-              "syncProcesses": 33,
-              "unchangedProcesses": 29,
+              "syncProcesses": 35,
+              "unchangedProcesses": 31,
             }
           `);
           expect(unchanged.latestVerified).toMatchObject({
@@ -369,9 +421,11 @@ it.effect(
 
           yield* git(repo, "commit", "--allow-empty", "-m", "local commit");
           const localCommit = (yield* git(repo, "rev-parse", "HEAD")).stdout.trim();
-          expect((yield* service.refresh(primary.id)).checkout).toEqual({
-            status: "skipped",
-            reason: "local-commits",
+          expect(yield* service.refresh(primary.id)).toMatchObject({
+            checkout: { status: "skipped", reason: "local-commits" },
+            status: {
+              localDefault: { aheadCount: 1, behindCount: 0, blocker: "diverged_or_ahead" },
+            },
           });
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localCommit);
           // The scheduled case starts from the verified parent, leaving the local commit on a fixture branch.
@@ -379,12 +433,14 @@ it.effect(
           yield* git(repo, "switch", "feature");
           yield* git(repo, "branch", "--force", "trunk", remoteSha);
           yield* git(repo, "switch", "trunk");
+          // Age the manual evidence before pushing the scheduled commit and enabling the scheduler,
+          // and let any active-project refresh started by the jump finish before snapshotting counts.
+          yield* TestClock.adjust("120 seconds");
+          yield* awaitRefreshesIdle("active checks started by the 120 second jump to finish");
           yield* fs.writeFileString(path.join(updater, "tracked"), "scheduled\n");
           yield* git(updater, "commit", "-am", "scheduled remote advance");
           yield* git(updater, "push", "origin", "trunk");
           const scheduledSha = (yield* git(updater, "rev-parse", "HEAD")).stdout.trim();
-          // Age the manual evidence before enabling the scheduler, so its first tick must fetch.
-          yield* TestClock.adjust("120 seconds");
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [primary.id]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 120 },
@@ -406,6 +462,10 @@ it.effect(
           const failed = (yield* service.refresh(primary.id)).status;
           expect(failed.latestAttempt?.status).toBe("failed");
           expect(failed.latestVerified).toEqual(scheduledStatus.latestVerified);
+          expect(failed.localDefault).toEqual({
+            ...scheduledStatus.localDefault,
+            blocker: "fetch_or_auth_failed",
+          });
 
           yield* settings.updateSettings({
             projectSettingsOverrides: {
@@ -499,6 +559,7 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
             identity,
             checkoutIdentity: cwd,
             remoteName: "origin",
+            inspectCheckout: () => Effect.succeed({ aheadCount: 0, behindCount: 0, blocker: null }),
             updateCheckout: (_verified, authorize) =>
               Effect.gen(function* () {
                 expect(yield* authorize).toBeNull();
@@ -523,6 +584,12 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
 
       yield* TestClock.adjust("120 seconds");
       expect(checked.map(({ target }) => target)).toEqual([first, other, first]);
+
+      const service = yield* RepoFreshness.RepoFreshness;
+      yield* service.checkForLaunch(off);
+      yield* TestClock.adjust("330 seconds");
+      expect(checked.filter(({ target }) => target === off)).toHaveLength(2);
+      expect(synced).not.toContain(off);
     }).pipe(Effect.provide(RepoFreshness.layer.pipe(Layer.provide(layers))));
   }),
 );
