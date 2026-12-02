@@ -528,6 +528,7 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
   const strategy =
     projectSettings !== undefined &&
     requestedStrategy?.type === "worktree" &&
+    requestedStrategy.baseRef === undefined &&
     requestedStrategy.startFromOrigin === undefined
       ? {
           ...requestedStrategy,
