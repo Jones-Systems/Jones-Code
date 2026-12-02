@@ -7,6 +7,22 @@ import { minimalWorkerEnvironment } from "../../../apps/server/src/jones/serverC
 import { qualificationDecision, requiredNativePredicates } from "./qualificationResult.mjs";
 import { baselineLimits, baselineUsable, nativeBaselineOptions } from "./calibration.mjs";
 import { runnerMacHelper, startMacResourceSampler } from "./macos-resource-sampler.mjs";
+
+function formatFailure(cause, ancestors = new Set()) {
+  const message = String(cause);
+  if (!(cause instanceof Error)) return message;
+  if (ancestors.has(cause)) return `${message} [circular cause]`;
+  ancestors.add(cause);
+  const details =
+    cause instanceof AggregateError
+      ? cause.errors.map((error) => `- ${formatFailure(error, ancestors)}`)
+      : [];
+  if (cause.cause !== undefined)
+    details.push(`Caused by: ${formatFailure(cause.cause, ancestors)}`);
+  ancestors.delete(cause);
+  return [message, ...details.map((detail) => `  ${detail.replaceAll("\n", "\n  ")}`)].join("\n");
+}
+
 const [manifestPath, output, profile, baselinePath] = process.argv.slice(2);
 if (
   !manifestPath ||
@@ -134,7 +150,7 @@ try {
         scratch,
         cleanupProved,
         ...(resourceObserver ? { resourceObserver } : {}),
-        error: String(cause),
+        error: formatFailure(cause),
       },
       null,
       2,

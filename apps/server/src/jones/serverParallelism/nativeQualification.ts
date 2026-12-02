@@ -740,7 +740,7 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
     shutdownProved = true;
     options.onShutdown?.();
   };
-  try {
+  const measure = async () => {
     // All 8N keys are synthetic and bounded. The first 4N stay resident together.
     for (let key = 0; key < 8 * count; key++) {
       const cwd = NodePath.join(directory, `workspace-${key}`);
@@ -1215,25 +1215,36 @@ async function runWithSearchProbe(options: NativeQualificationOptions, probes: S
           : []),
       ],
     };
+  };
+
+  const [measurement] = await Promise.allSettled([measure()]);
+  const failures = new Set<unknown>();
+  if (measurement.status === "rejected") failures.add(measurement.reason);
+  clearTimeout(deadline);
+  controller.abort();
+  options.signal?.removeEventListener("abort", abort);
+  await finalizeNativeGenerationEvidence(generationEvidence, shutdown).catch((cause: unknown) => {
+    failures.add(cause);
+  });
+  // Keep sampling throughout teardown. An uncertain retirement throws and
+  // cannot produce a successful complete report.
+  stopped = true;
+  samplingController.abort();
+  try {
+    await sampler;
+    await resourceTail;
+    // Drain only reads already admitted by the full collector, after workload/retirement.
+    if (options.diagnostic) await Promise.all(pendingDiagnosticReads);
+  } catch (cause) {
+    failures.add(cause);
   } finally {
-    clearTimeout(deadline);
-    controller.abort();
-    options.signal?.removeEventListener("abort", abort);
-    try {
-      await finalizeNativeGenerationEvidence(generationEvidence, shutdown);
-    } finally {
-      // Keep sampling throughout teardown. An uncertain retirement throws and
-      // cannot produce a successful complete report.
-      stopped = true;
-      samplingController.abort();
-      await sampler;
-      await resourceTail;
-      // Drain only reads already admitted by the full collector, after workload/retirement.
-      if (options.diagnostic) await Promise.all(pendingDiagnosticReads);
-      monitor.disable();
-      finishPhase();
-    }
-    // Fixture removal is the invoking harness owner's duty after reading the report.
-    // Uncertain retirement must preserve the journal and fixture for reconciliation.
+    monitor.disable();
+    finishPhase();
   }
+  // Fixture removal is the invoking harness owner's duty after reading the report.
+  // Uncertain retirement must preserve the journal and fixture for reconciliation.
+  if (failures.size > 1)
+    throw new AggregateError(failures, "Native qualification and teardown failed");
+  if (measurement.status === "fulfilled" && failures.size === 0) return measurement.value;
+  throw failures.values().next().value;
 }
