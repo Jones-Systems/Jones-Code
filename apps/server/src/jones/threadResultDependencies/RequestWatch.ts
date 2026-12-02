@@ -94,8 +94,15 @@ const make = Effect.gen(function* () {
               // The first request read may have preceded subscription; repeat it below.
               yield* Queue.offer(triggers, undefined);
             }
+            const admissionStatus = admission?.status;
             let observation: ThreadRequestObservation["observation"] =
-              admission?.status === "dispatching" ? "admission_dispatching" : "admission_held";
+              admissionStatus === "held" || admissionStatus === "evaluating"
+                ? "admission_held"
+                : admissionStatus === "passed" ||
+                    admissionStatus === "approved" ||
+                    admissionStatus === "dispatching"
+                  ? "admission_dispatching"
+                  : "delivery_unknown";
             let state: ThreadRequestObservation["state"] = "pending";
             let outcome: ThreadRequestObservation["outcome"] = null;
             let result: string | null = null;
@@ -217,7 +224,7 @@ const make = Effect.gen(function* () {
               outcome = admission.status === "denied" ? "refused" : "withdrawn";
               result =
                 admission.status === "denied"
-                  ? "The receiving owner declined admission."
+                  ? "The receiving environment refused admission."
                   : "The receiving request was withdrawn.";
             } else if (admission?.outcome !== undefined && admission.outcome !== null) {
               state = "answered";
@@ -231,7 +238,7 @@ const make = Effect.gen(function* () {
               state = "not_sent";
               outcome = "not_sent";
               result = "The operation was fenced before a request or admission was accepted.";
-            } else if (!admission) observation = "delivery_unknown";
+            }
             const value = {
               state,
               request: row ?? null,

@@ -11,6 +11,7 @@ import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/s
 import * as NodeCrypto from "node:crypto";
 import {
   OrchestratorMcpFailure,
+  AuthOrchestrationOperateScope,
   CommandId,
   ProjectId,
   ThreadId,
@@ -220,7 +221,7 @@ const pending = (record: RemoteAdmissionRecord) =>
         : "remote_admission_pending",
     message:
       record.status === "denied"
-        ? "The receiving owner declined this request."
+        ? "The receiving environment refused this request."
         : record.status === "cancelled"
           ? "The remote request was withdrawn."
           : "This request needs input from the receiving owner.",
@@ -232,6 +233,7 @@ const decodeRemoteAdmissionReceiverPolicyJson = Schema.decodeEffect(
 );
 const decodeOrchestratorMcpFailure = Schema.decodeUnknownEffect(OrchestratorMcpFailure);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -288,21 +290,31 @@ const make = Effect.gen(function* () {
         : Effect.fail(intakeError("linked_environments_disabled")),
     );
   };
-  // Database-only guard. Invoked within the claim writer while settings is already held.
-  const currentAuthority = Effect.fn("RemoteAdmissionIntake.currentAuthority")(function* (
-    record: RemoteAdmissionRecord,
+  const senderCanWrite = Effect.fn("RemoteAdmissionIntake.senderCanWrite")(function* (
+    client: McpInvocationContext.McpClientCaller,
   ) {
-    const { invocation } = unpack(record);
-    const client = invocation.client;
-    if (!client) return { authorized: false, currentPolicy: yield* policy() };
+    if (client.access === "read-only") return false;
     const rows = yield* sql<{
       scopes: string;
     }>`SELECT scopes FROM auth_sessions WHERE session_id=${client.sessionId}
       AND subject='mcp-client' AND method='bearer-access-token' AND revoked_at IS NULL AND expires_at>${yield* nowIso}`;
     const scopes: unknown = rows[0] ? decodeJson(rows[0].scopes) : [];
-    const authorized = Array.isArray(scopes) && scopes.includes("orchestration:operate");
+    return Array.isArray(scopes) && scopes.includes(AuthOrchestrationOperateScope);
+  });
+  // Runs within the review or claim writer while settings is already held.
+  const currentAuthority = Effect.fn("RemoteAdmissionIntake.currentAuthority")(function* (
+    record: RemoteAdmissionRecord,
+  ) {
+    const { invocation } = unpack(record);
+    const client = invocation.client;
+    if (
+      !client ||
+      client.sessionId !== record.envelope.identity.clientId ||
+      !(yield* senderCanWrite(client))
+    )
+      return yield* new RemoteAdmission.RemoteAdmissionSenderUnauthorized({});
     yield* assertUnfenced(client.sessionId, record.idempotencyKey);
-    if (authorized) yield* validateTarget(record);
+    yield* validateTarget(record);
     const attemptsAvailable = yield* presence("jones_remote_admission_attempts");
     const child =
       attemptsAvailable &&
@@ -313,7 +325,7 @@ const make = Effect.gen(function* () {
     const managedAuthority =
       Option.isSome(recoveryEvidence) && (yield* recoveryEvidence.value.authorize(record));
     return {
-      authorized: authorized && childAllowed && managedAuthority,
+      authorized: childAllowed && managedAuthority,
       currentPolicy: yield* policy(),
     };
   });
@@ -422,7 +434,6 @@ const make = Effect.gen(function* () {
     const { params, invocation } = unpack(record);
     if (invocation.client)
       yield* assertUnfenced(invocation.client.sessionId, record.idempotencyKey);
-    yield* validateTarget(record);
     const commandId = dispatchCommandId(record.id);
     const claim = yield* withSettings(() =>
       sql.withTransaction(
@@ -457,16 +468,28 @@ const make = Effect.gen(function* () {
             currentPolicy: record.envelope.receiverPolicy,
             checkCurrentAuthority: (current) =>
               currentAuthority(current).pipe(
-                Effect.mapError(
-                  (cause) => new RemoteAdmission.RemoteAdmissionPersistenceError({ cause }),
+                Effect.mapError((cause) =>
+                  isSenderUnauthorized(cause)
+                    ? cause
+                    : new RemoteAdmission.RemoteAdmissionPersistenceError({ cause }),
                 ),
               ),
           });
-          if (claimed.claimed && (yield* presence("jones_remote_admission_attempts")))
-            yield* sql`UPDATE jones_remote_admission_attempts SET state='claimed' WHERE child_admission_id=${record.id} AND state='origin_registered'`;
+          if (hasAttempt) {
+            if (claimed.claimed)
+              yield* sql`UPDATE jones_remote_admission_attempts SET state='claimed' WHERE child_admission_id=${record.id} AND state='origin_registered'`;
+            else if (claimed.record.status === "denied")
+              yield* sql`UPDATE jones_remote_admission_attempts SET state='refused',terminal_at=${yield* nowIso}
+                WHERE child_admission_id=${record.id} AND state='origin_registered'`;
+          }
           return claimed;
         }),
       ),
+    ).pipe(
+      Effect.catchTags({
+        RemoteAdmissionPersistenceError: (error) =>
+          Effect.fail(isOrchestratorMcpFailure(error.cause) ? error.cause : error),
+      }),
     );
     if (!claim.claimed) {
       // Claimed by a process that has since stopped: close it with a recorded failure
@@ -697,9 +720,14 @@ const make = Effect.gen(function* () {
             code: "orchestration_error",
             message: "The receiving operation is unavailable.",
           });
-        const current = yield* policy();
         if (!invocation.client) return yield* handler(params, invocation);
         const client = invocation.client;
+        if (!(yield* senderCanWrite(client)))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: new RemoteAdmission.RemoteAdmissionSenderUnauthorized({}).message,
+          });
+        const current = yield* policy();
         // An answer occupies one slot per authenticated caller and destination
         // question. The admission digest binds the answer bytes to that slot.
         const question = linkedQuestion(operation, params, invocation);
@@ -993,7 +1021,7 @@ const make = Effect.gen(function* () {
               if (input.decision === "approve") {
                 const authority = yield* currentAuthority(existing);
                 if (!authority.authorized)
-                  return yield* new RemoteAdmission.RemoteAdmissionForbidden({});
+                  return yield* new RemoteAdmission.RemoteAdmissionPolicyChanged({});
                 if (stable(existing.envelope.receiverPolicy) !== stable(authority.currentPolicy))
                   return yield* new RemoteAdmission.RemoteAdmissionPolicyChanged({});
               }

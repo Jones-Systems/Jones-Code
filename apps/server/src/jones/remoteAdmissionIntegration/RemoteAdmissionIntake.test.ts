@@ -13,6 +13,8 @@ import {
   RuntimeRequestId,
   AuthAdministrativeScopes,
   EnvironmentId,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
   ProviderInstanceId,
   RemoteAdmissionSnapshot,
   publicRemoteAdmission,
@@ -35,9 +37,14 @@ import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import { Tool, Toolkit } from "effect/ai";
 import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
-import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as CommandReceipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import migrateCommandReceipts from "../../persistence/Migrations/002_OrchestrationCommandReceipts.ts";
 import migrateCore from "../persistence/Migrations/116_JonesRemoteAdmission.ts";
@@ -172,6 +179,73 @@ const input = {
   prompt: "Implement a synthetic change",
   runtimeMode: "full-access",
 };
+
+it.effect("read-only linked writes are refused at the MCP admission boundary", () => {
+  let evaluations = 0;
+  const fixtureLayer = fixture(() =>
+    Effect.sync(() => {
+      evaluations++;
+      return hold;
+    }),
+  );
+  const probe = {
+    success: Schema.Struct({}),
+    failure: OrchestratorMcpFailure,
+    failureMode: "return" as const,
+    dependencies: [McpInvocationContext, ThreadManagement.ThreadManagementService],
+  };
+  const toolkit = Toolkit.make(
+    Tool.make("t3_thread_send", { ...probe, parameters: OrchestratorMcpThreadSendInput }),
+    Tool.make("t3_environment_preferences_update", {
+      ...probe,
+      parameters: Schema.Struct({ newWorktreesStartFromOrigin: Schema.Boolean }),
+    }),
+  );
+  const handlers = McpToolAccess.HandlersLayer.layer(
+    McpToolAccess.toLayer(toolkit, {
+      t3_thread_send: McpToolAccess.writesThreads(
+        (input) => [input.threadId],
+        () => Effect.die("A read-only send must not dispatch"),
+      ),
+      t3_environment_preferences_update: McpToolAccess.writesEnvironment(() =>
+        Effect.die("A read-only preferences update must not dispatch"),
+      ),
+    }),
+  ).pipe(
+    Layer.provideMerge(fixtureLayer),
+    Layer.provideMerge(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+    Layer.provide(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThreadShell: () => Effect.succeed(null) }),
+    ),
+  );
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE auth_sessions SET scopes='["orchestration:read"]' WHERE session_id='remote'`;
+    yield* enable(yield* Intake.RemoteAdmissionIntake);
+    const tools = yield* toolkit;
+    const send = { threadId: "destination", message: "Review" };
+    const sends = yield* Effect.forEach([send, { ...send, awaitResult: true }], (params) =>
+      tools
+        .handle("t3_thread_send", params)
+        .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+    );
+    const preferences = yield* tools
+      .handle("t3_environment_preferences_update", { newWorktreesStartFromOrigin: true })
+      .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption));
+    for (const { result } of [...sends, preferences]) {
+      expect(result).toMatchObject({ code: "capability_denied" });
+      expect(result).not.toHaveProperty("remoteAdmission");
+    }
+    expect(evaluations).toBe(0);
+    expect(yield* sql`SELECT id FROM jones_remote_admissions`).toHaveLength(0);
+  }).pipe(
+    Effect.provide(handlers),
+    Effect.provideService(McpInvocationContext, {
+      ...invocation,
+      client: { ...invocation.client!, access: "read-only" },
+    }),
+  );
+});
 
 it.effect(
   "enabled policy rejects unsupported instance/model without changing the saved selection",
@@ -1384,6 +1458,8 @@ it.effect("B1-10: operation, session and namespace still select independent admi
   let evaluations = 0;
   return Effect.gen(function* () {
     const intake = yield* Intake.RemoteAdmissionIntake;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO auth_sessions VALUES('another-session','mcp-client','bearer-access-token','["orchestration:operate"]',NULL,'2099-01-01T00:00:00.000Z')`;
     yield* enable(intake);
     intake.register("t3_thread_launch", () => Effect.die("held"), target);
     intake.register("t3_thread_send", () => Effect.die("held"), target);
