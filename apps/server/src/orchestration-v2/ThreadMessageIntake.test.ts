@@ -72,6 +72,24 @@ const layerFailingDispatch = (captured: OrchestrationV2ServerCommand[]) =>
 
 const NOW = DateTime.makeUnsafe("2026-09-13T00:00:00.000Z");
 
+it.effect("public dispatch refuses a receiver-owned linked question command ID", () =>
+  Effect.gen(function* () {
+    const captured: OrchestrationV2ServerCommand[] = [];
+    const rejected = yield* dispatchCommand({
+      type: "runtime-request.respond",
+      commandId: CommandId.make("command:linked-question-answer:reserved"),
+      threadId: ThreadId.make("thread-answer"),
+      requestId: RuntimeRequestId.make("request-1"),
+      answers: { q: ["Independent answer"] },
+    }).pipe(Effect.provide(layerFailingDispatch(captured)), Effect.flip);
+    expect(rejected).toMatchObject({
+      _tag: "OrchestratorCommandRejectedError",
+      cause: expect.stringContaining("reserved"),
+    });
+    expect(captured).toEqual([]);
+  }).pipe(Effect.provide(layerIntakeTest)),
+);
+
 const answeredRespondEvents = (input: {
   readonly threadId: ThreadId;
   readonly requestId: string;

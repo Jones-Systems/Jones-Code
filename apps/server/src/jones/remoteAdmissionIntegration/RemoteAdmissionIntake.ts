@@ -1,7 +1,11 @@
 import { terminalLaunchResult } from "./recordedResult.ts";
 import { encodeJson, decodeJson } from "./json.ts";
 import { admissionRequestKey } from "./RequestKey.ts";
-import { LinkedQuestionAnswerCommand, questionAnswerCommandId } from "./QuestionAnswerCommand.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  makeQuestionAnswerStore,
+  questionAnswerCommandId,
+} from "./QuestionAnswerCommand.ts";
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Hashes and IDs bind durable receiving intents.
 import * as NodeCrypto from "node:crypto";
@@ -9,6 +13,7 @@ import {
   OrchestratorMcpFailure,
   CommandId,
   ProjectId,
+  ThreadId,
   RemoteAdmissionReceiverPolicy,
   publicRemoteAdmission,
   type RemoteAdmissionPublicStatus,
@@ -121,8 +126,18 @@ const linkedQuestion = (operation: string, params: Params, invocation: Invocatio
   typeof params.threadId === "string" &&
   typeof params.requestId === "string" &&
   params.answers !== undefined
-    ? { threadId: params.threadId, requestId: params.requestId }
+    ? { threadId: ThreadId.make(params.threadId), requestId: params.requestId }
     : undefined;
+const questionAnswerBinding = (
+  record: RemoteAdmissionRecord,
+  params: Params,
+  invocation: Invocation,
+) => {
+  const question = linkedQuestion(record.envelope.operation, params, invocation);
+  return question === undefined || record.envelope.target.threadId !== question.threadId
+    ? undefined
+    : { ...question, admissionId: record.id, bindingDigest: record.bindingDigest };
+};
 const storedScope = (invocation: Invocation) => ({
   environmentId: invocation.environmentId,
   capabilities: [...invocation.capabilities].sort(),
@@ -227,6 +242,7 @@ const make = Effect.gen(function* () {
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const admissions = yield* RemoteAdmission.RemoteAdmission;
   const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
+  const questionAnswers = makeQuestionAnswerStore(sql);
   const recoveryEvidence = yield* Effect.serviceOption(ReceiverRecoveryEvidence);
   const recovery = Option.isSome(recoveryEvidence)
     ? makeRecoveryStore(sql, admissions, recoveryEvidence.value)
@@ -321,20 +337,24 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const now = yield* nowIso;
         const { params, invocation } = unpack(record);
-        const question = linkedQuestion(record.envelope.operation, params, invocation);
+        const question = questionAnswerBinding(record, params, invocation);
+        const sequence =
+          question !== undefined && record.commandId === dispatchCommandId(record.id)
+            ? yield* questionAnswers.sequence(question)
+            : undefined;
         const receipt =
-          question !== undefined &&
-          record.envelope.target.threadId === question.threadId &&
-          record.commandId === dispatchCommandId(record.id)
-            ? yield* receipts.getByCommandId(questionAnswerCommandId(record))
+          question !== undefined && sequence !== undefined
+            ? yield* receipts.getByCommandId(questionAnswerCommandId(question))
             : Option.none();
         const answered =
           question !== undefined &&
+          sequence !== undefined &&
           Option.isSome(receipt) &&
           receipt.value.status === "accepted" &&
           receipt.value.threadId === question.threadId &&
-          receipt.value.commandType === "runtime-request.respond"
-            ? { sequence: receipt.value.resultSequence }
+          receipt.value.commandType === "runtime-request.respond" &&
+          receipt.value.resultSequence === sequence
+            ? { sequence }
             : null;
         const launchResult =
           record.envelope.operation === "t3_thread_launch"
@@ -456,12 +476,10 @@ const make = Effect.gen(function* () {
       return yield* pending(claim.record);
     }
     claimedHere.add(record.id);
-    // The answer handler writes an orchestration receipt that survives loss of this result.
-    const answerCommand = linkedQuestion(record.envelope.operation, params, invocation)
-      ? questionAnswerCommandId(record)
-      : undefined;
+    // The linked answer commits proof of this admission with its orchestration receipt.
+    const answerBinding = questionAnswerBinding(claim.record, params, invocation);
     const outcome = yield* handler(params, invocation).pipe(
-      Effect.provideService(LinkedQuestionAnswerCommand, answerCommand),
+      Effect.provideService(LinkedQuestionAnswerCommand, answerBinding),
       Effect.map((value) => ({ ok: true, value })),
       Effect.catchIf(Schema.is(OrchestratorMcpFailure), (error) =>
         Effect.succeed({ ok: false, value: error }),
@@ -632,6 +650,7 @@ const make = Effect.gen(function* () {
             if (ids.length === PRUNE_BATCH_SIZE) break;
           }
           if (!ids.length) return 0;
+          yield* questionAnswers.prune(ids);
           yield* sql`DELETE FROM jones_remote_admission_results WHERE admission_id IN ${sql.in(ids)}`;
           yield* sql`DELETE FROM jones_remote_admissions WHERE id IN ${sql.in(ids)}`;
           return ids.length;

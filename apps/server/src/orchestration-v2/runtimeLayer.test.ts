@@ -55,6 +55,11 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
+import {
+  LinkedQuestionAnswerCommand,
+  makeQuestionAnswerStore,
+  questionAnswerCommandId,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 
 import { createAttachmentId } from "../attachmentStore.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -2780,6 +2785,63 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         .pipe(Effect.result);
       assert.equal(duplicate._tag, "Failure");
       assert.equal((yield* orchestrator.getThreadProjection(threadId)).messages.length, 1);
+    }),
+  );
+
+  it.effect("commits a linked question binding atomically with its accepted answer", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("runtime-linked-question");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("runtime-linked-question-create"),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        projectId: ProjectId.make("runtime-linked-question-project"),
+        title: "Linked question",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const { requestId } = yield* seedPendingQuestion(threadId, null, { type: "message" });
+      const binding = {
+        admissionId: "linked-question-fixture",
+        bindingDigest: "a".repeat(64),
+        threadId,
+        requestId,
+      };
+      const commandId = questionAnswerCommandId(binding);
+      const respond = orchestrator
+        .dispatch({
+          type: "runtime-request.respond",
+          commandId,
+          threadId,
+          requestId,
+          answers: { color: "Blue", sizes: [] },
+        })
+        .pipe(Effect.provideService(LinkedQuestionAnswerCommand, binding));
+      yield* sql`CREATE TEMP TRIGGER reject_question_proof
+        BEFORE INSERT ON jones_remote_admission_question_answers
+        BEGIN SELECT RAISE(ABORT, 'injected proof write failure'); END`;
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          assert.equal((yield* respond.pipe(Effect.result))._tag, "Failure");
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(projection.runtimeRequests[0]?.status, "pending");
+          assert.deepEqual(
+            yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id = ${commandId}`,
+            [],
+          );
+        }),
+        sql`DROP TRIGGER reject_question_proof`.pipe(Effect.orDie),
+      );
+      const accepted = yield* respond;
+      assert.equal(yield* makeQuestionAnswerStore(sql).sequence(binding), accepted.sequence);
+      assert.equal((yield* respond).sequence, accepted.sequence);
     }),
   );
 

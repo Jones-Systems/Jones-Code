@@ -5,6 +5,7 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ThreadLaunchError,
   ProjectId,
+  RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -30,6 +31,29 @@ const command = (key: string) => ({
   createdBy: "user" as const,
   creationSource: "web" as const,
 });
+
+it.effect("public dispatch cannot claim delivery from a receiver-owned question receipt", () =>
+  Effect.gen(function* () {
+    const receipts = yield* Receipts.CommandReceiptStoreV2;
+    const input = {
+      type: "runtime-request.respond" as const,
+      commandId: CommandId.make("command:linked-question-answer:reserved"),
+      threadId,
+      requestId: RuntimeRequestId.make("request"),
+      answers: { question: ["Independent answer"] },
+    };
+    yield* receipts.insertIfAbsent({
+      commandId: input.commandId,
+      threadId,
+      commandType: input.type,
+      acceptedAt: yield* DateTime.now,
+      resultSequence: 1,
+      status: "accepted",
+      error: null,
+    });
+    assert.equal((yield* dispatchDeliveryEvidence(receipts, input)).status, "rejected");
+  }).pipe(Effect.provide(layer)),
+);
 
 it.effect("only an exact typed durable dispatch receipt classifies acceptance or rejection", () =>
   Effect.gen(function* () {

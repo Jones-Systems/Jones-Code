@@ -10,6 +10,7 @@ import {
   AuthSessionId,
   CommandId,
   ProjectId,
+  RuntimeRequestId,
   AuthAdministrativeScopes,
   EnvironmentId,
   ProviderInstanceId,
@@ -42,6 +43,7 @@ import migrateCommandReceipts from "../../persistence/Migrations/002_Orchestrati
 import migrateCore from "../persistence/Migrations/116_JonesRemoteAdmission.ts";
 import migrateIntegration from "../persistence/Migrations/118_JonesRemoteAdmissionIntegration.ts";
 import migrateResults from "../persistence/Migrations/133_JonesThreadResultDependencies.ts";
+import migrateQuestionAnswers from "../persistence/Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
 import { isRemoteAdmissionOwner } from "./owner.ts";
@@ -59,7 +61,11 @@ import {
 } from "../remoteDelegation/LaunchFences.ts";
 import { recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 import { claimTrackingLayer, ReceiverClaimTracker } from "./ClaimTracker.ts";
-import { LinkedQuestionAnswerCommand } from "./QuestionAnswerCommand.ts";
+import {
+  LinkedQuestionAnswerCommand,
+  makeQuestionAnswerStore,
+  questionAnswerCommandId,
+} from "./QuestionAnswerCommand.ts";
 
 const providers = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
   getInstance: (id) =>
@@ -1777,11 +1783,12 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
 );
 
-it.effect.each(["linked", "independent"] as const)(
+it.effect.each(["linked", "independent", "unproven reserved identity"] as const)(
   "receiver restart checks the exact receipt after a %s question response committed",
   (answeredBy) =>
     Effect.gen(function* () {
       yield* migrateCommandReceipts;
+      yield* migrateQuestionAnswers;
       const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
       const sql = yield* SqlClient.SqlClient;
       yield* sql`ALTER TABLE orchestration_command_receipts
@@ -1790,7 +1797,7 @@ it.effect.each(["linked", "independent"] as const)(
       const answer = {
         action: "respond",
         threadId,
-        requestId: "question",
+        requestId: RuntimeRequestId.make("question"),
         answers: { one: ["answer"] },
       };
       const sequence = 37;
@@ -1816,13 +1823,22 @@ it.effect.each(["linked", "independent"] as const)(
             "t3_pending_request",
             () =>
               Effect.gen(function* () {
-                const commandId = yield* LinkedQuestionAnswerCommand;
-                expect(commandId).toBeDefined();
+                const binding = (yield* LinkedQuestionAnswerCommand)!;
+                expect(binding).toMatchObject({ threadId, requestId: answer.requestId });
+                const reservedId = questionAnswerCommandId(binding);
                 const committed =
-                  answeredBy === "linked"
-                    ? commandId!
-                    : CommandId.make("command:independent-answer");
-                expect(yield* recordResponse(committed).pipe(Effect.orDie)).toBe(true);
+                  answeredBy === "independent"
+                    ? CommandId.make("command:independent-answer")
+                    : reservedId;
+                yield* sql
+                  .withTransaction(
+                    Effect.gen(function* () {
+                      expect(yield* recordResponse(committed)).toBe(true);
+                      if (answeredBy === "linked")
+                        yield* makeQuestionAnswerStore(sql).record(binding, sequence);
+                    }),
+                  )
+                  .pipe(Effect.orDie);
                 return yield* Effect.interrupt;
               }),
             target,

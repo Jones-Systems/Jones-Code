@@ -2099,7 +2099,7 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
 );
 
 it.effect(
-  "replaying an unbound cancel after late binding and credential reissue sends one Stop",
+  "each cancel key used before binding sends one Stop when retried after the parent credential is reissued",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2127,6 +2127,8 @@ it.effect(
         const cancel = { taskId: task.id, clientRequestId: "original-unbound-cancel" };
         const first = yield* a.call("task_cancel", cancel, original);
         expect(first.structuredContent).toEqual({ taskId: task.id, status: "cancel_requested" });
+        const second = { ...cancel, clientRequestId: "new-unbound-cancel" };
+        expect((yield* a.call("task_cancel", second, original)).isError).toBe(true);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(launching);
         yield* stoppedThere(a, task.id, null);
@@ -2142,12 +2144,12 @@ it.effect(
         expect(binding?.stoppedThere).toBe(true);
         expect(binding?.stopCount).toBeUndefined();
         expect(yield* Ref.get(thread.interrupted)).toBe(1);
-        yield* a.call(
-          "task_cancel",
-          { ...cancel, clientRequestId: "new-unbound-cancel" },
-          reissued,
-        );
+        const retried = yield* a.call("task_cancel", second, reissued);
+        expect(retried.isError, JSON.stringify(retried.content)).toBe(false);
         yield* stoppedThere(a, task.id, 1);
+        expect((yield* a.call("task_cancel", second, reissued)).structuredContent).toEqual(
+          retried.structuredContent,
+        );
         expect(yield* Ref.get(thread.interrupted)).toBe(2);
       }),
     ).pipe(Effect.provide(makeParentRegistry)),
@@ -3860,6 +3862,52 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
       // The result here is still the cancel's.
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("cancel during a runless launch park reaches the original remote run", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const parking = yield* Deferred.make<void>();
+      const finishPark = yield* Deferred.make<void>();
+      const a = yield* makeLaptop(
+        database,
+        offers,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          onReconciliationHold: Deferred.succeed(parking, undefined).pipe(
+            Effect.andThen(Deferred.await(finishPark)),
+          ),
+        },
+      );
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Ref.set(thread.runless, true);
+      const launch = yield* delegateToBox(a).pipe(Effect.forkChild);
+      yield* Deferred.await(parking);
+      const { subagents } = yield* a.threads.getThreadRecords(parentThreadId, ["subagents"]);
+      const [task] = subagents;
+      expect(task?.remoteChild).toBeUndefined();
+      yield* Ref.set(thread.runless, false);
+      const cancel = yield* a.call("task_cancel", { taskId: task!.id });
+      expect(cancel.isError, JSON.stringify(cancel.content)).toBe(false);
+      yield* Deferred.succeed(finishPark, undefined);
+      yield* Fiber.join(launch);
+      yield* stoppedThere(a, task!.id, null);
+      expect(yield* Ref.get(thread.stops)).toEqual(["thread.stop", "delegated-tasks"]);
+      expect(yield* Ref.get(thread.launchCalls)).toHaveLength(1);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

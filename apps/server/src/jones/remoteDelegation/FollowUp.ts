@@ -648,7 +648,7 @@ export const make = Effect.gen(function* () {
         if (closed) return;
       }
     }
-    yield* reconcile(intent);
+    return yield* reconcile(intent);
   });
   const resumeStopped = Effect.fn("RemoteFollowUp.resumeStopped")(function* (taskId: NodeId) {
     const intent = yield* store.byTask(taskId);
@@ -682,13 +682,12 @@ export const make = Effect.gen(function* () {
       for (const row of yield* store.pending) {
         if ((!row.launchStarted && row.launched === null) || row.taskId === null) continue;
         if (now - Date.parse(row.createdAt) < olderThanMs) continue;
-        yield* recoverOne(row).pipe(Effect.ignore);
-        const task = yield* taskFor(row).pipe(Effect.orElseSucceed(() => undefined));
-        if (
-          task?.remoteChild !== undefined &&
-          (task.result === null || task.remoteChild.stoppedThere === false)
-        )
-          bound.push({ parentThreadId: row.envelope.request.parentThreadId, taskId: task.id });
+        const recovered = yield* recoverOne(row).pipe(Effect.orElseSucceed(() => undefined));
+        if (recovered?.taskId !== undefined)
+          bound.push({
+            parentThreadId: row.envelope.request.parentThreadId,
+            taskId: recovered.taskId,
+          });
       }
       return bound;
     }),

@@ -18,6 +18,7 @@ import type {
   RecordedAppThread,
   RecordedStoredEvent,
 } from "../../orchestration-v2/RecordedTypes.ts";
+import { isQuestionAnswerCommandId } from "../remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 
 type ReceiptReader = Pick<Receipts.CommandReceiptStoreV2["Service"], "getByCommandId">;
 type EventReader = Pick<EventSink.EventSinkV2["Service"], "readByCommandId">;
@@ -241,6 +242,10 @@ export const dispatchDeliveryEvidence = Effect.fn("jones.orchestration.dispatchD
       threadId,
       status: "unknown",
     };
+    // Public dispatch refuses this namespace before commit. The receiver's own
+    // receipt cannot be evidence for the caller's rejected attempt.
+    if (isQuestionAnswerCommandId(command.commandId))
+      return { ...unknown, status: "rejected" } satisfies DispatchDeliveryEvidence;
     return yield* receipts.getByCommandId(command.commandId).pipe(
       Effect.map((receipt): DispatchDeliveryEvidence =>
         Option.isSome(receipt) &&
