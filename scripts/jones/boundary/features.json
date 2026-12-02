@@ -1733,6 +1733,11 @@
       "scope": "Automatic CI wall-time capture, complete disjoint shard aggregation and read-only reuse of validated main-run weights. One selection applies to every shard; checked-in fallback preserves legacy semantics. Eight shards are the default; manual six through nine selections retain complete discovery. Current-head job receipts expose the per-job budget."
     },
     {
+      "id": "web-shard-weights",
+      "tests": ["apps/web/src/jones/testShards/weightedWebShardSequencer.test.ts"],
+      "scope": "The existing six Web shards independently balance discovered Chromium and unit files with checked-in CI timing means. The shard union retains every discovered file once across checkout paths and iteration orders. Removed paths are ignored and unrecorded files use their project's median. The normal unsharded and explicit file-shuffle paths use Vitest's default sequencing."
+    },
+    {
       "id": "provider-update-trust",
       "tests": [
         "apps/server/src/jones/provider/authFleetClaudeMaintenance.test.ts",
