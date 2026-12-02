@@ -72,6 +72,7 @@ const makeFixture = Effect.gen(function* () {
   let blockPark = false;
   let blockLookup = false;
   let shellOnly = false;
+  let shellCancellation: "closed" | "unknown" | undefined;
   let blockLaunch = false;
   let withdrawals = 0;
   const withdrew = yield* Deferred.make<void>();
@@ -229,6 +230,11 @@ const makeFixture = Effect.gen(function* () {
             } as never;
           }
           if (tool.name === "t3_delegated_launch_lookup") {
+            if (unreachable)
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Synthetic unreachable",
+              });
             assert.isFalse(options?.recordLinkMetadata);
             assert.deepEqual<unknown>(input, {
               wireRequestId: forwardedRequestId(
@@ -244,6 +250,13 @@ const makeFixture = Effect.gen(function* () {
               yield* Deferred.succeed(lookupEntered, undefined);
               yield* Deferred.await(releaseLookup);
             }
+            if (shellCancellation !== undefined)
+              return {
+                state: "created",
+                projectId: result.projectId,
+                threadId: result.threadId,
+                runId: null,
+              } as never;
             return {
               state: remoteExecutions > 0 ? "created" : "unknown",
               projectId: result.projectId,
@@ -262,6 +275,8 @@ const makeFixture = Effect.gen(function* () {
                 code: "orchestration_error",
                 message: "Synthetic unreachable",
               });
+            if (shellCancellation !== undefined)
+              return { state: shellCancellation, projectId: result.projectId } as never;
             if (remoteExecutions > 0)
               return {
                 state: "started",
@@ -365,6 +380,9 @@ const makeFixture = Effect.gen(function* () {
     releaseLookup,
     shellOnly: () => {
       shellOnly = true;
+    },
+    shellCancellation: (state: NonNullable<typeof shellCancellation>) => {
+      shellCancellation = state;
     },
     blockPark: () => {
       blockPark = true;
@@ -1287,6 +1305,73 @@ it.effect.each(["submission", "background recovery"] as const)(
       assert.deepEqual(stops, [RunId.make("remote:run")]);
       assert.equal(fixture.getObservations(), 1);
       yield* active.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["closed", "closed offline", "unresolved"] as const)(
+  "lookup preserves a cancelled shell with %s receiver evidence across reconstruction",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.shellOnly();
+      fixture.shellCancellation(scenario === "unresolved" ? "unknown" : "closed");
+      fixture.blockPark();
+      const scope: McpThreadInvocationScope = {
+        ...envelope.scope,
+        capabilities: new Set(["orchestration"]),
+        client: undefined,
+        issuedAt: 0,
+      };
+      const exactEnvelope: Store.IntentEnvelope = {
+        ...envelope,
+        launch: {
+          ...envelope.launch,
+          delegatedFrom: {
+            environmentId: scope.environmentId,
+            threadId: scope.thread.threadId,
+            title: "Parent",
+          },
+        },
+      };
+      const active = yield* fixture.create();
+      const submission = yield* active.lifecycle
+        .submit(commandId, {}, exactEnvelope)
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(fixture.parked);
+      assert.isNull((yield* fixture.store.get(commandId))?.launched?.runId);
+      yield* active.lifecycle.cancelPending(fixture.getTask(), cancelId);
+      yield* Deferred.succeed(fixture.releasePark, undefined);
+      yield* Fiber.join(submission);
+      yield* TestClock.adjust("1 second");
+      yield* active.close;
+
+      assert.equal(
+        (yield* fixture.store.get(commandId))?.status,
+        scenario === "unresolved" ? "pending" : "stopped",
+      );
+      assert.equal(fixture.getObservations(), 1);
+      if (scenario === "closed offline") fixture.unreachable(true);
+      const rebuilt = yield* fixture.create();
+      const launches = fixture.getCounts().launches;
+      assert.deepEqual(
+        yield* rebuilt.lifecycle.lookup(scope, {
+          clientRequestId: "exact-key",
+          environmentId: envelope.environmentId,
+        }),
+        {
+          outcome: "confirmed",
+          localTask: {
+            taskId: derive.delegatedTaskNode({ commandId }),
+            terminalStatus: "cancelled",
+          },
+          receiverThreadId: ThreadId.make("remote:child"),
+          receiverRunId: null,
+          stopDuty: scenario === "unresolved" ? "owed" : "none",
+        },
+      );
+      assert.equal(fixture.getCounts().launches, launches);
+      assert.equal(fixture.getObservations(), 1);
+      yield* rebuilt.close;
     }).pipe(Effect.provide(layer)),
 );
 

@@ -29,6 +29,7 @@ export interface LinkRow {
   readonly updated_at: string;
   readonly accepted_at: string | null;
   readonly removed_at: string | null;
+  readonly mutation_revision: number;
 }
 export const storageFailure = () =>
   new LinkedThreadsError({ reason: "not_found", message: "Linked thread storage is unavailable." });

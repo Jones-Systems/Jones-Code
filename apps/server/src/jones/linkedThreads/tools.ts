@@ -125,7 +125,7 @@ export const threadLinkHandler = Access.writesThreads(
           mirror: { state: "local" as const, environmentId: null },
         };
       }
-      let result: import("@t3tools/contracts").LinkedThreadMutationResult;
+      let result: Links.LinkMutation;
       if (input.action === "link") {
         if (input.kind === undefined || input.from === undefined || input.to === undefined)
           return yield* invalid("Link requires kind, from and to.");
@@ -178,7 +178,6 @@ export const threadLinkHandler = Access.writesThreads(
           })
           .pipe(Effect.mapError(mcpFailure));
       }
-      const outcome = result.outcome;
       const mirrorInput: typeof ThreadLinkToolInput.Type = {
         action: input.action,
         kind: result.link.kind === "launch" ? undefined : result.link.kind,
@@ -187,32 +186,13 @@ export const threadLinkHandler = Access.writesThreads(
         linkId: result.link.linkId,
       };
       const mirror = yield* mirrorLink(scope, result.link, mirrorInput, forwarding);
-      if (mirror.state !== "local" && actor.type !== "linked") {
-        if (input.action === "unlink")
-          result = yield* links
-            .unlink(actor, { linkId: result.link.linkId, reverse: mirror.state })
-            .pipe(Effect.mapError(mcpFailure));
-        else if (input.action === "accept")
-          result = yield* links
-            .accept(actor, {
-              from: result.link.from,
-              to: result.link.to,
-              linkId: result.link.linkId,
-              reverse: mirror.state,
-            })
-            .pipe(Effect.mapError(mcpFailure));
-        else if (result.link.kind !== "launch")
-          result = yield* links
-            .link(actor, {
-              kind: result.link.kind,
-              from: result.link.from,
-              to: result.link.to,
-              basis: "manual",
-              reverse: mirror.state,
-            })
-            .pipe(Effect.mapError(mcpFailure));
-      }
-      return { action: input.action, ...result, outcome, mirror };
+      const link =
+        mirror.state !== "local" && actor.type !== "linked"
+          ? yield* links
+              .recordMirrorStatus({ mutation: result, reverse: mirror.state })
+              .pipe(Effect.mapError(mcpFailure))
+          : undefined;
+      return { action: input.action, link: link ?? result.link, outcome: result.outcome, mirror };
     }),
 );
 export const threadHandoffHandler = Access.startsOrContinuesThreads(

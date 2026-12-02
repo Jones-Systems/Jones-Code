@@ -363,32 +363,28 @@ const make = Effect.gen(function* () {
         ...(launch === undefined ? {} : { launch }),
         detail: `Delivery was ${delivery}; the continuation was not recorded: ${recorded.failure.message}`,
       };
-    let link: LinkedThreadLink = recorded.success.link;
+    let link: LinkedThreadLink | null = recorded.success.link;
     const mirror = yield* mirrorLink(
       scope,
       link,
       { action: "link", kind: "continuation", basis: "handoff", from: link.from, to: link.to },
       forwarding,
     );
-    if (mirror.state !== "local")
-      link = (yield* links
-        .link(actor, {
-          kind: "continuation",
-          from: link.from,
-          to: link.to,
-          basis: "handoff",
-          reverse: mirror.state,
-          handoff,
-        })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-          ),
-        )).link;
+    if (mirror.state !== "local") {
+      const updated = yield* links
+        .recordMirrorStatus({ mutation: recorded.success, reverse: mirror.state })
+        .pipe(Effect.result);
+      if (updated._tag === "Success") link = updated.success ?? null;
+      else
+        detail = `Delivery was ${delivery}; mirror status could not be recorded: ${updated.failure.message}`;
+    }
     return {
       handoff,
-      handoffText: renderThreadHandoff({ handoff, linkId: link.linkId, message: input.message }),
+      handoffText: renderThreadHandoff({
+        handoff,
+        linkId: link?.linkId ?? null,
+        message: input.message,
+      }),
       destination,
       link,
       mirror,
