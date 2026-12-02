@@ -504,6 +504,17 @@ const make = Effect.gen(function* () {
   const forgeFailure = (error: { readonly message: string }) =>
     new PullRequestForgeError({ detail: error.message, cause: error });
 
+  const addressedRepository = Effect.fn("PullRequestsToolkit.addressedRepository")(function* (
+    repository: string,
+    host: string | undefined,
+  ) {
+    const checkout = yield* pullRequests
+      .addressedRepository(repository, host)
+      .pipe(Effect.mapError(forgeFailure));
+    if (checkout === undefined) return yield* new PullRequestProjectNotFoundError({ repository });
+    return checkout;
+  });
+
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
     ref: PullRequestRef,
@@ -603,8 +614,12 @@ const make = Effect.gen(function* () {
   });
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
-  const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
-    const thread = yield* requireThread(PullRequestForgeError, undefined);
+  const locate = Effect.fn("PullRequestsToolkit.locate")(function* (
+    input: ThreadPullRequestInput,
+    requested?: ThreadId,
+    host?: string,
+  ) {
+    const thread = yield* requireThread(PullRequestForgeError, requested);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
@@ -626,7 +641,11 @@ const make = Effect.gen(function* () {
         : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
     const named =
       input.number !== undefined
-        ? { number: input.number, repository: input.repository ?? branchRepository }
+        ? {
+            number: input.number,
+            repository: input.repository ?? branchRepository,
+            host,
+          }
         : branchPullRequest === null
           ? null
           : { number: branchPullRequest.number, repository: branchPullRequest.repository };
@@ -644,6 +663,33 @@ const make = Effect.gen(function* () {
       if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
     }
     return { thread, project, target, ref };
+  });
+
+  const locateForRead = Effect.fn("PullRequestsToolkit.locateForRead")(function* (
+    input: ThreadPullRequestInput & Pick<PullRequestTargetInput, "threadId" | "host">,
+  ) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    if (
+      (input.threadId ?? scope.thread?.threadId) === undefined &&
+      input.repository !== undefined &&
+      input.number !== undefined
+    ) {
+      yield* McpInvocationContext.requireMcpCapability("pull-requests");
+      const { project, host } = yield* addressedRepository(input.repository, input.host);
+      const target = yield* resolveTarget({ ...input, host }, project);
+      return {
+        target,
+        ref: {
+          projectId: project.id,
+          host: target.host,
+          repository: target.repository,
+          number: target.number,
+        },
+        cwd: project.workspaceRoot,
+      };
+    }
+    const { thread, project, target, ref } = yield* locate(input, input.threadId, input.host);
+    return { target, ref, cwd: thread.worktreePath ?? project.workspaceRoot };
   });
 
   const identityOf = (target: ResolvedTarget) => ({
@@ -1078,7 +1124,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const cursor =
           input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
-        const { thread, project, target, ref } = yield* locate(input);
+        const { cwd, target, ref } = yield* locateForRead(input);
         // A cursor continues the one section it came from, with that read's options.
         const sections: ReadonlyArray<PullRequestReadSection> =
           cursor === undefined
@@ -1095,22 +1141,24 @@ const make = Effect.gen(function* () {
             : input.includeResolved === true;
         return {
           ...identityOf(target),
-          ...(yield* readSections(
-            ref,
-            thread.worktreePath ?? project.workspaceRoot,
-            sections,
-            includeResolved,
-            cursor,
-          )),
+          ...(yield* readSections(ref, cwd, sections, includeResolved, cursor)),
         };
       }),
     ),
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined);
+        const repository = input.repository;
+        const selection = yield* repository === undefined
+          ? requireThread(PullRequestForgeError, input.threadId).pipe(
+              Effect.map((thread) => ({ projectId: thread.projectId, host: input.host })),
+            )
+          : McpInvocationContext.requireMcpCapability("pull-requests").pipe(
+              Effect.andThen(addressedRepository(repository, input.host)),
+              Effect.map(({ project, host }) => ({ projectId: project.id, host, repository })),
+            );
         const listed = yield* pullRequests
           .list({
-            projectId: thread.projectId,
+            ...selection,
             state: input.state ?? "open",
             involvement: input.involvement ?? "all",
             limit: input.limit ?? 30,

@@ -690,6 +690,21 @@
       "commands": ["node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"]
     },
     {
+      "id": "linked-readonly-inspection",
+      "tests": [
+        "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
+        "apps/server/src/pullRequest/PullRequestService.test.ts",
+        "apps/server/src/jones/linkedThreads/LinkedThreads.test.ts",
+        "apps/server/src/jones/linkedThreads/forwarding.test.ts",
+        "apps/server/src/jones/linkedThreads/registration.test.ts"
+      ],
+      "commands": [
+        "cd apps/server && vp test run src/mcp/toolkits/pullRequests/handlers.test.ts src/pullRequest/PullRequestService.test.ts src/jones/linkedThreads/LinkedThreads.test.ts src/jones/linkedThreads/forwarding.test.ts src/jones/linkedThreads/registration.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "native-stack-projection-order",
       "tests": [
         "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",

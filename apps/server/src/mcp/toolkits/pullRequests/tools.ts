@@ -635,9 +635,12 @@ export const MergePullRequestResult = Schema.Struct({
 export type MergePullRequestResult = typeof MergePullRequestResult.Type;
 
 const ReadPullRequestTool = Tool.make("pull_request_read", {
-  description: "Read a PR's state and check counts. `include` adds detail.",
+  description:
+    "Read a PR's state and check counts. `include` adds detail. Outside a thread, pass `threadId` or `repository` and `number` (with `host` if needed).",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
+    threadId: PullRequestTargetInput.fields.threadId,
+    host: Schema.optional(TrimmedNonEmptyString),
     include: Schema.optional(
       Schema.Array(PullRequestReadSection).annotate({
         description: "threads: unresolved review threads.",
@@ -658,9 +661,13 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
 const ListPullRequestsTool = Tool.make("pull_request_list", {
-  description: "List PRs in this thread's repository, recently updated first.",
+  description:
+    "List PRs recently updated first. Select a `repository` (with `host` if needed), or use `threadId` or the calling thread to select a project.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: PullRequestTargetInput.fields.threadId,
+    repository: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(TrimmedNonEmptyString),
     state: Schema.optional(PullRequestListState.annotate({ description: "Default: open." })),
     involvement: Schema.optional(PullRequestInvolvement),
     query: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
