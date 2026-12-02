@@ -182,7 +182,7 @@ it("colors CPU and RAM separately while either can raise the host background", a
       }),
     );
     const bubble = container.querySelector('[role="img"]');
-    expect(bubble?.textContent).toBe(`VPS · ${cpuUsagePercent}% · ${availablePercent}`);
+    expect(bubble?.textContent).toBe(`VPS · ${cpuUsagePercent}% · ${availablePercent} GiB avail`);
     expect(bubble?.querySelector("[data-host-cpu]")?.className).toContain(`text-${cpuColor}-`);
     expect(bubble?.querySelector("[data-host-ram]")?.className).toContain(`text-${ramColor}-`);
     expect(bubble?.className).toContain(`bg-${background}-500/`);
@@ -207,7 +207,7 @@ it("clears the previous environment immediately and ignores its late sample afte
   };
   const oldReceive = receive;
   await act(async () => oldReceive(sample));
-  expect(container.querySelector('[role="img"]')?.textContent).toBe("VPS · 23% · 4");
+  expect(container.querySelector('[role="img"]')?.textContent).toBe("VPS · 23% · 4 GiB avail");
   await act(
     async () =>
       await root.rerender(
