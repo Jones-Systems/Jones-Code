@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -9,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -328,6 +330,70 @@ it.effect("keeps a transaction failure when rolling back one failed snapshot", (
     assert.isTrue(Exit.isFailure(exit));
     if (Exit.isFailure(exit)) assert.strictEqual(Cause.squash(exit.cause), transactionError);
   }),
+);
+
+it.effect("aborts a shared commit if rolling back a failed snapshot's savepoint fails", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE snapshots(id INTEGER)`;
+    const firstCommit = yield* Deferred.make<void>();
+    const releaseFirst = yield* Deferred.make<void>();
+    let commits = 0;
+    let savepoints = 0;
+    const transaction = (work: Effect.Effect<void, ProviderCommitBatch.CommitBatchError>) =>
+      sql
+        .withTransaction(work)
+        .pipe(
+          Effect.mapError((cause) =>
+            ProviderCommitBatch.isCommitBatchError(cause)
+              ? cause
+              : new ProviderCommitBatch.CommitBatchError({ cause }),
+          ),
+        );
+    const coordinator = yield* ProviderCommitBatch.make(
+      (work) =>
+        Effect.gen(function* () {
+          if (commits++ === 0) {
+            yield* Deferred.succeed(firstCommit, undefined);
+            yield* Deferred.await(releaseFirst);
+          }
+          yield* transaction(work);
+        }),
+      true,
+      (work) => transaction(Effect.sync(() => ++savepoints).pipe(Effect.andThen(work))),
+    );
+    const seed = yield* coordinator
+      .consume(Stream.make(event(0)), () => Effect.void, Effect.succeed(false))
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* Deferred.await(firstCommit);
+    const affected = yield* coordinator
+      .consume(
+        Stream.make(event(1), event(2)),
+        (snapshot) =>
+          Effect.gen(function* () {
+            if (snapshot.type !== "message.updated") return;
+            if (snapshot.message.id === MessageId.make("message:1")) {
+              yield* sql`INSERT INTO snapshots VALUES (1)`;
+              return;
+            }
+            yield* sql`INSERT INTO snapshots VALUES (2)`;
+            // Drop both same-depth savepoints so rollback cannot fall back to the earlier job.
+            yield* sql`RELEASE SAVEPOINT effect_sql_1`;
+            yield* sql`RELEASE SAVEPOINT effect_sql_1`;
+            return yield* Effect.fail("invalid snapshot");
+          }),
+        Effect.succeed(false),
+      )
+      .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }));
+    yield* TestClock.adjust(0);
+    yield* Deferred.succeed(releaseFirst, undefined);
+    yield* Fiber.join(seed);
+    assert.isTrue(Exit.isFailure(yield* Fiber.join(affected)));
+    assert.equal(savepoints, 2);
+    assert.deepEqual(yield* sql`SELECT id FROM snapshots`, []);
+    yield* sql.withTransaction(sql`INSERT INTO snapshots VALUES (3)`);
+    assert.deepEqual(yield* sql`SELECT id FROM snapshots`, [{ id: 3 }]);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.effect(

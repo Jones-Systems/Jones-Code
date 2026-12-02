@@ -40,6 +40,12 @@ const readerDiagnostic = vi.hoisted(() => ({
   port: undefined as NodeWorkerThreads.MessagePort | undefined,
   gate: undefined as SharedArrayBuffer | undefined,
 }));
+type WriterFault = "begin-reply" | "unknown-begin-reply" | "posted-update" | "rollback" | "close";
+const writerDiagnostic = vi.hoisted(() => ({
+  config: undefined as
+    | { fault: WriterFault; port: NodeWorkerThreads.MessagePort; gate: Int32Array }
+    | undefined,
+}));
 const workerTerminals = vi.hoisted(
   () =>
     new WeakMap<
@@ -118,6 +124,78 @@ __readerPrototype.prepare = function (sql, ...args) {
               readerDiagnostic: { port: readerDiagnostic.port, gate: readerDiagnostic.gate },
             },
             transferList: [...(options?.transferList ?? []), readerDiagnostic.port],
+          },
+        ];
+      }
+      if (writerDiagnostic.config && args[1]?.workerData?.requireWal === false) {
+        const [source, options] = args;
+        const diagnostic = writerDiagnostic.config;
+        const prelude = `
+const __writer = require("node:worker_threads").workerData.writerDiagnostic;
+const __parent = require("node:worker_threads").parentPort;
+const __sqlite = require("node:sqlite").DatabaseSync.prototype;
+const __failBegin = __writer.fault === "begin-reply" || __writer.fault === "unknown-begin-reply";
+const __postReply = __parent.postMessage.bind(__parent);
+if (__writer.fault === "unknown-begin-reply") {
+  __parent.postMessage = (reply) => {
+    if (reply.error?.message === "BEGIN stepped before its reply failed") delete reply.isTransaction;
+    __postReply(reply);
+  };
+}
+const __wait = (event) => {
+  __writer.port.postMessage(event);
+  Atomics.wait(__writer.gate, 0, 0);
+};
+const __prepareWriter = __sqlite.prepare;
+let __failedBegin = false;
+__sqlite.prepare = function (sql, ...args) {
+  const statement = Reflect.apply(__prepareWriter, this, [sql, ...args]);
+  if (__failBegin && sql === "BEGIN IMMEDIATE" && !__failedBegin) {
+    const run = statement.run.bind(statement);
+    statement.run = (...params) => {
+      __failedBegin = true;
+      run(...params);
+      this.exec("INSERT INTO entries VALUES ('abandoned')");
+      throw new Error("BEGIN stepped before its reply failed");
+    };
+  }
+  if (__writer.fault === "posted-update" && sql.includes("__paused_writer__")) {
+    const run = statement.run.bind(statement);
+    statement.run = (...params) => {
+      const result = run(...params);
+      __wait("posted-update");
+      return result;
+    };
+  }
+  return statement;
+};
+const __execWriter = __sqlite.exec;
+__sqlite.exec = function (sql, ...args) {
+  if (sql === "ROLLBACK") {
+    if (__failBegin) __wait("reset-start");
+    if (__writer.fault === "rollback" || __writer.fault === "close") {
+      throw new Error("synthetic full ROLLBACK failure");
+    }
+  }
+  return Reflect.apply(__execWriter, this, [sql, ...args]);
+};
+const __closeWriter = __sqlite.close;
+let __closeFailed = false;
+__sqlite.close = function () {
+  if (__writer.fault === "close" && !__closeFailed) {
+    __closeFailed = true;
+    throw new Error("synthetic writer closure failure");
+  }
+  __closeWriter.call(this);
+  Atomics.add(__writer.gate, 1, 1);
+};
+`;
+        args = [
+          prelude + String(source),
+          {
+            ...options,
+            workerData: { ...options?.workerData, writerDiagnostic: diagnostic },
+            transferList: [...(options?.transferList ?? []), diagnostic.port],
           },
         ];
       }
@@ -785,6 +863,44 @@ const withFileClient = <A, E>(
       return yield* setup(yield* SqlClient.SqlClient, filename);
     }).pipe(Effect.provide(SqliteClient.layer({ filename, readerWorker: true, ...options })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+const withWriterFault = <A, E>(
+  fault: WriterFault,
+  use: (
+    sql: SqlClient.SqlClient,
+    probe: { event: Effect.Effect<string>; release: Effect.Effect<void>; closed: () => number },
+  ) => Effect.Effect<A, E>,
+) =>
+  Effect.gen(function* () {
+    const { port1, port2 } = new NodeWorkerThreads.MessageChannel();
+    const gate = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+    const release = Effect.sync(() => {
+      Atomics.store(gate, 0, 1);
+      Atomics.notify(gate, 0);
+    });
+    const event = Effect.callback<string>((resume) => {
+      const receive = (message: string) => resume(Effect.succeed(message));
+      port1.once("message", receive);
+      return Effect.sync(() => {
+        port1.off("message", receive);
+      });
+    });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        writerDiagnostic.config = undefined;
+        port1.close();
+        port2.close();
+      }),
+    );
+    writerDiagnostic.config = { fault, port: port2, gate };
+    return yield* withFileClient(
+      (sql) =>
+        use(sql, { event, release, closed: () => Atomics.load(gate, 1) }).pipe(
+          Effect.ensuring(release),
+        ),
+      { writerWorker: true, readerWorker: false, checkpointWorker: false },
+    );
+  }).pipe(Effect.scoped);
 
 it.effect.each([{ readerFailureMode: "fallback" }, { readerFailureMode: "fail" }] as const)(
   "recovers a timed-out reader after cleanup and coalesces concurrent retries ($readerFailureMode)",
@@ -2097,6 +2213,155 @@ it.effect("Jones pooled reads retain every ordered bigint across upstream chunk 
       }),
     { readerPool: readerPoolOptions(2), readerFailureMode: "fail" },
   ),
+);
+
+it.effect.each(["transaction", "standalone"] as const)(
+  "cleans up a failed BEGIN reply before a queued %s write",
+  (kind) =>
+    withWriterFault(kind === "transaction" ? "begin-reply" : "unknown-begin-reply", (sql, probe) =>
+      Effect.gen(function* () {
+        yield* sql`CREATE TABLE entries(name TEXT)`;
+        const writer = startedWorkers.at(-1)!;
+        using posts = vi.spyOn(writer, "postMessage");
+        const failed = yield* Effect.forkChild(
+          sql.withTransaction(Effect.die("BEGIN must fail before the body")).pipe(Effect.exit),
+          { startImmediately: true },
+        );
+        assert.equal(
+          yield* Effect.raceFirst(probe.event, Fiber.await(failed).pipe(Effect.as("lease ended"))),
+          "reset-start",
+        );
+        const before = posts.mock.calls.length;
+        const insert = sql`INSERT INTO entries VALUES ('queued')`;
+        const queued = yield* Effect.forkChild(
+          kind === "transaction" ? sql.withTransaction(insert) : insert,
+          { startImmediately: true },
+        );
+        assert.isUndefined(queued.pollUnsafe());
+        assert.equal(posts.mock.calls.length, before);
+        yield* probe.release;
+        const exit = yield* Fiber.join(failed);
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          const failure = Cause.squash(exit.cause);
+          assert.isTrue(SqlError.isSqlError(failure));
+          if (SqlError.isSqlError(failure))
+            assert.equal(
+              (failure.reason.cause as Error).message,
+              "BEGIN stepped before its reply failed",
+            );
+        }
+        yield* Fiber.join(queued);
+        yield* sql.withTransaction(sql`INSERT INTO entries VALUES ('later')`);
+        assert.deepEqual(yield* sql`SELECT name FROM entries ORDER BY rowid`, [
+          { name: "queued" },
+          { name: "later" },
+        ]);
+      }),
+    ),
+);
+
+it.effect("drains an interrupted writer request before rolling back and releasing its lease", () =>
+  withWriterFault("posted-update", (sql, probe) =>
+    Effect.gen(function* () {
+      yield* sql`CREATE TABLE entries(name TEXT)`;
+      yield* sql`INSERT INTO entries VALUES ('original')`;
+      const running = yield* Effect.forkChild(
+        sql.withTransaction(sql`UPDATE entries SET name = 'abandoned' /* __paused_writer__ */`),
+        { startImmediately: true },
+      );
+      assert.equal(yield* probe.event, "posted-update");
+      const interrupted = yield* Effect.forkChild(Fiber.interrupt(running), {
+        startImmediately: true,
+      });
+      const queued = yield* Effect.forkChild(sql`INSERT INTO entries VALUES ('queued')`, {
+        startImmediately: true,
+      });
+      assert.isUndefined(interrupted.pollUnsafe());
+      assert.isUndefined(queued.pollUnsafe());
+      yield* probe.release;
+      yield* Fiber.join(interrupted);
+      yield* Fiber.join(queued);
+      assert.deepEqual(yield* sql`SELECT name FROM entries ORDER BY rowid`, [
+        { name: "original" },
+        { name: "queued" },
+      ]);
+    }),
+  ),
+);
+
+it.effect("reopens the handle after failed rollback and restores writer pragmas", () =>
+  withWriterFault("rollback", (sql, probe) =>
+    Effect.gen(function* () {
+      const pragmas = [
+        ["foreign_keys", "ON", 1],
+        ["synchronous", "NORMAL", 1],
+        ["busy_timeout", "173", 173],
+        ["checkpoint_fullfsync", "ON", 1],
+        ["temp_store", "MEMORY", 2],
+        ["journal_size_limit", "16777216", 16777216],
+        ["wal_autocheckpoint", "23", 23],
+      ] as const;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      for (const [name, value] of pragmas) yield* sql.unsafe(`PRAGMA ${name} = ${value}`);
+      yield* sql`CREATE TABLE parent(id INTEGER PRIMARY KEY)`;
+      yield* sql`CREATE TABLE entries(id INTEGER REFERENCES parent(id))`;
+      const entries = sql`SELECT id FROM entries`;
+      assert.deepEqual(yield* entries, []);
+      const writer = startedWorkers.at(-1);
+      const failure = yield* sql
+        .withTransaction(
+          sql`INSERT INTO parent VALUES (7)`.pipe(
+            Effect.andThen(sql`INSERT INTO entries VALUES (7)`),
+            Effect.andThen(Effect.fail("original transaction failure")),
+          ),
+        )
+        .pipe(Effect.flip);
+      assert.equal(failure, "original transaction failure");
+      assert.equal(probe.closed(), 1);
+      assert.strictEqual(startedWorkers.at(-1), writer);
+      assert.deepEqual(yield* entries, []);
+      assert.deepEqual(yield* sql`PRAGMA journal_mode`.values, [["wal"]]);
+      for (const [name, , expected] of pragmas)
+        assert.deepEqual(yield* sql.unsafe(`PRAGMA ${name}`).values, [[expected]], name);
+      assert.equal(
+        (yield* sql`INSERT INTO entries VALUES (7)`.pipe(Effect.flip)).reason._tag,
+        "ConstraintError",
+      );
+      yield* sql.withTransaction(
+        sql`INSERT INTO parent VALUES (7)`.pipe(
+          Effect.andThen(sql`INSERT INTO entries VALUES (7)`),
+        ),
+      );
+      assert.deepEqual(yield* entries, [{ id: 7 }]);
+    }),
+  ),
+);
+
+it.effect(
+  "fences the writer and preserves the transaction failure when old handle closure fails",
+  () =>
+    withWriterFault("close", (sql, probe) =>
+      Effect.gen(function* () {
+        yield* sql`CREATE TABLE entries(name TEXT)`;
+        const failure = yield* sql
+          .withTransaction(
+            sql`INSERT INTO entries VALUES ('abandoned')`.pipe(
+              Effect.andThen(Effect.fail("original transaction failure")),
+            ),
+          )
+          .pipe(Effect.flip);
+        assert.equal(failure, "original transaction failure");
+        assert.equal(probe.closed(), 0);
+        const standalone = yield* sql`INSERT INTO entries VALUES ('fenced')`.pipe(Effect.flip);
+        assert.equal(standalone.reason._tag, "ConnectionError");
+        assert.strictEqual(
+          yield* sql.withTransaction(Effect.die("writer must stay fenced")).pipe(Effect.flip),
+          standalone,
+        );
+        assert.equal(probe.closed(), 0);
+      }),
+    ),
 );
 
 it.effect(
