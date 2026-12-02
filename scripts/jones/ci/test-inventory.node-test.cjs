@@ -282,6 +282,26 @@ test("workflow registration comes from a test runner's arguments, not a path men
   assert.deepEqual(check("      - run: python3 -B tools/check.test.py", "tools/check.test.py"), []);
 });
 
+test("folded workflow blocks preserve shell command boundaries", () => {
+  const check = (lines) =>
+    problemsFor({ ...base, ".github/workflows/ci.yml": ["      - run: >", ...lines].join("\n") }, [
+      entry("tools/*.node-test.mjs"),
+    ]);
+  assert.deepEqual(
+    check(["          # Standalone smoke", "", "          node --test tools/a.node-test.mjs"]),
+    [],
+  );
+  assert.deepEqual(
+    check(["          # Standalone smoke", "            node --test tools/a.node-test.mjs"]),
+    [],
+  );
+  assert.deepEqual(check(["          node --test", "          tools/a.node-test.mjs"]), []);
+  assert.match(
+    check(["          echo ignored \\", "", "          node --test tools/a.node-test.mjs"]).join(),
+    /neither runs/,
+  );
+});
+
 test("escaped quotes keep the entire workflow test-name pattern out of file selection", () => {
   const command = String.raw`node --test --test-name-pattern "matches \"quoted tool tools/a.node-test.mjs example\" text" tools/b.node-test.mjs`;
   assert.deepEqual(

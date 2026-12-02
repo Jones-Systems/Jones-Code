@@ -217,7 +217,17 @@ function workflowTestArguments(source) {
     }
     const firstContentLine = block.find((line) => /[^ ]/.test(line)) ?? "";
     const baseIndent = firstContentLine.match(/^ */)[0].length;
-    scripts.push(block.map((line) => line.slice(baseIndent)).join(blockStyle === ">" ? " " : "\n"));
+    const script = block.map((line) => line.slice(baseIndent)).join("\n");
+    // Between lines at the base indent, one break becomes a space and blank lines each
+    // yield one newline. Breaks adjacent to more-indented content stay literal.
+    scripts.push(
+      blockStyle === ">"
+        ? script.replace(
+            /(?<=^|\n)([^ \t\n][^\n]*)(\n+)(?=[^ \t\n])/g,
+            (_, line, breaks) => line + (breaks.length === 1 ? " " : breaks.slice(1)),
+          )
+        : script,
+    );
   }
   return runnerTestArguments(scripts);
 }
