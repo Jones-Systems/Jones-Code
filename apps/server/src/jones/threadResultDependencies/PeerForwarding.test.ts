@@ -43,7 +43,7 @@ const threadPorts = Layer.unwrap(
     });
   }),
 );
-const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered") =>
+const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "read-only") =>
   Forwarding.layer.pipe(
     Layer.provideMerge(threadPorts),
     Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
@@ -72,6 +72,13 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered") =>
                     : { threadResultRequestVersion: "t3.thread-result-request/v1" },
               } as never);
             if (input.tool === "t3_thread_send") {
+              if (mode === "read-only")
+                return Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: "The sender's MCP session does not have write access.",
+                  }),
+                );
               if (mode === "held")
                 return Effect.fail(
                   new OrchestratorMcpFailure({
@@ -156,6 +163,27 @@ it.effect("capability denial occurs before any send or durable intent", () => {
     assert.isFalse(seen.some((call) => call.tool === "t3_thread_send"));
     assert.deepEqual(yield* f.store.dependencies(f.waiter.id), []);
   }).pipe(Effect.provide(withPeer(seen, "old")));
+});
+
+it.effect("a receiver's write refusal releases the await-result duty", () => {
+  const seen: Seen[] = [];
+  return Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const forwarding = yield* Forwarding.PeerForwarding;
+    const failure = yield* forwarding
+      .call(scopeFor(f), OrchestratorToolkit.tools.t3_thread_send, EnvironmentId.make("peer"), {
+        threadId: f.receiver.id,
+        message: "Need a result",
+        awaitResult: true,
+        clientRequestId: "write-refused",
+      })
+      .pipe(Effect.flip);
+    assert.equal(failure.code, "capability_denied");
+    assert.isUndefined(failure.remoteAdmission);
+    assert.equal(failure.dependency?.state, "released");
+    assert.equal((yield* f.store.duties(f.waiter.id)).outgoing, 0);
+    assert.isTrue(seen.some((call) => call.tool === "t3_thread_send"));
+  }).pipe(Effect.provide(withPeer(seen, "read-only")));
 });
 
 it.effect.each(["held", "lost"] as const)(

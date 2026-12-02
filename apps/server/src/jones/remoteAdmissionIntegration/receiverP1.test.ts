@@ -22,6 +22,46 @@ const ids = recoveryIdentities("remote", scratch.clientRequestId);
 const target = () => Effect.succeed({ receiverResolvedTarget: "synthetic" });
 
 it.effect.each([false, true])(
+  "owner review checks the linked sender's live write authority (downgraded: %s)",
+  (downgraded) =>
+    Effect.gen(function* () {
+      const { sql, intake, admissions, review } = yield* p1Services;
+      let sends = 0;
+      const params = {
+        clientRequestId: "reviewed-send",
+        threadId: "destination",
+        message: "Review",
+      };
+      intake.register("t3_thread_send", () => Effect.sync(() => ({ sends: ++sends })), target);
+      const held = yield* intake.invoke("t3_thread_send", params, p1Scope).pipe(Effect.flip);
+      expect(held).toMatchObject({
+        code: "remote_admission_pending",
+        remoteAdmission: { status: "held" },
+      });
+      expect(sends).toBe(0);
+      const { id, bindingDigest } = held.remoteAdmission!;
+      const input = { id, bindingDigest, decision: "approve" } as const;
+      if (downgraded) {
+        yield* sql`UPDATE auth_sessions SET scopes='["orchestration:read"]' WHERE session_id='remote'`;
+        const error = yield* review.decide(input, p1Owner).pipe(Effect.flip);
+        expect(error).toMatchObject({
+          code: "conflict",
+          reason: "authority_changed",
+          message: expect.stringMatching(/sender.*write/i),
+          current: { admission: { id, status: "held" } },
+        });
+        expect((yield* admissions.get(id))?.commandId).toBeNull();
+        expect(sends).toBe(0);
+      } else {
+        expect((yield* review.decide(input, p1Owner)).committed).toBe(true);
+        yield* awaitDispatched(id);
+        expect(yield* intake.invoke("t3_thread_send", params, p1Scope)).toEqual({ sends: 1 });
+        expect(sends).toBe(1);
+      }
+    }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect.each([false, true])(
   "scratch creation binds exact receiver project and enforces managed sends with policy off (revoked before creation: %s)",
   (revokeBeforeCreation) =>
     Effect.gen(function* () {

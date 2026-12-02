@@ -199,7 +199,10 @@ export function makeReviewService(
           const currentGrant = grant
             ? yield* admissions.access.grantView(grant, yield* nowIso)
             : null;
+          const senderUnauthorized =
+            cause instanceof RemoteAdmission.RemoteAdmissionSenderUnauthorized;
           if (
+            senderUnauthorized ||
             [
               "ReceiverAccessConflict",
               "RecoveryConflict",
@@ -210,8 +213,9 @@ export function makeReviewService(
           )
             return yield* Effect.fail({
               code: "conflict",
-              reason:
-                tag === "ReceiverAccessConflict"
+              reason: senderUnauthorized
+                ? "authority_changed"
+                : tag === "ReceiverAccessConflict"
                   ? "generation_changed"
                   : tag === "RemoteAdmissionBindingMismatch"
                     ? "binding_changed"
@@ -232,7 +236,9 @@ export function makeReviewService(
                           ].includes(String(cause.reason))
                         ? (cause.reason as DTO.RemoteAdmissionReviewConflict["reason"])
                         : "state_changed",
-              message: "The receiving state changed. Review the current state.",
+              message: senderUnauthorized
+                ? cause.message
+                : "The receiving state changed. Review the current state.",
               current: {
                 admission: record ? publicRemoteAdmission(record) : null,
                 grant: currentGrant,
