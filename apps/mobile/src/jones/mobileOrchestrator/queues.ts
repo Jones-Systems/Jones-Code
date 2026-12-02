@@ -7,7 +7,7 @@ import {
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import { hasQueuedTurnStart } from "@t3tools/client-runtime/state/thread-settled";
 
-export const FINISHED_WINDOW_MS = 60 * 60 * 1000;
+export const FINISHED_WINDOW_MS = 3 * 60 * 60 * 1000;
 export type OrchestratorQueue = "done" | "input";
 export type OrchestratorThreadRef = {
   readonly environmentId: string;
