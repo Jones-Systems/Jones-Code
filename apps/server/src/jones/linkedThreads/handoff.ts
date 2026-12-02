@@ -169,6 +169,7 @@ const make = Effect.gen(function* () {
         mirror: { state: "local", environmentId: null },
         delivery: "not_sent",
       };
+    let admission: ThreadHandoffToolResult["remoteAdmission"];
     let delivery: ThreadHandoffToolResult["delivery"] = "unknown";
     let launch: ThreadHandoffToolResult["launch"];
     let detail: string | undefined;
@@ -284,30 +285,44 @@ const make = Effect.gen(function* () {
           : gate.continueWithin(destinationModes, orchestrator.sendToThread(scope, request))
       ).pipe(Effect.result);
       if (result._tag === "Failure") {
-        delivery = [
-          "capability_denied",
-          "invalid_request",
-          "thread_not_found",
-          "target_required",
-          "thread_not_sendable",
-        ].includes(result.failure.code)
-          ? "rejected"
-          : "unknown";
-        detail = "The receiver did not confirm message acceptance.";
+        const { code, remoteAdmission, message } = result.failure;
+        if (
+          code === "remote_admission_denied" &&
+          (remoteAdmission?.status === "denied" || remoteAdmission?.status === "cancelled")
+        ) {
+          delivery = "rejected";
+          detail = message;
+        } else if (code === "remote_admission_pending" && remoteAdmission?.status === "held") {
+          delivery = "not_sent";
+          detail = "The receiving owner’s decision is pending.";
+        } else {
+          delivery = [
+            "capability_denied",
+            "invalid_request",
+            "thread_not_found",
+            "target_required",
+            "thread_not_sendable",
+          ].includes(code)
+            ? "rejected"
+            : "unknown";
+          detail = "The receiver did not confirm message acceptance.";
+        }
+        if (delivery === "rejected" || delivery === "not_sent")
+          return {
+            handoff,
+            handoffText: initialText,
+            destination,
+            link: null,
+            mirror: {
+              state: remote ? "unavailable" : "local",
+              environmentId: remote ? destinationEnvironmentId : null,
+            },
+            delivery,
+            detail,
+            ...(remoteAdmission === undefined ? {} : { remoteAdmission }),
+          };
+        admission = remoteAdmission;
       } else delivery = result.success.delivery === "queued" ? "queued" : "accepted";
-      if (delivery === "rejected")
-        return {
-          handoff,
-          handoffText: initialText,
-          destination,
-          link: null,
-          mirror: {
-            state: remote ? "unavailable" : "local",
-            environmentId: remote ? destinationEnvironmentId : null,
-          },
-          delivery,
-          ...(detail === undefined ? {} : { detail }),
-        };
     }
     if (destination === null)
       return yield* new OrchestratorMcpFailure({
@@ -337,6 +352,7 @@ const make = Effect.gen(function* () {
           environmentId: remote ? destinationEnvironmentId : null,
         },
         delivery,
+        ...(admission === undefined ? {} : { remoteAdmission: admission }),
         ...(launch === undefined ? {} : { launch }),
         detail: `Delivery was ${delivery}; the continuation was not recorded: ${recorded.failure.message}`,
       };
@@ -370,6 +386,7 @@ const make = Effect.gen(function* () {
       link,
       mirror,
       delivery,
+      ...(admission === undefined ? {} : { remoteAdmission: admission }),
       ...(launch === undefined ? {} : { launch }),
       ...(detail === undefined ? {} : { detail }),
     };

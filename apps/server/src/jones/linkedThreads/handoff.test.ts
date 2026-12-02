@@ -451,6 +451,39 @@ it.effect(
   },
 );
 
+it.effect.each(["held", "denied", "cancelled"] as const)(
+  "preserves a linked existing-target handoff admission in state %s",
+  (status) => {
+    const away = EnvironmentId.make("away");
+    const remoteAdmission = { id: "admission", bindingDigest: "b".repeat(64), status };
+    const f = fixture(undefined, {
+      forwarding: () =>
+        Effect.fail(
+          new OrchestratorMcpFailure({
+            code: status === "held" ? "remote_admission_pending" : "remote_admission_denied",
+            message: "Receiver decision.",
+            remoteAdmission,
+          }),
+        ),
+    });
+    return Effect.gen(function* () {
+      const result = yield* (yield* Handoff.ThreadHandoff).execute(
+        {
+          ...input,
+          to: { type: "existing", environmentId: away, threadId: target },
+        },
+        gate,
+      );
+      expect(result).toMatchObject({
+        delivery: status === "held" ? "not_sent" : "rejected",
+        remoteAdmission,
+        link: null,
+      });
+      expect(f.linkIds.size).toBe(0);
+    }).pipe(Effect.provide(f.layer));
+  },
+);
+
 it.effect("preserves production blocked-send refusal locally and through forwarding", () => {
   const away = EnvironmentId.make("away");
   const blocked = new Dispatch.OrchestratorThreadMessagesBlockedError({

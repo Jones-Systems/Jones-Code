@@ -68,6 +68,13 @@ export const handlers = {
       return yield* service.taskStatus(scope, taskId);
     }),
   ),
+  t3_delegate_task_lookup: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      return yield* service.lookupDelegatedTask(scope, input);
+    }),
+  ),
   task_cancel: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

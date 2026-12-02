@@ -28,6 +28,10 @@
   ],
   "allowedImports": [
     {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/remoteDelegation/LaunchLookup.ts"
+    },
+    {
       "from": "apps/server/src/mcp/McpHttpServer.ts",
       "to": "apps/server/src/jones/remoteAdmissionIntegration/cancelTool.ts"
     },

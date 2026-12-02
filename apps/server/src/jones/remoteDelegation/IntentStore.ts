@@ -18,6 +18,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -174,6 +175,25 @@ export const make = Effect.gen(function* () {
     if (row === undefined) return undefined;
     return yield* find(row.command_id, request);
   });
+  const lookupSnapshot = <A, E>(
+    parentThreadId: ThreadId,
+    launchKey: string,
+    inspect: (intents: ReadonlyArray<Intent>) => Effect.Effect<A, E>,
+  ) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          // The launch key predates the current thread-scoped command ID, so inspect
+          // every retained credential-era intent before assigning ownership.
+          const rows = yield* sql<Row>`SELECT * FROM jones_remote_delegation_intents
+          WHERE json_extract(envelope_json, '$.kind') IS NULL
+            AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+            AND json_extract(envelope_json, '$.launch.clientRequestId') = ${launchKey}`;
+          const intents = yield* Effect.try({ try: () => rows.map(decode), catch: storageFailure });
+          return yield* inspect(intents);
+        }),
+      )
+      .pipe(NodeSqliteClient.readOnly, Effect.mapError(storageFailure));
   const prepare = (
     commandId: CommandId,
     request: unknown,
@@ -210,6 +230,7 @@ export const make = Effect.gen(function* () {
   return {
     find,
     findByCallerKey,
+    lookupSnapshot,
     get: (commandId: CommandId) =>
       read(commandId).pipe(
         Effect.flatMap((rows) =>

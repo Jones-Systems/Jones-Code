@@ -943,6 +943,8 @@
     "apps/server/src/jones/remoteDelegation/FinalText.test.ts": "jones-owned",
     "apps/server/src/jones/remoteDelegation/FinalText.ts": "jones-owned",
     "apps/server/src/jones/remoteDelegation/IntentStore.ts": "jones-owned",
+    "apps/server/src/jones/remoteDelegation/LaunchLookup.ts": "jones-owned",
+    "apps/server/src/jones/remoteDelegation/OriginLookup.ts": "jones-owned",
     "apps/server/src/jones/remoteDelegation/Lifecycle.ts": "jones-owned",
     "apps/server/src/jones/remoteDelegation/ObservationHooks.test.ts": "jones-owned",
     "apps/server/src/jones/remoteDelegation/ObservationHooks.ts": "jones-owned",

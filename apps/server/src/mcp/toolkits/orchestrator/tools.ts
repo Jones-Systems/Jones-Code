@@ -39,6 +39,8 @@ import {
   OrchestratorMcpTaskCancelInput,
   OrchestratorMcpTaskCancelResult,
   OrchestratorMcpTaskStatusInput,
+  OrchestratorMcpDelegateTaskLookupInput,
+  OrchestratorMcpDelegateTaskLookupResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadListInput,
@@ -134,6 +136,18 @@ const TaskStatusTool = Tool.make("task_status", {
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const DelegatedTaskLookupTool = Tool.make("t3_delegate_task_lookup", {
+  description:
+    "Read evidence for this thread’s original linked delegation by environmentId and clientRequestId. Use after a lost or ambiguous reply. Lookup does not acknowledge a result or resume the task.",
+  parameters: OrchestratorMcpDelegateTaskLookupInput,
+  success: OrchestratorMcpDelegateTaskLookupResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Readonly, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const TaskCancelTool = Tool.make("task_cancel", {
@@ -438,6 +452,7 @@ export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
   DelegateTaskTool,
   TaskStatusTool,
+  DelegatedTaskLookupTool,
   TaskCancelTool,
   TaskContinueTool.addDependency(TaskContinuation.TaskContinuation),
   WorkflowStopTool,

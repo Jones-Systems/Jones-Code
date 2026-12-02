@@ -224,6 +224,7 @@ describe("OrchestratorMcpService", () => {
           },
         };
         let latestTerminalSummary = "The original task succeeded.";
+        let cachedObservation: RemoteTaskObservation | undefined;
         let reads = 0;
         let acknowledgements = 0;
         const parentFields: Array<ReadonlyArray<string>> = [];
@@ -254,7 +255,7 @@ describe("OrchestratorMcpService", () => {
                 parentFields.push(fields);
                 return parent;
               }),
-            readRemoteTaskObservation: () => Effect.undefined,
+            readRemoteTaskObservation: () => Effect.sync(() => cachedObservation),
             dispatch: (command) =>
               Effect.sync(() => {
                 assert.equal(command.type, "delegated_task.completion-delivery.acknowledge");
@@ -298,9 +299,23 @@ describe("OrchestratorMcpService", () => {
           assert.equal(pending.summary, task.result);
           assert.isTrue(pending.hasPendingChildRuns);
           assert.isTrue(pending.hasPendingQuestion);
+          assert.deepEqual(pending.waitReason, {
+            kind: "user_question",
+            environmentId: remoteChild.environmentId,
+            threadId: remoteChild.threadId,
+            runId: laterRunId,
+            requestId: RuntimeRequestId.make("request:followup"),
+          });
           assert.deepEqual(pending.remoteObservation, current);
           assert.equal(acknowledgements, 1);
           assert.deepEqual(parentFields.slice(-2), [["subagents"], ["runs"]]);
+          cachedObservation = current;
+          available = false;
+          const retained = yield* service.taskStatus(scope, taskId);
+          assert.deepEqual(retained.remoteObservation, pending.remoteObservation);
+          assert.equal(retained.latestTerminalSummary, latestTerminalSummary);
+          assert.equal(acknowledgements, 1);
+          available = true;
           current = {
             ...current,
             blockingQuestions: { resumeToken: "cleared", requests: [] },
@@ -312,7 +327,7 @@ describe("OrchestratorMcpService", () => {
           };
           latestTerminalSummary = "The follow-up provider failed to start.";
           const ended = yield* service.taskStatus(scope, taskId);
-          assert.equal(reads, 3);
+          assert.equal(reads, 4);
           assert.equal(ended.status, "completed");
           assert.equal(ended.summary, task.result);
           assert.equal(ended.latestTerminalRunId, laterRunId);
@@ -4486,7 +4501,11 @@ describe("OrchestratorMcpService provider resolution", () => {
                     completionWake: "settled_only",
                   });
                   const parent = yield* orchestrator.getThreadProjection(parentThreadId);
-                  return { taskId: parent.subagents[0]!.id };
+                  return {
+                    taskId: parent.subagents[0]!.id,
+                    clientRequestId: "wait-cancelled",
+                    environmentId: remoteChild.environmentId,
+                  };
                 }).pipe(Effect.orDie),
               runStatus: () => Effect.succeed(null),
             });

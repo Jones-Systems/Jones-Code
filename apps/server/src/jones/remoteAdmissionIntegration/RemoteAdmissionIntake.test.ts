@@ -1678,3 +1678,45 @@ it.effect(
       expect((yield* awaitDispatched(slow.id)).status).toBe("dispatched");
     }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
 );
+
+it.effect.each([false, true])(
+  "linked question retries preserve the original admission and answer when screening enabled=%s",
+  (screening) =>
+    Effect.gen(function* () {
+      const intake = yield* Intake.RemoteAdmissionIntake;
+      if (screening) yield* enable(intake);
+      let dispatches = 0;
+      intake.register(
+        "t3_pending_request",
+        () => Effect.sync(() => ({ sequence: ++dispatches })),
+        target,
+      );
+      const answer = {
+        action: "respond",
+        threadId: "destination",
+        requestId: "question",
+        answers: { one: ["answer"] },
+      };
+      expect(yield* intake.invoke("t3_pending_request", answer, invocation)).toEqual({
+        sequence: 1,
+      });
+      expect(yield* intake.invoke("t3_pending_request", answer, invocation)).toEqual({
+        sequence: 1,
+      });
+      const conflict = yield* intake
+        .invoke(
+          "t3_pending_request",
+          {
+            ...answer,
+            answers: { one: ["changed"] },
+          },
+          invocation,
+        )
+        .pipe(Effect.asVoid, Effect.flip);
+      expect(conflict.code).toBe("request_conflict");
+      expect(dispatches).toBe(1);
+      expect(
+        yield* intake.invoke("t3_pending_request", { ...answer, threadId: "another" }, invocation),
+      ).toEqual({ sequence: 2 });
+    }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
+);

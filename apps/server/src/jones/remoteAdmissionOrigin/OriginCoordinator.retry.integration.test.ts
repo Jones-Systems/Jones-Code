@@ -16,7 +16,13 @@ import migration from "../persistence/Migrations/157_JonesRemoteAdmissionReview.
 import * as Coordinator from "./OriginCoordinator.ts";
 import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
-import { admitOriginWake, intent, makeOriginStore, type ObservationRow } from "./OriginStore.ts";
+import {
+  admitOriginWake,
+  intent,
+  makeOriginStore,
+  returnBinding,
+  type ObservationRow,
+} from "./OriginStore.ts";
 
 const environmentId = EnvironmentId.make("receiver");
 const timestamp = "2026-11-16T00:00:00.000Z";
@@ -43,6 +49,7 @@ const attempt: Review.RemoteAdmissionRetryAttempt = {
   expiresAt: "2026-11-17T00:00:00.000Z",
   grantIntent: null,
 };
+const retryKey = `retry:${environmentId}:${attempt.attemptId}`;
 const launchResult: Review.RemoteAdmissionLaunchResult = {
   outcome: "created",
   stages: {
@@ -109,7 +116,7 @@ const memory = Layer.effectDiscard(
     yield* sql.withTransaction(
       store.prepareInTransaction({
         ...root,
-        observation_key: "retry",
+        observation_key: retryKey,
         client_request_id: attempt.attemptId,
         receiver_namespace: "admission-retry:root-admission",
         kind: "retry",
@@ -128,7 +135,12 @@ const memory = Layer.effectDiscard(
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
-const regression = (advanced: "claimed" | "completed", replaceOnReply = false, loseAck = false) =>
+const regression = (
+  advanced: "claimed" | "completed",
+  replaceOnReply = false,
+  loseAck = false,
+  recovery?: "expired" | "replaced" | "stopped" | "isolated" | "provisional",
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const store = makeOriginStore(sql);
@@ -138,7 +150,8 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
     let statusRead = yield* Deferred.make<void>();
     let remoteState: Review.RemoteAdmissionRetryAttempt["state"] = "prepared";
     let registeredKey: string | null = null;
-    let generation = peer.generation;
+    let generation =
+      recovery === "replaced" || recovery === "stopped" ? "replacement" : peer.generation;
     let launches = 0;
     let acknowledgments = 0;
     let observations = 0;
@@ -187,9 +200,18 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
               break;
             case "t3_remote_admission_attempt_register":
               registrations.push(input);
-              expect(input.arguments).toEqual({ attemptId: "attempt", observationKey: "retry" });
+              expect(input.arguments).toEqual({
+                attemptId: attempt.attemptId,
+                observationKey: retryKey,
+              });
+              if (recovery === "isolated")
+                return yield* new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "Retry registration expired.",
+                });
+              if (recovery === "provisional") registeredKey = retryKey;
               if (registeredKey === null) {
-                registeredKey = "retry";
+                registeredKey = retryKey;
                 // External receiver fixture: acceptance permits one claim, then loses its reply.
                 remoteState = advanced;
                 launches += 1;
@@ -217,6 +239,20 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
               };
               yield* Deferred.succeed(statusRead, undefined);
               break;
+            case "t3_remote_admission_observe":
+              expect(input.arguments).toEqual({ clientRequestId: "second-key" });
+              observations += 1;
+              response = { admission: null, result: launchResult };
+              break;
+            case "t3_remote_admission_ack":
+              expect(input.arguments).toEqual({
+                clientRequestId: "second-key",
+                disposition: "delivered",
+              });
+              acknowledgments += 1;
+              yield* Deferred.succeed(ackRetried, undefined);
+              response = { acknowledged: true };
+              break;
             default:
               return yield* Effect.die(`Unexpected tool: ${input.tool}`);
           }
@@ -234,11 +270,33 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
     });
     const bindings = Layer.succeed(Bindings.OriginPeerBindings, {
       current: () => Effect.sync(() => ({ ...peer, generation })),
-      relevant: () => Effect.succeed([peer]),
+      relevant: () =>
+        Effect.sync(() =>
+          recovery === "expired"
+            ? []
+            : [recovery === "replaced" || recovery === "stopped" ? { ...peer, generation } : peer],
+        ),
       observeRetry: (_binding, attemptId, observationKey) =>
         Effect.sync(() => {
           expect(attemptId).toBe("attempt");
           expect(observationKey).toBe(registeredKey);
+          if (recovery === "provisional")
+            return {
+              admission: null,
+              result: {
+                outcome: "unknown" as const,
+                stages: {
+                  creation: "unknown" as const,
+                  availability: "unknown" as const,
+                  initialMessage: "unconfirmed" as const,
+                  preparation: "unknown" as const,
+                  providerProgress: "unknown" as const,
+                },
+                threadId: null,
+                recordedAt: timestamp,
+                reasonCode: "unknown",
+              },
+            };
           remoteState = "completed";
           observations += 1;
           return {
@@ -319,8 +377,52 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
         }),
       ).pipe(Effect.provide(Layer.fresh(Coordinator.layer).pipe(Layer.provide(dependencies))));
 
+    if (recovery === "isolated" || recovery === "provisional") {
+      const root = (yield* store.get("root"))!;
+      const binding = returnBinding(root);
+      yield* sql.withTransaction(
+        store.prepareInTransaction({
+          ...root,
+          observation_key: "second",
+          root_observation_key: "second",
+          client_request_id: "second-key",
+          admission_id: null,
+          state: "pending",
+          terminal_at: null,
+          return_binding_json: JSON.stringify({
+            ...binding,
+            rootObservationKey: "second",
+            returnRouteKey: "second",
+          }),
+        }),
+      );
+      yield* round(Deferred.await(ackRetried));
+      expect((yield* store.get("second"))?.state).toBe("delivered");
+      expect((yield* store.get(retryKey))?.state).toBe("intent");
+      expect(observations).toBe(1);
+      expect(acknowledgments).toBe(1);
+      return;
+    }
+    if (recovery !== undefined) {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* store.updateIntent(retryKey, { registered: true }, timestamp);
+          yield* store.resolve(retryKey, launchResult, attempt.childAdmissionId, timestamp);
+          if (recovery === "stopped")
+            yield* sql`INSERT INTO jones_thread_result_fences VALUES ('local-waiter','waiter',1)`;
+        }),
+      );
+      yield* round(Effect.void);
+      yield* round(Effect.void);
+      const stopped = recovery === "stopped";
+      expect((yield* store.get(retryKey))?.state).toBe(stopped ? "suppressed" : "delivered");
+      expect(yield* sql`SELECT * FROM synthetic_wake_receipts`).toHaveLength(stopped ? 0 : 1);
+      expect(acknowledgments).toBe(0);
+      return;
+    }
+
     yield* round(Deferred.await(lostReply));
-    expect(intent((yield* store.get("retry"))!).registered).toBe(false);
+    expect(intent((yield* store.get(retryKey))!).registered).toBe(false);
     expect(launches).toBe(1);
     // Rebuild all coordinator-local maps/fibers over the SAME retained SQL rows.
     statusRead = yield* Deferred.make<void>();
@@ -331,13 +433,13 @@ const regression = (advanced: "claimed" | "completed", replaceOnReply = false, l
       expect(registration.limits).toEqual(callerLimits);
     }
     if (replaceOnReply) {
-      expect(intent((yield* store.get("retry"))!).registered).toBe(false);
+      expect(intent((yield* store.get(retryKey))!).registered).toBe(false);
       expect(observations).toBe(0);
       expect(acknowledgments).toBe(0);
       expect((yield* sql`SELECT * FROM synthetic_wake_receipts`).length).toBe(0);
       return;
     }
-    const delivered = (yield* store.get("retry"))!;
+    const delivered = (yield* store.get(retryKey))!;
     expect(delivered.state).toBe("delivered");
     expect(intent(delivered).registered).toBe(true);
     expect(intent(delivered).lastObserved).toEqual(lastObserved);
@@ -365,4 +467,9 @@ it.effect(
 );
 it.effect("retrying a lost wake acknowledgement commits only one wake receipt", () =>
   regression("completed", false, true),
+);
+
+it.effect.each(["expired", "replaced", "stopped", "isolated", "provisional"] as const)(
+  "retains origin delivery when its peer or another row is %s",
+  (recovery) => regression("completed", false, false, recovery),
 );

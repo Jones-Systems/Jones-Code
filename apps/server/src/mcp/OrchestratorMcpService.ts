@@ -1,3 +1,4 @@
+import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "../jones/remoteDelegation/LaunchLookup.ts";
 import { readTaskSendReceipt } from "../jones/remoteDelegation/SendProof.ts";
 import { delegatedPeerOrigin } from "../jones/remoteDelegation/LaunchFences.ts";
 import { DELEGATED_TASK_STOP_VERSION } from "../jones/remoteDelegation/StopIngress.ts";
@@ -38,6 +39,7 @@ import { composeAgentMessage } from "../jones/mcp/agentMessageHeader.ts";
 import {
   blockingQuestions,
   observedQuestionCount,
+  observedWaitReason,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
 // Remote observations attribute results after the original run, unlike local restart chains.
 import { latestTerminalResultRun as latestRemoteTaskResultRun } from "../jones/remoteDelegation/ChildProgress.ts";
@@ -75,6 +77,8 @@ import {
   type OrchestratorMcpCreateThreadsResult,
   type OrchestratorMcpCreatedThread,
   type OrchestratorMcpDelegateTaskResult,
+  type OrchestratorMcpDelegateTaskLookupInput,
+  type OrchestratorMcpDelegateTaskLookupResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
@@ -261,6 +265,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: DelegateTaskInput,
   ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure>;
+  readonly lookupDelegatedTask: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpDelegateTaskLookupInput,
+  ) => Effect.Effect<OrchestratorMcpDelegateTaskLookupResult, OrchestratorMcpFailure>;
   readonly taskStatus: (
     scope: McpInvocationScope,
     taskId: NodeId,
@@ -704,6 +712,7 @@ function isTerminalTaskStatus(
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
+    result.waitReason !== undefined ||
     result.hasPendingQuestion ||
     result.pendingApproval !== null ||
     isTerminalTaskStatus(result.status)
@@ -2544,9 +2553,7 @@ const make = Effect.gen(function* () {
     if (refreshRemoteProgress && !awaitingAdmission) {
       const observed = yield* remoteDelegation.observe(scope, task).pipe(Effect.result);
       if (observed._tag === "Failure") {
-        if (!terminal) return yield* observed.failure;
         unableToRefresh = true;
-        observation = undefined;
       } else {
         observation = observed.success.observation;
         latestSummary = observed.success.latestTerminalSummary;
@@ -2586,6 +2593,9 @@ const make = Effect.gen(function* () {
           ),
         );
     }
+    const waitReason = awaitingAdmission
+      ? yield* remoteDelegation.unboundWaitReason(task)
+      : observedWaitReason(observation);
     return {
       taskId: task.id,
       childThreadId: null,
@@ -2617,13 +2627,17 @@ const make = Effect.gen(function* () {
             ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
             : null,
       latestTerminalSummary:
-        observation === undefined ? (terminal ? task.result : null) : latestSummary,
+        latestSummary ??
+        (terminal &&
+        (observation?.childProgress === undefined ||
+          observation.childProgress.latestTerminalRunId === task.remoteChild?.runId)
+          ? task.result
+          : null),
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       // Admission holds and observed remote questions keep their separate identities.
-      hasPendingQuestion:
-        (task.result === null && task.status === "waiting") ||
-        observedQuestionCount(observation?.blockingQuestions) > 0,
+      hasPendingQuestion: observedQuestionCount(observation?.blockingQuestions) > 0,
+      ...(waitReason === undefined ? {} : { waitReason }),
       pendingApproval: null,
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
@@ -3359,6 +3373,7 @@ const make = Effect.gen(function* () {
           remoteTaskSendSettlementVersion: REMOTE_TASK_SEND_SETTLEMENT_VERSION,
           delegatedTaskStopVersion: DELEGATED_TASK_STOP_VERSION,
           delegatedLaunchCancellationVersion: DELEGATED_LAUNCH_CANCELLATION_VERSION,
+          delegatedLaunchLookupVersion: DELEGATED_LAUNCH_LOOKUP_VERSION,
           ...(yield* sendIngress.capabilities(scope)),
           ...(resultDependencies === undefined ||
           !(yield* resultDependencies.available.pipe(Effect.mapError(unavailable)))
@@ -3380,14 +3395,27 @@ const make = Effect.gen(function* () {
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         if (input.accountRouting !== undefined) return yield* localAccountRoutingRequired();
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
+        const delegationLookup = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
-        return yield* input.mode === "wait"
-          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-          : readTask(scope, taskId, false, true);
+        const { taskId } = delegationLookup;
+        return yield* (
+          input.mode === "wait"
+            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+            : readTask(scope, taskId, false, true)
+        ).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                ...error,
+                code: error.code,
+                message: error.message,
+                delegationLookup,
+              }),
+          ),
+        );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       if (
@@ -3723,6 +3751,12 @@ const make = Effect.gen(function* () {
         }),
       );
     }),
+    lookupDelegatedTask: Effect.fn("OrchestratorMcpService.lookupDelegatedTask")(
+      function* (callerScope, input) {
+        const scope = yield* requireThreadScope(callerScope, "t3_delegate_task_lookup");
+        return yield* remoteDelegation.lookup(scope, input);
+      },
+    ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
       return yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);

@@ -97,8 +97,11 @@ export const make = Effect.gen(function* () {
   const followRetrySchedule = yield* FollowRetrySchedule;
   const monitor = yield* PeerMonitor.make;
   const durableFollowUps = yield* DurableFollowUp.make;
-  const lifecycle = yield* RemoteLifecycle.make((parentThreadId, taskId) =>
-    followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers), Effect.asVoid),
+  const lifecycle = yield* RemoteLifecycle.make(
+    (parentThreadId, taskId) =>
+      followOne(parentThreadId, taskId).pipe(Effect.forkIn(followers), Effect.asVoid),
+    // Lookup reads projection evidence without the transcript import on management reads.
+    projections.getThreadRecords,
   );
 
   const followUp: RemoteDelegation["Service"]["followUp"] = (
@@ -219,6 +222,28 @@ export const make = Effect.gen(function* () {
     return chosen.providerInstanceId;
   });
 
+  const taskBinding = Effect.fn("RemoteDelegation.taskBinding")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    remote: OrchestrationV2RemoteTaskChild,
+  ) {
+    const followUp = yield* durableFollowUps.byTask(taskId);
+    const launch = followUp === undefined ? yield* lifecycle.byTask(taskId) : undefined;
+    const envelope = followUp?.envelope ?? launch?.envelope;
+    if (
+      envelope?.linkGeneration === undefined ||
+      envelope.environmentId !== remote.environmentId ||
+      envelope.scope.thread.threadId !== parentThreadId ||
+      (followUp !== undefined && followUp.envelope.send.arguments.threadId !== remote.threadId) ||
+      (launch?.launched != null && launch.launched.threadId !== remote.threadId)
+    )
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The original linked task binding is unavailable.",
+      });
+    return { generation: envelope.linkGeneration, followUp };
+  });
+
   const observe: RemoteDelegation["Service"]["observe"] = Effect.fn("RemoteDelegation.observe")(
     function* (scope, task) {
       const remote = task.remoteChild;
@@ -236,11 +261,17 @@ export const make = Effect.gen(function* () {
           message:
             "Remote child progress is unavailable: the original remote run is not attributed.",
         });
-      const snapshot = yield* forwarding.readThread(scope, remote.environmentId, {
-        threadId: remote.threadId,
-        childProgressForRunId: remote.runId,
-        limit: 1,
-      });
+      const { generation } = yield* taskBinding(scope.thread.threadId, task.id, remote);
+      const snapshot = yield* forwarding.readThread(
+        scope,
+        remote.environmentId,
+        {
+          threadId: remote.threadId,
+          childProgressForRunId: remote.runId,
+          limit: 1,
+        },
+        generation,
+      );
       const observation = snapshot.remoteObservation;
       if (observation === undefined || observation.childProgress === undefined)
         return yield* new OrchestratorMcpFailure({
@@ -267,6 +298,7 @@ export const make = Effect.gen(function* () {
               progress.latestTerminalRunId,
               progress.latestTerminalStatus === "failed",
               progress.latestTerminalStatus === "completed",
+              generation,
             )) ?? null);
       return { observation, latestTerminalSummary };
     },
@@ -279,14 +311,25 @@ export const make = Effect.gen(function* () {
       const commandId = CommandId.make(
         `command:mcp:${encodeURIComponent(callerKeyNamespace(scope))}:remote-delegate:${encodeURIComponent(key)}`,
       );
-      const replayed = yield* lifecycle.replay(commandId, input);
-      if (replayed !== undefined) return replayed;
+      const lookupKey = { clientRequestId: key, environmentId: input.target.environmentId };
+      const withFailureEvidence = <A>(effect: Effect.Effect<A, OrchestratorMcpFailure>) =>
+        effect.pipe(
+          Effect.catch((error) =>
+            lifecycle.addFailureEvidence(scope, lookupKey, error).pipe(Effect.flatMap(Effect.fail)),
+          ),
+        );
+      const replayed = yield* withFailureEvidence(lifecycle.replay(commandId, input));
+      if (replayed !== undefined) return { ...replayed, ...lookupKey };
       // Intents from before thread-scoped command ids can replay after their parent run ends.
       if (input.clientRequestId !== undefined) {
-        const previous = yield* lifecycle.byCallerKey(scope.thread.threadId, launchKey, input);
+        const previous = yield* withFailureEvidence(
+          lifecycle.byCallerKey(scope.thread.threadId, launchKey, input),
+        );
         const resumed =
-          previous === undefined ? undefined : yield* lifecycle.replay(previous.commandId, input);
-        if (resumed !== undefined) return resumed;
+          previous === undefined
+            ? undefined
+            : yield* withFailureEvidence(lifecycle.replay(previous.commandId, input));
+        if (resumed !== undefined) return { ...resumed, ...lookupKey };
       }
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
@@ -413,49 +456,52 @@ export const make = Effect.gen(function* () {
         );
       }
       const modelSelection = { instanceId, model, ...(options === undefined ? {} : { options }) };
-      return yield* lifecycle.submit(
-        commandId,
-        input,
-        {
-          scope: {
-            environmentId: scope.environmentId,
-            requestNamespace: scope.requestNamespace,
-            thread: scope.thread,
-          },
-          environmentId: target.environmentId,
-          linkedAt: DateTime.formatIso(link.linkedAt),
-          linkGeneration,
-          label: link.label,
-          launch: {
-            projectId,
-            title: input.title ?? parent.thread.title,
-            modelSelection,
-            ...(runtimeMode === undefined ? {} : { runtimeMode }),
-            ...(interactionMode === undefined ? {} : { interactionMode }),
-            ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-            message: task,
-            clientRequestId: launchKey,
-            delegatedFrom: {
-              environmentId: hereId,
-              threadId: parent.thread.id,
-              title: parent.thread.title,
+      const reserved = yield* lifecycle
+        .submit(
+          commandId,
+          input,
+          {
+            scope: {
+              environmentId: scope.environmentId,
+              requestNamespace: scope.requestNamespace,
+              thread: scope.thread,
+            },
+            environmentId: target.environmentId,
+            linkedAt: DateTime.formatIso(link.linkedAt),
+            linkGeneration,
+            label: link.label,
+            launch: {
+              projectId,
+              title: input.title ?? parent.thread.title,
+              modelSelection,
+              ...(runtimeMode === undefined ? {} : { runtimeMode }),
+              ...(interactionMode === undefined ? {} : { interactionMode }),
+              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              message: task,
+              clientRequestId: launchKey,
+              delegatedFrom: {
+                environmentId: hereId,
+                threadId: parent.thread.id,
+                title: parent.thread.title,
+              },
+            },
+            request: {
+              type: "delegated_task.remote.request",
+              commandId,
+              parentThreadId: scope.thread.threadId,
+              parentRunId: parentRun.id,
+              parentNodeId,
+              task,
+              ...(input.title === undefined ? {} : { title: input.title }),
+              driver: ProviderDriverKind.make("remote"),
+              modelSelection,
+              completionWake: input.mode === "wait" ? "settled_only" : "always",
             },
           },
-          request: {
-            type: "delegated_task.remote.request",
-            commandId,
-            parentThreadId: scope.thread.threadId,
-            parentRunId: parentRun.id,
-            parentNodeId,
-            task,
-            ...(input.title === undefined ? {} : { title: input.title }),
-            driver: ProviderDriverKind.make("remote"),
-            modelSelection,
-            completionWake: input.mode === "wait" ? "settled_only" : "always",
-          },
-        },
-        input.clientRequestId === undefined ? undefined : launchKey,
-      );
+          input.clientRequestId === undefined ? undefined : launchKey,
+        )
+        .pipe(withFailureEvidence);
+      return { ...reserved, ...lookupKey };
     },
   );
 
@@ -534,16 +580,10 @@ export const make = Effect.gen(function* () {
         message: "The exact linked task Stop remains owed.",
       });
     if (remote.runId === undefined) return yield* unavailable();
-    const followUp = yield* durableFollowUps.byTask(taskId);
-    const launch = followUp === undefined ? yield* lifecycle.byTask(taskId) : undefined;
-    const envelope = followUp?.envelope ?? launch?.envelope;
-    if (
-      envelope?.linkGeneration === undefined ||
-      envelope.environmentId !== remote.environmentId ||
-      envelope.scope.thread.threadId !== scope.thread.threadId
-    )
-      return yield* unavailable();
-    const options = { existingTask: true, expectedGeneration: envelope.linkGeneration } as const;
+    const { generation, followUp } = yield* taskBinding(scope.thread.threadId, taskId, remote).pipe(
+      Effect.mapError(unavailable),
+    );
+    const options = { existingTask: true, expectedGeneration: generation } as const;
     const { features } = yield* forwarding.call(
       scope,
       RemoteCapabilitiesTool,
@@ -599,9 +639,10 @@ export const make = Effect.gen(function* () {
     runId: RunId,
     failed: boolean,
     probeSuccess: boolean,
+    expectedGeneration: string,
   ) {
     return yield* FinalText.lastReply(
-      (input) => forwarding.readThread(scope, remote.environmentId, input),
+      (input) => forwarding.readThread(scope, remote.environmentId, input, expectedGeneration),
       remote.threadId,
       runId,
       failed,
@@ -621,8 +662,8 @@ export const make = Effect.gen(function* () {
       runId: RunId,
       failed: boolean,
       probeSuccess: boolean,
-      acceptedSend?: LinkedDelegatedSendResult,
-      expectedGeneration?: string,
+      acceptedSend: LinkedDelegatedSendResult | undefined,
+      expectedGeneration: string,
     ) {
       const observed: { listed: boolean; executedModel: string | undefined } = {
         listed: false,
@@ -829,7 +870,7 @@ export const make = Effect.gen(function* () {
           Option.isSome(ended) ? Effect.succeed({ endedHere: true } as const) : Effect.never,
         ),
       );
-    const intent = yield* durableFollowUps.byTask(taskId);
+    const { generation, followUp: intent } = yield* taskBinding(parentThreadId, taskId, remote);
     // A restart accepted as a queued next turn already owns a distinct run ID.
     const restartedSend =
       intent?.launched?.delivery === "restarted" && intent.launched.status !== "queued"
@@ -868,11 +909,7 @@ export const make = Effect.gen(function* () {
         },
         {
           namedSettlementOnly: true,
-          ...(restartedSend === undefined
-            ? {}
-            : {
-                expectedGeneration: restartedSend.envelope.linkGeneration,
-              }),
+          expectedGeneration: generation,
         },
       ),
     ).pipe(Effect.raceFirst(endedHere));
@@ -958,7 +995,7 @@ export const make = Effect.gen(function* () {
       resultRun.status === "failed",
       resultRun.status === "completed",
       acceptedSend,
-      restartedSend?.envelope.linkGeneration,
+      generation,
     );
     yield* complete(
       parentThreadId,
@@ -1147,6 +1184,25 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.provideService(FollowRetrySchedule, followRetrySchedule)),
     );
 
+  const unboundWaitReason: RemoteDelegation["Service"]["unboundWaitReason"] = Effect.fn(
+    "RemoteDelegation.unboundWaitReason",
+  )(function* (task) {
+    const launch = yield* lifecycle.byTask(task.id).pipe(Effect.orElseSucceed(() => undefined));
+    const intent =
+      launch ??
+      (yield* durableFollowUps.byTask(task.id).pipe(Effect.orElseSucceed(() => undefined)));
+    if (intent === undefined || intent.envelope.request.parentThreadId !== task.threadId)
+      return undefined;
+    const held =
+      intent.admission?.status === "held" &&
+      (launch === undefined ||
+        task.progress === RemoteLifecycle.admissionProgress(intent.envelope.label));
+    return {
+      kind: held ? "admission" : "reconciliation",
+      environmentId: intent.envelope.environmentId,
+    } as const;
+  });
+
   const runStatus: RemoteDelegation["Service"]["runStatus"] = Effect.fn(
     "RemoteDelegation.runStatus",
   )(function* (scope, task) {
@@ -1159,12 +1215,19 @@ export const make = Effect.gen(function* () {
       return refreshed?.result === null ? ("starting" as const) : null;
     if (refreshed !== undefined)
       yield* followOne(task.threadId, task.id).pipe(Effect.forkIn(followers));
+    const binding = yield* taskBinding(scope.thread.threadId, task.id, remote).pipe(Effect.option);
+    if (Option.isNone(binding)) return null;
     return yield* forwarding
-      .readThread(scope, remote.environmentId, {
-        threadId: remote.threadId,
-        runLimit: 50,
-        limit: 1,
-      })
+      .readThread(
+        scope,
+        remote.environmentId,
+        {
+          threadId: remote.threadId,
+          runLimit: 50,
+          limit: 1,
+        },
+        binding.value.generation,
+      )
       .pipe(
         Effect.map(
           (read) => read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null,
@@ -1174,10 +1237,12 @@ export const make = Effect.gen(function* () {
   });
 
   return {
+    lookup: lifecycle.lookup,
     observe,
     delegate,
     followUp,
     runStatus,
+    unboundWaitReason,
     cancel,
     start,
   } satisfies RemoteDelegation["Service"];
