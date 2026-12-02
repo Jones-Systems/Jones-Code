@@ -29,27 +29,24 @@ export function projectMobileWorkstreamList(
   items: readonly ThreadListV2ListItem[],
   projection: MobileWorkstreamProjection,
 ): ThreadListV2ListItem[] {
-  if (!projection.enabled) return [...items];
+  const working: ThreadListV2ListItem[] = [];
+  const inbox: ThreadListV2ListItem[] = [];
+  const tail: ThreadListV2ListItem[] = [];
+  let section = inbox;
+  for (const item of items) {
+    if (item.type === "v2-working-shelf") section = working;
+    if (item.type === "v2-snoozed-shelf" || item.type === "v2-settled-shelf") section = tail;
+    section.push(item);
+  }
+  if (!projection.enabled) return [...working, ...inbox, ...tail];
   const active: ThreadListV2ThreadListItem[] = [];
   const pinned: ThreadListV2ListItem[] = [];
-  const tail: ThreadListV2ListItem[] = [];
-  let nativeShelf = false;
-  for (const item of items) {
-    if (
-      item.type === "v2-working-shelf" ||
-      item.type === "v2-snoozed-shelf" ||
-      item.type === "v2-settled-shelf"
-    )
-      nativeShelf = true;
-    if (
-      !nativeShelf &&
-      item.type === "v2-thread" &&
-      item.item.variant === "card" &&
-      !item.item.snoozed
-    ) {
+  const otherInboxItems: ThreadListV2ListItem[] = [];
+  for (const item of inbox) {
+    if (item.type === "v2-thread" && item.item.variant === "card" && !item.item.snoozed) {
       if (item.item.pinned) pinned.push(item);
       else active.push(item);
-    } else tail.push(item);
+    } else otherInboxItems.push(item);
   }
   const groupForKey = new Map<string, MobileWorkstreamGroup | null>();
   for (const group of projection.groups) {
@@ -74,7 +71,7 @@ export function projectMobileWorkstreamList(
       buckets.set(group.key, bucket);
     }
   }
-  const result: ThreadListV2ListItem[] = [...pinned];
+  const result: ThreadListV2ListItem[] = [...working, ...pinned];
   const append = (group: MobileWorkstreamGroup, rows: readonly ThreadListV2ThreadListItem[]) => {
     if (rows.length === 0) return;
     const expanded = projection.searching === true || !projection.collapsedKeys.has(group.key);
@@ -103,11 +100,11 @@ export function projectMobileWorkstreamList(
       })),
     );
   };
-  for (const group of projection.groups) append(group, buckets.get(group.key) ?? []);
   append(
     { key: "unassigned", name: "Unassigned", color: "#737373", threadKeys: new Set() },
     unassigned,
   );
+  for (const group of projection.groups) append(group, buckets.get(group.key) ?? []);
   append(
     {
       key: "assignment-unknown",
@@ -117,7 +114,7 @@ export function projectMobileWorkstreamList(
     },
     unknown,
   );
-  result.push(...tail);
+  result.push(...otherInboxItems, ...tail);
   return result.map((item, index) => {
     if (item.type !== "v2-thread" && item.type !== "v2-pending") return item;
     const next = result[index + 1];

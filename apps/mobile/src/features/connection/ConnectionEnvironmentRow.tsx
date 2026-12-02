@@ -9,7 +9,7 @@ import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/cont
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { m as resolveMessage } from "../../i18n/messages";
 
@@ -52,6 +52,7 @@ export function ConnectionEnvironmentRow(props: {
   readonly environment: ConnectedEnvironmentSummary;
   readonly expanded: boolean;
   readonly opensDetails?: boolean;
+  readonly trailing?: ReactNode;
   readonly onToggle: () => void;
   readonly onReconnect: (environmentId: EnvironmentId) => void;
   readonly onRemove: (environmentId: EnvironmentId) => void;
@@ -88,6 +89,7 @@ export function ConnectionEnvironmentRow(props: {
     enabled &&
     (props.environment.connectionState === "connecting" ||
       props.environment.connectionState === "reconnecting");
+  const routeLabel = props.environment.isRelayManaged ? "T3 Connect" : props.environment.displayUrl;
   const handleSave = async () => {
     const result = await props.onUpdate(props.environment.environmentId, {
       label: label.trim(),
@@ -132,7 +134,11 @@ export function ConnectionEnvironmentRow(props: {
               size={8}
             />
             <EnvironmentMachineSymbol
-              kind={resolveEnvironmentMachineKind(serverConfig)}
+              kind={
+                serverConfig === null && props.environment.isRelayManaged
+                  ? "cloud"
+                  : resolveEnvironmentMachineKind(serverConfig)
+              }
               size={14}
               tintColorClassName="accent-foreground-muted"
             />
@@ -143,9 +149,9 @@ export function ConnectionEnvironmentRow(props: {
               {props.environment.environmentLabel}
             </Text>
           </View>
-          {!props.environment.isRelayManaged && props.environment.displayUrl.trim() ? (
+          {routeLabel.trim() ? (
             <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-              {props.environment.displayUrl}
+              {routeLabel}
             </Text>
           ) : null}
           {diagnosis ? (
@@ -195,26 +201,28 @@ export function ConnectionEnvironmentRow(props: {
           onValueChange={(next) => props.onSetEnabled(props.environment.environmentId, next)}
           value={enabled}
         />
-        <Pressable
-          accessible={false}
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-          onPress={props.onToggle}
-          style={{
-            minWidth: 44,
-            minHeight: 44,
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          <SymbolView
-            name={props.opensDetails ? "chevron.right" : "chevron.down"}
-            size={12}
-            tintColorClassName="accent-icon-subtle"
-            type="monochrome"
-            style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
-          />
-        </Pressable>
+        {props.trailing ?? (
+          <Pressable
+            accessible={false}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            onPress={props.onToggle}
+            style={{
+              minWidth: 44,
+              minHeight: 44,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <SymbolView
+              name={props.opensDetails ? "chevron.right" : "chevron.down"}
+              size={12}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+              style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
+            />
+          </Pressable>
+        )}
       </View>
 
       {/* Opens in place without a resize or fade: those animations held the details back for

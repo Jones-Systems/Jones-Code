@@ -481,6 +481,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             rowLayout={rowLayout}
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
+            inWorkingShelf={item.inWorkingShelf === true}
             onOpenWorkstreams={workstreams.openThread}
             secondaryWorkstreamLabel={item.secondaryWorkstreamLabel}
             variant={item.item.variant}

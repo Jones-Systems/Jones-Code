@@ -54,6 +54,28 @@ function harness() {
 }
 
 describe("environment summary subscriptions", () => {
+  it("publishes an order-only catalog change while reusing individual presentations", () => {
+    const h = harness();
+    const atom = h.full.presentationsAtom;
+    const stop = h.registry.subscribe(atom, () => {});
+    try {
+      const original = h.registry.get(atom);
+      expect([...original.keys()]).toEqual([FIRST, SECOND]);
+      const catalog = h.registry.get(h.catalog);
+      h.registry.set(h.catalog, {
+        ...catalog,
+        entries: new Map([...catalog.entries].reverse()),
+      });
+      const reordered = h.registry.get(atom);
+      expect([...reordered.keys()]).toEqual([SECOND, FIRST]);
+      expect(reordered.get(FIRST)).toBe(original.get(FIRST));
+      expect(reordered.get(SECOND)).toBe(original.get(SECOND));
+    } finally {
+      stop();
+      h.registry.dispose();
+    }
+  });
+
   it("tracks loaded configs across environments, config loss and removal", () => {
     const h = harness();
     const stop = h.registry.subscribe(h.pullRequestsSupportedAtom, () => {});
