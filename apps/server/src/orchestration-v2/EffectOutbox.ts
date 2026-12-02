@@ -217,6 +217,13 @@ export interface EffectOutboxV2Shape {
     readonly delayMs: number;
     readonly claim?: OrchestrationEffectV2;
   }) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Jones hook: release a claimed ordinary effect back to pending without charging an attempt. */
+  readonly deferForAdmission?: (input: {
+    readonly effectId: string;
+    readonly workerId: string;
+    readonly availableAt: DateTime.Utc;
+    readonly claim?: OrchestrationEffectV2;
+  }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly fail: (input: {
     readonly effectId: string;
     readonly workerId: string;
@@ -1166,6 +1173,44 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "retry", effectId, cause }),
+            ),
+          ),
+      ),
+      deferForAdmission: Effect.fn("EffectOutbox.deferForAdmission")(
+        function* ({ effectId, workerId, availableAt, claim }) {
+          const now = yield* DateTime.now;
+          const nowIso = DateTime.formatIso(now);
+          const availableAtIso = DateTime.formatIso(availableAt);
+          const rows = yield* guardedRows(
+            sql`orchestration_v2_effect_outbox.thread_id`,
+            (allowed) => sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET
+              status = 'pending',
+              attempt_count = MAX(0, attempt_count - 1),
+              available_at = ${availableAtIso},
+              lease_owner = NULL,
+              updated_at = ${nowIso}
+            WHERE effect_id = ${effectId}
+              AND status = 'running'
+              AND lease_owner = ${workerId}
+              AND json_type(payload_json, '$.nativeCreationExecutionReference') IS NULL
+              AND ${allowed}
+              AND ${capturedClaim(claim)}
+            RETURNING effect_id
+          `,
+          );
+          if (rows.length === 1) {
+            startDispatch.forget(effectId);
+            cancellationSignals.delete(effectId);
+            yield* PubSub.publish(completionChanges, undefined);
+          }
+          return rows.length === 1;
+        },
+        (effect, { effectId }) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "defer-admission", effectId, cause }),
             ),
           ),
       ),

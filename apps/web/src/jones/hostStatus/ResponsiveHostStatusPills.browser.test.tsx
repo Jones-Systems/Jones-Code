@@ -12,7 +12,7 @@ const hosts: HostStatusDisplay[] = ["VPS", "Test", "Mini", "Laptop"].map((name, 
   label: `${name}: CPU 26%; original complete readings`,
   metrics: {
     cpu: index === 1 ? "0%" : "26%",
-    ram: index > 1 ? "0.0 mb/s" : "42",
+    ram: index > 1 ? "0.0 MiB/s swap" : "42 GiB avail",
     health: "healthy",
     cpuHealth: "healthy",
     ramHealth: "healthy",
@@ -79,10 +79,10 @@ it("keeps the original wide formatting and left alignment without spreading spar
   const pills = () => [...container.querySelectorAll<HTMLElement>('[role="img"]')];
   await expect.poll(() => pills().length).toBe(4);
   expect(pills().map((p) => p.textContent)).toEqual([
-    "VPS · 26% · 42",
-    "Test · 0% · 42",
-    "Mini · 26% · 0.0 mb/s",
-    "Laptop · 26% · 0.0 mb/s",
+    "VPS · 26% · 42 GiB avail",
+    "Test · 0% · 42 GiB avail",
+    "Mini · 26% · 0.0 MiB/s swap",
+    "Laptop · 26% · 0.0 MiB/s swap",
   ]);
   expect(pills()[0]!.getBoundingClientRect().left).toBe(group.getBoundingClientRect().left);
   const width =
@@ -92,7 +92,7 @@ it("keeps the original wide formatting and left alignment without spreading spar
   expect(
     pills().at(-1)!.getBoundingClientRect().right - pills()[0]!.getBoundingClientRect().left,
   ).toBe(width);
-  expect(pills().some((p) => p.textContent?.includes("GiB"))).toBe(false);
+  expect(pills().some((p) => p.textContent?.includes("GiB avail"))).toBe(true);
 });
 
 it("preserves all numbers through individual name reductions, diagonal and vertical layouts, then restores", async () => {
@@ -148,7 +148,7 @@ it("preserves all numbers through individual name reductions, diagonal and verti
     for (const [index, pill] of pills.entries()) {
       seen.add(pill.dataset.pair!);
       const values = [...pill.querySelectorAll<HTMLElement>("[data-host-value]")];
-      expect(values.map((n) => n.textContent?.replace(/%| mb\/s/g, ""))).toEqual([
+      expect(values.map((n) => n.textContent?.replace(/%| GiB avail| MiB\/s swap/g, ""))).toEqual([
         index === 1 ? "0" : "26",
         index > 1 ? "0.0" : "42",
       ]);
@@ -169,7 +169,7 @@ it("preserves all numbers through individual name reductions, diagonal and verti
   container.style.width = "1000px";
   await expect
     .poll(() => container.querySelector('[role="img"]')?.textContent)
-    .toBe("VPS · 26% · 42");
+    .toBe("VPS · 26% · 42 GiB avail");
   expect(names()).toEqual(["VPS", "Test", "Mini", "Laptop"]);
 });
 

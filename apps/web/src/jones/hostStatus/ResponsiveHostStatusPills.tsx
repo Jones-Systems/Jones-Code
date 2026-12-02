@@ -7,6 +7,7 @@ import {
   fitHostStatus,
   HOST_DISPLAY_STAGES,
   hostDisplayValues,
+  stripHostRamUnit,
   type HostLayoutFit,
 } from "./responsiveLayout";
 
@@ -109,7 +110,7 @@ export function ResponsiveHostStatusPills({ hosts }: { hosts: HostStatusDisplay[
               {unit ? host.metrics.cpu : host.metrics.cpu.replace(/%$/, "")}
             </span>,
             <span key={`${host.id}:ram:${unit}`} data-measure={`${host.id}:ram:${unit}`}>
-              {unit ? host.metrics.ram : host.metrics.ram.replace(/ mb\/s$/, "")}
+              {unit ? host.metrics.ram : stripHostRamUnit(host.metrics.ram)}
             </span>,
           ]),
         )}
