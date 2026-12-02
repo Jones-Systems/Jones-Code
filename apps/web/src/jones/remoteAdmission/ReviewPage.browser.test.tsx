@@ -722,16 +722,14 @@ it("shows received timestamp on request cards, supports shift-click range select
 
   // Right-click one of the selected cards to open the bulk context menu.
   await act(() => {
-    cards[1]!
-      .closest("article")!
-      .dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 120,
-          clientY: 160,
-        }),
-      );
+    cards[1]!.closest("article")!.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 120,
+        clientY: 160,
+      }),
+    );
   });
 
   const menu = document.body.querySelector('[role="menu"][aria-label="Request actions"]')!;
