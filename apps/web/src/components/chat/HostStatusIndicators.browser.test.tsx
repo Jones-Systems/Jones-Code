@@ -113,7 +113,7 @@ it("keeps one bubble per host while live samples update both metric colors and a
     }),
   );
   expect(bubbles()).toHaveLength(4);
-  expect(bubbles()[0]?.textContent).toBe("VPS · 23% · 4");
+  expect(bubbles()[0]?.textContent).toBe("VPS · 23% · 4 GiB avail");
   expect(bubbles()[0]?.className).toContain("bg-yellow-500/8");
   expect(bubbles()[0]?.getAttribute("aria-label")).toContain("CPU 23%");
   expect(bubbles()[0]?.getAttribute("aria-label")).toContain("RAM 4 GiB available of 16 GiB");
@@ -150,7 +150,7 @@ it("shows Mac swap activity without a low available-RAM alarm", async () => {
     }),
   );
   const laptop = container.querySelectorAll('[role="img"]')[3];
-  expect(laptop?.textContent).toBe("Laptop · 12% · 0.3 mb/s");
+  expect(laptop?.textContent).toBe("Laptop · 12% · 0.3 MiB/s swap");
   expect(laptop?.className).toContain("bg-emerald");
   expect(laptop?.getAttribute("aria-label")).toContain("RAM 0 GiB available of 16 GiB");
   expect(laptop?.getAttribute("aria-label")).toContain("Swap I/O 0.3 MiB/s");

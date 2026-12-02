@@ -4198,6 +4198,14 @@
         "scripts/jones/performance/runtime-binding.node-test.mjs",
         "scripts/jones/performance/sources.node-test.mjs"
       ]
+    },
+    {
+      "id": "host-start-admission",
+      "scope": "Shared destination-owned host start admission broker, batch cooldown, macOS swap hold, reserved control/owner lanes, and MCP hold-status contracts.",
+      "tests": [
+        "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "packages/contracts/src/jones/hostStartAdmission.test.ts"
+      ]
     }
   ]
 }

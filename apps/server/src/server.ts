@@ -182,6 +182,7 @@ import * as T3ProjectFileLoader from "./project/T3ProjectFileLoader.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as ServerCompute from "./jones/serverCompute/ServerCompute.ts";
 import { makePoolObservers } from "./jones/serverParallelism/metrics.ts";
+import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovals from "./workspace/LayoutCommandApprovals.ts";
@@ -712,6 +713,11 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 
 const layerStartAdmission = RuntimeLayer.layerStartAdmission;
 
+const layerHostStartAdmission = HostStartAdmissionBroker.layer.pipe(
+  Layer.provide(layerServerEnvironment),
+  Layer.provide(ProcessRunner.layer),
+);
+
 const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -727,6 +733,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provideMerge(layerHostStartAdmission),
   Layer.provide(layerStartAdmission),
   Layer.provide(
     WorkflowForge.layer.pipe(
