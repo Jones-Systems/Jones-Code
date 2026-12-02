@@ -43,6 +43,7 @@ import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
+  scheduledTaskModelSelectionsEqual,
   scheduledTaskThreadMode,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
@@ -1701,7 +1702,16 @@ function ScheduledTaskEditorForm({
     const workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy =
       workspaceStrategyFromDraft(draft);
     const input: ScheduledTaskUpsertInput = {
-      ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
+      ...(task
+        ? {
+            id: task.id,
+            requireExisting: true,
+            modelSelectionChanged: !scheduledTaskModelSelectionsEqual(
+              selectedProjectId === task.projectId ? (draftSelection ?? selection) : selection,
+              task.modelSelection,
+            ),
+          }
+        : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
@@ -1976,7 +1986,11 @@ function ScheduledTaskEditorForm({
                 isComposerOwned={false}
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                 onInstanceModelChange={(instanceId, model) => {
-                  if (instanceId === activeSelection?.instanceId && model === activeSelection.model)
+                  const currentSelection = task ? draftSelection : activeSelection;
+                  if (
+                    instanceId === currentSelection?.instanceId &&
+                    model === currentSelection.model
+                  )
                     return;
                   setDraft((current) => ({
                     ...current,
