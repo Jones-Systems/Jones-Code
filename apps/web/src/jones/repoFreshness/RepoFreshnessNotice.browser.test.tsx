@@ -38,11 +38,17 @@ vi.mock(import("../../hooks/useHandleNewThread"), () => ({
   useNewThreadHandler: () => fixture.open,
 }));
 
+const HOUR_MS = 60 * 60 * 1_000;
+const FIXED_NOW_MS = Date.UTC(2026, 5, 1, 12, 0, 0);
 const host = EnvironmentId.make("repo-health-host");
 const project = (
   name: string,
   behindCount: number,
-  blocker: NonNullable<RepoFreshnessProjectHealth["localDefault"]>["blocker"] = null,
+  options: {
+    blocker?: NonNullable<RepoFreshnessProjectHealth["localDefault"]>["blocker"];
+    behindSinceMs?: number | null;
+    omitBehindSinceMs?: boolean;
+  } = {},
 ) => ({
   projectId: ProjectId.make(name),
   projectTitle: name,
@@ -51,13 +57,22 @@ const project = (
     branchName: "main",
     aheadCount: 0,
     behindCount,
-    blocker,
+    ...(options.omitBehindSinceMs
+      ? {}
+      : {
+          behindSinceMs:
+            options.behindSinceMs === undefined
+              ? FIXED_NOW_MS - 12 * HOUR_MS
+              : options.behindSinceMs,
+        }),
+    blocker: options.blocker ?? null,
     autoPull: false,
     lastVerifiedAtMs: 100,
   },
 });
 
-it("stacks qualifying projects, shows collapsed activity, and dismisses until worsening or resolution", async () => {
+it("stacks qualifying projects by staleness duration, excludes non-default branches, and dismisses for 12 hours", async () => {
+  const nowSpy = vi.spyOn(Date, "now").mockReturnValue(FIXED_NOW_MS);
   const storageKey = "t3code:repo-freshness-dismissals:v1";
   localStorage.removeItem(storageKey);
   const registry = AtomRegistry.make();
@@ -72,9 +87,16 @@ it("stacks qualifying projects, shows collapsed activity, and dismisses until wo
       serverConfig: { environment: { capabilities: { repoFreshnessHealth: true } } },
     } as EnvironmentPresentation,
   ];
-  const short = project("Slight lag", 49);
-  const clean = project("Long lag", 50);
-  const blocked = project("Missing index", 1, "empty_index_or_no_checkout");
+  const recent = project("Recent lag", 60, { behindSinceMs: FIXED_NOW_MS - 6 * HOUR_MS });
+  const wrongBranch = project("Other branch", 80, {
+    behindSinceMs: FIXED_NOW_MS - 48 * HOUR_MS,
+    blocker: "non_default_branch",
+  });
+  const clean = project("Long lag", 50, { behindSinceMs: FIXED_NOW_MS - 12 * HOUR_MS });
+  const blocked = project("Missing index", 1, {
+    behindSinceMs: FIXED_NOW_MS - 48 * HOUR_MS,
+    blocker: "empty_index_or_no_checkout",
+  });
   const publish = (...rows: ReadonlyArray<RepoFreshnessProjectHealth>) =>
     act(() => registry.set(replay, AsyncResult.success(rows)));
 
@@ -91,10 +113,12 @@ it("stacks qualifying projects, shows collapsed activity, and dismisses until wo
     });
 
   try {
-    await publish(short, clean, blocked);
+    await publish(recent, wrongBranch, clean, blocked);
     await expect.element(heading(2)).toBeVisible();
-    await expect.element(page.getByText("Slight lag")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Recent lag")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Other branch")).not.toBeInTheDocument();
     const blockedRow = page.getByRole("listitem", { name: "Missing index" });
+    await expect.element(blockedRow.getByText(/2d behind · 1 commit/)).toBeVisible();
     await expect.element(blockedRow.getByText(/index is missing or empty/)).toBeVisible();
     await expect
       .element(blockedRow.getByRole("button", { name: "Fast-forward" }))
@@ -105,6 +129,7 @@ it("stacks qualifying projects, shows collapsed activity, and dismisses until wo
       input: { projectId: blocked.projectId, action: "check" },
     });
     const cleanRow = page.getByRole("listitem", { name: "Long lag" });
+    await expect.element(cleanRow.getByText(/12h behind · 50 commits/)).toBeVisible();
     await cleanRow.getByRole("button", { name: "Fast-forward" }).click();
     expect(fixture.check).toHaveBeenLastCalledWith({
       environmentId: host,
@@ -118,23 +143,39 @@ it("stacks qualifying projects, shows collapsed activity, and dismisses until wo
       }),
     );
     await heading(2).click();
-    await publish(short, { ...clean, checking: true }, blocked);
+    await publish(recent, { ...clean, checking: true }, blocked);
     await expect.element(heading(2)).toHaveAttribute("aria-expanded", "false");
     await expect.element(page.getByText("Checking 1 project…")).toBeVisible();
     await page.getByRole("button", { name: "Dismiss notification" }).click();
     await expect.element(heading(2)).not.toBeInTheDocument();
-    expect(localStorage.getItem(storageKey)).toContain("Missing index");
+    const saved = localStorage.getItem(storageKey);
+    expect(saved).toContain("Missing index");
+    expect(saved).toContain("dismissedAtMs");
 
-    await publish(short, project("Long lag", 51), blocked);
+    await publish(
+      recent,
+      project("Long lag", 120, { behindSinceMs: FIXED_NOW_MS - 12 * HOUR_MS }),
+      blocked,
+    );
     await expect.element(heading(1)).not.toBeInTheDocument();
-    await publish(short, project("Long lag", 100), blocked);
-    await expect.element(heading(1)).toBeVisible();
-    await publish(short, project("Long lag", 0), project("Missing index", 0));
+    await publish(
+      recent,
+      project("Long lag", 0, { behindSinceMs: null }),
+      project("Missing index", 0, { behindSinceMs: null }),
+    );
     await expect.element(heading(1)).not.toBeInTheDocument();
 
-    await publish(short, clean, blocked);
+    await publish(recent, clean, blocked);
     await expect.element(heading(2)).toBeVisible();
+
+    const legacy = project("Legacy host", 50, { omitBehindSinceMs: true });
+    await publish(legacy);
+    await expect.element(heading(1)).toBeVisible();
+    await expect
+      .element(page.getByRole("listitem", { name: "Legacy host" }).getByText(/50 commits behind/))
+      .toBeVisible();
   } finally {
+    nowSpy.mockRestore();
     localStorage.removeItem(storageKey);
   }
 });

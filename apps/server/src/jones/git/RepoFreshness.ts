@@ -353,12 +353,22 @@ const make = Effect.gen(function* () {
       };
     });
 
+    if (!binding.remote.isPrimaryCheckout) {
+      return yield* finish(
+        null,
+        skipRepoFreshnessCheckout(
+          checked.latestAttempt.status === "failed" ? "verification-failed" : "linked-worktree",
+        ),
+      );
+    }
+
     if (checked.latestAttempt.status === "failed") {
       return yield* finish(
         {
           branchName: prior?.branchName ?? checked.latestVerified?.branchName ?? null,
           aheadCount: prior?.aheadCount ?? null,
           behindCount: prior?.behindCount ?? null,
+          behindSinceMs: prior?.behindSinceMs ?? null,
           lastVerifiedAtMs: prior?.lastVerifiedAtMs ?? null,
           autoPull: binding.autoPull,
           blocker: "fetch_or_auth_failed",
@@ -402,6 +412,7 @@ const make = Effect.gen(function* () {
           ? {
               aheadCount: prior.aheadCount,
               behindCount: prior.behindCount,
+              behindSinceMs: prior.behindSinceMs ?? null,
             }
           : {}),
         branchName: verified.branchName,

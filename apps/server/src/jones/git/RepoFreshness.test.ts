@@ -237,12 +237,9 @@ it.effect(
             autoPull: true,
             blocker: "non_default_branch",
           });
-          expect(joined.status.localDefault).toMatchObject({
-            behindCount: 1,
-            autoPull: false,
-            blocker: "non_default_branch",
-          });
-          expect(joined.checkout).toEqual({ status: "skipped", reason: "auto-pull-disabled" });
+          expect(typeof first.status.localDefault?.behindSinceMs).toBe("number");
+          expect(joined.status.localDefault).toBeUndefined();
+          expect(joined.checkout).toEqual({ status: "skipped", reason: "linked-worktree" });
           expect(advertisements).toBe(1);
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localSha);
           expect((yield* git(repo, "rev-parse", "refs/remotes/mirror/trunk")).stdout.trim()).toBe(
@@ -385,7 +382,11 @@ it.effect(
           const synced = yield* service.refresh(primary.id);
           const syncProcesses = processes - beforeSync.processes;
           expect(synced.checkout).toEqual({ status: "updated" });
-          expect(synced.status.localDefault).toMatchObject({ behindCount: 0, blocker: null });
+          expect(synced.status.localDefault).toMatchObject({
+            behindCount: 0,
+            behindSinceMs: null,
+            blocker: null,
+          });
           expect(advertisements - beforeSync.advertisements).toBe(1);
           expect(fetches - beforeSync.fetches).toBe(0);
           expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("remote\n");
@@ -558,8 +559,10 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
           return Effect.succeed({
             identity,
             checkoutIdentity: cwd,
+            isPrimaryCheckout: true,
             remoteName: "origin",
-            inspectCheckout: () => Effect.succeed({ aheadCount: 0, behindCount: 0, blocker: null }),
+            inspectCheckout: () =>
+              Effect.succeed({ aheadCount: 0, behindCount: 0, behindSinceMs: null, blocker: null }),
             updateCheckout: (_verified, authorize) =>
               Effect.gen(function* () {
                 expect(yield* authorize).toBeNull();
@@ -592,4 +595,153 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
       expect(synced).not.toContain(off);
     }).pipe(Effect.provide(RepoFreshness.layer.pipe(Layer.provide(layers))));
   }),
+);
+
+it.effect(
+  "computes behindSinceMs from the oldest first-parent committer timestamp and excludes linked worktrees",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "repo-freshness-age-" });
+      const repo = path.join(scratch, "repo");
+      const linked = path.join(scratch, "linked");
+      const remote = path.join(scratch, "remote.git");
+      const updater = path.join(scratch, "updater");
+      yield* fs.makeDirectory(repo);
+
+      yield* Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.make;
+        const git = (cwd: string, args: readonly string[], env?: Record<string, string>) =>
+          driver.execute({
+            operation: "RepoFreshness.test.git",
+            cwd,
+            args,
+            ...(env ? { env } : {}),
+          });
+
+        const oldFeatureSec = 1_700_000_000;
+        const firstMergeSec = 1_700_400_000;
+        const secondCommitSec = 1_700_410_000;
+
+        yield* git(repo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(repo, "file.txt"), "base\n");
+        yield* git(repo, ["add", "file.txt"]);
+        yield* git(repo, ["commit", "-m", "base"], {
+          GIT_AUTHOR_DATE: `${oldFeatureSec - 10_000} +0000`,
+          GIT_COMMITTER_DATE: `${oldFeatureSec - 10_000} +0000`,
+        });
+        yield* git(repo, ["init", "--bare", "-b", "main", remote]);
+        yield* git(repo, ["remote", "add", "origin", remote]);
+        yield* git(repo, ["push", "-u", "origin", "main"]);
+        yield* git(repo, ["worktree", "add", "-b", "wt-branch", linked, "main"]);
+
+        yield* git(scratch, ["clone", remote, updater]);
+        yield* git(updater, ["switch", "-c", "old-feature"]);
+        yield* fs.writeFileString(path.join(updater, "feature.txt"), "feature\n");
+        yield* git(updater, ["add", "feature.txt"]);
+        yield* git(updater, ["commit", "-m", "old feature commit"], {
+          GIT_AUTHOR_DATE: `${oldFeatureSec} +0000`,
+          GIT_COMMITTER_DATE: `${oldFeatureSec} +0000`,
+        });
+        yield* git(updater, ["switch", "main"]);
+        yield* git(updater, ["merge", "--no-ff", "old-feature", "-m", "merge old feature"], {
+          GIT_AUTHOR_DATE: `${firstMergeSec} +0000`,
+          GIT_COMMITTER_DATE: `${firstMergeSec} +0000`,
+        });
+        yield* fs.writeFileString(path.join(updater, "file.txt"), "newer\n");
+        yield* git(updater, ["commit", "-am", "second main commit"], {
+          GIT_AUTHOR_DATE: `${secondCommitSec} +0000`,
+          GIT_COMMITTER_DATE: `${secondCommitSec} +0000`,
+        });
+        yield* git(updater, ["push", "origin", "main"]);
+        const remoteSha = (yield* git(updater, ["rev-parse", "HEAD"])).stdout.trim();
+        const linkedSha = (yield* git(linked, ["rev-parse", "HEAD"])).stdout.trim();
+
+        const primary: OrchestrationProjectShell = {
+          id: ProjectId.make("primary"),
+          title: "Primary",
+          workspaceRoot: repo,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+        const linkedProject: OrchestrationProjectShell = {
+          id: ProjectId.make("linked"),
+          title: "Linked",
+          workspaceRoot: linked,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+        const rows = [primary, linkedProject];
+
+        yield* Effect.gen(function* () {
+          const service = yield* RepoFreshness.RepoFreshness;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* settings.updateSettings({
+            projectSettingsOverrides: {
+              [primary.id]: { defaultAutoPull: false },
+              [linkedProject.id]: { defaultAutoPull: true },
+            },
+          });
+
+          const primaryCheck = yield* service.checkHealth(primary.id, "check");
+          expect(primaryCheck.status.localDefault).toMatchObject({
+            branchName: "main",
+            aheadCount: 0,
+            behindCount: 3,
+            behindSinceMs: firstMergeSec * 1_000,
+            blocker: null,
+          });
+
+          const linkedRefresh = yield* service.refresh(linkedProject.id);
+          expect(linkedRefresh.checkout).toEqual({ status: "skipped", reason: "linked-worktree" });
+          expect(linkedRefresh.status.localDefault).toBeUndefined();
+          expect(linkedRefresh.status.latestVerified?.commitSha).toBe(remoteSha);
+          expect((yield* git(linked, ["rev-parse", "HEAD"])).stdout.trim()).toBe(linkedSha);
+
+          const linkedLaunch = yield* service.checkForLaunch(linkedProject.id);
+          expect(linkedLaunch.latestVerified?.commitSha).toBe(remoteSha);
+
+          const ff = yield* service.checkHealth(primary.id, "fast-forward");
+          expect(ff.checkout).toEqual({ status: "updated" });
+          expect(ff.status.localDefault).toMatchObject({
+            behindCount: 0,
+            behindSinceMs: null,
+            blocker: null,
+          });
+        }).pipe(
+          Effect.provide(
+            RepoFreshness.layer.pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(
+                  Layer.succeed(GitVcsDriver.GitVcsDriver, driver),
+                  ServerSettings.ServerSettingsService.layerTest(),
+                  Layer.mock(ProjectStore.ProjectStoreV2)({
+                    getShell: (id) =>
+                      Effect.succeed(Option.fromUndefinedOr(rows.find((row) => row.id === id))),
+                    listShells: () => Effect.succeed(rows),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          PATH: process.env.PATH,
+          HOME: scratch,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: path.join(scratch, "empty-global"),
+          GIT_ALLOW_PROTOCOL: "file",
+          GIT_AUTHOR_NAME: "Fixture",
+          GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+          GIT_COMMITTER_NAME: "Fixture",
+          GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+        }),
+      );
+    }).pipe(Effect.provide(dependencies)),
 );

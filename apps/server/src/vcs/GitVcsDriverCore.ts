@@ -2739,6 +2739,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const bound = yield* bindRepoFreshnessRemote(cwd);
         if (bound === null) return null;
         const { remoteName, gitCommonDir } = bound;
+        const isPrimaryCheckout = path.relative(bound.gitDir, gitCommonDir) === "";
         const writerKey = remoteFetchWriterKey(gitCommonDir, remoteName);
         const checkoutIdentity = yield* captureRepoFreshnessCheckout(cwd, bound, path);
         const revalidate = Effect.gen(function* () {
@@ -2765,6 +2766,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           identity: bound.identity,
           remoteName,
           checkoutIdentity,
+          isPrimaryCheckout,
           check: withRemoteFetchWriter(
             writerKey,
             Effect.gen(function* () {

@@ -37,6 +37,7 @@ const LocalDefaultHealth = Schema.Struct({
   branchName: Schema.NullOr(gitName),
   aheadCount: Schema.NullOr(NonNegativeInt),
   behindCount: Schema.NullOr(NonNegativeInt),
+  behindSinceMs: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   lastVerifiedAtMs: Schema.NullOr(NonNegativeInt),
   autoPull: Schema.Boolean,
   blocker: Schema.NullOr(RepoFreshnessBlocker),
