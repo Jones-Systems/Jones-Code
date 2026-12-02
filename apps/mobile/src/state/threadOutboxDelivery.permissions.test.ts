@@ -754,6 +754,7 @@ describe("queued task operation access", () => {
         orchestratorDraftKey(queued),
         queued.messageId,
         prompt,
+        queued.attachments,
       );
       expect(state.start).not.toHaveBeenCalled();
       expect(remaining()).toEqual([]);

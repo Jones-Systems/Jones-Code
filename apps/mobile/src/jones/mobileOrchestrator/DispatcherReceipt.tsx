@@ -34,7 +34,7 @@ export function DispatcherReceipt(props: {
         {status}
       </Text>
       <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-        {receipt.text}
+        {receipt.text.trim() ? receipt.text : gt("Images without a message")}
       </Text>
       {receipt.status === "completed" && receipt.entries.length === 0 ? (
         <UnconfirmedDestination />

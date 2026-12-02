@@ -14,13 +14,19 @@ import {
 } from "@t3tools/client-runtime/model-traits";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState } from "react";
-import { Keyboard, View } from "react-native";
+import { useRef, useState, type ReactNode } from "react";
+import { Keyboard, useWindowDimensions, View } from "react-native";
+import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 
+import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { ComposerSurface } from "../../components/ComposerSurface";
+import { ComposerActionButton, ComposerInlineControl } from "../../components/ComposerToolbar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { Notice } from "../../components/ui/Notice";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import {
   ComposerDictationCancelAction,
@@ -33,7 +39,15 @@ import {
 import { useVoiceInputController } from "../../features/voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../../features/voice-input/voiceInputPresentation";
 import type { ExistingThreadSettingsRouteParams } from "../../features/threads/ThreadSettingsSheet";
+import { useSubmitAfterNativeImages } from "../../features/threads/useSubmitAfterNativeImages";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
+import {
+  composerAttachmentUploadBlockReason,
+  composerAttachmentUploadKey,
+} from "../../lib/composerAttachmentUploadQueue";
+import { composerImageGallery } from "../../lib/composerImageGallery";
+import { composerStripAttachments } from "../../lib/composerImages";
+import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   describeUnavailableModelSelection,
@@ -47,6 +61,7 @@ import {
 import { ComposerEditor } from "../../native/T3ComposerEditor";
 import type { ComposerEditorHandle } from "../../native/T3ComposerEditor.types";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { composerAttachmentUploadsAtom } from "../../state/composer-attachment-uploads";
 import { useProject } from "../../state/entities";
 import {
   readEnvironmentScope,
@@ -63,6 +78,7 @@ import {
   getComposerDraftSnapshot,
   insertComposerDraftText,
   rememberComposerDraftSelection,
+  removeComposerDraftAttachment,
   setComposerDraftText,
   updateComposerDraftSettings,
   useComposerDraft,
@@ -73,6 +89,11 @@ import {
 import { useRemoteEnvironmentRuntime } from "../../state/use-remote-environment-registry";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import { isQuickModelOption, QuickModelOption } from "../modelOptions/QuickModelOptions";
+import {
+  composerKeyboardLift,
+  openOrchestratorAttachments,
+  orchestratorEditorHeight,
+} from "./composeLayout";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { dispatcherBlockReason } from "./dispatcherAvailability";
 import {
@@ -82,6 +103,7 @@ import {
   UNASSIGNED_ORCHESTRATOR_DRAFT,
 } from "./draft";
 import { storeOrchestratorRequest } from "./draftSubmission";
+import { attachOrchestratorPastedImages } from "./pastedImages";
 import { orchestratorThreadRef } from "./queues";
 
 export function OrchestratorComposer(props: {
@@ -93,6 +115,12 @@ export function OrchestratorComposer(props: {
   readonly onCreateChat: (() => void) | undefined;
   readonly onAddEnvironment: (() => void) | undefined;
   readonly hidden: boolean;
+  /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
+  readonly coveredHeight: number;
+  /** Shown above the dispatcher row. */
+  readonly leading?: ReactNode;
+  /** More status rows, shown between the dispatcher's state and its latest receipt. */
+  readonly children?: ReactNode;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -102,9 +130,30 @@ export function OrchestratorComposer(props: {
   const draftKey = props.savedTarget
     ? orchestratorDraftKey(props.savedTarget)
     : UNASSIGNED_ORCHESTRATOR_DRAFT;
-  const { text, orchestratorSubmission } = useComposerDraft(draftKey);
+  const {
+    text,
+    attachments: draftAttachments,
+    orchestratorSubmission,
+  } = useComposerDraft(draftKey);
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const draftBlocked = !draftsLoaded || orchestratorSubmission !== undefined;
+  const attachments = openOrchestratorAttachments(
+    draftAttachments,
+    orchestratorSubmission?.attachmentIds,
+  );
+  const [pendingImageCount, setPendingImageCount] = useState(0);
+  const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
+  const [optionsHeight, setOptionsHeight] = useState(0);
+  const editorHeight = orchestratorEditorHeight(
+    useWindowDimensions().height,
+    attachments.length > 0 || pendingImageCount > 0,
+  );
+  const { height: keyboardTranslation } = useReanimatedKeyboardAnimation();
+  const coveredHeight = optionsHeight + props.coveredHeight;
+  // Layout, not a transform: the status rows above give up the room the composer takes.
+  const keyboardLift = useAnimatedStyle(() => ({
+    paddingBottom: composerKeyboardLift(-keyboardTranslation.value, coveredHeight),
+  }));
   const inputRef = useRef<ComposerEditorHandle>(null);
   const readResetGeneration = useComposerDraftResetGeneration(draftKey);
   const optionsKey = target ? orchestratorOptionsKey(orchestratorThreadRef(target)) : null;
@@ -170,6 +219,32 @@ export function OrchestratorComposer(props: {
   const canQueue =
     target !== undefined && canOperate && config != null && !admissionBlock && !modelUnavailable;
   const limitedRouting = target && config && !config.environment.capabilities?.workstreamsPersonal;
+  const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
+  const stripAttachments = composerStripAttachments(attachments, (attachment) =>
+    environmentId
+      ? uploadStates[composerAttachmentUploadKey(environmentId, attachment.id)]
+      : undefined,
+  );
+  const attachmentBlockReason = environmentId
+    ? composerAttachmentUploadBlockReason(
+        {
+          environmentId,
+          attachments,
+          connected: runtime?.connectionState === "connected",
+          serverConfig: config ?? null,
+          states: uploadStates,
+        },
+        messages,
+      )
+    : null;
+  // An image still being prepared is not content yet; Send enables once it joins the draft.
+  const hasContent = text.trim() !== "" || attachments.length > 0;
+  const sendDisabled =
+    draftBlocked ||
+    !canQueue ||
+    voice.blocksSubmission ||
+    !hasContent ||
+    attachmentBlockReason !== null;
   const blockedReason = admissionBlock
     ? messages(admissionBlock)
     : operateDenied
@@ -204,13 +279,17 @@ export function OrchestratorComposer(props: {
 
   const send = async () => {
     if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue || !target) return;
+    if (attachmentBlockReason !== null) return;
+    // Sending now would leave a still-converting pasted image out of the request, so wait for it.
+    if (nativeImageSubmit.deferSend()) return;
     inFlight.current = true;
     setSaving(true);
     setFeedback(null);
     const saveMessage = async () => {
       await inputRef.current?.flushPendingInput();
-      const draft = getComposerDraftSnapshot(draftKey).text;
-      if (!draft.trim()) return;
+      const snapshot = getComposerDraftSnapshot(draftKey);
+      const draft = snapshot.text;
+      if (!draft.trim() && snapshot.attachments.length === 0) return;
 
       const current = appAtomRegistry.get(
         environmentThreadShells.threadShellAtom({
@@ -250,7 +329,7 @@ export function OrchestratorComposer(props: {
         messageId,
         commandId: CommandId.make(metadata.commandId),
         text: request,
-        attachments: [],
+        attachments: snapshot.attachments,
         fromOrchestrator: true,
         ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
         modelSelectionExplicit: options.modelSelection !== undefined,
@@ -269,205 +348,310 @@ export function OrchestratorComposer(props: {
         setSaving(false);
       });
   };
+  const nativeImageSubmit = useSubmitAfterNativeImages({
+    draftKey,
+    readResetGeneration,
+    blocked: saving || draftBlocked || attachmentBlockReason !== null,
+    onPasteImages: (uris) => attachOrchestratorPastedImages(draftKey, uris),
+    onSubmit: () => void send(),
+  });
+  const attachmentsLocked = saving || draftBlocked;
+  const notice = feedback ? (
+    <Notice message={feedback} tone="danger" />
+  ) : deliveryError ? (
+    <Notice
+      message={deliveryError.message}
+      tone="danger"
+      onDismiss={() => clearThreadComposerError(draftKey)}
+    />
+  ) : orchestratorSubmission ? (
+    <Notice message={gt("Recovering the saved request…")} />
+  ) : (pending?.length ?? 0) > 0 ? (
+    <Notice message={gt("Waiting to reach the dispatcher.")} />
+  ) : null;
+  const quickOptions = selection && optionsKey ? descriptors.filter(isQuickModelOption) : [];
 
   return (
-    <View className="gap-3">
-      <View className="flex-row items-center gap-2">
-        <View className="min-w-0 flex-1 gap-2">
-          <View className="flex-row flex-wrap items-center gap-2">
-            <Button
-              label={target ? target.title : gt("Choose dispatcher")}
-              accessibilityLabel={
-                target
-                  ? gt("Change dispatcher, currently {thread}", { thread: target.title })
-                  : undefined
-              }
-              icon="point.3.connected.trianglepath.dotted"
-              size="compact"
-              onPress={chooseThread}
-              disabled={saving}
-            />
-            {target ? (
-              <Button
-                label={gt("Open dispatcher")}
-                tone="text"
-                size="compact"
-                onPress={() =>
-                  navigation.dispatch(
-                    StackActions.push("ThreadInspectorFullscreen", orchestratorThreadRef(target)),
-                  )
-                }
-              />
+    <View className="flex-1">
+      <Animated.View style={[{ flex: 1 }, keyboardLift]}>
+        {props.hidden ? null : (
+          <ScreenScrollView
+            className="flex-1 bg-screen"
+            contentInsetAdjustmentBehavior="automatic"
+            keyboardDismissMode="interactive"
+            keyboardShouldPersistTaps="handled"
+          >
+            <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
+              {props.leading}
+              <View className="flex-row items-center gap-2">
+                <View className="min-w-0 flex-1 gap-2">
+                  <View className="flex-row flex-wrap items-center gap-2">
+                    <Button
+                      label={target ? target.title : gt("Choose dispatcher")}
+                      accessibilityLabel={
+                        target
+                          ? gt("Change dispatcher, currently {thread}", { thread: target.title })
+                          : undefined
+                      }
+                      icon="point.3.connected.trianglepath.dotted"
+                      size="compact"
+                      onPress={chooseThread}
+                      disabled={saving}
+                    />
+                    {target ? (
+                      <Button
+                        label={gt("Open dispatcher")}
+                        tone="text"
+                        size="compact"
+                        onPress={() =>
+                          navigation.dispatch(
+                            StackActions.push(
+                              "ThreadInspectorFullscreen",
+                              orchestratorThreadRef(target),
+                            ),
+                          )
+                        }
+                      />
+                    ) : null}
+                  </View>
+                  {target ? (
+                    <Text className="text-sm text-foreground-muted">
+                      {[props.environmentLabel, project?.title].filter(Boolean).join(" · ")}
+                    </Text>
+                  ) : null}
+                </View>
+                {/* Stays in place while dictating, so the row never reflows under the thumb. */}
+                <View className="w-32 shrink-0">
+                  <Button
+                    label={gt("Send")}
+                    icon="arrow.up"
+                    tone="primary"
+                    fullWidth
+                    loading={saving}
+                    disabled={sendDisabled}
+                    accessibilityHint={
+                      voice.blocksSubmission
+                        ? gt("Finish dictation to send.")
+                        : (attachmentBlockReason ?? undefined)
+                    }
+                    onPress={() => void send()}
+                  />
+                </View>
+              </View>
+              {limitedRouting && !blockedReason ? (
+                <Text className="text-sm text-foreground-muted">
+                  {gt(
+                    "This environment does not advertise Jones Code Workstreams. Thread routing depends on the dispatcher’s tools.",
+                  )}
+                </Text>
+              ) : null}
+              {props.setupMessage || blockedReason ? (
+                <Text className="text-sm text-foreground-muted">
+                  {props.setupMessage ?? blockedReason}
+                </Text>
+              ) : null}
+              {props.onAddEnvironment ? (
+                <Button
+                  label={gt("Add environment")}
+                  size="compact"
+                  onPress={props.onAddEnvironment}
+                />
+              ) : null}
+              {props.onCreateChat ? (
+                <Button label={gt("Create a chat")} size="compact" onPress={props.onCreateChat} />
+              ) : null}
+              {offline &&
+              environmentId &&
+              runtime?.connectionState !== "connecting" &&
+              !canQueue ? (
+                <Button
+                  label={gt("Reconnect")}
+                  size="compact"
+                  onPress={() => void retryEnvironment(environmentId)}
+                />
+              ) : null}
+              {props.children}
+              {target ? (
+                <DispatcherReceipt thread={target} latestSubmitted={lastSubmitted} />
+              ) : null}
+            </View>
+          </ScreenScrollView>
+        )}
+        <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
+          {notice}
+          {/* The composer grows upward from the keyboard; the surface's top-anchored height
+              animation would swing it the wrong way. */}
+          <ComposerSurface
+            animateLayout={false}
+            style={{ borderRadius: 24, borderCurve: "continuous", padding: 12 }}
+          >
+            {stripAttachments.length > 0 || pendingImageCount > 0 ? (
+              <View className="gap-1.5 pb-2">
+                <ComposerAttachmentStrip
+                  environmentId={environmentId ?? undefined}
+                  attachments={stripAttachments}
+                  pendingImageCount={pendingImageCount}
+                  onRemove={
+                    attachmentsLocked
+                      ? () => undefined
+                      : (id) => removeComposerDraftAttachment(draftKey, id)
+                  }
+                  onPressPreview={
+                    attachmentsLocked
+                      ? undefined
+                      : (source) =>
+                          setPreviewFile(
+                            (current) =>
+                              current ?? {
+                                ...source,
+                                gallery: filePreviewGallery(
+                                  source,
+                                  composerImageGallery(attachments),
+                                ),
+                              },
+                          )
+                  }
+                />
+                <Text className="text-xs text-foreground-muted">
+                  {attachmentBlockReason ??
+                    gt(
+                      "The dispatcher receives these images. Requests it forwards may carry only text.",
+                    )}
+                </Text>
+              </View>
             ) : null}
-          </View>
-          {target ? (
-            <Text className="text-sm text-foreground-muted">
-              {[props.environmentLabel, project?.title].filter(Boolean).join(" · ")}
-            </Text>
-          ) : null}
-        </View>
-        {!showsDictation ? (
-          <View className="w-32 shrink-0">
-            <Button
-              label={gt("Send")}
-              icon="arrow.up"
-              tone="primary"
-              fullWidth
-              loading={saving}
-              disabled={draftBlocked || !canQueue || voice.blocksSubmission || text.trim() === ""}
-              onPress={() => void send()}
+            <ComposerEditor
+              ref={inputRef}
+              multiline
+              value={text}
+              onChangeText={(value) => setComposerDraftText(draftKey, value)}
+              onSelectionChange={rememberSelection}
+              onPasteContext={(paste) => {
+                if (inFlight.current) return;
+                insertComposerDraftText(draftKey, paste.text, {
+                  text: paste.value,
+                  ...paste.selection,
+                });
+                inputRef.current?.setSelection({
+                  start: paste.selection.start + paste.text.length,
+                  end: paste.selection.start + paste.text.length,
+                });
+              }}
+              onPasteImages={(uris) => {
+                if (inFlight.current || draftBlocked) return;
+                setPendingImageCount((count) => count + uris.length);
+                void nativeImageSubmit
+                  .pasteImages(uris)
+                  .finally(() => setPendingImageCount((count) => count - uris.length));
+              }}
+              onPasteImagesPending={(delta) => setPendingImageCount((count) => count + delta)}
+              readResetGeneration={readResetGeneration}
+              readOnly={saving || draftBlocked || voice.freezesEditor}
+              placeholder={gt("What should I route?")}
+              enterBehavior="newline"
+              contentInsetVertical={8}
+              style={{ height: editorHeight }}
             />
+            <ComposerDictationError
+              error={voice.state.phase === "error" ? voice.state.error : null}
+              onDismiss={voice.cancel}
+            />
+            {showsDictation ? (
+              <ComposerDictationToolbar showsDictation>
+                <View className="h-11 flex-row items-center">
+                  <ComposerDictationCancelAction presentation={dictation} onCancel={voice.cancel} />
+                  <ComposerDictationStatus
+                    audioLevels={voice.audioLevels}
+                    elapsedSeconds={voice.elapsedSeconds}
+                    phase={voice.state.phase}
+                    presentation={dictation}
+                  />
+                  <ComposerDictationPrimaryAction
+                    state={voice.state}
+                    presentation={dictation}
+                    isAvailable={voice.isAvailable}
+                    disabled={saving}
+                    onStart={voice.start}
+                    onConfirm={voice.stop}
+                    onCancel={voice.cancel}
+                  />
+                </View>
+              </ComposerDictationToolbar>
+            ) : (
+              // One fixed-height row: a long model name truncates instead of wrapping the controls.
+              <View className="h-11 flex-row items-center">
+                <View className="min-w-0 flex-1 items-start">
+                  {target ? (
+                    <ComposerInlineControl
+                      label={modelLabel}
+                      accessibilityLabel={gt("Choose dispatcher model")}
+                      maxWidth="100%"
+                      onPress={openModelPicker}
+                    />
+                  ) : null}
+                </View>
+                <ComposerDictationStartAction
+                  state={voice.state}
+                  isAvailable={voice.isAvailable}
+                  disabled={saving}
+                  onStart={voice.start}
+                  onCancel={voice.cancel}
+                />
+                <ComposerActionButton
+                  accessibilityLabel={gt("Send")}
+                  icon="arrow.up"
+                  variant="primary"
+                  disabled={sendDisabled || saving}
+                  onPress={() => void send()}
+                />
+              </View>
+            )}
+          </ComposerSurface>
+        </View>
+      </Animated.View>
+      <View onLayout={(event) => setOptionsHeight(event.nativeEvent.layout.height)}>
+        {selection && optionsKey && quickOptions.length > 0 ? (
+          <View className="w-full max-w-[720px] self-center px-4 pt-1">
+            <View className="rounded-2xl bg-grouped-card">
+              {quickOptions.map((descriptor) => (
+                <QuickModelOption
+                  key={descriptor.id}
+                  descriptor={descriptor}
+                  selection={selection}
+                  onMore={openModelPicker}
+                  onChange={(value) => {
+                    if (inFlight.current || draftBlocked) return;
+                    const change =
+                      descriptor.type === "select" && typeof value === "string"
+                        ? getTraitSelectChange(
+                            { ...promptTraits, descriptors },
+                            descriptor,
+                            text,
+                            value,
+                          )
+                        : null;
+                    if (descriptor.type === "select" && change === null) return;
+                    const selections = change
+                      ? (change.modelOptions ?? [])
+                      : applyProviderOptionSelection(
+                          descriptors,
+                          { id: descriptor.id, value },
+                          selection.options,
+                        );
+                    if (selections === null) return;
+                    if (change && change.prompt !== text) {
+                      setComposerDraftText(draftKey, change.prompt);
+                    }
+                    const modelSelection: ModelSelection = { ...selection, options: selections };
+                    updateComposerDraftSettings(optionsKey, { modelSelection });
+                  }}
+                />
+              ))}
+            </View>
           </View>
         ) : null}
       </View>
-      {limitedRouting && !blockedReason ? (
-        <Text className="text-sm text-foreground-muted">
-          {gt(
-            "This environment does not advertise Jones Code Workstreams. Thread routing depends on the dispatcher’s tools.",
-          )}
-        </Text>
-      ) : null}
-      {props.setupMessage || blockedReason ? (
-        <Text className="text-sm text-foreground-muted">{props.setupMessage ?? blockedReason}</Text>
-      ) : null}
-      {props.onAddEnvironment ? (
-        <Button label={gt("Add environment")} size="compact" onPress={props.onAddEnvironment} />
-      ) : null}
-      {props.onCreateChat ? (
-        <Button label={gt("Create a chat")} size="compact" onPress={props.onCreateChat} />
-      ) : null}
-      {offline && environmentId && runtime?.connectionState !== "connecting" && !canQueue ? (
-        <Button
-          label={gt("Reconnect")}
-          size="compact"
-          onPress={() => void retryEnvironment(environmentId)}
-        />
-      ) : null}
-      <ComposerSurface style={{ borderRadius: 24, borderCurve: "continuous", padding: 12 }}>
-        <ComposerEditor
-          ref={inputRef}
-          multiline
-          value={text}
-          onChangeText={(value) => setComposerDraftText(draftKey, value)}
-          onSelectionChange={rememberSelection}
-          onPasteContext={(paste) => {
-            if (inFlight.current) return;
-            insertComposerDraftText(draftKey, paste.text, {
-              text: paste.value,
-              ...paste.selection,
-            });
-            inputRef.current?.setSelection({
-              start: paste.selection.start + paste.text.length,
-              end: paste.selection.start + paste.text.length,
-            });
-          }}
-          readResetGeneration={readResetGeneration}
-          readOnly={saving || draftBlocked || voice.freezesEditor}
-          placeholder={gt("What should I route?")}
-          enterBehavior="newline"
-          contentInsetVertical={8}
-          style={{ minHeight: 160 }}
-        />
-        <ComposerDictationError
-          error={voice.state.phase === "error" ? voice.state.error : null}
-          onDismiss={voice.cancel}
-        />
-        {showsDictation ? (
-          <ComposerDictationToolbar showsDictation>
-            <View className="h-11 flex-row items-center">
-              <ComposerDictationCancelAction presentation={dictation} onCancel={voice.cancel} />
-              <ComposerDictationStatus
-                audioLevels={voice.audioLevels}
-                elapsedSeconds={voice.elapsedSeconds}
-                phase={voice.state.phase}
-                presentation={dictation}
-              />
-              <ComposerDictationPrimaryAction
-                state={voice.state}
-                presentation={dictation}
-                isAvailable={voice.isAvailable}
-                disabled={saving}
-                onStart={voice.start}
-                onConfirm={voice.stop}
-                onCancel={voice.cancel}
-              />
-            </View>
-          </ComposerDictationToolbar>
-        ) : (
-          <View className="flex-row flex-wrap items-center justify-between gap-2">
-            {target ? (
-              <Button
-                label={modelLabel}
-                accessibilityLabel={gt("Choose dispatcher model")}
-                tone="text"
-                size="compact"
-                onPress={openModelPicker}
-              />
-            ) : null}
-            <View className="ml-auto">
-              <ComposerDictationStartAction
-                state={voice.state}
-                isAvailable={voice.isAvailable}
-                disabled={saving}
-                onStart={voice.start}
-                onCancel={voice.cancel}
-              />
-            </View>
-          </View>
-        )}
-      </ComposerSurface>
-      {selection && optionsKey ? (
-        <View className="rounded-2xl bg-grouped-card">
-          {descriptors.filter(isQuickModelOption).map((descriptor) => (
-            <QuickModelOption
-              key={descriptor.id}
-              descriptor={descriptor}
-              selection={selection}
-              onMore={openModelPicker}
-              onChange={(value) => {
-                if (inFlight.current || draftBlocked) return;
-                const change =
-                  descriptor.type === "select" && typeof value === "string"
-                    ? getTraitSelectChange(
-                        { ...promptTraits, descriptors },
-                        descriptor,
-                        text,
-                        value,
-                      )
-                    : null;
-                if (descriptor.type === "select" && change === null) return;
-                const selections = change
-                  ? (change.modelOptions ?? [])
-                  : applyProviderOptionSelection(
-                      descriptors,
-                      { id: descriptor.id, value },
-                      selection.options,
-                    );
-                if (selections === null) return;
-                if (change && change.prompt !== text) setComposerDraftText(draftKey, change.prompt);
-                const modelSelection: ModelSelection = { ...selection, options: selections };
-                updateComposerDraftSettings(optionsKey, { modelSelection });
-              }}
-            />
-          ))}
-        </View>
-      ) : null}
-      {feedback ? (
-        <Notice message={feedback} tone="danger" />
-      ) : deliveryError ? (
-        <Notice
-          message={deliveryError.message}
-          tone="danger"
-          onDismiss={() => clearThreadComposerError(draftKey)}
-        />
-      ) : orchestratorSubmission ? (
-        <Notice message={gt("Recovering the saved request…")} />
-      ) : (pending?.length ?? 0) > 0 ? (
-        <Notice message={gt("Waiting to reach the dispatcher.")} />
-      ) : null}
-      {target && !props.hidden ? (
-        <DispatcherReceipt thread={target} latestSubmitted={lastSubmitted} />
-      ) : null}
+      <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
     </View>
   );
 }

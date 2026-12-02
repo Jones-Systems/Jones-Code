@@ -26,7 +26,14 @@ export async function storeOrchestratorRequest(
 ): Promise<void> {
   holdEditingQueuedMessage(message.messageId);
   try {
-    if (!stageOrchestratorSubmission(draftKey, message.messageId, text)) {
+    if (
+      !stageOrchestratorSubmission(
+        draftKey,
+        message.messageId,
+        text,
+        message.attachments.map((attachment) => attachment.id),
+      )
+    ) {
       throw new Error("The Orchestrator draft is already being saved.");
     }
     try {

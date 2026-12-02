@@ -10,6 +10,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -1202,6 +1203,119 @@ describe("thread outbox recovery rollback", () => {
       expect(remainingMessages()).toEqual(queued ? [message] : []);
     },
   );
+
+  const orchestratorImage = (id: string) => ({
+    id,
+    type: "image" as const,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    sizeBytes: 1,
+    dataUrl: "data:image/png;base64,AA==",
+    previewUri: "data:image/png;base64,AA==",
+  });
+
+  it.each([false, true])(
+    "hands only the submitted Orchestrator images to the outbox (queued: %s)",
+    async (queued) => {
+      const submitted = orchestratorImage(`submitted-${queued}`);
+      const pastedLater = orchestratorImage(`later-${queued}`);
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: `orchestrator-images-${queued}`,
+          text: orchestratorRequest("", "route-images"),
+        }),
+        attachments: [submitted],
+        fromOrchestrator: true,
+      };
+      const key = orchestratorDraftKey(message);
+      await composerDrafts.waitForComposerDraftsLoaded();
+      composerDrafts.appendComposerDraftAttachments(key, [submitted]);
+      // A request needs content, and may only take attachments its draft holds.
+      expect(composerDrafts.stageOrchestratorSubmission(key, message.messageId, "")).toBe(false);
+      expect(
+        composerDrafts.stageOrchestratorSubmission(key, message.messageId, "", ["missing"]),
+      ).toBe(false);
+      expect(
+        composerDrafts.stageOrchestratorSubmission(key, message.messageId, "", [submitted.id]),
+      ).toBe(true);
+      // The staged image keeps its draft owner until the outbox row exists.
+      expect(composerDrafts.getComposerDraftSnapshot(key).attachments).toEqual([submitted]);
+      composerDrafts.appendComposerDraftAttachments(key, [pastedLater]);
+      composerDrafts.setComposerDraftText(key, "Next request");
+      await composerDrafts.flushComposerDrafts();
+      if (queued) await harness.manager.enqueue(message);
+
+      appAtomRegistry.set(
+        composerDrafts.composerDraftsAtom,
+        composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument()).drafts,
+      );
+      await reconcileOrchestratorDraftSubmissions(true);
+      const saved = composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument())
+        .drafts[key];
+      expect(saved?.orchestratorSubmission).toBeUndefined();
+      expect(saved?.attachments).toEqual(queued ? [pastedLater] : [submitted, pastedLater]);
+      expect(saved?.text).toBe("Next request");
+      expect(remainingMessages()).toEqual(queued ? [message] : []);
+    },
+  );
+
+  it.effect("returns a rejected Orchestrator request's images to its draft", () =>
+    Effect.gen(function* () {
+      const sent = orchestratorImage("sent-image");
+      const drafted = orchestratorImage("drafted-image");
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({
+          messageId: "mobile-router-images",
+          text: orchestratorRequest("Route this screenshot.", "route-2"),
+        }),
+        attachments: [sent],
+        fromOrchestrator: true,
+      };
+      const draftKey = orchestratorDraftKey(message);
+      appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+        [draftKey]: {
+          text: "",
+          attachments: Array.from({ length: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }, (_, index) =>
+            orchestratorImage(`full-${index}`),
+          ),
+        },
+      });
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+
+      // The draft cannot exceed what one message may carry, so the request waits in the outbox.
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("blocked");
+      expect(remainingMessages()).toEqual([message]);
+
+      appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+        [draftKey]: { text: "Next request", attachments: [drafted] },
+      });
+      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      const recovered = composerDrafts.getComposerDraftSnapshot(draftKey);
+      expect(recovered.text).toBe("Route this screenshot.\n\nNext request");
+      expect(recovered.attachments).toEqual([drafted, sent]);
+      expect(remainingMessages()).toEqual([]);
+    }),
+  );
+
+  it("moves an unassigned Orchestrator draft's images to its first dispatcher", () => {
+    const image = orchestratorImage("unassigned-image");
+    const from = "mobile-orchestrator:draft";
+    const to = orchestratorDraftKey({ environmentId: "environment-1", threadId: "thread-1" });
+    appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+      [from]: { text: "", attachments: [image] },
+    });
+    composerDrafts.assignOrchestratorDraft(from, to);
+    expect(composerDrafts.getComposerDraftSnapshot(from).attachments).toEqual([]);
+    expect(composerDrafts.getComposerDraftSnapshot(to).attachments).toEqual([image]);
+
+    // A dispatcher that already holds a draft keeps it.
+    appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
+      [from]: { text: "", attachments: [image] },
+      [to]: { text: "", attachments: [orchestratorImage("kept-image")] },
+    });
+    composerDrafts.assignOrchestratorDraft(from, to);
+    expect(composerDrafts.getComposerDraftSnapshot(from).attachments).toEqual([image]);
+  });
 
   it.effect("keeps the draft unchanged when a standalone goal command is rejected", () =>
     Effect.gen(function* () {

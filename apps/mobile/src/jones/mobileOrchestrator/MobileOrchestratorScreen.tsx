@@ -17,6 +17,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, TextInput, View } from "react-native";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -39,6 +40,7 @@ import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threa
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
+import { restingFooterClearance } from "./composeLayout";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import {
   finishedAt,
@@ -68,6 +70,16 @@ export function MobileOrchestratorScreen() {
   const savingTargetRef = useRef(false);
   const tabs = useWorkspaceTabs();
   const bottomClearance = tabs?.bottomClearance;
+  const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
+  const [restingClearance, setRestingClearance] = useState<number | null>(null);
+  if (
+    keyboardHeight === 0 &&
+    bottomClearance !== undefined &&
+    restingClearance !== bottomClearance
+  ) {
+    setRestingClearance(bottomClearance);
+  }
+  const [footerHeight, setFooterHeight] = useState(0);
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const retryEnvironment = useRetryEnvironment();
@@ -83,7 +95,11 @@ export function MobileOrchestratorScreen() {
     : null;
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
   const otherDrafts = Object.entries(drafts).flatMap(([key, draft]) => {
-    if (key === draftKey || (!draft.text.trim() && !draft.orchestratorSubmission)) return [];
+    if (
+      key === draftKey ||
+      (!draft.text.trim() && draft.attachments.length === 0 && !draft.orchestratorSubmission)
+    )
+      return [];
     const owner = readOrchestratorDraftKey(key);
     if (!owner && key !== UNASSIGNED_ORCHESTRATOR_DRAFT) return [];
     const thread = threads.find(
@@ -155,83 +171,84 @@ export function MobileOrchestratorScreen() {
   return (
     <View className="flex-1 bg-screen">
       {Platform.OS === "android" ? <AppBar embedded title={gt("Orchestrator")} /> : null}
-      <ScreenScrollView
-        className="flex-1 bg-screen"
-        contentInsetAdjustmentBehavior="automatic"
-        automaticallyAdjustKeyboardInsets
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ flexGrow: 1 }}
-      >
-        <View className="w-full max-w-[720px] flex-1 self-center px-4 py-4">
-          <View className={view === "compose" ? "flex-1 justify-end py-3" : "hidden"}>
-            {openedDraftKey !== null ? (
+      {/* Hidden, not unmounted: the draft editor and a running dictation outlive a queue visit. */}
+      <View className={view === "compose" ? "flex-1" : "hidden"}>
+        <OrchestratorComposer
+          key={draftKey}
+          thread={routingThread}
+          savedTarget={targetRef}
+          setupMessage={setupMessage}
+          hidden={
+            view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
+          }
+          coveredHeight={footerHeight}
+          environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
+          onAddEnvironment={
+            canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
+          }
+          onCreateChat={
+            !routingThread && workspace.hasReadyEnvironment
+              ? () => navigation.dispatch(StackActions.push("NewTaskProject"))
+              : undefined
+          }
+          onChooseThread={() => {
+            setTargetError(null);
+            setChoosingThread(true);
+          }}
+          leading={
+            openedDraftKey !== null ? (
               <Button
                 label={gt("Back to saved dispatcher")}
                 tone="text"
                 size="compact"
                 onPress={() => setOpenedDraftKey(null)}
               />
-            ) : null}
-            <OrchestratorComposer
-              key={draftKey}
-              thread={routingThread}
-              savedTarget={targetRef}
-              setupMessage={setupMessage}
-              hidden={
-                view !== "compose" || (tabs !== null && tabs.state.selectedTab !== "orchestrator")
-              }
-              environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
-              onAddEnvironment={
-                canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
-              }
-              onCreateChat={
-                !routingThread && workspace.hasReadyEnvironment
-                  ? () => navigation.dispatch(StackActions.push("NewTaskProject"))
-                  : undefined
-              }
-              onChooseThread={() => {
-                setTargetError(null);
-                setChoosingThread(true);
-              }}
+            ) : undefined
+          }
+        >
+          {!routingThread &&
+          targetConnection &&
+          targetConnection.connectionState !== "connected" ? (
+            <Button
+              label={gt("Reconnect dispatcher")}
+              size="compact"
+              onPress={() => void retryEnvironment(targetConnection.environmentId)}
             />
-            {!routingThread &&
-            targetConnection &&
-            targetConnection.connectionState !== "connected" ? (
-              <Button
-                label={gt("Reconnect dispatcher")}
-                size="compact"
-                onPress={() => void retryEnvironment(targetConnection.environmentId)}
-              />
-            ) : !routingThread && family.error ? (
-              <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
-            ) : null}
-            {otherDrafts.length > 0 ? (
-              <View className="mt-3 gap-1">
-                <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
-                {otherDrafts.map(({ key, owner, thread }) => (
-                  <OrchestratorThreadRow
-                    key={key}
-                    title={
-                      thread?.title ??
-                      (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
-                    }
-                    detail={
-                      owner
-                        ? savedConnectionsById[owner.environmentId]?.environmentLabel
-                        : undefined
-                    }
-                    onPress={() => {
-                      Keyboard.dismiss();
-                      setOpenedDraftKey(key);
-                    }}
-                  />
-                ))}
-              </View>
-            ) : null}
-          </View>
-          {view !== "compose" ? (
-            <View className="flex-1 gap-3">
+          ) : !routingThread && family.error ? (
+            <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
+          ) : null}
+          {otherDrafts.length > 0 ? (
+            <View className="gap-1">
+              <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
+              {otherDrafts.map(({ key, owner, thread }) => (
+                <OrchestratorThreadRow
+                  key={key}
+                  title={
+                    thread?.title ?? (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
+                  }
+                  detail={
+                    owner ? savedConnectionsById[owner.environmentId]?.environmentLabel : undefined
+                  }
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setOpenedDraftKey(key);
+                  }}
+                />
+              ))}
+            </View>
+          ) : null}
+        </OrchestratorComposer>
+      </View>
+      {view !== "compose" ? (
+        <ScreenScrollView
+          className="flex-1 bg-screen"
+          contentInsetAdjustmentBehavior="automatic"
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Sized by its rows: content stretched to the frame would scroll by the header's inset. */}
+          <View className="w-full max-w-[720px] self-center px-4 py-4">
+            <View className="gap-3">
               <View className="flex-row flex-wrap items-center justify-between gap-2">
                 <Text
                   accessibilityRole="header"
@@ -285,12 +302,19 @@ export function MobileOrchestratorScreen() {
                 </View>
               )}
             </View>
-          ) : null}
-        </View>
-      </ScreenScrollView>
+          </View>
+        </ScreenScrollView>
+      ) : null}
       <View
         className="w-full max-w-[720px] self-center px-4 pt-2"
-        style={{ paddingBottom: bottomClearance ?? 16 }}
+        onLayout={(event) => setFooterHeight(event.nativeEvent.layout.height)}
+        style={{
+          paddingBottom: restingFooterClearance({
+            clearance: bottomClearance,
+            keyboardHeight,
+            resting: restingClearance,
+          }),
+        }}
       >
         <SegmentedControl<"compose" | "done" | "input">
           role="tab"

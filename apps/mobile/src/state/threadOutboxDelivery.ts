@@ -555,21 +555,6 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (!canTransfer() || !isQueuedMessagePayloadCurrent(queuedMessage, revision)) {
         return "deferred" as const;
       }
-      if (queuedMessage.fromOrchestrator) {
-        recoverOrchestratorSubmission(
-          draftKey,
-          queuedMessage.messageId,
-          recoverOrchestratorDraft(queuedMessage.text),
-        );
-        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
-        if (!canTransfer()) return "deferred" as const;
-        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
-          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
-        );
-        if (!removed) return "deferred" as const;
-        setThreadComposerError(errorKey, message, queuedMessage.messageId);
-        return "restored" as const;
-      }
       const originalDraft = getComposerDraftSnapshot(draftKey);
       const existingAttachmentIds = new Set(
         originalDraft.attachments.map((attachment) => attachment.id),
@@ -589,6 +574,22 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           queuedMessage.messageId,
         );
         return "blocked" as const;
+      }
+      if (queuedMessage.fromOrchestrator) {
+        recoverOrchestratorSubmission(
+          draftKey,
+          queuedMessage.messageId,
+          recoverOrchestratorDraft(queuedMessage.text),
+          queuedMessage.attachments,
+        );
+        yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
+        if (!canTransfer()) return "deferred" as const;
+        const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
+          removeThreadOutboxMessage(queuedMessage, revision, canTransfer),
+        );
+        if (!removed) return "deferred" as const;
+        setThreadComposerError(errorKey, message, queuedMessage.messageId);
+        return "restored" as const;
       }
 
       const withdraw = (merged: ComposerDraft) =>
