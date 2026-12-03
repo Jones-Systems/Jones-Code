@@ -1,5 +1,5 @@
-import { EnvironmentId, OrchestratorMcpEnvironmentTarget, ThreadId } from "@t3tools/contracts";
-import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, OrchestratorMcpEnvironmentTarget } from "@t3tools/contracts";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -7,7 +7,6 @@ import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
-import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as HostStartAdmissionBroker from "./HostStartAdmissionBroker.ts";
 import {
@@ -57,20 +56,7 @@ const makeTestLayer = () => {
     } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
   );
 
-  const executorLayer = Layer.succeed(
-    ThreadCommandExecutor.ThreadCommandExecutor,
-    ThreadCommandExecutor.ThreadCommandExecutor.of({
-      withLock: (_threadId: ThreadId, effect) => effect,
-    } as unknown as ThreadCommandExecutor.ThreadCommandExecutor["Service"]),
-  );
-
-  const baseDeps = Layer.mergeAll(
-    brokerLayer,
-    envLayer,
-    scopeLayer,
-    threadMgmtLayer,
-    executorLayer,
-  );
+  const baseDeps = Layer.mergeAll(brokerLayer, envLayer, scopeLayer, threadMgmtLayer);
 
   return McpToolAccess.HandlersLayer.layer(hostStartAdmissionHandlers).pipe(
     Layer.provideMerge(baseDeps),
@@ -104,49 +90,55 @@ describe("HostStartAdmission MCP tools", () => {
 
       const initial = yield* runTool("t3_host_start_admission_read", {});
       assert.isFalse(initial.isFailure);
-      if (!initial.isFailure) {
-        assert.equal(initial.result.environmentId, ENV_ID);
-        assert.equal(initial.result.label, "Test Server");
-        assert.equal(initial.result.hostStartAdmission?.mode, "standard");
-        assert.equal(initial.result.hostStartAdmission?.batchCap, 10);
-        assert.equal(initial.result.hostStartAdmission?.cooldownMs, 10_000);
-      }
+      expect(initial.result).toMatchObject({
+        environmentId: ENV_ID,
+        label: "Test Server",
+        hostStartAdmission: {
+          mode: "standard",
+          batchCap: 10,
+          cooldownMs: 10_000,
+        },
+      });
 
       const fast = yield* runTool("t3_host_start_admission_set", { mode: "fast" });
       assert.isFalse(fast.isFailure);
-      if (!fast.isFailure) {
-        assert.equal(fast.result.hostStartAdmission.mode, "fast");
-        assert.equal(fast.result.hostStartAdmission.batchCap, 20);
-        assert.equal(fast.result.hostStartAdmission.cooldownMs, 5_000);
-      }
+      expect(fast.result).toMatchObject({
+        hostStartAdmission: {
+          mode: "fast",
+          batchCap: 20,
+          cooldownMs: 5_000,
+        },
+      });
 
       const custom = yield* runTool("t3_host_start_admission_set", {
         mode: "custom",
         custom: { batchCap: 35, cooldownMs: 2_500 },
       });
       assert.isFalse(custom.isFailure);
-      if (!custom.isFailure) {
-        assert.equal(custom.result.hostStartAdmission.mode, "custom");
-        assert.equal(custom.result.hostStartAdmission.batchCap, 35);
-        assert.equal(custom.result.hostStartAdmission.cooldownMs, 2_500);
-      }
+      expect(custom.result).toMatchObject({
+        hostStartAdmission: {
+          mode: "custom",
+          batchCap: 35,
+          cooldownMs: 2_500,
+        },
+      });
 
       const invalid = yield* runTool("t3_host_start_admission_set", {
         mode: "fast",
         custom: { batchCap: 25 },
       });
       assert.isTrue(invalid.isFailure);
-      if (invalid.isFailure) {
-        assert.equal(invalid.result.code, "invalid_request");
-      }
+      expect(invalid.result).toMatchObject({ code: "invalid_request" });
 
       const restored = yield* runTool("t3_host_start_admission_set", { mode: "standard" });
       assert.isFalse(restored.isFailure);
-      if (!restored.isFailure) {
-        assert.equal(restored.result.hostStartAdmission.mode, "standard");
-        assert.equal(restored.result.hostStartAdmission.batchCap, 10);
-        assert.equal(restored.result.hostStartAdmission.cooldownMs, 10_000);
-      }
+      expect(restored.result).toMatchObject({
+        hostStartAdmission: {
+          mode: "standard",
+          batchCap: 10,
+          cooldownMs: 10_000,
+        },
+      });
     }).pipe(Effect.provide(makeTestLayer())),
   );
 });

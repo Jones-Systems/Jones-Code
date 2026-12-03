@@ -14,7 +14,6 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { readCaller } from "../../mcp/threadAccess.ts";
-import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as HostStartAdmissionBroker from "./HostStartAdmissionBroker.ts";
 
@@ -25,7 +24,6 @@ const shared = {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     ServerEnvironment.ServerEnvironment,
-    ThreadCommandExecutor.ThreadCommandExecutor,
   ],
 };
 
@@ -100,34 +98,27 @@ export const hostStartAdmissionHandlers = McpToolAccess.toLayer(HostStartAdmissi
   ),
   t3_host_start_admission_set: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-      const update = Effect.gen(function* () {
-        yield* check;
-        const { descriptor, hostAdmission } = yield* requireEnvironmentAccess;
-        const snapshot = yield* hostAdmission
-          .setMode({
-            mode: input.mode,
-            ...(input.custom === undefined ? {} : { custom: input.custom }),
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: error.message,
-                }),
-            ),
-          );
-        return {
-          environmentId: descriptor.environmentId,
-          label: descriptor.label,
-          hostStartAdmission: snapshot,
-        };
-      });
-      return yield* scope.thread === undefined
-        ? update
-        : executor.withLock(scope.thread.threadId, update);
+      yield* check;
+      const { descriptor, hostAdmission } = yield* requireEnvironmentAccess;
+      const snapshot = yield* hostAdmission
+        .setMode({
+          mode: input.mode,
+          ...(input.custom === undefined ? {} : { custom: input.custom }),
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.message,
+              }),
+          ),
+        );
+      return {
+        environmentId: descriptor.environmentId,
+        label: descriptor.label,
+        hostStartAdmission: snapshot,
+      };
     }),
   ),
 });
