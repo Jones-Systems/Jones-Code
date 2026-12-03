@@ -10,7 +10,7 @@ import {
   type HostStartAdmissionMode,
   type HostStartAdmissionSnapshot,
 } from "@t3tools/contracts";
-import { useAtomRegistry, useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
@@ -111,7 +111,9 @@ function EnvironmentAdmissionRow({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const registry = useAtomRegistry();
+  const refreshSnapshot = useAtomRefresh(
+    serverEnvironment.hostStartAdmission({ environmentId, input: {} }),
+  );
   const setMode = useAtomCommand(serverEnvironment.setHostStartAdmissionMode);
   const currentMode: HostStartAdmissionMode = snapshot.mode ?? "standard";
   const [editingCustom, setEditingCustom] = useState(currentMode === "custom");
@@ -126,16 +128,26 @@ function EnvironmentAdmissionRow({
     setSaving(true);
     setErrorMessage(null);
     try {
-      await setMode.run({
+      const result = await setMode({
         environmentId,
         input: custom === undefined ? { mode } : { mode, custom },
       });
-      registry.refresh(serverEnvironment.hostStartAdmission({ environmentId, input: {} }));
+      if (result._tag !== "Success") {
+        const squashed = squashAtomCommandFailure(result);
+        setErrorMessage(
+          squashed instanceof Error
+            ? squashed.message
+            : typeof squashed === "string" && squashed.length > 0
+              ? squashed
+              : gt("Failed to update thread spawn mode."),
+        );
+        return;
+      }
+      refreshSnapshot();
       setEditingCustom(mode === "custom");
     } catch (error) {
-      const squashed = squashAtomCommandFailure(error);
       setErrorMessage(
-        squashed instanceof Error ? squashed.message : gt("Failed to update thread spawn mode."),
+        error instanceof Error ? error.message : gt("Failed to update thread spawn mode."),
       );
     } finally {
       setSaving(false);
