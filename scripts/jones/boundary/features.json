@@ -112,9 +112,12 @@
     {
       "id": "mobile-orchestrator",
       "tests": [
+        "apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
         "apps/mobile/src/components/ComposerEditor.ios.test.tsx",

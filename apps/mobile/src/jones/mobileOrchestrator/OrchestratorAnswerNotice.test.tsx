@@ -1,0 +1,379 @@
+import { RegistryContext } from "@effect/atom-react";
+import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import { AtomRegistry } from "effect/reactivity";
+import { act, type ComponentProps, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import type { StoredPreferencesJson } from "../../persistence/mobile-database";
+import { makeRawThreadShell } from "../../test-fixtures";
+import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
+import { DispatcherReceipt } from "./DispatcherReceipt";
+import { orchestratorRequest } from "./draft";
+import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
+import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
+
+const mocks = vi.hoisted(() => ({
+  persisted: null as StoredPreferencesJson | null,
+  openThread: vi.fn(),
+  resolveThreadLink: vi.fn(),
+  openWeb: vi.fn(),
+  swipeClosed: vi.fn(),
+}));
+
+function Host({ children }: { children?: ReactNode }) {
+  return <div>{children}</div>;
+}
+
+vi.mock("react-native", () => ({
+  Keyboard: { dismiss: vi.fn() },
+  Platform: { OS: "ios" },
+  Modal: ({ children, presentationStyle }: { children: ReactNode; presentationStyle: string }) => (
+    <section role="dialog" data-presentation={presentationStyle}>
+      {children}
+    </section>
+  ),
+  View: Host,
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    accessibilityHint,
+  }: {
+    children: ReactNode;
+    onPress: () => void;
+    accessibilityLabel?: string;
+    accessibilityHint?: string;
+  }) => (
+    <button aria-label={accessibilityLabel ?? accessibilityHint} onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: Host, SafeAreaView: Host }));
+vi.mock("expo-secure-store", () => ({}));
+vi.mock("expo-sqlite", () => ({}));
+vi.mock("../../lib/runtime", async () => {
+  const Effect = await import("effect/Effect");
+  const Layer = await import("effect/Layer");
+  const Option = await import("effect/Option");
+  const { MobileDatabase } = await import("../../persistence/mobile-database");
+  const { MobileSecureStorage } = await import("../../persistence/mobile-secure-storage");
+  const { layer } = await import("../../persistence/mobile-preferences");
+  const database = Layer.succeed(
+    MobileDatabase,
+    MobileDatabase.of({
+      loadCache: () => Effect.succeedNone,
+      listCache: () => Effect.succeed([]),
+      saveCache: () => Effect.void,
+      removeCache: () => Effect.void,
+      clearCacheKind: () => Effect.void,
+      clearEnvironmentCache: () => Effect.void,
+      clearAllCaches: Effect.void,
+      inspectCaches: Effect.succeed([]),
+      loadPreferencesJson: Effect.sync(() => Option.fromNullOr(mocks.persisted)),
+      savePreferencesJson: (payload, updatedAt) =>
+        Effect.sync(() => {
+          mocks.persisted = { payload, updatedAt };
+        }),
+    }),
+  );
+  const secureStorage = Layer.succeed(
+    MobileSecureStorage,
+    MobileSecureStorage.of({
+      getItem: () => Effect.succeed(null),
+      setItem: () => Effect.void,
+      removeItem: () => Effect.void,
+    }),
+  );
+  return { layer: layer.pipe(Layer.provide([database, secureStorage])) };
+});
+vi.mock("../../components/ui/AppText", () => ({ AppText: Host }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button aria-label={label} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: ({ children }: { children: ReactNode }) => (
+    <div data-scroll-sheet="">{children}</div>
+  ),
+}));
+vi.mock("../../components/ui/useControlTheme", () => ({ useControlTheme: () => ({ colors: {} }) }));
+vi.mock("../../features/files/FileMarkdownPreview", () => ({
+  useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
+}));
+vi.mock("../../features/home/thread-swipe-actions", () => ({
+  ThreadSwipeable: ({
+    children,
+    fullSwipeAction,
+    onDelete,
+    primaryAction,
+  }: ComponentProps<typeof ThreadSwipeable>) => (
+    <div>
+      {children(mocks.swipeClosed)}
+      <button
+        aria-label="Simulate full swipe"
+        onClick={fullSwipeAction === "primary" ? primaryAction.onPress : onDelete}
+      />
+    </div>
+  ),
+}));
+vi.mock("../../features/threads/useOpenThreadLink", () => ({
+  useOpenThreadLink: () => mocks.openThread,
+}));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: mocks.openWeb }));
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: ({
+    markdown,
+    onLinkPress,
+  }: {
+    markdown: string;
+    onLinkPress: (href: string) => void;
+  }) => (
+    <div>
+      <pre>{markdown}</pre>
+      {[...markdown.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)].map(([, label, href]) => (
+        <button key={href} aria-label={label} onClick={() => onLinkPress(href!)} />
+      ))}
+    </div>
+  ),
+}));
+vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: vi.fn() } }));
+vi.mock("../../state/entities", () => ({ resolveThreadLink: mocks.resolveThreadLink }));
+vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
+vi.mock("../../state/threads", () => ({
+  useEnvironmentThread: () => ({ data: Option.some(projection) }),
+}));
+
+const dispatcher = {
+  environmentId: EnvironmentId.make("vps"),
+  threadId: ThreadId.make("dispatcher"),
+};
+const destination = {
+  environmentId: EnvironmentId.make("laptop"),
+  threadId: ThreadId.make("research"),
+};
+const thread = presentThreadShell(
+  dispatcher.environmentId,
+  makeRawThreadShell({ id: dispatcher.threadId }),
+);
+const at = DateTime.makeUnsafe("2026-12-01T03:00:00Z");
+const runId = RunId.make("run");
+const request = {
+  id: MessageId.make("request-message"),
+  threadId: dispatcher.threadId,
+  runId,
+  role: "user",
+  createdBy: "user",
+  creationSource: "mobile",
+  createdAt: at,
+  updatedAt: at,
+  streaming: false,
+  text: orchestratorRequest("Find the full build results.", "request-id"),
+};
+const threadHref = "t3-thread://v2/laptop/research";
+const webHref = "https://example.com/results";
+const markdown = `### Build results\n\n**Tests passed.** [Research](${threadHref}) and [Web results](${webHref}).`;
+const response = {
+  ...request,
+  id: MessageId.make("answer-message"),
+  role: "assistant",
+  createdBy: "agent",
+  creationSource: "provider",
+  text: `## Jones mobile answer v1: request-id\n\n${markdown}`,
+};
+const completed = {
+  thread: { id: dispatcher.threadId },
+  runs: [
+    { id: runId, userMessageId: request.id, threadId: dispatcher.threadId, status: "completed" },
+  ],
+  messages: [request, response],
+  turnItems: [],
+  runtimeRequests: [],
+  nodes: [],
+};
+let projection = completed;
+
+function Status() {
+  const { notices, dismiss } = useOrchestratorAnswers(dispatcher);
+  return (
+    <>
+      {notices.map((answer) => (
+        <OrchestratorAnswerNotice
+          key={answerNoticeKey(answer)}
+          answer={answer}
+          onDismiss={() => dismiss(answer)}
+        />
+      ))}
+      <DispatcherReceipt thread={thread} latestSubmitted={request.id} />
+    </>
+  );
+}
+
+const unconfirmed = "Destination unconfirmed. Open the dispatcher for details.";
+let container: HTMLElement;
+let root: Root;
+let registry: AtomRegistry.AtomRegistry;
+
+function mount() {
+  registry = AtomRegistry.make();
+  root = createRoot(container);
+}
+
+async function renderStatus() {
+  await act(async () =>
+    root.render(
+      <RegistryContext.Provider value={registry}>
+        <Status />
+      </RegistryContext.Provider>,
+    ),
+  );
+}
+
+async function restart() {
+  await act(async () => root.unmount());
+  registry.dispose();
+  mount();
+  await renderStatus();
+}
+
+async function click(label: string) {
+  const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  expect(button).not.toBeNull();
+  await act(async () => button!.click());
+}
+
+function saved(): readonly AnswerRecord[] {
+  return mocks.persisted
+    ? (JSON.parse(mocks.persisted.payload).mobileOrchestratorAnswers ?? [])
+    : [];
+}
+
+describe("Orchestrator answer status", () => {
+  beforeEach(() => {
+    projection = completed;
+    mocks.persisted = null;
+    mocks.resolveThreadLink.mockReset().mockReturnValue(destination);
+    mocks.openThread.mockClear();
+    mocks.openWeb.mockClear();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = document.createElement("div");
+    document.body.append(container);
+    mount();
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    registry.dispose();
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows the fallback for an unanswered request and removes it after a direct answer", async () => {
+    projection = { ...completed, messages: [request] };
+    await renderStatus();
+    expect(container.textContent).toContain(unconfirmed);
+    projection = completed;
+    await renderStatus();
+    expect(container.textContent).toContain("Answer · Build results");
+    expect(container.textContent).not.toContain(unconfirmed);
+  });
+
+  it("shows a routed wake answer without treating it as a direct receipt", async () => {
+    const wakeRunId = RunId.make("wake-run");
+    const wake = {
+      ...request,
+      id: MessageId.make("wake"),
+      runId: wakeRunId,
+      createdBy: "agent",
+      creationSource: "server",
+      text: "Result from research: fulfilled",
+      notification: {
+        source: { kind: "background_task" },
+        outcome: "completed",
+        summary: "Result from research: fulfilled",
+      },
+    };
+    projection = {
+      ...completed,
+      messages: [request, wake, { ...response, runId: wakeRunId }],
+      runs: [
+        ...completed.runs,
+        {
+          id: wakeRunId,
+          userMessageId: wake.id,
+          threadId: dispatcher.threadId,
+          status: "completed",
+        },
+      ],
+    };
+    await renderStatus();
+    expect(container.textContent).toContain("Answer · Build results");
+    expect(container.textContent).toContain(unconfirmed);
+    expect(saved()).toContainEqual(expect.objectContaining({ kind: "answer", direct: false }));
+  });
+
+  it("renders a scrollable Markdown sheet and keeps the notice after opening and following links", async () => {
+    await renderStatus();
+    const before = mocks.persisted?.payload;
+    expect(saved()).toContainEqual(expect.objectContaining({ kind: "answer", markdown }));
+    await click("Open the full answer");
+    const sheet = container.querySelector('[role="dialog"][data-presentation="pageSheet"]');
+    expect(sheet?.querySelector("[data-scroll-sheet] pre")?.textContent).toBe(markdown);
+    await click("Web results");
+    expect(mocks.openWeb).toHaveBeenCalledWith(webHref, "markdown-link");
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    await click("Research");
+    expect(mocks.resolveThreadLink).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining(destination),
+      dispatcher.environmentId,
+    );
+    expect(mocks.openThread).toHaveBeenCalledWith(destination);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain("Answer · Build results");
+    expect(mocks.persisted?.payload).toBe(before);
+
+    projection = {
+      ...completed,
+      runs: [],
+      messages: [
+        {
+          ...request,
+          id: MessageId.make("next"),
+          text: orchestratorRequest("Next request", "next"),
+        },
+      ],
+    };
+    await restart();
+    expect(container.textContent).toContain("Answer · Build results");
+    expect(saved()).toContainEqual(
+      expect.objectContaining({ kind: "answer", requestId: "request-id" }),
+    );
+    expect(saved()).toContainEqual(expect.objectContaining({ kind: "request", requestId: "next" }));
+  });
+
+  it.each(["Dismiss answer", "Simulate full swipe"])(
+    "persists dismissal via %s and suppresses the direct fallback on replay",
+    async (label) => {
+      await renderStatus();
+      expect(container.textContent).toContain("Answer · Build results");
+      await click(label);
+      expect(container.textContent).not.toContain("Answer · Build results");
+      expect(saved()).toEqual([
+        expect.objectContaining({ kind: "dismissed", requestId: "request-id", direct: true }),
+      ]);
+      await restart();
+      expect(container.textContent).not.toContain("Answer · Build results");
+      expect(container.textContent).not.toContain(unconfirmed);
+    },
+  );
+});

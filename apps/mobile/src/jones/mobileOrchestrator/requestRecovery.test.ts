@@ -101,7 +101,7 @@ describe("dispatcher delivery recovery", () => {
         ">  First line\n> \n> > Another line \n> ",
     );
     expect(routingText).toContain(
-      "dispatcher thread ID, the message ID, and a brief image description",
+      "dispatcher environment ID, thread ID, and owner message ID with a brief image description",
     );
     expect(routingText).toContain("reconcile routing under the original request ID before acting");
     expect(routingText).toContain("If still unknown, hold and report the uncertain delivery.");

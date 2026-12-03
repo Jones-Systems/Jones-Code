@@ -50,6 +50,7 @@ import { useEnvironmentsWithScope } from "../../state/session";
 import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threads";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
+import { answerNoticeKey } from "./answerNotices";
 import { restingFooterClearance } from "./composeLayout";
 import {
   NewDispatcherProjectPicker,
@@ -57,6 +58,7 @@ import {
 } from "./NewDispatcherProjectPicker";
 import { useDispatcherSelection } from "./useDispatcherSelection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
@@ -68,6 +70,7 @@ import {
   type OrchestratorQueue,
 } from "./queues";
 import { orchestratorViewAtom, useOrchestratorQueues } from "./useOrchestratorQueues";
+import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
 
 const threadKey = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(thread.environmentId, thread.id);
@@ -111,6 +114,7 @@ export function MobileOrchestratorScreen() {
       }
     : null;
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
+  const answers = useOrchestratorAnswers(targetRef);
   const selection = useDispatcherSelection(draftKey, () => {
     setOpenedDraftKey(null);
     setPicker(null);
@@ -274,6 +278,13 @@ export function MobileOrchestratorScreen() {
             ) : undefined
           }
         >
+          {answers.notices.map((answer) => (
+            <OrchestratorAnswerNotice
+              key={answerNoticeKey(answer)}
+              answer={answer}
+              onDismiss={() => answers.dismiss(answer)}
+            />
+          ))}
           {!routingThread &&
           targetConnection &&
           targetConnection.connectionState !== "connected" ? (

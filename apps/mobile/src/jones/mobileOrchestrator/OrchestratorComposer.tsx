@@ -329,7 +329,7 @@ export function OrchestratorComposer(props: {
           : target && !canQueue
             ? gt("Checking dispatcher permissions and models…")
             : null;
-  const openModelPicker = (ref = props.savedTarget) => {
+  const openModelPicker = (ref: ScopedThreadRef | null) => {
     if (!ref) return;
     dismissKeyboard();
     navigation.dispatch(
@@ -341,7 +341,7 @@ export function OrchestratorComposer(props: {
       } satisfies ExistingThreadSettingsRouteParams),
     );
   };
-  const openDispatcher = (ref = props.savedTarget) => {
+  const openDispatcher = (ref: ScopedThreadRef | null) => {
     if (!ref) return;
     dismissKeyboard();
     navigation.dispatch(
@@ -579,7 +579,7 @@ export function OrchestratorComposer(props: {
                         label={gt("Open dispatcher")}
                         tone="text"
                         size="compact"
-                        onPress={() => openDispatcher()}
+                        onPress={() => openDispatcher(props.savedTarget)}
                       />
                     ) : null}
                   </View>
@@ -693,7 +693,10 @@ export function OrchestratorComposer(props: {
                                 clarification.begin(request);
                               }, gt("Could not open the clarification.")),
                           },
-                          { label: gt("Open dispatcher"), onPress: () => openDispatcher() },
+                          {
+                            label: gt("Open dispatcher"),
+                            onPress: () => openDispatcher(props.savedTarget),
+                          },
                         ]}
                         onDismiss={() => dismissNotice(noticeKey)}
                       />
@@ -928,7 +931,7 @@ export function OrchestratorComposer(props: {
                         label={modelLabel}
                         accessibilityLabel={gt("Choose dispatcher model")}
                         maxWidth="100%"
-                        onPress={() => openModelPicker()}
+                        onPress={() => openModelPicker(props.savedTarget)}
                       />
                     ) : null}
                   </View>
@@ -962,7 +965,7 @@ export function OrchestratorComposer(props: {
                   key={descriptor.id}
                   descriptor={descriptor}
                   selection={selection}
-                  onMore={() => openModelPicker()}
+                  onMore={() => openModelPicker(props.savedTarget)}
                   onChange={(value) => {
                     if (inFlight.current || draftBlocked) return;
                     const change =

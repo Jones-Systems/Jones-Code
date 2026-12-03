@@ -66,10 +66,9 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
       await action();
     } catch {
       setError(gt("Could not finish selecting the dispatcher. Try again."));
-    } finally {
-      inFlight.current = false;
-      setSaving(false);
     }
+    inFlight.current = false;
+    setSaving(false);
   }
 
   async function finishCreation() {

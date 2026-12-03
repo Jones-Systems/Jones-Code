@@ -38,6 +38,7 @@ import {
 } from "./draft";
 import type { ComposerDraft } from "../../state/use-composer-drafts";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import type { AnswerNotice } from "./answerNotices";
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
 
@@ -61,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   blocked: false,
   savedTarget: undefined as ScopedThreadRef | undefined,
   recoveries: [] as readonly DispatcherRecovery[],
+  answers: [] as readonly AnswerNotice[],
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
 
   keyboardShowing: false,
@@ -433,6 +435,14 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
     </button>
   ),
 }));
+vi.mock("./OrchestratorAnswerNotice", () => ({
+  OrchestratorAnswerNotice: ({ answer }: { answer: AnswerNotice }) => (
+    <button>Answer · {answer.title}</button>
+  ),
+}));
+vi.mock("./useOrchestratorAnswers", () => ({
+  useOrchestratorAnswers: () => ({ notices: mocks.answers }),
+}));
 vi.mock("./OrchestratorHiddenShelf", () => ({ OrchestratorHiddenShelf: () => null }));
 vi.mock("./OrchestratorSwipeRow", () => ({ OrchestratorSwipeRow: () => null }));
 vi.mock("./draftSubmission", () => ({ storeOrchestratorRequest: mocks.storeRequest }));
@@ -456,6 +466,7 @@ beforeEach(() => {
   mocks.blocked = false;
   mocks.savedTarget = target;
   mocks.recoveries = [];
+  mocks.answers = [];
   mocks.outbox = {};
   mocks.origin = undefined;
   mocks.prepare.mockReset();
@@ -824,7 +835,19 @@ describe("Dispatcher failure and selection", () => {
     );
   });
 
-  it("renders accepted execution, rejected sends and unknown delivery as separate notices", () => {
+  it("renders answers, failed execution, rejected sends and unknown delivery as separate notices", () => {
+    mocks.answers = [
+      {
+        ...target,
+        kind: "answer",
+        direct: true,
+        requestId: "answered-request",
+        title: "A completed answer",
+        preview: "A completed answer",
+        markdown: "A completed answer",
+        answeredAt: 0,
+      },
+    ];
     mocks.recoveries = [originalFailure];
     drafts[draftKey] = {
       text: "An unsent draft",
@@ -849,6 +872,7 @@ describe("Dispatcher failure and selection", () => {
       ],
     };
     using screen = mountScreen();
+    expect(button(screen.container, "Answer · A completed answer")).toBeDefined();
     expect(screen.container.textContent).toContain("Dispatcher execution failed");
     expect(screen.container.textContent).toContain("Send failed · Draft recovered");
     expect(screen.container.textContent).toContain("Delivery unknown");

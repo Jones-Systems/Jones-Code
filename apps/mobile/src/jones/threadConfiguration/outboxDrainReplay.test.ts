@@ -52,6 +52,9 @@ const state = vi.hoisted(() => ({
   checkout: vi.fn(),
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
 vi.mock("@effect/atom-react", async () => {
   const { appAtomRegistry } = await import("../../state/atom-registry");
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };

@@ -138,27 +138,26 @@ function DispatcherFailureCard({
   const [checking, setChecking] = useState(false);
   const [historyError, setHistoryError] = useState(false);
 
-  async function checkRouting() {
+  async function loadRoutingHistory() {
+    const input = { environmentId: record.environmentId, input: { threadId: record.threadId } };
+    const results = await Promise.all([
+      ...(state.history.hasMoreHistory && deferredWork.length === 0
+        ? [loadHistory({ ...input, input: { ...input.input, throughEntryId: record.messageId } })]
+        : []),
+      ...deferredWork.map((workAnchorId) =>
+        loadHistory({ ...input, input: { ...input.input, workAnchorId } }),
+      ),
+    ]);
+    return results.some((result) => result._tag === "Failure" || result.value._tag === "error");
+  }
+
+  function checkRouting() {
     setChecking(true);
     setHistoryError(false);
-    const input = { environmentId: record.environmentId, input: { threadId: record.threadId } };
-    try {
-      const results = await Promise.all([
-        ...(state.history.hasMoreHistory && deferredWork.length === 0
-          ? [loadHistory({ ...input, input: { ...input.input, throughEntryId: record.messageId } })]
-          : []),
-        ...deferredWork.map((workAnchorId) =>
-          loadHistory({ ...input, input: { ...input.input, workAnchorId } }),
-        ),
-      ]);
-      setHistoryError(
-        results.some((result) => result._tag === "Failure" || result.value._tag === "error"),
-      );
-    } catch {
-      setHistoryError(true);
-    } finally {
-      setChecking(false);
-    }
+    return loadRoutingHistory()
+      .then(setHistoryError)
+      .catch(() => setHistoryError(true))
+      .finally(() => setChecking(false));
   }
 
   // An accepted request can outlive the bounded snapshot window while mobile is away.
@@ -282,6 +281,15 @@ function DispatcherFailureCard({
     inFlight.current = true;
     setBusy(true);
     setRetryError(null);
+    await sendRetry(target)
+      .catch(() => setStorageError(true))
+      .finally(() => {
+        inFlight.current = false;
+        setBusy(false);
+      });
+  }
+
+  async function sendRetry(target: RetryDispatcher) {
     let claimed = false;
     const metadata = makeQueuedMessageMetadata();
     const next = {
@@ -290,103 +298,96 @@ function DispatcherFailureCard({
       messageId: MessageId.make(metadata.messageId),
       routingRequestId: record.routingRequestId,
     };
-    try {
-      const text = orchestratorRequest(record.text, next.routingRequestId);
-      if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
-        setRetryError(gt("The recovered request is too long to send."));
-        return;
-      }
-      const prepared = await prepare({
-        environmentId: target.environmentId,
-        input: {
-          threadId: target.threadId,
-          creationSource: "mobile",
-          commandId: CommandId.make(metadata.commandId),
-          createdAt: metadata.createdAt,
-          message: {
-            messageId: next.messageId,
-            role: "user",
-            text,
-            attachments: usableAttachments ?? [],
-          },
-          modelSelection: target.modelSelection,
-          modelSelectionExplicit: target.modelSelectionExplicit,
-          runtimeMode: target.runtimeMode,
-          interactionMode: target.interactionMode,
-          dispatchMode: "queue",
-          allowQueuedToolBoundaryDelivery: false,
-          resendAfterSocketLoss: false,
+    const text = orchestratorRequest(record.text, next.routingRequestId);
+    if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+      setRetryError(gt("The recovered request is too long to send."));
+      return;
+    }
+    const prepared = await prepare({
+      environmentId: target.environmentId,
+      input: {
+        threadId: target.threadId,
+        creationSource: "mobile",
+        commandId: CommandId.make(metadata.commandId),
+        createdAt: metadata.createdAt,
+        message: {
+          messageId: next.messageId,
+          role: "user",
+          text,
+          attachments: usableAttachments ?? [],
         },
-      });
-      if (prepared._tag !== "Success") {
-        setRetryError(gt("Could not prepare the dispatcher retry."));
-        return;
-      }
-      const stillSafe = () => {
-        const live: EnvironmentThreadState = appAtomRegistry.get(
-          environmentThreadDetails.stateAtom(record),
-        );
-        const original = Option.getOrUndefined(live.data);
-        return (
-          live.status === "live" &&
-          dispatcherRoutingOutcome(
-            record,
-            dispatcherRoutingCalls(record, original),
-            observeDispatcherRequest(record, original)?.failedBeforeStart === true &&
-              dispatcherDeferredWork(record, original).length === 0,
-          ).canRetry
-        );
-      };
-      if (!stillSafe()) return;
-      await editRecord((current) => {
-        if (!current.failure || current.retry || current.routingObserved) return current;
-        claimed = true;
-        return { ...current, retry: next };
-      });
-      if (!claimed) return;
-      const currentTarget = actions.retryDispatcher();
-      const result =
-        stillSafe() &&
-        currentTarget?.environmentId === target.environmentId &&
-        currentTarget.threadId === target.threadId
-          ? await dispatch({ environmentId: target.environmentId, input: prepared.value })
-          : null;
-      const status =
-        result === null
-          ? "rejected"
-          : result._tag === "Success"
-            ? "accepted"
-            : threadTurnDeliveryStatus(
-                readPreparedThreadTurnDeliveryEvidence(
-                  squashAtomCommandFailure(result),
-                  prepared.value,
-                ),
-              );
-      if (status === "rejected") {
-        await editRecord((current) =>
-          current.retry?.messageId === next.messageId ? { ...current, retry: undefined } : current,
-        );
-        setRetryError(gt("The retry was not delivered. Check the dispatcher and try again."));
-      } else if (status === "accepted") {
-        await editRecord((current) =>
-          current.retry?.messageId === next.messageId
-            ? [
-                dismissDispatcherRecovery(current),
-                {
-                  ...next,
-                  text: current.text,
-                  attachmentIds: current.attachmentIds,
-                  attachmentNames: current.attachmentNames,
-                },
-              ]
-            : current,
-        );
-      }
-    } catch {
-      setStorageError(true);
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
+        modelSelection: target.modelSelection,
+        modelSelectionExplicit: target.modelSelectionExplicit,
+        runtimeMode: target.runtimeMode,
+        interactionMode: target.interactionMode,
+        dispatchMode: "queue",
+        allowQueuedToolBoundaryDelivery: false,
+        resendAfterSocketLoss: false,
+      },
+    });
+    if (prepared._tag !== "Success") {
+      setRetryError(gt("Could not prepare the dispatcher retry."));
+      return;
+    }
+    const stillSafe = () => {
+      const live: EnvironmentThreadState = appAtomRegistry.get(
+        environmentThreadDetails.stateAtom(record),
+      );
+      const original = Option.getOrUndefined(live.data);
+      return (
+        live.status === "live" &&
+        dispatcherRoutingOutcome(
+          record,
+          dispatcherRoutingCalls(record, original),
+          observeDispatcherRequest(record, original)?.failedBeforeStart === true &&
+            dispatcherDeferredWork(record, original).length === 0,
+        ).canRetry
+      );
+    };
+    if (!stillSafe()) return;
+    await editRecord((current) => {
+      if (!current.failure || current.retry || current.routingObserved) return current;
+      claimed = true;
+      return { ...current, retry: next };
+    });
+    if (!claimed) return;
+    const currentTarget = actions.retryDispatcher();
+    const result =
+      stillSafe() &&
+      currentTarget?.environmentId === target.environmentId &&
+      currentTarget.threadId === target.threadId
+        ? await dispatch({ environmentId: target.environmentId, input: prepared.value })
+        : null;
+    const status =
+      result === null
+        ? "rejected"
+        : result._tag === "Success"
+          ? "accepted"
+          : threadTurnDeliveryStatus(
+              readPreparedThreadTurnDeliveryEvidence(
+                squashAtomCommandFailure(result),
+                prepared.value,
+              ),
+            );
+    if (status === "rejected") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId ? { ...current, retry: undefined } : current,
+      );
+      setRetryError(gt("The retry was not delivered. Check the dispatcher and try again."));
+    } else if (status === "accepted") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId
+          ? [
+              dismissDispatcherRecovery(current),
+              {
+                ...next,
+                text: current.text,
+                attachmentIds: current.attachmentIds,
+                attachmentNames: current.attachmentNames,
+              },
+            ]
+          : current,
+      );
     }
   }
 
