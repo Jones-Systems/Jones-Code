@@ -3,6 +3,7 @@ import type {
   PersonalWorkstreamsGrouping,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as Schema from "effect/Schema";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
@@ -10,6 +11,7 @@ import {
   subscribeLocalStorageKey,
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
+import { orderPersonalUnassignedThreads } from "./personalPresentation";
 import {
   personalThreadLimitKey,
   personalThreadExpandedKey,
@@ -36,12 +38,13 @@ export function setPersonalGroupsCollapsed(ids: readonly string[], collapsed: bo
   }
 }
 
-export function usePersonalSidebarActiveThreads<T extends PersonalThreadRef>(
-  grouping: PersonalWorkstreamsGrouping<T>,
+export function usePersonalSidebarActiveThreads(
+  grouping: PersonalWorkstreamsGrouping<EnvironmentThreadShell>,
   currentThread: PersonalThreadRef | null,
-): { visible: readonly T[]; traversal: readonly T[] } {
+) {
+  const unassigned = orderPersonalUnassignedThreads(grouping.ungrouped);
   const groups = [
-    { id: null, threads: grouping.ungrouped },
+    { id: null, threads: unassigned },
     ...grouping.groups.map((group) => ({ id: group.workstream.id, threads: group.threads })),
   ];
   const keys = [
@@ -86,6 +89,7 @@ export function usePersonalSidebarActiveThreads<T extends PersonalThreadRef>(
       : windowPersonalThreads(group.threads, windows[index]!.limit, windows[index]!.expanded),
   );
   return {
+    unassigned,
     visible: visibleGroups.flat(),
     traversal: groups.flatMap((group, index) => {
       const visible = visibleGroups[index]!;

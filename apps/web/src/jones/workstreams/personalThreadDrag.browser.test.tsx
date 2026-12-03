@@ -31,9 +31,9 @@ const makeThread = (id: string) =>
     title: `Card ${id}`,
     pinnedAt: null,
   }) as EnvironmentThreadShell;
-const source = makeThread("source");
-const first = makeThread("first");
-const last = makeThread("last");
+const source = { ...makeThread("source"), createdAt: "2026-11-12T12:00:03.000Z" };
+const first = { ...makeThread("first"), createdAt: "2026-11-12T12:00:02.000Z" };
+const last = { ...makeThread("last"), createdAt: "2026-11-12T12:00:01.000Z" };
 const group = (id: string) => ({
   id,
   name: id,

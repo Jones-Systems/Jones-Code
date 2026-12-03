@@ -37,6 +37,7 @@ import {
   assignPersonalThreads,
 } from "../../jones/workstreams/personalThreadAssignmentMenu";
 import {
+  orderPersonalUnassignedThreads,
   personalSidebarRosterTotals,
   summarizePersonalThreads,
 } from "../../jones/workstreams/personalPresentation";
@@ -86,6 +87,8 @@ export function WorkstreamNativeSidebar({
   canOperate,
   canReorder,
   reorder,
+  canReorderPinned,
+  reorderPinned,
   placeThread,
   readDragSelection,
   unpinSelectionThread,
@@ -109,6 +112,12 @@ export function WorkstreamNativeSidebar({
     neighbor: EnvironmentThreadShell,
     after: boolean,
   ) => Promise<void>;
+  canReorderPinned?: (thread: EnvironmentThreadShell) => boolean;
+  reorderPinned?: (
+    thread: EnvironmentThreadShell,
+    neighbor: EnvironmentThreadShell,
+    after: boolean,
+  ) => Promise<boolean>;
   placeThread?: (
     thread: EnvironmentThreadShell,
     destinationId: string | null,
@@ -130,6 +139,7 @@ export function WorkstreamNativeSidebar({
         };
   const openWorkstreams = openPersonalWorkstreams(state);
   const grouping = groupPersonalThreads(state, threads);
+  const unassignedThreads = orderPersonalUnassignedThreads(grouping.ungrouped);
   const summaryGrouping = groupPersonalThreads(state, summaryThreads);
   const [drop, setDrop] = useState<string | null | undefined>();
   const [dropRow, setDropRow] = useState<{
@@ -157,6 +167,29 @@ export function WorkstreamNativeSidebar({
   };
   type Target = { id: string | null; neighborKey: string | null; after: boolean };
   const groupId = (thread: EnvironmentThreadShell) => visiblePersonalWorkstreamId(state, thread);
+  const canPosition = (
+    id: string | null,
+    thread: EnvironmentThreadShell,
+    neighbor: EnvironmentThreadShell | undefined,
+    external: boolean,
+  ) => {
+    if (neighbor?.pinnedAt != null) {
+      return (
+        id === null &&
+        thread.pinnedAt != null &&
+        groupId(thread) === null &&
+        reorderPinned !== undefined &&
+        canReorderPinned?.(thread) === true &&
+        canReorderPinned(neighbor)
+      );
+    }
+    return (
+      (external ||
+        (canReorder(thread) &&
+          (thread.pinnedAt == null || (groupId(thread) === null && !!unpinSelectionThread)))) &&
+      (!neighbor || canReorder(neighbor))
+    );
+  };
   const validTarget = (target: Target) => {
     if (target.id !== null && !openWorkstreams.some((item) => item.id === target.id)) return false;
     return (
@@ -226,12 +259,7 @@ export function WorkstreamNativeSidebar({
       // The placeholder displaced its neighbor; keep its captured slot rather than re-hit-testing shifted rows.
       const target = JSON.parse(gap.dataset.personalThreadSlot!) as Target;
       const neighbor = threads.find((entry) => personalThreadKey(entry) === target.neighborKey);
-      if (
-        !validTarget(target) ||
-        !(external || canReorder(thread)) ||
-        (neighbor && !canReorder(neighbor))
-      )
-        return reject();
+      if (!validTarget(target) || !canPosition(id, thread, neighbor, external)) return reject();
       setDrop(id);
       return target;
     }
@@ -251,15 +279,21 @@ export function WorkstreamNativeSidebar({
     }
     if (neighbor && (groupId(neighbor) !== id || personalThreadKey(neighbor) === key))
       return reject();
-    const canPosition = (external || canReorder(thread)) && (!neighbor || canReorder(neighbor));
+    if (id === null && neighbor?.pinnedAt != null && thread.pinnedAt == null) return reject();
+    const positionable = canPosition(id, thread, neighbor, external);
     const ordinal =
-      neighbor !== undefined && canPosition && (Boolean(placeThread) || groupId(thread) === id);
+      neighbor !== undefined && positionable && (Boolean(placeThread) || groupId(thread) === id);
     if ((!ordinal || !neighbor) && !external && groupId(thread) === id) return reject();
     const members =
       id === null
-        ? grouping.ungrouped
+        ? unassignedThreads
         : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
-    if (ordinal && groupId(thread) === id && neighbor) {
+    if (
+      ordinal &&
+      groupId(thread) === id &&
+      neighbor &&
+      (thread.pinnedAt == null) === (neighbor.pinnedAt == null)
+    ) {
       const sourceIndex = members.findIndex((entry) => personalThreadKey(entry) === key);
       const targetIndex = members.findIndex(
         (entry) => personalThreadKey(entry) === personalThreadKey(neighbor),
@@ -275,7 +309,7 @@ export function WorkstreamNativeSidebar({
     setDrop(id);
     setDropRow(
       list &&
-        canPosition &&
+        positionable &&
         (ordinal || (members.length === 0 && placeThread)) &&
         draggedHeight.current > 0
         ? { id, key: target.neighborKey, after, height: draggedHeight.current }
@@ -300,6 +334,12 @@ export function WorkstreamNativeSidebar({
       threads.find((entry) => personalThreadKey(entry) === target.neighborKey) ?? null;
     const participants = neighbor ? [thread, neighbor] : [thread];
     if (personalPlacementPending(participants)) return false;
+    if (neighbor && !canPosition(target.id, thread, neighbor, external)) return false;
+    const confirmUnpin =
+      unpin ??
+      (thread.pinnedAt != null && groupId(thread) === null && unpinSelectionThread
+        ? () => unpinSelectionThread(thread)
+        : undefined);
     if (!placeThread && (external || groupId(thread) !== target.id)) {
       return runPersonalPlacement(participants, showPersonalPositionWaiting, async (write) => {
         if (!(await write(() => move(thread, target.id)))) return false;
@@ -307,7 +347,6 @@ export function WorkstreamNativeSidebar({
       });
     }
     if (!placeThread && !neighbor) return false;
-    if (neighbor && ((!external && !canReorder(thread)) || !canReorder(neighbor))) return false;
     const key = personalThreadKey(thread);
     const visibleOrder = () => {
       const section = [
@@ -323,7 +362,10 @@ export function WorkstreamNativeSidebar({
     const neighborIndex = before.indexOf(target.neighborKey ?? undefined);
     let saved: boolean | undefined = false;
     try {
-      if (placeThread) saved = await placeThread(thread, target.id, neighbor, target.after, unpin);
+      if (neighbor?.pinnedAt != null && reorderPinned)
+        saved = await reorderPinned(thread, neighbor, target.after);
+      else if (placeThread)
+        saved = await placeThread(thread, target.id, neighbor, target.after, confirmUnpin);
       else if (neighbor) {
         saved = await runPersonalPlacement(
           participants,
@@ -585,7 +627,7 @@ export function WorkstreamNativeSidebar({
         renderMembers={(id, window) => {
           const allMembers =
             id === null
-              ? grouping.ungrouped
+              ? unassignedThreads
               : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
           const members = windowPersonalThreads(allMembers, window.limit, window.expanded);
           return (

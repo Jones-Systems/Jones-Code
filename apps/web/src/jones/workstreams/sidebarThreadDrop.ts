@@ -1,6 +1,11 @@
-import { planPinnedReorder } from "@t3tools/client-runtime/state/thread-sort";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import {
+  planPinnedReorder,
+  sortPinnedThreadsByOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { NativeThreadExternalDrop } from "../../components/workstreams/WorkstreamNativeSidebar";
+import { runPersonalPlacement } from "./personalPlacementOperation";
 
 export function isWorkstreamDropLane(
   list: HTMLElement,
@@ -37,6 +42,69 @@ export function planWritableSidebarReorder(
     movedId,
   });
   return assignments.every(({ id }) => writable.has(id)) ? assignments : null;
+}
+
+export async function reorderPersonalUnassignedPin(input: {
+  readonly thread: EnvironmentThreadShell;
+  readonly neighbor: EnvironmentThreadShell;
+  readonly after: boolean;
+  readonly readPinnedUnassigned: () => readonly EnvironmentThreadShell[];
+  readonly canReorder: (thread: EnvironmentThreadShell) => boolean;
+  readonly reorder: (thread: EnvironmentThreadShell, orderKey: string) => Promise<boolean>;
+  readonly onWaiting: () => void;
+}): Promise<boolean> {
+  const movedId = personalThreadKey(input.thread);
+  const neighborId = personalThreadKey(input.neighbor);
+  const pins = sortPinnedThreadsByOrderKey(input.readPinnedUnassigned());
+  const byId = new Map(pins.map((pin) => [personalThreadKey(pin), pin]));
+  const moved = byId.get(movedId);
+  const neighbor = byId.get(neighborId);
+  if (!moved || !neighbor || movedId === neighborId) return false;
+
+  const writable = new Set(pins.filter(input.canReorder).map(personalThreadKey));
+  if (!writable.has(movedId) || !writable.has(neighborId)) return false;
+  const order = [...byId.keys()].filter((id) => id !== movedId);
+  const index = order.indexOf(neighborId) + (input.after ? 1 : 0);
+  order.splice(index, 0, movedId);
+  if (order.every((id, position) => id === personalThreadKey(pins[position]!))) return true;
+
+  const keys = new Map(pins.map((pin) => [personalThreadKey(pin), pin.pinOrderKey]));
+  const assignments = planWritableSidebarReorder(order, keys, movedId, writable);
+  if (!assignments?.length) return false;
+  const planned = new Map(assignments.map(({ id, orderKey }) => [id, orderKey]));
+  const final = sortPinnedThreadsByOrderKey(
+    pins.map((pin) => ({
+      ...pin,
+      pinOrderKey: planned.get(personalThreadKey(pin)) ?? pin.pinOrderKey,
+    })),
+  );
+  if (final.some((pin, position) => personalThreadKey(pin) !== order[position])) return false;
+
+  return runPersonalPlacement(
+    [moved, neighbor, ...assignments.map(({ id }) => byId.get(id)!)],
+    input.onWaiting,
+    async (write) => {
+      for (const { id, orderKey } of assignments) {
+        const live = input.readPinnedUnassigned();
+        const target = live.find((pin) => personalThreadKey(pin) === id);
+        if (
+          live.length !== keys.size ||
+          live.some((pin) => {
+            const key = personalThreadKey(pin);
+            return !keys.has(key) || keys.get(key) !== pin.pinOrderKey;
+          }) ||
+          !target ||
+          !input.canReorder(target)
+        )
+          return false;
+        const saved = await write(() => input.reorder(target, orderKey));
+        if (saved === undefined) return false;
+        if (!saved) throw new Error("Pinned thread order was not confirmed");
+        keys.set(id, orderKey);
+      }
+      return true;
+    },
+  );
 }
 
 export function dropPinnedThreadOnWorkstream(input: {

@@ -15,6 +15,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { orderPersonalUnassignedThreads } from "./personalPresentation";
 import {
   orderSafeWrites,
   placePersonalThread,
@@ -615,7 +616,7 @@ describe("placePersonalThread", () => {
     },
   );
 
-  it("places a grouped thread into a mixed Unassigned prefix and keeps the other keys", async () => {
+  it("materializes only the keyless tail after a grouped arrival in Unassigned", async () => {
     const f = fixture(
       ["u1", "a1", "b1", "moved", "a2", "u2", "u3"],
       [
@@ -632,7 +633,9 @@ describe("placePersonalThread", () => {
     expect(f.groupOrder("a")).toEqual(["a1", "a2"]);
     expect([f.row("a1").activeOrderKey, f.row("a2").activeOrderKey]).toEqual([null, null]);
     expect(f.row("u3").activeOrderKey).toBe("m");
-    expect(f.orderWrites.map(({ id }) => id)).toEqual(["moved"]);
+    expect(f.row("u1").activeOrderKey).toBeNull();
+    expect(f.orderWrites.map(({ id }) => id)).toEqual(["u2", "moved"]);
+    expect(f.orderWrites.every(({ orderKey }) => /^[a-z]+$/.test(orderKey))).toBe(true);
     expect(f.assignmentWrites).toEqual([null]);
   });
 
@@ -1209,12 +1212,12 @@ describe("placement replay across every lane and write order", () => {
       let input = f.input(destinationId, neighborId, after);
       for (const id of snoozed) input = snooze(input, id);
 
-      // Every lane, pinned and snoozed rows included, as the saved roster sorts it.
+      // Include hidden rows and verify every saved lane in its own order.
       const lanes = (): Map<string | null, string[]> =>
         new Map(
           [...new Set(laneOf.values())].map((lane) => [
             lane,
-            sortActiveThreadsByOrderKey(
+            (lane === null ? orderPersonalUnassignedThreads : sortActiveThreadsByOrderKey)(
               ids
                 .map(f.row)
                 .filter(
@@ -1253,8 +1256,17 @@ describe("placement replay across every lane and write order", () => {
           shown[slot + (after ? -1 : 1)] === neighborId &&
           steps.every((step) =>
             [...step].every(([lane, order]) => {
-              const first = steps[0]!.get(lane)!.join();
-              return order.join() === first || order.join() === settled.get(lane)!.join();
+              const first = steps[0]!.get(lane)!;
+              const final = settled.get(lane)!;
+              if (lane !== null)
+                return order.join() === first.join() || order.join() === final.join();
+              const bounds = [first.indexOf(movedId), final.indexOf(movedId)];
+              const index = order.indexOf(movedId);
+              return (
+                stationary(order) === stationary(first) &&
+                index >= Math.min(...bounds) &&
+                index <= Math.max(...bounds)
+              );
             }),
           );
         counts.placed += 1;

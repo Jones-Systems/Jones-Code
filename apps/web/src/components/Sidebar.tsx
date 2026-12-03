@@ -47,6 +47,7 @@ import { WorkstreamCreateForm } from "./workstreams/WorkstreamSidebarSection";
 import {
   dropPinnedThreadOnWorkstream,
   isWorkstreamDropLane,
+  reorderPersonalUnassignedPin,
 } from "../jones/workstreams/sidebarThreadDrop";
 import {
   useHiddenPersonalSidebarNeighbor,
@@ -61,6 +62,7 @@ import { WorkstreamPicker } from "../jones/workstreams/WorkstreamPicker";
 import {
   groupPersonalThreads,
   personalThreadKey,
+  visiblePersonalWorkstreamId,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import {
   showPersonalFailure,
@@ -1794,7 +1796,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     traversalRowKeys,
     () => [
       ...draftRowKeys,
-      ...workstreamGrouping.ungrouped.map(threadShellKey),
+      ...workstreamActiveThreads.unassigned.map(threadShellKey),
       ...workstreamGrouping.groups.flatMap((group) => group.threads.map(threadShellKey)),
       ...orderedShelfThreads.map(threadShellKey),
     ],
@@ -2434,11 +2436,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) {
       return [];
     }
-    const items: SidebarListItem[] = [{ kind: "marker", marker: "pinned-header" }];
-    const pinnedRows = rowsOf(pinnedThreads, "pinned");
-    items.push(...pinnedRows);
-    items.push({ kind: "marker", marker: "pinned-divider" });
-    const activeRows = rowsOf(workstreamGrouping.ungrouped, "active");
+    const items: SidebarListItem[] = [];
+    if (!workstreamsEnabled) {
+      items.push({ kind: "marker", marker: "pinned-header" }, ...rowsOf(pinnedThreads, "pinned"), {
+        kind: "marker",
+        marker: "pinned-divider",
+      });
+    }
+    const activeRows = rowsOf(
+      workstreamsEnabled ? workstreamActiveThreads.unassigned : workstreamGrouping.ungrouped,
+      "active",
+    );
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
     if (workingThreads.length > 0) {
@@ -2472,7 +2480,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   useEffect(() => {
     if (
       dragState !== null &&
-      !sidebarListItems.some((item) => item.kind === "thread" && item.key === dragState.activeKey)
+      !sidebarListItems.some(
+        (item) =>
+          item.kind === "thread" &&
+          item.key === dragState.activeKey &&
+          item.section === dragState.activeSection,
+      )
     ) {
       cancelThreadDrag();
     }
@@ -2615,6 +2628,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const destinationId =
         workstreamGrouping.workstreamIdByThreadKey.get(personalThreadKey(thread)) ?? null;
       await placeWorkstreamThread(thread, destinationId, neighbor, after);
+    },
+  );
+  const canReorderWorkstreamPin = (thread: EnvironmentThreadShell) =>
+    draggableThreadKeys.has(threadShellKey(thread)) && canOperateThreads([thread]);
+  const reorderWorkstreamPin = useStableCallback(
+    async (thread: EnvironmentThreadShell, neighbor: EnvironmentThreadShell, after: boolean) => {
+      if (sidebarRowsAreHeld()) return false;
+      return reorderPersonalUnassignedPin({
+        thread,
+        neighbor,
+        after,
+        readPinnedUnassigned: () => {
+          const now = new Date().toISOString();
+          const { visibleState } = projectWorkstreamSnoozes(
+            appAtomRegistry.get(workstreamController.controller.state),
+            { utcMinute: now.slice(0, 16), wakeClockMs: Date.parse(now) },
+          );
+          return readWorkstreamOrderRoster().filter(
+            (row) =>
+              row.pinnedAt != null && visiblePersonalWorkstreamId(visibleState, row) === null,
+          );
+        },
+        canReorder: canReorderWorkstreamPin,
+        reorder: async (target, orderKey) =>
+          (await reorderPinnedThread(scopeThreadRef(target.environmentId, target.id), orderKey))
+            ._tag === "Success",
+        onWaiting: showPersonalPositionWaiting,
+      });
     },
   );
   const planThreadDrop = (
@@ -4378,7 +4419,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 }
                                 canReorder={(thread) =>
                                   !workingShelfEnabled &&
-                                  thread.pinnedAt == null &&
                                   activeReorderableThreadKeys.has(
                                     scopedThreadKey(
                                       scopeThreadRef(thread.environmentId, thread.id),
@@ -4386,6 +4426,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   )
                                 }
                                 reorder={reorderWorkstreamThread}
+                                canReorderPinned={canReorderWorkstreamPin}
+                                reorderPinned={reorderWorkstreamPin}
                                 placeThread={placeWorkstreamThread}
                                 readReferenceThreads={readWorkstreamReferenceThreads}
                               />
