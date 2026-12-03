@@ -16,6 +16,7 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { McpSchema, McpServer } from "effect/ai";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import {
   layerInProcessMcpServer,
@@ -124,20 +125,34 @@ const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadba
       if (outcome === "reset") localLimits = after;
       return outcome;
     });
-  const instance = (snapshot: ServerProvider, canRedeem: boolean) =>
-    ({
-      instanceId: snapshot.instanceId,
-      enabled: snapshot.enabled,
-      snapshot: {
-        getSnapshot: Effect.sync(() => ({ ...snapshot, usageLimits: localLimits })),
-      },
-      ...(canRedeem ? { consumeResetCredit: redeemLocal } : {}),
-    }) as ProviderInstance;
+  const instance = (snapshot: ServerProvider, canRedeem: boolean): ProviderInstance => ({
+    instanceId: snapshot.instanceId,
+    driverKind: snapshot.driver,
+    displayName: snapshot.displayName,
+    continuationIdentity: { driverKind: snapshot.driver, continuationKey: snapshot.instanceId },
+    enabled: snapshot.enabled,
+    snapshot: {
+      getSnapshot: Effect.sync(() => ({ ...snapshot, usageLimits: localLimits })),
+      refresh: Effect.die("Unexpected full provider refresh"),
+      resolveMaintenance: () => Effect.die("Unexpected maintenance probe"),
+      streamChanges: Stream.empty,
+      applyUsageLimits: () => Effect.die("Unexpected usage update"),
+    },
+    ...(canRedeem ? { consumeResetCredit: redeemLocal } : {}),
+    get orchestrationAdapter(): never {
+      throw new Error("Unexpected provider session");
+    },
+    get textGeneration(): never {
+      throw new Error("Unexpected text generation");
+    },
+  });
   const instances = [
     instance(provider, true),
     instance(disabledProvider, true),
     instance(unsupportedProvider, false),
   ];
+  const getInstance = (id: ProviderInstanceId) =>
+    instances.find(({ instanceId }) => instanceId === id);
   const layer = Layer.mergeAll(ProviderUsageLimitsRegistrationLive, layerToolSearch).pipe(
     Layer.provideMerge(layerInProcessMcpServer),
     Layer.provide(
@@ -156,8 +171,8 @@ const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadba
         }),
         Layer.mock(ProviderInstanceRegistry)({
           listInstances: Effect.succeed(instances),
-          getInstance: (id) =>
-            Effect.succeed(instances.find(({ instanceId }) => instanceId === id)),
+          getInstance: (id) => Effect.succeed(getInstance(id)),
+          getCatalogSource: getInstance,
         }),
         Layer.mock(UsageLimitSources)({
           current: Effect.sync(() => hubSources),

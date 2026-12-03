@@ -114,7 +114,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ProjectService)({}),
   Layer.mock(ProjectSetupScriptRunner)({}),
   Layer.mock(ProviderAdapterRegistryV2)({}),
-  Layer.mock(ProviderInstanceRegistry)({}),
+  Layer.mock(ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
   Layer.mock(ProviderRegistry)({}),
   Layer.mock(UsageLimitSources)({}),
   Layer.mock(PullRequestReviewGuideService)({}),

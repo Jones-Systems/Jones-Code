@@ -6,6 +6,7 @@
       "tests": [
         "apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts",
         "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
         "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/server/src/provider/resetCreditCoordinator.test.ts",
         "apps/server/src/usage/UsageLimitSources.test.ts",
@@ -14,7 +15,7 @@
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts"
       ],
       "commands": [
-        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/provider/resetCreditCoordinator.test.ts apps/server/src/usage/UsageLimitSources.test.ts apps/server/src/mcp/McpHttpServer.test.ts apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/provider/resetCreditCoordinator.test.ts apps/server/src/usage/UsageLimitSources.test.ts apps/server/src/mcp/McpHttpServer.test.ts apps/server/src/mcp/McpToolAccess.test.ts apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
         "vp run --filter t3 --filter @t3tools/provider-core --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

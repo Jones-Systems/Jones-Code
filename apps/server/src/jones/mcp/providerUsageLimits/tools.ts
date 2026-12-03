@@ -1,5 +1,4 @@
 import {
-  McpCapabilityUnavailableError,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProviderConsumeResetCreditResult,
@@ -47,7 +46,7 @@ export const ProviderUsageLimitsToolkit = Toolkit.make(
       ),
       externalSources: UsageLimitSourceSnapshots,
     }),
-    failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
+    failure: OrchestratorMcpFailure,
     failureMode: "return",
     dependencies: [...dependencies, ProviderRegistry],
   })

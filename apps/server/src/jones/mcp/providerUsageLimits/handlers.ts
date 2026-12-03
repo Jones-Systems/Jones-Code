@@ -15,7 +15,11 @@ const decodeCreditTarget = Schema.decodeUnknownEffect(ProviderConsumeResetCredit
   onExcessProperty: "error",
 });
 
-const requireUsageAccess = requireMcpCapability("orchestration");
+const requireUsageAccess = requireMcpCapability("orchestration").pipe(
+  Effect.mapError(
+    (error) => new OrchestratorMcpFailure({ code: "capability_denied", message: error.message }),
+  ),
+);
 
 export const ProviderUsageLimitsHandlersLive = McpToolAccess.toLayer(ProviderUsageLimitsToolkit, {
   t3_provider_usage_limits: McpToolAccess.reads(
