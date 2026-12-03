@@ -154,7 +154,7 @@ describe("dispatcher clarification recovery", () => {
         routingRequestId: "original-operation",
         requestId,
         questionId: "rest",
-        question: question.question,
+        questions: [{ ...question, multiSelect: false }],
       },
     ]);
   });
@@ -185,20 +185,47 @@ describe("dispatcher clarification recovery", () => {
     ).toEqual([]);
   });
 
-  it("keeps the original identities and text in the reply and isolates its draft", () => {
+  it("shows every prompt and choice for a structured request", () => {
+    const structured = {
+      ...question,
+      id: "destination",
+      question: "Which destination?",
+      options: [{ label: "Workspace", description: "Use the current workspace" }],
+    };
+    const [clarification] = dispatcherClarifications({
+      ...projection,
+      turnItems: [{ ...item, questions: [question, structured] }],
+    });
+    expect(clarification?.questionId).toBeNull();
+    expect(clarification?.questions).toEqual([
+      { ...question, multiSelect: false },
+      { ...structured, multiSelect: false },
+    ]);
+  });
+
+  it("binds the reply to the original identities and isolates drafts by request and environment", () => {
     const [clarification] = dispatcherClarifications(projection);
     if (!clarification) throw new Error("Expected clarification");
-    const expanded = received + " available when the build finishes.";
-    const answer = dispatcherContinuation(clarification, expanded);
+    const reply = "It will be available when the build finishes.\nPlease wait until then.";
+    const answer = dispatcherContinuation(clarification, reply);
     expect(answer).toContain(messageId);
     expect(answer).toContain(requestId);
     expect(answer).toContain("original-operation");
-    expect(answer.split("\n\n").at(-1)).toBe(expanded);
+    expect(answer).toContain("Reconcile routing under the original request ID before acting.");
+    expect(answer.split("\n\n").at(-1)).toBe(reply);
     expect(answer).not.toContain("Handle the following owner request");
     expect(
       clarificationDraftKey({ environmentId: EnvironmentId.make("a"), threadId }, requestId),
     ).not.toEqual(
       clarificationDraftKey({ environmentId: EnvironmentId.make("b"), threadId }, requestId),
+    );
+    expect(
+      clarificationDraftKey({ environmentId: EnvironmentId.make("a"), threadId }, requestId),
+    ).not.toEqual(
+      clarificationDraftKey(
+        { environmentId: EnvironmentId.make("a"), threadId },
+        RuntimeRequestId.make("another-clarification"),
+      ),
     );
   });
 });

@@ -50,7 +50,7 @@ export interface DispatcherClarification {
   readonly routingRequestId: string;
   readonly requestId: RuntimeRequestId;
   readonly questionId: string | null;
-  readonly question: string | undefined;
+  readonly questions: ThreadPendingUserInput["questions"];
   readonly text: string;
 }
 
@@ -86,17 +86,18 @@ export function dispatcherClarifications(
         routingRequestId: request.id,
         requestId: input.requestId,
         questionId: dispatcherFreeTextQuestionId(input),
-        question: input.questions.length === 1 ? input.questions[0]?.question : undefined,
+        questions: input.questions,
         text: request.text,
       },
     ];
   });
 }
 
-export function dispatcherFreeTextQuestionId(input: ThreadPendingUserInput): string | null {
+function dispatcherFreeTextQuestionId(input: ThreadPendingUserInput): string | null {
   const question = input.questions.length === 1 ? input.questions[0] : undefined;
   return input.responseCapability !== "not_resumable" &&
-    question?.allowCustomAnswer === true &&
+    question !== undefined &&
+    question.allowCustomAnswer !== false &&
     !question.multiSelect &&
     question.options.length === 0
     ? question.id
@@ -116,7 +117,7 @@ export function dispatcherContinuation(
 ): string {
   return (
     `Continuation of mobile routing request ${clarification.routingRequestId} (original message ${clarification.messageId}, clarification ${clarification.requestId}). ` +
-    "Use the completed owner message below. Check whether the original request was already routed before acting.\n\n" +
+    "Read the original owner message together with their reply below. Reconcile routing under the original request ID before acting. If it was already routed, report that receipt. If delivery is still unknown, hold.\n\n" +
     text
   );
 }
