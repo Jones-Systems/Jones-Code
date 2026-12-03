@@ -1,0 +1,26 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "provider-usage-limits-mcp",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/providerUsageLimits/consumeResetCredit.ts",
+    "apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts",
+    "apps/server/src/jones/mcp/providerUsageLimits/handlers.ts",
+    "apps/server/src/jones/mcp/providerUsageLimits/tools.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/providerUsageLimits/handlers.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/providerUsageLimits/tools.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/mcp/providerUsageLimits/consumeResetCredit.ts"
+    }
+  ]
+}

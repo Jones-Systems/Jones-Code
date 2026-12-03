@@ -1,0 +1,415 @@
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  UsageLimitSourceId,
+  type ProviderConsumeResetCreditOutcome,
+  type ProviderConsumeResetCreditResult,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
+  type UsageLimitSourceConsumeResetCreditInput,
+  type UsageLimitSourceSnapshot,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { McpSchema, McpServer } from "effect/ai";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import {
+  layerInProcessMcpServer,
+  layerToolSearch,
+  ProviderUsageLimitsRegistrationLive,
+} from "../../../mcp/McpHttpServer.ts";
+import {
+  McpInvocationContext,
+  type McpInvocationScope,
+} from "../../../mcp/McpInvocationContext.ts";
+import { liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import { UsageLimitSources } from "../../../usage/UsageLimitSources.ts";
+
+const read = "t3_provider_usage_limits";
+const consume = "t3_provider_consume_reset_credit";
+const codex = ProviderInstanceId.make("codex");
+const disabled = ProviderInstanceId.make("codex-disabled");
+const unsupported = ProviderInstanceId.make("cursor");
+const hub = {
+  sourceId: UsageLimitSourceId.make("hub"),
+  accountId: "codex-account",
+  creditId: "banked",
+};
+
+const before: ServerProviderUsageLimits = {
+  checkedAt: "2026-12-01T00:00:00.000Z",
+  windows: [{ id: "week", kind: "weekly", label: "Weekly", usedPercent: 100 }],
+  resetCredits: { availableCount: 1, nextCreditId: "banked" },
+};
+const after: ServerProviderUsageLimits = {
+  checkedAt: "2026-12-01T00:01:00.000Z",
+  windows: [{ id: "week", kind: "weekly", label: "Weekly", usedPercent: 0 }],
+  resetCredits: { availableCount: 0 },
+};
+const provider: ServerProvider = {
+  instanceId: codex,
+  driver: ProviderDriverKind.make("codex"),
+  displayName: "My Codex",
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: before.checkedAt,
+  models: [],
+  slashCommands: [],
+  skills: [],
+  usageLimits: before,
+};
+const disabledProvider: ServerProvider = { ...provider, instanceId: disabled, enabled: false };
+const unsupportedProvider: ServerProvider = {
+  ...provider,
+  instanceId: unsupported,
+  driver: ProviderDriverKind.make("cursorAgent"),
+};
+const source: UsageLimitSourceSnapshot = {
+  id: hub.sourceId,
+  kind: "cliproxy",
+  label: "Usage hub",
+  checkedAt: before.checkedAt,
+  accounts: [{ id: hub.accountId, driver: provider.driver, usageLimits: before }],
+};
+const fullAccess: McpInvocationScope = {
+  environmentId: EnvironmentId.make("here"),
+  requestNamespace: "usage-test",
+  capabilities: new Set(["orchestration"]),
+  thread: {
+    threadId: ThreadId.make("full-access"),
+    providerSessionId: "usage-test",
+    providerInstanceId: codex,
+  },
+  client: undefined,
+  issuedAt: 0,
+};
+const readOnly: McpInvocationScope = {
+  ...fullAccess,
+  thread: undefined,
+  client: { sessionId: "read-only", label: "Read-only client", access: "read-only" },
+};
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "usage-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "usage-test", version: "1" },
+  },
+  getClient: Effect.die("No client callback expected"),
+});
+
+const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadback = true) => {
+  let localLimits = before;
+  let hubSources: ReadonlyArray<UsageLimitSourceSnapshot> = [source];
+  const providerRefreshes: Array<ProviderInstanceId | undefined> = [];
+  const sourceRefreshes: Array<true> = [];
+  const localRedemptions: Array<string | undefined> = [];
+  const hubRedemptions: Array<UsageLimitSourceConsumeResetCreditInput> = [];
+  const redeemLocal = (creditId: string | undefined) =>
+    Effect.sync(() => {
+      localRedemptions.push(creditId);
+      if (outcome === "reset") localLimits = after;
+      return outcome;
+    });
+  const instance = (snapshot: ServerProvider, canRedeem: boolean) =>
+    ({
+      instanceId: snapshot.instanceId,
+      enabled: snapshot.enabled,
+      snapshot: {
+        getSnapshot: Effect.sync(() => ({ ...snapshot, usageLimits: localLimits })),
+      },
+      ...(canRedeem ? { consumeResetCredit: redeemLocal } : {}),
+    }) as ProviderInstance;
+  const instances = [
+    instance(provider, true),
+    instance(disabledProvider, true),
+    instance(unsupportedProvider, false),
+  ];
+  const layer = Layer.mergeAll(ProviderUsageLimitsRegistrationLive, layerToolSearch).pipe(
+    Layer.provideMerge(layerInProcessMcpServer),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.sync(() => [
+            { ...provider, usageLimits: localLimits },
+            disabledProvider,
+            unsupportedProvider,
+          ]),
+          refreshUsageLimits: (id) =>
+            Effect.sync(() => {
+              providerRefreshes.push(id);
+              localLimits = after;
+            }),
+        }),
+        Layer.mock(ProviderInstanceRegistry)({
+          listInstances: Effect.succeed(instances),
+          getInstance: (id) =>
+            Effect.succeed(instances.find(({ instanceId }) => instanceId === id)),
+        }),
+        Layer.mock(UsageLimitSources)({
+          current: Effect.sync(() => hubSources),
+          refresh: Effect.sync(() => {
+            sourceRefreshes.push(true);
+            hubSources = [{ ...source, checkedAt: after.checkedAt }];
+          }),
+          consumeResetCredit: (input) =>
+            Effect.sync((): ProviderConsumeResetCreditResult => {
+              hubRedemptions.push(input);
+              hubSources = [
+                {
+                  ...source,
+                  accounts: hubReadback
+                    ? [{ id: input.accountId, driver: provider.driver, usageLimits: after }]
+                    : [],
+                },
+              ];
+              return hubReadback
+                ? { outcome: "reset", warning: "The hub reported a warning." }
+                : { outcome: "reset" };
+            }),
+        }),
+        Layer.mock(ThreadManagementService)({
+          getThreadShell: (id) =>
+            Effect.succeed(
+              liveThreadShell(id, {
+                ...(id === "supervised" ? { runtimeMode: "approval-required" } : {}),
+                ...(id === "plan" ? { interactionMode: "plan" } : {}),
+              }),
+            ),
+        }),
+      ),
+    ),
+  );
+  return { layer, providerRefreshes, sourceRefreshes, localRedemptions, hubRedemptions };
+};
+
+const call = (
+  name: string,
+  args: Record<string, unknown>,
+  invocation: McpInvocationScope = fullAccess,
+) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((server) => server.callTool({ name, arguments: args })),
+    Effect.provideService(McpInvocationContext, invocation),
+    Effect.provideService(McpSchema.McpServerClient, mcpClient),
+  );
+
+it.effect("reads cached local and hub limits with a read-only caller", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    expect((yield* call(read, {}, readOnly)).structuredContent).toMatchObject({
+      refreshed: false,
+      providers: [
+        {
+          instanceId: codex,
+          driver: provider.driver,
+          displayName: provider.displayName,
+          enabled: true,
+          status: "ready",
+          canConsumeResetCredit: true,
+          usageLimits: before,
+        },
+        { instanceId: disabled, enabled: false, canConsumeResetCredit: false },
+        { instanceId: unsupported, canConsumeResetCredit: false },
+      ],
+      externalSources: [source],
+    });
+    expect(test.providerRefreshes).toEqual([]);
+    expect(test.sourceRefreshes).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect("refreshes all providers and included external sources before reading", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    expect((yield* call(read, { refresh: true }, readOnly)).structuredContent).toMatchObject({
+      refreshed: true,
+      providers: [{ usageLimits: after }, {}, {}],
+      externalSources: [{ checkedAt: after.checkedAt }],
+    });
+    expect(
+      (yield* call(read, { refresh: true, includeExternalSources: false })).structuredContent,
+    ).toMatchObject({ externalSources: [] });
+    expect(test.providerRefreshes).toEqual([undefined, undefined]);
+    expect(test.sourceRefreshes).toEqual([true]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect("filters providers and refreshes only the requested instance", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    expect((yield* call(read, { providerInstanceId: codex })).structuredContent).toMatchObject({
+      refreshed: false,
+      providers: [{ instanceId: codex, usageLimits: before }],
+      externalSources: [],
+    });
+    expect(
+      (yield* call(read, {
+        providerInstanceId: codex,
+        refresh: true,
+        includeExternalSources: true,
+      })).structuredContent,
+    ).toMatchObject({
+      refreshed: true,
+      providers: [{ instanceId: codex, usageLimits: after }],
+      externalSources: [source],
+    });
+    expect((yield* call(read, { providerInstanceId: "missing" })).structuredContent).toEqual({
+      refreshed: false,
+      providers: [],
+      externalSources: [],
+    });
+    expect(test.providerRefreshes).toEqual([codex]);
+    expect(test.sourceRefreshes).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect.each([
+  ["reset", "banked", after],
+  ["nothingToReset", undefined, before],
+  ["noCredit", undefined, before],
+  ["alreadyRedeemed", "banked", before],
+] as const)("returns the local %s outcome and snapshot", ([outcome, creditId, usageLimits]) => {
+  const test = fixture(outcome);
+  return Effect.gen(function* () {
+    const result = yield* call(consume, {
+      environmentId: fullAccess.environmentId,
+      instanceId: codex,
+      ...(creditId === undefined ? {} : { creditId }),
+    });
+    expect(result.structuredContent).toEqual({ outcome, usageLimits });
+    expect(test.localRedemptions).toEqual([creditId]);
+    expect(test.hubRedemptions).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect.each([
+  ["missing", "Provider instance not found."],
+  [disabled, "This provider is disabled."],
+  [unsupported, "This provider does not bank reset credits."],
+] as const)("refuses redemption for %s", ([instanceId, message]) => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    const result = yield* call(consume, { instanceId });
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([
+      expect.objectContaining({ text: expect.stringContaining(message) }),
+    ]);
+    expect(test.localRedemptions).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect("returns the hub account's updated limits and preserves the warning", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    expect((yield* call(consume, hub)).structuredContent).toEqual({
+      outcome: "reset",
+      warning: "The hub reported a warning.",
+      usageLimits: after,
+    });
+    expect(test.hubRedemptions).toEqual([hub]);
+    expect(test.localRedemptions).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect("reports an applied hub reset when readback is unavailable", () => {
+  const test = fixture("reset", false);
+  return Effect.gen(function* () {
+    expect((yield* call(consume, hub)).structuredContent).toEqual({
+      outcome: "reset",
+      warning: expect.stringContaining("updated limits are unavailable"),
+    });
+    expect(test.hubRedemptions).toEqual([hub]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect("rejects mixed and incomplete redemption targets", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    for (const args of [{ instanceId: codex, ...hub }, { sourceId: hub.sourceId }, {}]) {
+      const result = yield* call(consume, args);
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([
+        expect.objectContaining({ text: expect.stringContaining("invalid_request") }),
+      ]);
+    }
+    expect(test.localRedemptions).toEqual([]);
+    expect(test.hubRedemptions).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect(
+  "refuses redemption in read-only, approval-required, plan, and unauthorized scopes",
+  () => {
+    const test = fixture();
+    return Effect.gen(function* () {
+      for (const invocation of [
+        readOnly,
+        { ...fullAccess, capabilities: new Set<never>() },
+        ...["supervised", "plan"].map((id) => ({
+          ...fullAccess,
+          thread: { ...fullAccess.thread!, threadId: ThreadId.make(id) },
+        })),
+      ]) {
+        const result = yield* call(consume, { instanceId: codex }, invocation);
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([
+          expect.objectContaining({ text: expect.stringContaining("capability_denied") }),
+        ]);
+      }
+      expect(test.localRedemptions).toEqual([]);
+      expect(test.hubRedemptions).toEqual([]);
+    }).pipe(Effect.provide(test.layer));
+  },
+);
+
+it.effect("keeps a linked target from falling back to local usage or redemption", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("elsewhere");
+    const invocation = { ...fullAccess, linkedEnvironments: false };
+    expect((yield* call(read, { environmentId, refresh: true }, invocation)).isError).toBe(true);
+    expect((yield* call(consume, { environmentId, instanceId: codex }, invocation)).isError).toBe(
+      true,
+    );
+    expect(test.providerRefreshes).toEqual([]);
+    expect(test.localRedemptions).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+it.effect("discovers both deferred tools through tool_search with object input schemas", () => {
+  const test = fixture();
+  return Effect.gen(function* () {
+    for (const name of [read, consume]) {
+      const result = yield* call(
+        "tool_search",
+        { query: name },
+        {
+          ...fullAccess,
+          toolExposure: "deferred-proxy",
+        },
+      );
+      expect(result.structuredContent).toMatchObject({
+        tools: expect.arrayContaining([
+          expect.objectContaining({
+            name,
+            inputSchema: expect.objectContaining({ type: "object" }),
+          }),
+        ]),
+      });
+    }
+  }).pipe(Effect.provide(test.layer));
+});
