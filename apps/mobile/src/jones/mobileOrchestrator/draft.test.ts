@@ -50,4 +50,12 @@ describe("mobile dispatcher envelope", () => {
     expect(recoverOrchestratorDraft(legacy + ownerText)).toBe(ownerText);
     expect(readOrchestratorRequest(`> ${legacy}${ownerText}`)).toBeNull();
   });
+
+  it("preserves multiline formatting when extracting the sent message", () => {
+    const text =
+      "Review both files.\n\n- First report\n  - Include the failing job\n- Second report";
+    const wrapped = orchestratorRequest(text, "multiline");
+
+    expect(readOrchestratorRequest(wrapped)).toEqual({ id: "multiline", text });
+  });
 });

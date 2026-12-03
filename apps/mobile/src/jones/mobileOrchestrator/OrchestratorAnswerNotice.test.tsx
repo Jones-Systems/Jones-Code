@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AtomRegistry } from "effect/reactivity";
@@ -43,13 +43,22 @@ vi.mock("react-native", () => ({
     onPress,
     accessibilityLabel,
     accessibilityHint,
+    accessibilityRole,
+    accessibilityState,
   }: {
     children: ReactNode;
     onPress: () => void;
     accessibilityLabel?: string;
     accessibilityHint?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { expanded?: boolean };
   }) => (
-    <button aria-label={accessibilityLabel ?? accessibilityHint} onClick={onPress}>
+    <button
+      role={accessibilityRole}
+      aria-label={accessibilityLabel ?? accessibilityHint}
+      aria-expanded={accessibilityState?.expanded}
+      onClick={onPress}
+    >
       {children}
     </button>
   ),
@@ -92,7 +101,11 @@ vi.mock("../../lib/runtime", async () => {
   );
   return { layer: layer.pipe(Layer.provide([database, secureStorage])) };
 });
-vi.mock("../../components/ui/AppText", () => ({ AppText: Host }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children, numberOfLines }: { children: ReactNode; numberOfLines?: number }) => (
+    <span data-number-of-lines={numberOfLines}>{children}</span>
+  ),
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
@@ -167,6 +180,8 @@ const thread = presentThreadShell(
 );
 const at = DateTime.makeUnsafe("2026-12-01T03:00:00Z");
 const runId = RunId.make("run");
+const sentMessage =
+  "Find the full build results for the two most recent builds.\nKeep the failing job names and exact errors.\n\nInclude links to both runs and summarize which failures are new.";
 const request = {
   id: MessageId.make("request-message"),
   threadId: dispatcher.threadId,
@@ -177,9 +192,25 @@ const request = {
   createdAt: at,
   updatedAt: at,
   streaming: false,
-  text: orchestratorRequest("Find the full build results.", "request-id"),
+  text: orchestratorRequest(sentMessage, "request-id"),
 };
 const threadHref = "t3-thread://v2/laptop/research";
+const routedItem = {
+  id: TurnItemId.make("routing-item"),
+  threadId: dispatcher.threadId,
+  runId,
+  type: "dynamic_tool",
+  ordinal: 1,
+  toolName: "t3-code.t3_thread_send",
+  status: "completed",
+  input: { ...destination, clientRequestId: "request-id:send" },
+  output: {
+    threadId: destination.threadId,
+    runId: "routed-run",
+    delivery: "queued",
+    link: threadHref,
+  },
+};
 const webHref = "https://example.com/results";
 const markdown = `### Build results\n\n**Tests passed.** [Research](${threadHref}) and [Web results](${webHref}).`;
 const response = {
@@ -196,13 +227,13 @@ const completed = {
     { id: runId, userMessageId: request.id, threadId: dispatcher.threadId, status: "completed" },
   ],
   messages: [request, response],
-  turnItems: [],
+  turnItems: [] as ReadonlyArray<typeof routedItem>,
   runtimeRequests: [],
   nodes: [],
 };
 let projection = completed;
 
-function Status() {
+function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
   const { notices, dismiss } = useOrchestratorAnswers(dispatcher);
   return (
     <>
@@ -213,7 +244,7 @@ function Status() {
           onDismiss={() => dismiss(answer)}
         />
       ))}
-      <DispatcherReceipt thread={thread} latestSubmitted={request.id} />
+      <DispatcherReceipt thread={thread} latestSubmitted={latestSubmitted} />
     </>
   );
 }
@@ -228,11 +259,11 @@ function mount() {
   root = createRoot(container);
 }
 
-async function renderStatus() {
+async function renderStatus(latestSubmitted = request.id) {
   await act(async () =>
     root.render(
       <RegistryContext.Provider value={registry}>
-        <Status />
+        <Status latestSubmitted={latestSubmitted} />
       </RegistryContext.Provider>,
     ),
   );
@@ -251,13 +282,23 @@ async function click(label: string) {
   await act(async () => button!.click());
 }
 
+function expectSentMessage(expanded: boolean) {
+  const toggle = container.querySelector<HTMLButtonElement>('button[role="button"][aria-expanded]');
+  expect(toggle).not.toBeNull();
+  expect(toggle!.getAttribute("aria-expanded")).toBe(String(expanded));
+  const body = toggle!.querySelector("span");
+  expect(body?.textContent).toBe(sentMessage);
+  expect(body?.getAttribute("data-number-of-lines")).toBe(expanded ? null : "2");
+  return toggle!;
+}
+
 function saved(): readonly AnswerRecord[] {
   return mocks.persisted
     ? (JSON.parse(mocks.persisted.payload).mobileOrchestratorAnswers ?? [])
     : [];
 }
 
-describe("Orchestrator answer status", () => {
+describe("Orchestrator answer and dispatcher status", () => {
   beforeEach(() => {
     projection = completed;
     mocks.persisted = null;
@@ -275,6 +316,45 @@ describe("Orchestrator answer status", () => {
     registry.dispose();
     container.remove();
     vi.unstubAllGlobals();
+  });
+
+  it("expands the original multiline sent message in place and collapses it on the next tap", async () => {
+    await renderStatus();
+    await act(async () => expectSentMessage(false).click());
+    await act(async () => expectSentMessage(true).click());
+    expectSentMessage(false);
+    expect(mocks.openThread).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same message expanded through status and routing updates and collapses a new request", async () => {
+    projection = { ...completed, runs: [], messages: [request] };
+    await renderStatus();
+    expect(container.textContent).toContain("Delivered to dispatcher");
+    await act(async () => expectSentMessage(false).click());
+
+    projection = { ...projection, runs: [{ ...completed.runs[0]!, status: "running" }] };
+    await renderStatus();
+    expect(container.textContent).toContain("Dispatcher is working");
+    expectSentMessage(true);
+
+    projection = { ...completed, turnItems: [routedItem] };
+    await renderStatus();
+    expect(container.textContent).toContain("Dispatcher finished");
+    expectSentMessage(true);
+    expect(mocks.openThread).not.toHaveBeenCalled();
+    await click("Open routed thread");
+    expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
+    expectSentMessage(true);
+
+    const next = {
+      ...request,
+      id: MessageId.make("next-message"),
+      runId: RunId.make("next-run"),
+      text: orchestratorRequest(sentMessage, "next-request"),
+    };
+    projection = { ...projection, messages: [...projection.messages, next] };
+    await renderStatus(next.id);
+    expectSentMessage(false);
   });
 
   it("shows the fallback for an unanswered request and removes it after a direct answer", async () => {

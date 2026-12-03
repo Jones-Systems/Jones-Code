@@ -4,8 +4,10 @@ import type { EnvironmentId, MessageId, OrchestrationV2RunStatus } from "@t3tool
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { View } from "react-native";
+import { useState } from "react";
+import { Pressable, View } from "react-native";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
@@ -48,9 +50,14 @@ export function DispatcherReceipt(props: {
       <Text accessibilityLiveRegion="polite" className="font-t3-medium text-foreground">
         {status}
       </Text>
-      <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-        {receipt.text.trim() ? receipt.text : gt("Images without a message")}
-      </Text>
+      {receipt.text.trim() ? (
+        <SentMessagePreview
+          key={JSON.stringify([environmentId, id, receipt.messageId])}
+          text={receipt.text}
+        />
+      ) : (
+        <Text className="text-sm text-foreground-muted">{gt("Images without a message")}</Text>
+      )}
       {showUnconfirmed && receipt.entries.length === 0 ? <UnconfirmedDestination /> : null}
       {receipt.entries.map((entry) => (
         <RoutingOutcome
@@ -62,6 +69,36 @@ export function DispatcherReceipt(props: {
         />
       ))}
     </View>
+  );
+}
+
+function SentMessagePreview({ text }: { readonly text: string }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt("Sent message: {message}", { message: text })}
+      accessibilityHint={
+        expanded ? gt("Collapses the message preview") : gt("Shows the full message")
+      }
+      accessibilityState={{ expanded }}
+      className="min-h-11 flex-row items-start gap-2 py-1 active:opacity-70"
+      onPress={() => setExpanded((current) => !current)}
+    >
+      <Text
+        className="flex-1 text-sm text-foreground-muted"
+        numberOfLines={expanded ? undefined : 2}
+      >
+        {text}
+      </Text>
+      <SymbolView
+        name={expanded ? "chevron.up" : "chevron.down"}
+        size={12}
+        tintColorClassName="accent-foreground-muted"
+        style={{ marginTop: 4 }}
+      />
+    </Pressable>
   );
 }
 
