@@ -22,6 +22,10 @@
       "to": "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.ts"
     },
     {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts"
+    },
+    {
       "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
     },

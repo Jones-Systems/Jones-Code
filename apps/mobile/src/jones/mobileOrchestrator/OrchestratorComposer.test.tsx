@@ -319,6 +319,8 @@ vi.mock("../../lib/modelOptions", () => ({
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "fixture-id" }));
 vi.mock("../modelOptions/QuickModelOptions", () => ({ isQuickModelOption: () => false }));
 vi.mock("./DispatcherReceipt", () => ({ DispatcherReceipt: () => null }));
+vi.mock("./OrchestratorAnswerNotice", () => ({ OrchestratorAnswerNotice: () => null }));
+vi.mock("./useOrchestratorAnswers", () => ({ useOrchestratorAnswers: () => ({ notices: [] }) }));
 vi.mock("./OrchestratorHiddenShelf", () => ({ OrchestratorHiddenShelf: () => null }));
 vi.mock("./OrchestratorSwipeRow", () => ({ OrchestratorSwipeRow: () => null }));
 vi.mock("./draftSubmission", () => ({ storeOrchestratorRequest: mocks.storeRequest }));

@@ -38,11 +38,26 @@ export function orchestratorOptionsKey(target: OrchestratorDraftTarget): string 
 
 const ROUTING_HEADER = "Handle the following owner request as the Jones Code Orchestrator. ";
 const REQUEST_MARKER = "Jones mobile routing request v1: ";
+export const ORCHESTRATOR_ANSWER_HEADER = "## Jones mobile answer v1: ";
 
-export function orchestratorRequest(text: string, requestId: string): string {
-  return (
-    ROUTING_HEADER +
-    `\n${REQUEST_MARKER}${requestId}\n` +
+// Supply only after the sending environment has verified that the selected dispatcher provider
+// can read this version. App, provider and environment identity alone do not establish access.
+interface VerifiedDispatcherGuidance {
+  readonly version: 1;
+  readonly revision: string;
+}
+
+export function orchestratorRequest(
+  text: string,
+  requestId: string,
+  verifiedGuidance?: VerifiedDispatcherGuidance,
+): string {
+  const answerContract =
+    "For an explicit owner request for an answer, give it directly, or send the research with t3_thread_send and awaitResult: true. " +
+    "Include the original mobile request ID in that send and have the receiving thread answer with t3_thread_request_fulfill. " +
+    "On the result wake, relay the answer here. In either case, put the full Markdown answer under one unquoted, unfenced level-two heading, with level-three or deeper subheadings. " +
+    `Use exactly \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). Keep this ID on the result wake, even after newer requests. Never emit this heading for a routing-only receipt, provisional update, or quoted example.`;
+  const routing =
     "Verify the destination and permissions with Jones Code thread and Workstream tools. " +
     "Reuse threads via t3_thread_send with their existing settings and expectedThreadCreatedAt when available. " +
     "For new work, use t3_thread_launch with Gemini Mode and a Gemini/Antigravity model verified in the destination catalog. " +
@@ -52,14 +67,18 @@ export function orchestratorRequest(text: string, requestId: string): string {
     "Escalate via t3_request_user_response only when a genuinely incomplete or cut-off message leaves owner intent missing, the council remains split on a high-stakes arbitrary preference, or a real authority or safety boundary requires the owner. For missing intent, ask one free-text question (omit choices) and wait. " +
     "If a destination needs a pasted image, give it the dispatcher thread ID, the message ID, and a brief image description so it can inspect the original without copying it. " +
     "For an uncertain resend or continuation, reconcile routing under the original request ID before acting. If it was routed, report that receipt. If still unknown, hold and report the uncertain delivery. " +
-    "Use clientRequestId <request-id>:<action> for each operation. Reconcile unknown delivery before retrying. " +
-    "Reply with one sentence stating the outcome and linking the destination when known, then these exact bullets with live values:\n" +
+    "Use clientRequestId <request-id>:<action> for each operation. Reconcile unknown delivery before retrying.";
+  const receipt =
+    "For a routing receipt, give one sentence with the outcome and link the destination when known, then these exact bullets with live values. Keep the receipt outside the answer section.\n" +
     "- **Destination:** Thread and environment\n" +
     "- **What was sent:** Brief summary\n" +
     "- **Dispatch receipt:** Actual delivery, status, and run ID when returned. Say if held or unknown.\n" +
-    "- **Client request ID:** The operation's key\n\n" +
-    text
-  );
+    "- **Client request ID:** The operation's key";
+  const guidance =
+    verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
+      ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
+      : routing;
+  return `${ROUTING_HEADER}\n${REQUEST_MARKER}${requestId}\n${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
 }
 
 /** Read only for an outbox record explicitly marked as an Orchestrator request. */

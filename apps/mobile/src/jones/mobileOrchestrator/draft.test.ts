@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { orchestratorRequest, readOrchestratorRequest, recoverOrchestratorDraft } from "./draft";
+
+const prefix =
+  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: original-id\n";
+const ownerText = "Explain what changed.\n\nKeep the links.";
+const verified = { version: 1, revision: "abcdef0123456789abcdef0123456789abcdef01" } as const;
+
+describe("mobile dispatcher envelope", () => {
+  it("uses a shorter revision-pinned pointer when the guidance is verified", () => {
+    const compact = orchestratorRequest(ownerText, "original-id", verified);
+    const fallback = orchestratorRequest(ownerText, "original-id");
+    expect(compact).toContain(
+      `docs/design/mobile-dispatcher.md at verified revision ${verified.revision}`,
+    );
+    expect(compact).toContain("dispatcher guidance v1");
+    expect(compact).toContain("hold dispatch");
+    expect(compact.length).toBeLessThan(fallback.length / 2);
+  });
+
+  it("keeps self-contained routing and reconciliation when verification is absent or invalid", () => {
+    const fallback = orchestratorRequest(ownerText, "original-id");
+    expect(orchestratorRequest(ownerText, "original-id", { ...verified, revision: "main" })).toBe(
+      fallback,
+    );
+    expect(fallback).not.toContain("docs/design/mobile-dispatcher.md");
+    expect(fallback).toContain(
+      "dispatcher thread ID, the message ID, and a brief image description",
+    );
+    expect(fallback).toContain("reconcile routing under the original request ID");
+    expect(fallback).toContain("Use clientRequestId <request-id>:<action>");
+  });
+
+  it.each([undefined, verified])("keeps the v1 envelope and answer protocol (%j)", (guidance) => {
+    const request = orchestratorRequest(ownerText, "original-id", guidance);
+    expect(request.startsWith(prefix)).toBe(true);
+    expect(request.slice(request.indexOf("\n\n"))).toBe(`\n\n${ownerText}`);
+    expect(request).toContain("## Jones mobile answer v1: original-id");
+    expect(request).toContain("explicit owner request for an answer");
+    expect(request).toContain("awaitResult: true");
+    expect(request).toContain("t3_thread_request_fulfill");
+    expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
+    expect(recoverOrchestratorDraft(request)).toBe(ownerText);
+  });
+
+  it("reads already-queued envelopes without the answer protocol, including image-only requests", () => {
+    const legacy = `${prefix}Verify the destination and permissions with Jones Code thread and Workstream tools.\n\n`;
+    expect(readOrchestratorRequest(legacy)).toEqual({ id: "original-id", text: "" });
+    expect(recoverOrchestratorDraft(legacy + ownerText)).toBe(ownerText);
+    expect(readOrchestratorRequest(`> ${legacy}${ownerText}`)).toBeNull();
+  });
+});
