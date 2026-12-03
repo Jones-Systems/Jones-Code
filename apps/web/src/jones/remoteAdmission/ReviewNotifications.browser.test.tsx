@@ -8,7 +8,9 @@ import type {
   ReviewClient,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
+import { ToastProvider } from "../../components/ui/toast";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { RemoteAdmissionNotifications } from "./RemoteAdmissionNotifications";
 import { installReviewClient, reviewControllerFor } from "./reviewRuntime";
@@ -17,7 +19,10 @@ import { renderRequestsRouter } from "./requestsRouterTestHarness";
 
 const mocks = vi.hoisted(() => ({ add: vi.fn(), close: vi.fn() }));
 let receiver = EnvironmentId.make("review-notifications-initial");
-vi.mock("../../components/ui/toast", () => ({ toastManager: mocks }));
+vi.mock("../../components/ui/toast", async (original) => ({
+  ...(await original<typeof import("../../components/ui/toast")>()),
+  toastManager: mocks,
+}));
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
   useThreadShell: () => null,
@@ -118,6 +123,31 @@ function body(index: number): ReactNode {
   return mocks.add.mock.calls[index]![0].data.bodyContent;
 }
 
+function creationResult(item: Item, outcome: "created" | "unknown"): Item {
+  return {
+    ...item,
+    record: admissionFixture({ id: `${item.record.id}-${outcome}`, status: "dispatched" }),
+    outcome,
+    ...(outcome === "created"
+      ? { availability: "available", threadId: "confirmed-destination" }
+      : { reason: "Creation outcome unavailable" }),
+  };
+}
+
+async function deliverResults(fixture: ReturnType<typeof setup>, results: Item[]) {
+  await vi.waitFor(() => expect(fixture.client.changes).toHaveBeenCalled());
+  await act(() => fixture.deliver({ cursor: "after-results", revision: "snapshot-2", results }));
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+}
+
+async function dismissWhileHoveredAndFocused(button: HTMLButtonElement) {
+  await userEvent.hover(button);
+  await act(() => button.focus());
+  expect(button.matches(":hover")).toBe(true);
+  expect(document.activeElement).toBe(button);
+  await act(() => button.click());
+}
+
 it("collapses an incoming row independently and uses compact controls and an exact-request arrow", async () => {
   const f = setup("review-notifications-incoming");
   await f.controller.load();
@@ -126,6 +156,7 @@ it("collapses an incoming row independently and uses compact controls and an exa
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
   const title = screen.container.querySelector<HTMLButtonElement>("article button[aria-expanded]")!;
   expect(screen.container.textContent).toContain("1 incoming approval request");
+  expect(screen.container.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
   expect(
     screen.container.querySelector('[aria-label="Open exact request"]')?.getAttribute("href"),
   ).toBe(
@@ -175,6 +206,147 @@ it("collapses an incoming row independently and uses compact controls and an exa
       grant: { durationSeconds: 86400 },
     },
   });
+});
+
+it("removes the last creation result and closes the toast while its row is hovered and focused", async () => {
+  const f = setup("review-notifications-dismiss-last-result");
+  f.setRecords([]);
+  await f.controller.load();
+  await using _notifications = await render(<RemoteAdmissionNotifications />);
+  await deliverResults(f, [creationResult(f.item, "unknown")]);
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  expect(screen.container.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
+
+  await dismissWhileHoveredAndFocused(
+    screen.getByRole("button", { name: "Dismiss result attention" }).element() as HTMLButtonElement,
+  );
+
+  expect(screen.container.querySelector("article")).toBeNull();
+  expect(screen.container.textContent).not.toContain("Thread creation results");
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+});
+
+it("updates the creation summary immediately after dismissing one frozen row", async () => {
+  const f = setup("review-notifications-dismiss-one-result");
+  f.setRecords([]);
+  await f.controller.load();
+  await using _notifications = await render(<RemoteAdmissionNotifications />);
+  await deliverResults(f, [creationResult(f.item, "created"), creationResult(f.item, "unknown")]);
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  const buttons = screen.container.querySelectorAll<HTMLButtonElement>(
+    '[aria-label="Dismiss result attention"]',
+  );
+  expect(screen.container.textContent).toContain("1 thread created · 1 unknown");
+
+  await dismissWhileHoveredAndFocused(buttons[0]!);
+
+  expect(buttons[0]!.isConnected).toBe(false);
+  expect(buttons[1]!.isConnected).toBe(true);
+  expect(screen.container.textContent).toContain("1 unknown");
+  expect(screen.container.textContent).not.toContain("1 thread created");
+  expect(mocks.close).not.toHaveBeenCalled();
+
+  await act(() => buttons[1]!.click());
+  expect(screen.container.querySelector("article")).toBeNull();
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+});
+
+it("removes incoming failures immediately and refills the stack when hover ends", async () => {
+  const f = setup("review-notifications-dismiss-incoming-failures");
+  f.setRecords(
+    ["first", "second", "third", "fourth"].map((id) => ({
+      ...f.item,
+      record: admissionFixture({ id, category: "evaluation_unavailable" }),
+    })),
+  );
+  await f.controller.load();
+  await using _notifications = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  const buttons = screen.container.querySelectorAll<HTMLButtonElement>(
+    '[aria-label="Dismiss request attention"]',
+  );
+  expect(buttons).toHaveLength(3);
+  expect(screen.container.textContent).toContain("4 incoming approval requests");
+
+  await dismissWhileHoveredAndFocused(buttons[0]!);
+
+  expect(buttons[0]!.isConnected).toBe(false);
+  expect(buttons[1]!.isConnected).toBe(true);
+  expect(screen.container.querySelectorAll("article")).toHaveLength(2);
+  expect(screen.container.textContent).toContain("3 incoming approval requests");
+  expect(mocks.close).not.toHaveBeenCalled();
+
+  await userEvent.hover(screen.getByRole("link", { name: "Open Requests" }));
+  const remaining = screen.container.querySelectorAll<HTMLButtonElement>(
+    '[aria-label="Dismiss request attention"]',
+  );
+  expect(remaining).toHaveLength(3);
+  for (const button of remaining) await act(() => button.click());
+  expect(screen.container.querySelector("article")).toBeNull();
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+});
+
+it("keeps a background-resolved incoming row pinned until both hover and focus leave", async () => {
+  const f = setup("review-notifications-background-resolution");
+  await f.controller.load();
+  await using _notifications = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  const title = screen.container.querySelector<HTMLButtonElement>("article button[aria-expanded]")!;
+  await userEvent.hover(title);
+  await act(() => title.focus());
+
+  f.setRecords([]);
+  await act(() => f.controller.load());
+  expect(screen.container.textContent).toContain("Resolved · controls disabled");
+  expect(mocks.close).not.toHaveBeenCalled();
+
+  await userEvent.unhover(title);
+  expect(title.isConnected).toBe(true);
+  expect(mocks.close).not.toHaveBeenCalled();
+
+  await act(() => title.blur());
+  expect(title.isConnected).toBe(false);
+  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+});
+
+it("shows one real close button and starts closing as soon as the last result is dismissed", async () => {
+  const f = setup("review-notifications-real-toast");
+  const { toastManager } = await vi.importActual<typeof import("../../components/ui/toast")>(
+    "../../components/ui/toast",
+  );
+  f.setRecords([]);
+  await f.controller.load();
+  mocks.add.mockImplementation(toastManager.add);
+  mocks.close.mockImplementation(toastManager.close);
+  try {
+    await using _screen = await render(
+      <TooltipProvider>
+        <ToastProvider>
+          <RemoteAdmissionNotifications />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    await deliverResults(f, [creationResult(f.item, "unknown")]);
+    const close = page.getByRole("button", { name: "Dismiss notification" });
+    await expect.element(close).toBeVisible();
+    expect(document.querySelectorAll('[data-slot="toast-close"]')).toHaveLength(1);
+    expect(document.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
+    const toast = close.element().closest("[data-position]")!;
+    const dismiss = toast.querySelector<HTMLButtonElement>(
+      '[aria-label="Dismiss result attention"]',
+    )!;
+
+    await dismissWhileHoveredAndFocused(dismiss);
+
+    expect(toast.querySelector("section")).toBeNull();
+    expect(toast.hasAttribute("data-ending-style") || !toast.isConnected).toBe(true);
+    await expect.poll(() => toast.isConnected).toBe(false);
+  } finally {
+    mocks.add.mockReset();
+    mocks.close.mockReset();
+  }
 });
 
 it.each(["browser", "hash"] as const)(

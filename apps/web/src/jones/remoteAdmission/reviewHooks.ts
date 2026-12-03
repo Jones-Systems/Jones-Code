@@ -36,6 +36,8 @@ export function useFrozenRows<T>(rows: readonly T[], key: (item: T) => string) {
     rows: shown,
     frozen,
     isGone: (row: T) => !rows.some((current) => key(current) === key(row)),
+    evict: (itemKey: string) =>
+      setPinned((current) => current.filter((item) => key(item) !== itemKey)),
     handlers: {
       onPointerEnter: () => {
         if (!frozen) setPinned(rows);

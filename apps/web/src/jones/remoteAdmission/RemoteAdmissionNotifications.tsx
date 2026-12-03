@@ -33,17 +33,40 @@ const canShowOwnerAttention = (state: ReviewState) =>
 
 // The explicit external revision invalidates compiler-cached persistence reads even
 // when the receiver's controller arrays have not changed (for example, dismissal).
+function undismissedResults(
+  receiver: EnvironmentId,
+  results: readonly Item[],
+  _attentionRevision: number,
+) {
+  return results.filter((item) => !dismissedResults.has(attentionKey(receiver, item)));
+}
+
 function receiverAttentionItems(
   receiver: EnvironmentId,
   incoming: readonly Item[],
   results: readonly Item[],
-  _attentionRevision: number,
+  attention: number,
 ) {
   return {
     hasIncoming: incoming.some((item) => !dismissedIncoming.has(attentionKey(receiver, item))),
-    results: results.filter((item) => !dismissedResults.has(attentionKey(receiver, item))),
+    results: undismissedResults(receiver, results, attention),
   };
 }
+
+function incomingStackAttention(
+  receiver: EnvironmentId,
+  incoming: readonly Item[],
+  _attentionRevision: number,
+) {
+  const records: Item[] = [];
+  let dismissedCount = 0;
+  for (const item of incoming) {
+    if (dismissedIncoming.has(attentionKey(receiver, item))) dismissedCount++;
+    else if (item.record.status === "held") records.push(item);
+  }
+  return { records, dismissedCount };
+}
+
 export function RemoteAdmissionNotifications() {
   const { environments } = useEnvironments();
   return environments.map((environment) => (
@@ -111,11 +134,9 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
               receiver={receiver}
               label={label}
               dismiss={() => {
-                const current = state.controller.getSnapshot();
-                for (const item of current.incoming)
-                  dismissedIncoming.add(attentionKey(receiver, item));
-                if (incomingId.current) toastManager.close(incomingId.current);
+                if (id === null || incomingId.current !== id) return;
                 incomingId.current = null;
+                toastManager.close(id);
               }}
             />
           ),
@@ -143,10 +164,9 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
               receiver={receiver}
               label={label}
               dismiss={() => {
-                for (const item of state.controller.getSnapshot().results)
-                  dismissedResults.add(attentionKey(receiver, item));
-                if (resultId.current) toastManager.close(resultId.current);
+                if (id === null || resultId.current !== id) return;
                 resultId.current = null;
+                toastManager.close(id);
               }}
             />
           ),
@@ -177,13 +197,11 @@ function StackHeader({
   receiver,
   collapsed,
   toggle,
-  dismiss,
 }: {
   title: string;
   receiver: string;
   collapsed: boolean;
   toggle: () => void;
-  dismiss: () => void;
 }) {
   return (
     <div className="flex items-center gap-2">
@@ -196,15 +214,22 @@ function StackHeader({
       >
         {collapsed ? "▸" : "▾"} {title}
       </Button>
-      <Link className="mr-3 p-2 text-3xs" {...requestLink(receiver)} aria-label="Open Requests">
+      <Link className="p-2 text-3xs" {...requestLink(receiver)} aria-label="Open Requests">
         ↗
       </Link>
-      <Button size="sm" variant="ghost" aria-label="Dismiss stack" onClick={dismiss}>
-        ×
-      </Button>
     </div>
   );
 }
+
+function dismissRow(button: HTMLElement, dismiss: () => void) {
+  const focused = button.ownerDocument.activeElement;
+  // Clear the freeze's focus before the focused control is removed from the DOM.
+  if (focused instanceof HTMLElement && button.closest("article")?.contains(focused)) {
+    focused.blur();
+  }
+  dismiss();
+}
+
 function IncomingStack({
   receiver,
   label,
@@ -215,28 +240,23 @@ function IncomingStack({
   dismiss: () => void;
 }) {
   const state = useReview(receiver);
-  useSyncExternalStore(subscribeAttention, attentionRevision);
+  const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const [collapsed, setCollapsed] = useState(false);
   const visible = canShowOwnerAttention(state);
-  const records = state.incoming.filter(
-    (item) => item.record.status === "held" && !dismissedIncoming.has(attentionKey(receiver, item)),
-  );
+  const { records, dismissedCount } = incomingStackAttention(receiver, state.incoming, attention);
   const sorted = [...records].sort(
     (a, b) =>
       b.record.createdAt.localeCompare(a.record.createdAt) ||
       b.record.id.localeCompare(a.record.id),
   );
   const frozen = useFrozenRows(sorted.slice(0, 3), (item) => bindingKey(item.record));
-  const count = Math.max(
-    records.length,
-    state.currentHeldCount -
-      state.incoming.filter((item) => dismissedIncoming.has(attentionKey(receiver, item))).length,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned imperative incoming toast only after its frozen rows are empty and both pointer and focus have left; never remove an active target.
+  const count = Math.max(records.length, state.currentHeldCount - dismissedCount);
+  const empty = records.length === 0 && frozen.rows.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
   useEffect(() => {
-    if (visible && !frozen.frozen && frozen.rows.length === 0) dismiss();
-  }, [visible, frozen.frozen, frozen.rows.length, dismiss]);
-  if (!visible) return null;
+    if (visible && empty) dismiss();
+  }, [visible, empty, dismiss]);
+  if (!visible || empty) return null;
   return (
     <section aria-label={`Incoming approval requests on ${label}`} className="min-w-0 space-y-2">
       <StackHeader
@@ -244,7 +264,6 @@ function IncomingStack({
         receiver={receiver}
         collapsed={collapsed}
         toggle={() => setCollapsed(!collapsed)}
-        dismiss={dismiss}
       />
       {!collapsed ? (
         <div {...frozen.handlers} className="space-y-3">
@@ -280,6 +299,10 @@ function IncomingStack({
                 disabled={blocked}
                 approveDisabled={approveBlocked}
                 grants={state.capabilities?.features.has("grants") ?? false}
+                dismiss={() => {
+                  dismissedIncoming.add(attentionKey(receiver, item));
+                  frozen.evict(key);
+                }}
                 decide={(input) => {
                   if (!reviewSupportKnownMissing(receiver)) void state.controller.mutate(input);
                 }}
@@ -302,6 +325,7 @@ function IncomingRow({
   disabled,
   approveDisabled,
   grants,
+  dismiss,
   decide,
 }: {
   item: Item;
@@ -309,6 +333,7 @@ function IncomingRow({
   disabled: string | null;
   approveDisabled?: string | null | undefined;
   grants: boolean;
+  dismiss: () => void;
   decide: ComponentProps<typeof ReviewControls>["mutate"];
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -361,7 +386,7 @@ function IncomingRow({
               size="compact"
               variant="ghost"
               aria-label="Dismiss request attention"
-              onClick={() => dismissedIncoming.add(attentionKey(receiver, item))}
+              onClick={(event) => dismissRow(event.currentTarget, dismiss)}
             >
               Dismiss
             </Button>
@@ -402,11 +427,17 @@ function CreatedStack({
   dismiss: () => void;
 }) {
   const state = useReview(receiver);
-  useSyncExternalStore(subscribeAttention, attentionRevision);
+  const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const [collapsed, setCollapsed] = useState(false);
-  const rows = state.results.filter((item) => !dismissedResults.has(attentionKey(receiver, item)));
+  const visible = canShowOwnerAttention(state);
+  const rows = undismissedResults(receiver, state.results, attention);
   const frozen = useFrozenRows(rows, (item) => attentionKey(receiver, item));
-  if (!canShowOwnerAttention(state)) return null;
+  const empty = rows.length === 0 && frozen.rows.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
+  useEffect(() => {
+    if (visible && empty) dismiss();
+  }, [visible, empty, dismiss]);
+  if (!visible || empty) return null;
   return (
     <section aria-label={`Thread creation results on ${label}`}>
       <StackHeader
@@ -414,18 +445,24 @@ function CreatedStack({
         receiver={receiver}
         collapsed={collapsed}
         toggle={() => setCollapsed(!collapsed)}
-        dismiss={dismiss}
       />
       {!collapsed ? (
         <div {...frozen.handlers}>
-          {frozen.rows.map((item) => (
-            <CreatedRow
-              key={attentionKey(receiver, item)}
-              receiver={receiver}
-              item={item}
-              label={label}
-            />
-          ))}
+          {frozen.rows.map((item) => {
+            const key = attentionKey(receiver, item);
+            return (
+              <CreatedRow
+                key={key}
+                receiver={receiver}
+                item={item}
+                label={label}
+                dismiss={() => {
+                  dismissedResults.add(key);
+                  frozen.evict(key);
+                }}
+              />
+            );
+          })}
         </div>
       ) : null}
     </section>
@@ -435,10 +472,12 @@ function CreatedRow({
   receiver,
   item,
   label,
+  dismiss,
 }: {
   receiver: EnvironmentId;
   item: Item;
   label: string;
+  dismiss: () => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const view = admissionPresentation(item.record);
@@ -511,7 +550,7 @@ function CreatedRow({
             size="compact"
             variant="ghost"
             aria-label="Dismiss result attention"
-            onClick={() => dismissedResults.add(attentionKey(receiver, item))}
+            onClick={(event) => dismissRow(event.currentTarget, dismiss)}
           >
             Dismiss
           </Button>
