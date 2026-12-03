@@ -176,6 +176,12 @@
   font-size: var(--jones-board-count-size, 0.625rem);
 }
 
+[data-jones-thread-board] [data-personal-group-count="inline"] {
+  column-gap: 0;
+  font-size: var(--jones-board-count-size, 0.75rem);
+  line-height: 1.3333;
+}
+
 [data-jones-thread-board] [data-jones-board-count-separator] {
   margin-inline: var(--jones-board-count-gap, 4px);
 }

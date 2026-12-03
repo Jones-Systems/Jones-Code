@@ -28,6 +28,7 @@ export function PersonalWorkstreamVisibleThreads({
         <input
           type="text"
           inputMode="numeric"
+          tabIndex={-1}
           aria-label="Visible threads count"
           className="h-6 w-9 rounded-md border border-border bg-input/50 px-1 text-center text-xs tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring"
           value={draft ?? String(limit)}

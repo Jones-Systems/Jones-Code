@@ -575,6 +575,9 @@ describe("Workstreams bulk controls", () => {
     await using screen = await render(<Sidebar setup={setup} />);
     expect(header(screen.container)).toBeNull();
     expect(listsIn(screen.container)).toEqual(["Unassigned threads"]);
-    expect(rowsIn(sectionFor(screen.container, null))).toHaveLength(setup.threads.length);
+    const unassigned = sectionFor(screen.container, null);
+    expect(rowsIn(unassigned)).toHaveLength(5);
+    await userEvent.click(control(unassigned, `Show ${setup.threads.length - 5} more`));
+    expect(rowsIn(unassigned)).toHaveLength(setup.threads.length);
   });
 });

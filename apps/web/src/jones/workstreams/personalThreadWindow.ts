@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import { readLocalStorageValue, useLocalStorage } from "../../hooks/useLocalStorage";
 
 export const PERSONAL_THREAD_LIMITS = [5, 10, 15] as const;
-export const DEFAULT_PERSONAL_THREAD_LIMIT = 5;
+const DEFAULT_PERSONAL_THREAD_LIMIT = 5;
 export type PersonalThreadLimit = number;
 
 const PersonalThreadLimitSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 999 }));
