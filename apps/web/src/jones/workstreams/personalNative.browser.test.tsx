@@ -364,17 +364,18 @@ describe("Workstream composer reference drags", () => {
     expect(chip.textContent).toBe("Alpha");
     expect(chip.getAttribute("aria-label")).toBe("Workstream, Alpha");
 
-    await act(async () => {
+    await act(() => {
       chip.click();
-      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
     });
 
+    await vi.waitFor(() => {
+      expect(scrollIntoView).toHaveBeenCalledWith(
+        expect.objectContaining({ block: "center", inline: "nearest" }),
+      );
+    });
     expect(openSidebar).toHaveBeenCalledTimes(1);
     expect(clearSearch).toHaveBeenCalledTimes(1);
     expect(expandSnoozedShelf).not.toHaveBeenCalled();
-    expect(scrollIntoView).toHaveBeenCalledWith(
-      expect.objectContaining({ block: "center", inline: "nearest" }),
-    );
     expect(header.getAttribute("data-workstream-focus-highlight")).toBe("true");
   });
 });

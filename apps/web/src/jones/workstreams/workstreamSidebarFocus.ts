@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { useStableCallback } from "~/hooks/useStableCallback";
 
 type FocusListener = (workstreamId: string) => void;
 type NamedRevealListener = () => void;
@@ -20,17 +21,15 @@ function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => void {
 }
 
 export function useRegisterNamedWorkstreamsReveal(reveal: () => void): void {
-  const revealRef = useRef(reveal);
+  const onReveal = useStableCallback(reveal);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the mounted named-workstreams reveal callback with the module listener registry until unmount
   useEffect(() => {
-    revealRef.current = reveal;
-  });
-  useEffect(() => {
-    const listener: NamedRevealListener = () => revealRef.current();
+    const listener: NamedRevealListener = () => onReveal();
     namedRevealListeners.add(listener);
     return () => {
       namedRevealListeners.delete(listener);
     };
-  }, []);
+  }, [onReveal]);
 }
 
 function escapeAttributeValue(value: string): string {
@@ -58,11 +57,19 @@ export function useWorkstreamSidebarReveal(options: {
   readonly isSnoozedWorkstream: (workstreamId: string) => boolean;
   readonly expandSnoozedShelf: () => void;
 }): void {
-  const optionsRef = useRef(options);
-  useEffect(() => {
-    optionsRef.current = options;
+  const prepareReveal = useStableCallback((workstreamId: string) => {
+    options.openSidebar();
+    options.clearSearch();
+    if (options.isSnoozedWorkstream(workstreamId)) {
+      options.expandSnoozedShelf();
+    } else {
+      for (const showNamed of namedRevealListeners) {
+        showNamed();
+      }
+    }
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the mounted sidebar to focus requests and owns DOM scroll/highlight timers until unmount
   useEffect(() => {
     let rafId: number | null = null;
     let highlightTimer: number | null = null;
@@ -89,15 +96,7 @@ export function useWorkstreamSidebarReveal(options: {
     const reveal = (workstreamId: string) => {
       clearPendingFrame();
       clearHighlight();
-      optionsRef.current.openSidebar();
-      optionsRef.current.clearSearch();
-      if (optionsRef.current.isSnoozedWorkstream(workstreamId)) {
-        optionsRef.current.expandSnoozedShelf();
-      } else {
-        for (const showNamed of namedRevealListeners) {
-          showNamed();
-        }
-      }
+      prepareReveal(workstreamId);
 
       let remainingFrames = MAX_REVEAL_FRAMES;
       const attempt = () => {
@@ -131,5 +130,5 @@ export function useWorkstreamSidebarReveal(options: {
       clearPendingFrame();
       clearHighlight();
     };
-  }, []);
+  }, [prepareReveal]);
 }
