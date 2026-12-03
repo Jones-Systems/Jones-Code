@@ -1108,6 +1108,7 @@ function ThreadRouteContent(
         activePendingApprovals={requests.activePendingApprovals}
         respondingApprovalId={requests.respondingApprovalId}
         activePendingUserInput={requests.activePendingUserInput}
+        userInputPager={requests.userInputPager}
         activePendingUserInputDrafts={requests.activePendingUserInputDrafts}
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}

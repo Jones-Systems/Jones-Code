@@ -10,6 +10,7 @@ import { ThreadRouteScreen } from "../../features/threads/ThreadRouteScreen";
 import { InspectorContentScope } from "../../features/threads/thread-inspector-preview";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { startOpeningEnvironmentThread } from "../../state/threads";
+import { QueueThreadPanContext } from "../questionAnswer/RequestPager";
 import {
   adjacentOrchestratorThread,
   orchestratorThreadRef,
@@ -61,44 +62,46 @@ export function OrchestratorThreadScreen(props: StaticScreenProps<OrchestratorTh
       }),
   );
   return (
-    <GestureDetector gesture={swipe}>
-      <View className="flex-1 bg-screen" collapsable={false}>
-        <InspectorContentScope
-          key={scopedThreadKey(
-            EnvironmentId.make(params.environmentId),
-            ThreadId.make(params.threadId),
-          )}
-        >
-          <ThreadRouteScreen
-            route={props.route}
-            inspectorPresentation={{
-              onClose: () => navigation.goBack(),
-              actions: [
-                {
-                  accessibilityLabel: gt("Previous thread"),
-                  icon: "arrow.left",
-                  onPress: () => open(previous),
-                  disabled: !previous,
-                },
-                {
-                  accessibilityLabel: gt("Next thread"),
-                  icon: "arrow.right",
-                  onPress: () => open(next),
-                  disabled: !next,
-                },
-                {
-                  accessibilityLabel: gt("Return to Orchestrator composer"),
-                  icon: "square.and.pencil",
-                  onPress: () => {
-                    setView("compose");
-                    navigation.goBack();
+    <QueueThreadPanContext value={swipe}>
+      <GestureDetector gesture={swipe}>
+        <View className="flex-1 bg-screen" collapsable={false}>
+          <InspectorContentScope
+            key={scopedThreadKey(
+              EnvironmentId.make(params.environmentId),
+              ThreadId.make(params.threadId),
+            )}
+          >
+            <ThreadRouteScreen
+              route={props.route}
+              inspectorPresentation={{
+                onClose: () => navigation.goBack(),
+                actions: [
+                  {
+                    accessibilityLabel: gt("Previous thread"),
+                    icon: "arrow.left",
+                    onPress: () => open(previous),
+                    disabled: !previous,
                   },
-                },
-              ],
-            }}
-          />
-        </InspectorContentScope>
-      </View>
-    </GestureDetector>
+                  {
+                    accessibilityLabel: gt("Next thread"),
+                    icon: "arrow.right",
+                    onPress: () => open(next),
+                    disabled: !next,
+                  },
+                  {
+                    accessibilityLabel: gt("Return to Orchestrator composer"),
+                    icon: "square.and.pencil",
+                    onPress: () => {
+                      setView("compose");
+                      navigation.goBack();
+                    },
+                  },
+                ],
+              }}
+            />
+          </InspectorContentScope>
+        </View>
+      </GestureDetector>
+    </QueueThreadPanContext>
   );
 }

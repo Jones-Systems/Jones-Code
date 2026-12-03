@@ -1,3 +1,5 @@
+import { approvalRedirectTarget } from "../../jones/questionAnswer/composerDispatch";
+import type { InputRequestPager } from "../../jones/questionAnswer/requestSelection";
 import { undoSettleThread } from "../../jones/settlementRestore/runtime";
 import { settlementRestoreMenuItems } from "../../jones/settlementRestore/menu";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
@@ -288,6 +290,7 @@ export interface ThreadDetailScreenProps {
   readonly activePendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
   readonly activePendingUserInput: PendingUserInput | null;
+  readonly userInputPager?: InputRequestPager | null;
   readonly activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer>;
   readonly activePendingUserInputAnswers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;
@@ -346,8 +349,8 @@ export interface ThreadDetailScreenProps {
     questionId: string,
     customAnswer: string,
   ) => void;
-  readonly onSubmitUserInput: () => Promise<unknown>;
-  readonly onDismissUserInput: () => Promise<unknown>;
+  readonly onSubmitUserInput: (requestId: RuntimeRequestId) => Promise<unknown>;
+  readonly onDismissUserInput: (requestId: RuntimeRequestId) => Promise<unknown>;
   readonly showContent?: boolean;
 }
 
@@ -1082,6 +1085,14 @@ function ThreadDetailBody(
   } | null>(null);
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
+  const stackPendingRequests =
+    descendantApproval.state !== null ||
+    (activeUserInputRequestId !== null && props.activePendingApproval !== null);
+  const redirectApproval = approvalRedirectTarget(
+    props.activePendingApprovals,
+    activeUserInputRequestId !== null,
+  );
+  const redirectsApproval = redirectApproval !== null;
   const composerSlotHidden =
     props.creationState?.kind === "failed" ||
     threadHandoffClosesComposer(props.selectedThread.handoff);
@@ -1196,7 +1207,7 @@ function ThreadDetailBody(
     maxHeight: pendingUserInputMaxHeight.value + questionBottomInset,
     flexGrow: 0,
   }));
-  // Questions overlay the composer on iOS; an approval sits above it, so it gives up its height.
+  // A standalone approval scrolls within the space above the composer.
   const approvalHeightStyle = useAnimatedStyle(() => ({
     maxHeight: derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
@@ -1280,7 +1291,7 @@ function ThreadDetailBody(
     [floatingCoverageTarget],
   );
   const userInputCoverageApplies =
-    Platform.OS === "ios" && activeUserInputRequestId !== null && descendantApproval.state === null;
+    Platform.OS === "ios" && activeUserInputRequestId !== null && !stackPendingRequests;
   const questionStatusSpace = useAnimatedStyle(() => ({ height: floatingControlCoverage.value }));
   const combinedContentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   useAnimatedReaction(
@@ -1425,39 +1436,37 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
-    const declineBeforeDispatch =
-      approvalsToDecline.length > 0 && props.activePendingUserInput === null
-        ? async (text: string, hasAttachmentsOrContext: boolean) => {
-            if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
+    const declineBeforeDispatch = redirectApproval
+      ? async (text: string, hasAttachmentsOrContext: boolean) => {
+          if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
+            return false;
+          if (redirectApproval.supportsFeedback) {
+            if (hasAttachmentsOrContext) {
+              Dialog.alert(
+                gt("Approval feedback"),
+                gt("Send approval feedback without attachments or added context."),
+              );
               return false;
-            const feedbackTarget = approvalsToDecline[0];
-            if (feedbackTarget?.supportsFeedback) {
-              if (hasAttachmentsOrContext) {
-                Dialog.alert(
-                  gt("Approval feedback"),
-                  gt("Send approval feedback without attachments or added context."),
-                );
-                return false;
-              }
-              return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
-                ? ("responded" as const)
-                : false;
             }
-            return (
-              props.respondingApprovalId === null &&
-              (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
-              !scope.aborted &&
-              // A draft edited or pasted into during the decline isn't what the user sent.
-              stillSendable?.() !== false &&
-              // An approval that arrived during the decline would block the redirect; the draft
-              // stays so the next send declines it too.
-              !currentPendingApprovals().some(
-                (approval) =>
-                  !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
-              )
-            );
+            return (await sendApprovalFeedback(redirectApproval, text, props.onRespondToApproval))
+              ? ("responded" as const)
+              : false;
           }
-        : undefined;
+          return (
+            props.respondingApprovalId === null &&
+            (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
+            !scope.aborted &&
+            // A draft edited or pasted into during the decline isn't what the user sent.
+            stillSendable?.() !== false &&
+            // An approval that arrived during the decline would block the redirect; the draft
+            // stays so the next send declines it too.
+            !currentPendingApprovals().some(
+              (approval) =>
+                !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
+            )
+          );
+        }
+      : undefined;
     let dismissingKeyboard = false;
     const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
       if (
@@ -1961,7 +1970,7 @@ function ThreadDetailBody(
                         exiting={FadeOut.duration(140)}
                       >
                         <PendingApprovalStack
-                          enabled={descendantApproval.state !== null}
+                          enabled={stackPendingRequests}
                           maxHeight={pendingApprovalStackMaxHeight}
                         >
                           {descendantApproval.state ? (
@@ -1973,7 +1982,7 @@ function ThreadDetailBody(
                             />
                           ) : null}
                           {props.activePendingApproval ? (
-                            descendantApproval.state !== null ? (
+                            stackPendingRequests ? (
                               pendingApprovalCard
                             ) : (
                               // The stack scrolls when a descendant approval is also pending; alone,
@@ -1995,9 +2004,10 @@ function ThreadDetailBody(
                               workspaceRoot={props.threadCwd}
                               canOperateThread={props.canOperateThread}
                               pendingUserInput={props.activePendingUserInput}
+                              pager={props.userInputPager ?? null}
                               maxHeight={pendingUserInputMaxHeight}
                               collapsed={userInputCollapsed}
-                              expandedInFlow={descendantApproval.state !== null}
+                              expandedInFlow={stackPendingRequests}
                               onToggleCollapsed={handleToggleUserInputCollapsed}
                               onStopThread={props.onStopThread}
                               cardProgress={userInputCardProgress}
@@ -2072,8 +2082,8 @@ function ThreadDetailBody(
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
                         placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
+                          redirectApproval
+                            ? redirectApproval.supportsFeedback
                               ? gt("Send feedback to decline this request")
                               : gt("Send a message to decline and redirect the agent")
                             : gt("Ask anything")
@@ -2103,10 +2113,7 @@ function ThreadDetailBody(
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
-                        redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                        }
+                        redirectsApproval={redirectsApproval}
                         canStopThread={props.canStopThread}
                         environmentId={props.environmentId}
                         projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
@@ -2121,12 +2128,7 @@ function ThreadDetailBody(
                         }
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}
-                        followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                            ? "steer"
-                            : props.followUpBehavior
-                        }
+                        followUpBehavior={redirectsApproval ? "steer" : props.followUpBehavior}
                         canSteerActiveTurn={props.canSteerActiveTurn}
                         hidden={composerSlotHidden}
                         queuedEdit={
