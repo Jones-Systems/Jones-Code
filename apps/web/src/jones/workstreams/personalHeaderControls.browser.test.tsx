@@ -9,6 +9,8 @@ import { PersonalSidebarGroupHeader } from "./PersonalSidebarGroupHeader";
 import type { PersonalStatusFilter } from "./personalStatusFilter";
 import type { PersonalThreadSummary } from "./personalPresentation";
 import { ThreadStatusFilterPill } from "../threadStatusFilter/ThreadStatusFilterPill";
+import { SidebarAppearanceOverride } from "../sidebarAppearance/SidebarAppearanceContext";
+import { DEFAULT_SIDEBAR_APPEARANCE } from "../sidebarAppearance/model";
 
 const summary = { total: 14, running: 3, attention: 2, done: 8, failed: 1 };
 
@@ -20,6 +22,7 @@ function Header({
   nameEditor,
   nameIcon,
   fontFamily,
+  slim = false,
 }: {
   width?: number;
   name?: string;
@@ -28,25 +31,41 @@ function Header({
   nameEditor?: ReactNode;
   nameIcon?: ReactNode;
   fontFamily?: string | undefined;
+  slim?: boolean;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [filter, setFilter] = useState<PersonalStatusFilter | null>(null);
+  const header = (
+    <PersonalSidebarGroupHeader
+      name={name}
+      collapsed={collapsed}
+      onToggle={() => {
+        setCollapsed((value) => !value);
+        return () => setCollapsed(collapsed);
+      }}
+      summary={counts}
+      nameEditor={nameEditor}
+      nameIcon={nameIcon}
+      statusFilter={filter}
+      onStatusFilterChange={setFilter}
+      onRenameRequested={onRename}
+    />
+  );
   return (
     <div style={{ width, fontFamily }}>
-      <PersonalSidebarGroupHeader
-        name={name}
-        collapsed={collapsed}
-        onToggle={() => {
-          setCollapsed((value) => !value);
-          return () => setCollapsed(collapsed);
-        }}
-        summary={counts}
-        nameEditor={nameEditor}
-        nameIcon={nameIcon}
-        statusFilter={filter}
-        onStatusFilterChange={setFilter}
-        onRenameRequested={onRename}
-      />
+      {slim ? (
+        header
+      ) : (
+        <SidebarAppearanceOverride
+          value={{
+            ...DEFAULT_SIDEBAR_APPEARANCE,
+            countStyle: "verbose",
+            workstreamFilterButtons: "visible",
+          }}
+        >
+          {header}
+        </SidebarAppearanceOverride>
+      )}
       <output aria-label="Local status">{filter ?? "inherit"}</output>
       {!collapsed ? <p>Member threads</p> : null}
     </div>
@@ -218,18 +237,26 @@ describe("personal Workstream header controls", () => {
     expect(counter(screen.container, "Done").getAttribute("aria-label")).toContain("selected");
   });
 
-  it("has no disclosure chevron, keeps the title flush left and toggles through the labelled overlay", async () => {
-    await using screen = await render(<Header />);
+  it("defaults to a single title and count row, with compact failure metadata", async () => {
+    await using screen = await render(<Header slim />);
     const header = screen.container.querySelector<HTMLElement>("[data-personal-group-header]")!;
     expect(header.querySelector("svg")).toBeNull();
+    expect(pill(header)).toBeNull();
     const headerRect = header.getBoundingClientRect();
-    const title = header.querySelector<HTMLElement>(".line-clamp-2")!;
+    const title = header.querySelector<HTMLElement>("[data-personal-group-title]")!;
     const paddingLeft = parseFloat(getComputedStyle(header).paddingLeft);
     expect(title.getBoundingClientRect().left - headerRect.left).toBeCloseTo(paddingLeft, 1);
-    const count = [...header.querySelectorAll("span")].find(
-      (element) => element.textContent === "14 threads",
-    )!;
-    expect(count.getBoundingClientRect().left).toBeCloseTo(title.getBoundingClientRect().left, 1);
+    const count = header.querySelector<HTMLElement>('[data-personal-group-count="inline"]')!;
+    expect(count.textContent).toBe("1·14");
+    expect(count.querySelector(".text-thread-failed")?.textContent).toBe("1");
+    expect(count.querySelector("[data-jones-board-count-separator]")?.textContent).toBe("·");
+    const countRect = count.getBoundingClientRect();
+    const titleRect = title.getBoundingClientRect();
+    expect(countRect.left).toBeGreaterThan(titleRect.right);
+    expect((countRect.top + countRect.bottom) / 2).toBeCloseTo(
+      (titleRect.top + titleRect.bottom) / 2,
+      1,
+    );
     const toggle = page.getByRole("button", { name: "Collapse Alpha", exact: true });
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
     await userEvent.click(page.getByText("Alpha", { exact: true }));
@@ -433,11 +460,15 @@ it("keeps the roster total visible when a status filter hides every member", asy
       name="JC Sync"
       collapsed={false}
       onToggle={() => {}}
-      summary={{ total: 3, running: 0, attention: 0, done: 1, failed: 0 }}
-      visibleCount={0}
+      summary={{ total: 0, running: 0, attention: 0, done: 0, failed: 0 }}
+      rosterTotal={3}
+      effectiveStatusFilter="hide-input"
     />,
   );
-  await expect.element(page.getByText("3 threads", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("3", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("img", { name: /Filtered: Doesn’t need input/ }))
+    .toHaveAttribute("data-personal-group-filter-indicator", "hide-input");
   expect(document.body.textContent).not.toContain("0 of 3");
 });
 

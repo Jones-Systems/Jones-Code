@@ -2,18 +2,25 @@ import * as Schema from "effect/Schema";
 import { readLocalStorageValue, useLocalStorage } from "../../hooks/useLocalStorage";
 
 export const PERSONAL_THREAD_LIMITS = [5, 10, 15] as const;
-export type PersonalThreadLimit = (typeof PERSONAL_THREAD_LIMITS)[number];
+const DEFAULT_PERSONAL_THREAD_LIMIT = 5;
+export type PersonalThreadLimit = number;
 
-const PersonalThreadLimitSchema = Schema.Literals(PERSONAL_THREAD_LIMITS);
-const DEFAULT_LIMIT: PersonalThreadLimit = 5;
+const PersonalThreadLimitSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 999 }));
+export const isPersonalThreadLimit = Schema.is(PersonalThreadLimitSchema);
 
-export const personalThreadLimitKey = (id: string) => `jones:workstreams:thread-limit:${id}`;
-export const personalThreadExpandedKey = (id: string) => `jones:workstreams:thread-expanded:${id}`;
+export const personalThreadLimitKey = (id: string | null) =>
+  id === null
+    ? "jones:workstreams:unassigned-thread-limit"
+    : `jones:workstreams:thread-limit:${id}`;
+export const personalThreadExpandedKey = (id: string | null) =>
+  id === null
+    ? "jones:workstreams:unassigned-thread-expanded"
+    : `jones:workstreams:thread-expanded:${id}`;
 
-export function usePersonalThreadWindow(id: string) {
-  const [limit, setLimit] = useLocalStorage(
+export function usePersonalThreadWindow(id: string | null) {
+  const [limit, writeLimit] = useLocalStorage(
     personalThreadLimitKey(id),
-    DEFAULT_LIMIT,
+    DEFAULT_PERSONAL_THREAD_LIMIT,
     PersonalThreadLimitSchema,
   );
   const [expanded, setExpanded] = useLocalStorage(
@@ -21,17 +28,26 @@ export function usePersonalThreadWindow(id: string) {
     false,
     Schema.Boolean,
   );
-  return { limit, setLimit, expanded, setExpanded };
+  return {
+    limit,
+    expanded,
+    setExpanded,
+    setLimit(nextLimit: PersonalThreadLimit) {
+      if (nextLimit === limit || !isPersonalThreadLimit(nextLimit)) return;
+      writeLimit(nextLimit);
+      setExpanded(false);
+    },
+  };
 }
 
-export function readPersonalThreadWindow(id: string): {
+export function readPersonalThreadWindow(id: string | null): {
   limit: PersonalThreadLimit;
   expanded: boolean;
 } {
   return {
     limit: readLocalStorageValue(
       personalThreadLimitKey(id),
-      DEFAULT_LIMIT,
+      DEFAULT_PERSONAL_THREAD_LIMIT,
       PersonalThreadLimitSchema,
     ),
     expanded: readLocalStorageValue(personalThreadExpandedKey(id), false, Schema.Boolean),

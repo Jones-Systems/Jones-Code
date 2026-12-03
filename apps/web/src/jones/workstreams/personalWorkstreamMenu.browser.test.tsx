@@ -13,8 +13,15 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { act, fakeTimers, render } from "../../../test/render";
 import { WorkstreamSidebarSection } from "../../components/workstreams/WorkstreamSidebarSection";
 import { ToastProvider, toastManager } from "../../components/ui/toast";
+import { SidebarAppearanceOverride } from "../sidebarAppearance/SidebarAppearanceContext";
+import { DEFAULT_SIDEBAR_APPEARANCE } from "../sidebarAppearance/model";
 import { personalGroupCollapsedKey, personalNamedGroupsHiddenKey } from "./personalSidebarOrder";
-import { personalSharedStatusFilterKey, personalStatusFilterKey } from "./personalStatusFilter";
+import {
+  personalSharedStatusFilterKey,
+  personalStatusFilterKey,
+  readPersonalStatusFilter,
+  setSharedPersonalStatusFilter,
+} from "./personalStatusFilter";
 import { personalThreadExpandedKey, personalThreadLimitKey } from "./personalThreadWindow";
 
 const dragType = "application/x-jones-workstream";
@@ -36,6 +43,8 @@ function fixture(
 ) {
   const keys = [
     personalGroupCollapsedKey(null),
+    personalThreadLimitKey(null),
+    personalThreadExpandedKey(null),
     personalNamedGroupsHiddenKey,
     personalSharedStatusFilterKey,
     ...groups.flatMap((entry) => [
@@ -301,7 +310,7 @@ describe("Workstream options and header ordering", () => {
     const draggable = group.querySelector<HTMLElement>("[data-workstream-header]")!;
     expect(draggable.draggable).toBe(true);
     expect(getComputedStyle(draggable).cursor).toBe("pointer");
-    const title = group.querySelector<HTMLElement>(".line-clamp-2")!;
+    const title = group.querySelector<HTMLElement>("[data-personal-group-title]")!;
     expect(getComputedStyle(title).cursor).toBe("grab");
     const transfer = await startDrag(screen.container, "Alpha");
     const beta = section(screen.container, "Beta");
@@ -468,7 +477,8 @@ describe("Workstream options and header ordering", () => {
     expect(focusedStyle.color).toBe(hoverColor);
     expect(focusedStyle.boxShadow).not.toBe(restingShadow);
     await options();
-    await expect.element(page.getByText("5 of 12 shown", { exact: true })).toBeVisible();
+    const input = page.getByRole("textbox", { name: "Visible threads count" });
+    await expect.element(input).toHaveValue("5");
     await userEvent.click(page.getByRole("menuitemradio", { name: "10", exact: true }));
     await expect.element(page.getByRole("menu")).toBeVisible();
     const choices = document.querySelector('[aria-label="Default visible threads"]')!;
@@ -479,13 +489,13 @@ describe("Workstream options and header ordering", () => {
       getComputedStyle(unselected).backgroundColor,
     );
     expect(selected.getBoundingClientRect().width).toBeGreaterThanOrEqual(24);
-    await expect.element(page.getByText("10 of 12 shown", { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("10");
     expect(alpha.querySelectorAll("[data-menu-member]")).toHaveLength(10);
     expect(button.textContent).toBe("Show 2 more");
     expect(button.getAttribute("aria-label")).toBe("Show 2 more threads in Alpha");
     await userEvent.click(page.getByRole("menuitemradio", { name: "15", exact: true }));
     await expect.element(page.getByRole("menu")).toBeVisible();
-    await expect.element(page.getByText("12 of 12 shown", { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("15");
     expect(alpha.querySelector("[data-workstream-window-footer]")).toBeNull();
     await userEvent.click(page.getByRole("menuitemradio", { name: "5", exact: true }));
     await userEvent.keyboard("{Escape}");
@@ -495,7 +505,7 @@ describe("Workstream options and header ordering", () => {
       .element(page.getByRole("button", { name: "Show only 5 threads in Alpha", exact: true }))
       .toHaveTextContent("Show fewer");
     await options();
-    await expect.element(page.getByText("12 of 12 shown", { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue("5");
     await userEvent.keyboard("{Escape}");
     await userEvent.click(
       page.getByRole("button", { name: "Show only 5 threads in Alpha", exact: true }),
@@ -504,6 +514,33 @@ describe("Workstream options and header ordering", () => {
     expect(
       section(screen.container, null).querySelector("[data-workstream-window-footer]"),
     ).toBeNull();
+  });
+
+  it("commits typed limits on Enter or blur and restores an invalid draft without closing the menu", async () => {
+    using setup = fixture(undefined, 13);
+    await using screen = await render(setup.ui);
+    await options();
+    const input = page.getByRole("textbox", { name: "Visible threads count" });
+    const memberCount = () =>
+      section(screen.container, "Alpha").querySelectorAll("[data-menu-member]").length;
+    await userEvent.click(input);
+    await userEvent.keyboard("{End}{Backspace}");
+    await expect.element(input).toHaveValue("");
+    await userEvent.keyboard("7{Enter}");
+    await expect.element(input).toHaveValue("7");
+    expect(memberCount()).toBe(7);
+    await userEvent.fill(input, "12");
+    await act(() => (input.element() as HTMLInputElement).blur());
+    await expect.element(input).toHaveValue("12");
+    expect(memberCount()).toBe(12);
+    await userEvent.fill(input, "1000");
+    await act(() => (input.element() as HTMLInputElement).blur());
+    await expect.element(input).toHaveValue("12");
+    expect(memberCount()).toBe(12);
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.click(input);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
   });
 
   it("starts a thread for the Workstream that was right-clicked", async () => {
@@ -533,6 +570,81 @@ describe("Workstream options and header ordering", () => {
     await expect
       .element(page.getByRole("button", { name: "Collapse Alpha" }))
       .toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("reveals Snooze in the count slot without shifting the title or toggling the group", async () => {
+    using setup = fixture(undefined, 12);
+    await using screen = await render(setup.ui);
+    const sectionAlpha = section(screen.container, "Alpha");
+    const title = sectionAlpha.querySelector("[data-personal-group-title]")!;
+    const count = sectionAlpha.querySelector('[data-personal-group-count="inline"]')!;
+    const snooze = page.getByRole("button", { name: "Snooze Alpha", exact: true });
+    const toggle = page.getByRole("button", { name: "Collapse Alpha", exact: true });
+    const initialTitle = title.getBoundingClientRect().toJSON();
+    await expect.element(snooze).toHaveStyle({ opacity: "0", pointerEvents: "none" });
+    expect(getComputedStyle(count).opacity).toBe("1");
+    await userEvent.hover(toggle);
+    await expect.element(snooze).toHaveStyle({ opacity: "1", pointerEvents: "auto" });
+    expect(getComputedStyle(count).opacity).toBe("0");
+    expect(title.getBoundingClientRect().toJSON()).toEqual(initialTitle);
+    await userEvent.unhover(toggle);
+    await act(() => (toggle.element() as HTMLButtonElement).focus());
+    await expect.element(snooze).toHaveStyle({ opacity: "1", pointerEvents: "auto" });
+    const transfer = new DataTransfer();
+    await act(() =>
+      expect(drag(snooze.element(), "dragstart", transfer).defaultPrevented).toBe(true),
+    );
+    expect(transfer.getData(dragType)).toBe("");
+    await userEvent.click(snooze);
+    await expect.element(snooze).toHaveAttribute("data-snooze-open");
+    const preset = page.getByRole("menuitem", { name: /^In 1 hour/ });
+    await userEvent.hover(preset);
+    await expect.element(snooze).toHaveStyle({ opacity: "1" });
+    expect(getComputedStyle(count).opacity).toBe("0");
+    await expect.element(page.getByRole("menuitem", { name: "Custom…" })).toBeVisible();
+    await userEvent.click(preset);
+    expect(setup.controller.setSnoozedUntil).toHaveBeenCalledWith("menu-Alpha", expect.any(String));
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("shows the inherited filter and clears or toggles a local choice back to all", async () => {
+    using setup = fixture();
+    setSharedPersonalStatusFilter(
+      groups.map(({ id }) => id),
+      "working",
+    );
+    await using screen = await render(setup.ui);
+    const indicator = () =>
+      section(screen.container, "Alpha").querySelector("[data-personal-group-filter-indicator]");
+    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("working");
+    expect(indicator()?.getAttribute("aria-label")).toBe(
+      "Filtered: Working, right-click to change",
+    );
+    const filter = async (label: string, choice: string) => {
+      await options();
+      await userEvent.click(page.getByRole("menuitem", { name: label, exact: true }));
+      await userEvent.click(page.getByRole("menuitemradio", { name: choice, exact: true }));
+      await expect
+        .element(page.getByRole("menu", { name: "Workstream actions for Alpha" }))
+        .not.toBeInTheDocument();
+    };
+    await filter("Filter Working", "Not working");
+    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("hide-working");
+    expect(indicator()?.querySelector("svg")).not.toBeNull();
+    await filter("Filter Not working", "Not working");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("all");
+    await act(() =>
+      setSharedPersonalStatusFilter(
+        groups.map(({ id }) => id),
+        "all",
+      ),
+    );
+    await filter("Filter", "Needs input");
+    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("input");
+    await filter("Filter Needs input", "All");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBeNull();
   });
 
   it("moves a group down and back up through the menu", async () => {
@@ -998,7 +1110,13 @@ describe("Workstream options and header ordering", () => {
 
   it("never starts header drag from a filter and keeps header clicks working", async () => {
     using setup = fixture();
-    await using screen = await render(setup.ui);
+    await using screen = await render(
+      <SidebarAppearanceOverride
+        value={{ ...DEFAULT_SIDEBAR_APPEARANCE, workstreamFilterButtons: "visible" }}
+      >
+        {setup.ui}
+      </SidebarAppearanceOverride>,
+    );
     const button = section(screen.container, "Alpha").querySelector(
       'button[aria-label^="Working:"]',
     )!;

@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { BrainIcon, HouseIcon } from "lucide-react";
 import { PersonalMachineSymbol } from "../devicePresentation/PersonalMachineSymbol";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
@@ -18,6 +19,8 @@ const labels = {
   workstreamSpacing: "Spacing",
   workstreamTitleWeight: "Title weight",
   workstreamTitleBrightness: "Workstream title brightness",
+  workstreamFilterButtons: "Header filter buttons",
+  workstreamAccentLine: "Left accent line",
   pillBackgroundOpacity: "Pill background",
   countStyle: "Thread count",
   deviceLabel: "Device name",
@@ -165,6 +168,8 @@ export function SidebarAppearanceControls() {
         {field("workstreamSpacing")}
         {field("workstreamTitleWeight")}
         {field("workstreamTitleBrightness")}
+        {field("workstreamFilterButtons")}
+        {field("workstreamAccentLine")}
         {field("pillBackgroundOpacity")}
         {field("countStyle")}
       </section>
@@ -200,9 +205,10 @@ export function SidebarAppearanceControls() {
           : `Stored record: written (${differences} fields differ from the default). Reset all removes it.`}
       </p>
       <p className="text-xs text-muted-foreground">
-        Saved in this browser profile only. Presets change the nine look fields and keep title
-        brightness. Card size changes thread cards only; chat text, interface font and zoom are
-        untouched.
+        <T>
+          Saved in this browser profile only. Presets keep thread title brightness. Card size
+          applies to thread cards only.
+        </T>
       </p>
       <p role="status" className="text-xs">
         {host.saveFailed ? "Couldn't save; showing the saved appearance." : message}

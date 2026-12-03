@@ -13,6 +13,8 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { WorkstreamNativeSidebar } from "../../components/workstreams/WorkstreamNativeSidebar";
 import { makeThreadFixture } from "../../test-fixtures";
+import { SidebarAppearanceOverride } from "../sidebarAppearance/SidebarAppearanceContext";
+import { DEFAULT_SIDEBAR_APPEARANCE } from "../sidebarAppearance/model";
 import { personalGroupCollapsedKey, personalNamedGroupsHiddenKey } from "./personalSidebarOrder";
 import {
   personalSharedStatusFilterKey,
@@ -178,15 +180,23 @@ function Sidebar({
   return (
     <RegistryContext.Provider value={setup.registry}>
       <div style={{ width }}>
-        <WorkstreamNativeSidebar
-          controller={setup.controller}
-          threads={rows}
-          summaryThreads={setup.threads}
-          renderThread={(thread) => <li data-bulk-thread={thread.id}>{thread.title}</li>}
-          canOperate={() => true}
-          canReorder={() => false}
-          reorder={setup.unexpectedMutation}
-        />
+        <SidebarAppearanceOverride
+          value={{
+            ...DEFAULT_SIDEBAR_APPEARANCE,
+            countStyle: "verbose",
+            workstreamFilterButtons: "visible",
+          }}
+        >
+          <WorkstreamNativeSidebar
+            controller={setup.controller}
+            threads={rows}
+            summaryThreads={setup.threads}
+            renderThread={(thread) => <li data-bulk-thread={thread.id}>{thread.title}</li>}
+            canOperate={() => true}
+            canReorder={() => false}
+            reorder={setup.unexpectedMutation}
+          />
+        </SidebarAppearanceOverride>
       </div>
     </RegistryContext.Provider>
   );
@@ -565,6 +575,11 @@ describe("Workstreams bulk controls", () => {
     await using screen = await render(<Sidebar setup={setup} />);
     expect(header(screen.container)).toBeNull();
     expect(listsIn(screen.container)).toEqual(["Unassigned threads"]);
-    expect(rowsIn(sectionFor(screen.container, null))).toHaveLength(setup.threads.length);
+    const unassigned = sectionFor(screen.container, null)!;
+    expect(rowsIn(unassigned)).toHaveLength(5);
+    await userEvent.click(
+      control(unassigned, `Show ${setup.threads.length - 5} more threads in Unassigned`),
+    );
+    expect(rowsIn(unassigned)).toHaveLength(setup.threads.length);
   });
 });

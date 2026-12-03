@@ -2,7 +2,7 @@ import { SlidersHorizontal, XIcon } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { observeResize } from "~/lib/observeResize";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { SidebarHeaderIconButton } from "../../components/sidebar/SidebarThreadHeader";
 import { SidebarAppearanceControls } from "./SidebarAppearanceControls";
 import { useSidebarAppearanceHostContext } from "./useSidebarAppearanceHost";
 
@@ -17,6 +17,7 @@ export function SidebarAppearanceLauncher() {
     null,
   );
   const [fallbackMaxHeight, setFallbackMaxHeight] = useState(0);
+  const [fallbackContainer, setFallbackContainer] = useState<Element | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
   const close = () => {
@@ -108,30 +109,28 @@ export function SidebarAppearanceLauncher() {
       <SidebarAppearanceControls />
     </div>
   ) : null;
+  const container = position ? document.body : fallbackContainer;
   return (
     <>
-      <div className="flex h-6 justify-end">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                ref={trigger}
-                type="button"
-                className="flex size-6 cursor-pointer items-center justify-center text-muted-foreground hover:text-foreground"
-                aria-label="Sidebar appearance"
-                aria-haspopup="dialog"
-                aria-expanded={open}
-                aria-controls={open ? id : undefined}
-                onClick={() => (open ? close() : setOpen(true))}
-              >
-                <SlidersHorizontal className="size-3.5" />
-              </button>
-            }
-          />
-          <TooltipPopup>Sidebar appearance</TooltipPopup>
-        </Tooltip>
-      </div>
-      {position && content ? createPortal(content, document.body) : content}
+      <SidebarHeaderIconButton
+        ref={trigger}
+        label="Sidebar appearance"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={(event) => {
+          if (open) {
+            close();
+            return;
+          }
+          // Reserve space below the toolbar when the dialog cannot sit beside the sidebar.
+          setFallbackContainer(event.currentTarget.closest('[data-sidebar="group"]'));
+          setOpen(true);
+        }}
+      >
+        <SlidersHorizontal />
+      </SidebarHeaderIconButton>
+      {container && content ? createPortal(content, container) : content}
     </>
   );
 }

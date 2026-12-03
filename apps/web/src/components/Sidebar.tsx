@@ -3997,6 +3997,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   workstreamCreatePending ||
                   workstreamCreateOpen
                 }
+                sidebarAppearanceLauncher={<SidebarAppearanceLauncher />}
                 onNewProject={openAddProjectCommandPalette}
                 onNewThread={handleNewThreadClick}
                 newThreadDisabled={projects.length === 0}
@@ -4029,7 +4030,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 onClose={closeWorkstreamCreate}
                 onPendingChange={setWorkstreamCreatePending}
               />
-              <SidebarAppearanceLauncher />
             </SidebarGroup>
           }
         >

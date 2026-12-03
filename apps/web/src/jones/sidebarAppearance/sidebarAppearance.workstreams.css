@@ -1,5 +1,5 @@
 /* Sidebar appearance Workstream rules; owned by SBR-H. */
-[data-personal-group-count] {
+[data-personal-group-count]:not([data-personal-group-count="inline"]) {
   font-size: 0.375rem;
   line-height: 0.5rem;
 }
@@ -99,6 +99,23 @@
   border-bottom-left-radius: 0;
 }
 
+[data-jones-sidebar-appearance][data-jones-ws-accent-line="hidden"]
+  [data-jones-board-section="workstream"] {
+  border-left: 0;
+}
+
+[data-jones-sidebar-appearance][data-jones-ws-accent-line="hidden"]
+  [data-jones-board-section="workstream"]::after {
+  border-left: var(--jones-board-group-border-width, 1px) solid
+    color-mix(
+      in oklab,
+      var(--sidebar-foreground) var(--jones-board-group-border-opacity, 20%),
+      transparent
+    );
+  border-top-left-radius: inherit;
+  border-bottom-left-radius: inherit;
+}
+
 [data-jones-thread-board]
   :is(
     [data-personal-group-header],
@@ -148,15 +165,21 @@
   line-height: 1.4286;
 }
 
-[data-jones-thread-board] [data-jones-board-count] {
+[data-jones-thread-board] [data-jones-board-count]:not([data-personal-group-count="inline"]) {
   column-gap: var(--jones-board-count-gap, 4px);
   font-size: var(--jones-board-count-size, 0.625rem);
   line-height: 1.3333;
 }
 
-[data-jones-thread-board] [data-personal-group-count] {
+[data-jones-thread-board] [data-personal-group-count]:not([data-personal-group-count="inline"]) {
   column-gap: 0;
   font-size: var(--jones-board-count-size, 0.625rem);
+}
+
+[data-jones-thread-board] [data-personal-group-count="inline"] {
+  column-gap: 0;
+  font-size: var(--jones-board-count-size, 0.75rem);
+  line-height: calc(4 / 3);
 }
 
 [data-jones-thread-board] [data-jones-board-count-separator] {
