@@ -119,6 +119,7 @@ import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
 import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
 import { OrganizationMetadataToolkit } from "../../jones/mcp/organizationMetadata/tools.ts";
+import { ProviderUsageLimitsToolkit } from "../../jones/mcp/providerUsageLimits/tools.ts";
 import { ClaudeExecutableFileCheck } from "../../provider/Drivers/ClaudeExecutable.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -919,6 +920,7 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     const readOnlyToolNames = [
       // Jones Core registers this in its own toolkit; list_organization_thread_metadata stays gated.
       OrganizationMetadataToolkit.tools.get_invocation_context,
+      ...Object.values(ProviderUsageLimitsToolkit.tools),
       ...Object.values(OrchestratorToolkit.tools),
       ...Object.values(ThreadToolkit.tools),
       ...Object.values(WorktreeToolkit.tools),

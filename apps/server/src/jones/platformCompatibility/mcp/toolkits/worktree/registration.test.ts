@@ -37,7 +37,9 @@ import * as PullRequestReviewGuideService from "../../../../../pullRequest/PullR
 import * as PullRequestService from "../../../../../pullRequest/PullRequestService.ts";
 import * as EnvironmentTheme from "../../../../../environmentTheme.ts";
 import * as ProjectSetupScriptRunner from "../../../../../project/ProjectSetupScriptRunner.ts";
+import { ProviderInstanceRegistry } from "../../../../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../../../../../provider/ProviderRegistry.ts";
+import { UsageLimitSources } from "../../../../../usage/UsageLimitSources.ts";
 import * as DocumentText from "../../../../../provider/DocumentText.ts";
 import * as ScheduledTaskService from "../../../../../scheduledTasks/ScheduledTaskService.ts";
 import * as SecretRequests from "../../../../../secrets/SecretRequests.ts";
@@ -101,7 +103,9 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     ThreadViewers.layer,
     HandoffTestkit.layerUnused,
     Layer.mock(HostResources.HostResources)({}),
+    Layer.mock(ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources)({}),
     Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
     Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
       isMcpCallerAttached: () => Effect.succeed(false),

@@ -1,0 +1,76 @@
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
+  ProviderConsumeResetCreditResult,
+  ProviderInstanceId,
+  ServerProvider,
+  ServerProviderUsageLimits,
+  UsageLimitSourceConsumeResetCreditInput,
+  UsageLimitSourceSnapshots,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { Tool, Toolkit } from "effect/ai";
+
+import { McpInvocationContext } from "../../../mcp/McpInvocationContext.ts";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import { UsageLimitSources } from "../../../usage/UsageLimitSources.ts";
+
+const dependencies = [McpInvocationContext, ProviderInstanceRegistry, UsageLimitSources];
+const { sourceId, accountId, creditId } = UsageLimitSourceConsumeResetCreditInput.fields;
+const { instanceId, driver, displayName, enabled, status, usageLimits } = ServerProvider.fields;
+
+export const ProviderUsageLimitsToolkit = Toolkit.make(
+  Tool.make("t3_provider_usage_limits", {
+    description:
+      "Read provider usage windows and banked reset credits from this or a linked environment. Set refresh: true to probe usage before reading. Omit providerInstanceId to list all providers. External sources are included by default only when unfiltered.",
+    parameters: Schema.Struct({
+      environmentId: OrchestratorMcpEnvironmentTarget,
+      providerInstanceId: Schema.optional(ProviderInstanceId),
+      refresh: Schema.optional(Schema.Boolean),
+      includeExternalSources: Schema.optional(Schema.Boolean),
+    }),
+    success: Schema.Struct({
+      refreshed: Schema.Boolean,
+      providers: Schema.Array(
+        Schema.Struct({
+          instanceId,
+          driver,
+          displayName,
+          enabled,
+          status,
+          usageLimits,
+          canConsumeResetCredit: Schema.Boolean,
+        }),
+      ),
+      externalSources: UsageLimitSourceSnapshots,
+    }),
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [...dependencies, ProviderRegistry],
+  })
+    .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false),
+  Tool.make("t3_provider_consume_reset_credit", {
+    description:
+      "Redeeming a reset credit is irreversible and spends a banked account credit. Call only with explicit owner authorization. Check t3_provider_usage_limits with refresh: true first. Pass instanceId and optional creditId for a local provider, or sourceId, accountId and creditId for a hub. Never blindly retry an errored or unverified redemption.",
+    parameters: Schema.Struct({
+      environmentId: OrchestratorMcpEnvironmentTarget,
+      instanceId: Schema.optional(ProviderInstanceId),
+      sourceId: Schema.optional(sourceId),
+      accountId: Schema.optional(accountId),
+      creditId: Schema.optional(creditId),
+    }),
+    success: Schema.Struct({
+      ...ProviderConsumeResetCreditResult.fields,
+      usageLimits: Schema.optional(ServerProviderUsageLimits),
+    }),
+    failure: OrchestratorMcpFailure,
+    failureMode: "return",
+    dependencies: [...dependencies, ThreadManagementService],
+  })
+    .annotate(Tool.Readonly, false)
+    .annotate(Tool.Destructive, true)
+    .annotate(Tool.Idempotent, false),
+);
