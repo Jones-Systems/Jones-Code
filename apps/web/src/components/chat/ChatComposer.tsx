@@ -65,6 +65,7 @@ import type {
   PreviewAnnotationPayload,
   ThreadContextRecord,
   EnvironmentContextRecord,
+  WorkstreamContextRecord,
   ResolvedKeybindingsConfig,
   RuntimeMode,
   RuntimeRequestId,
@@ -400,6 +401,7 @@ export interface ChatComposerHandle {
     previewAnnotations: PreviewAnnotationPayload[];
     reviewComments: ReviewCommentContext[];
     threadContexts: ThreadContextRecord[];
+    workstreamContexts?: WorkstreamContextRecord[];
     environmentContexts: EnvironmentContextRecord[];
     selectedPromptEffort: string | null;
     selectedModelSelection: ModelSelection;
@@ -813,6 +815,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerPreviewAnnotations = composerDraft.previewAnnotations;
   const composerReviewComments = composerDraft.reviewComments;
   const composerThreadContexts = attachmentDraft.threadContexts;
+  const composerWorkstreamContexts = composerDraft.workstreamContexts;
   const composerEnvironmentContexts = composerDraft.environmentContexts;
   const {
     pendingSnapShotAnimations,
@@ -908,6 +911,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reviewComments: composerReviewComments,
     previewAnnotations: composerPreviewAnnotations,
     threadContexts: composerThreadContexts,
+    workstreamContexts: composerWorkstreamContexts,
     environmentContexts: composerEnvironmentContexts,
     images: composerImages,
     files: composerFiles,
@@ -1322,6 +1326,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerPreviewAnnotations.length +
       composerReviewComments.length +
       composerThreadContexts.length +
+      composerWorkstreamContexts.length +
       composerEnvironmentContexts.length,
   });
   const composerTriggerKind = composerTrigger?.kind ?? null;
@@ -1518,6 +1523,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     questionAttachmentTarget,
   );
   const setComposerDraftThreadContexts = useComposerDraftStore((store) => store.setThreadContexts);
+  const setComposerDraftWorkstreamContexts = useComposerDraftStore(
+    (store) => store.setWorkstreamContexts,
+  );
   const addComposerDraftEnvironmentContexts = useComposerDraftStore(
     (store) => store.addEnvironmentContexts,
   );
@@ -1540,6 +1548,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         .filter((c) => wanted.has(terminalContextReference(c).contextId))
         .map(terminalContextRecord),
       ...composerThreadContexts.filter((record) => wanted.has(record.contextId)),
+      ...composerWorkstreamContexts.filter((record) => wanted.has(record.contextId)),
       ...composerEnvironmentContexts.filter((record) => wanted.has(record.contextId)),
       ...composerReviewComments
         .filter((c) => wanted.has(reviewCommentContextId(c.id)))
@@ -1916,6 +1925,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (nextThreads.length !== composerThreadContexts.length || restoredThreads.length > 0) {
       setComposerDraftThreadContexts(composerDraftTarget, nextThreads);
+    }
+
+    const liveWorkstreamIds = new Set<string>(
+      composerWorkstreamContexts.map((record) => record.contextId),
+    );
+    const restoredWorkstreams = [...referenced].flatMap((contextId) => {
+      if (liveWorkstreamIds.has(contextId)) return [];
+      const record = retained.workstreams.get(contextId);
+      return record ? [record] : [];
+    });
+    const nextWorkstreams = [
+      ...composerWorkstreamContexts.filter((record) => referenced.has(record.contextId)),
+      ...restoredWorkstreams,
+    ];
+    for (const record of composerWorkstreamContexts) {
+      if (!referenced.has(record.contextId)) retained.workstreams.set(record.contextId, record);
+    }
+    if (
+      nextWorkstreams.length !== composerWorkstreamContexts.length ||
+      restoredWorkstreams.length > 0
+    ) {
+      setComposerDraftWorkstreamContexts(composerDraftTarget, nextWorkstreams);
     }
 
     const liveEnvironmentIds = new Set<string>(
@@ -2501,6 +2532,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       previewAnnotations: latestDraft.previewAnnotations,
                       reviewComments: latestDraft.reviewComments,
                       threadContexts: latestDraft.threadContexts,
+                      workstreamContexts: latestDraft.workstreamContexts,
                       environmentContexts: latestDraft.environmentContexts,
                     }
                   : {}),
@@ -2784,6 +2816,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeComposerMenuItemRef,
       setComposerDraftPrompt,
       setComposerDraftThreadContexts,
+      setComposerDraftWorkstreamContexts,
       setComposerDraftEnvironmentContexts,
       setComposerCursor,
       setComposerTrigger,
@@ -2950,6 +2983,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerPreviewAnnotations.length === 0 &&
     composerReviewComments.length === 0 &&
     composerThreadContexts.length === 0 &&
+    composerWorkstreamContexts.length === 0 &&
     composerEnvironmentContexts.length === 0;
   const codexFeedbackOffered = selectedProvider === "codex" && multipleModelSelections === null;
   const commandRunsLocally = composerRunsDraftLocally({
@@ -3162,9 +3196,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (activePendingUserInput) return false;
     return insertWorkstreamReference({
       target: composerDraftTarget,
-      destination: routeThreadRef,
       reference,
-      hasPrompt: promptRef.current.length > 0,
+      prompt: promptRef.current,
       insertAtEnd: insertComposerTextAtEndStable,
     });
   });
@@ -3714,6 +3747,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         previewAnnotations: composerPreviewAnnotations,
         reviewComments: composerReviewComments,
         threadContexts: composerThreadContexts,
+        workstreamContexts: composerWorkstreamContexts,
         environmentContexts: composerEnvironmentContexts,
         selectedPromptEffort,
         selectedModelSelection,
@@ -3770,6 +3804,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerPreviewAnnotations,
       composerReviewComments,
       composerThreadContexts,
+      composerWorkstreamContexts,
       composerEnvironmentContexts,
       focusComposer,
       environmentId,

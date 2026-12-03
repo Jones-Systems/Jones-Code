@@ -105,8 +105,8 @@ import {
   finishWorkstreamReferenceDrag,
   startWorkstreamReferenceDrag,
   workstreamDragType,
-  type WorkstreamReference,
 } from "../../jones/workstreams/workstreamReferenceDrop";
+import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 
 function currentSnoozePresets(
@@ -722,7 +722,6 @@ export function WorkstreamSidebarSection({
   rosterTotals,
   unassignedSummary = emptySummary,
   memberCounts,
-  referenceMembers,
   dropTargetId,
   snoozedIds = new Set<string>(),
 }: {
@@ -738,7 +737,6 @@ export function WorkstreamSidebarSection({
     window: { limit: PersonalThreadLimit; expanded: boolean },
   ) => ReactNode;
   memberCounts?: ReadonlyMap<string, number>;
-  referenceMembers?: (id: string) => WorkstreamReference["threads"];
   summaries?: ReadonlyMap<string, PersonalThreadSummary>;
   rosterTotals?: ReadonlyMap<string, number>;
   unassignedSummary?: PersonalThreadSummary;
@@ -757,6 +755,7 @@ export function WorkstreamSidebarSection({
     false,
     collapsedSchema,
   );
+  useRegisterNamedWorkstreamsReveal(() => setNamedHidden(false));
   const gt = useGT();
   const namedGroupsId = useId();
   const allOpenWorkstreams = openPersonalWorkstreams(state);
@@ -1110,8 +1109,8 @@ export function WorkstreamSidebarSection({
                       return;
                     }
                     startWorkstreamReferenceDrag(event, item.id, {
+                      id: item.id,
                       name: item.name,
-                      threads: referenceMembers?.(item.id) ?? [],
                     });
                     draggedRef.current = item.id;
                     setDraggedId(item.id);

@@ -21,6 +21,7 @@ export function composerDraftContentChanged(
     before.previewAnnotations !== after.previewAnnotations ||
     before.reviewComments !== after.reviewComments ||
     before.threadContexts !== after.threadContexts ||
+    before.workstreamContexts !== after.workstreamContexts ||
     before.environmentContexts !== after.environmentContexts ||
     before.replyTo !== after.replyTo
   );

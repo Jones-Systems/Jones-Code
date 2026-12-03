@@ -112,6 +112,13 @@ const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<strin
     threadId: "thread-1",
     title: "Fix login flow",
   },
+  workstream: {
+    ...base,
+    kind: "workstream",
+    label: "Mac Mini Setup Threads",
+    workstreamId: "ws-mac-mini",
+    name: "Mac Mini Setup Threads",
+  },
   environment: {
     ...base,
     kind: "environment",

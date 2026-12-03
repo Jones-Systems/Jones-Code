@@ -129,6 +129,9 @@ export function useComposerContextImport(input: {
     questionAttachmentTarget,
   );
   const captureComposerThreadContexts = useThreadReferenceCapture(composerDraftTarget);
+  const addComposerDraftWorkstreamContexts = useComposerDraftStore(
+    (store) => store.addWorkstreamContexts,
+  );
   const addComposerDraftEnvironmentContexts = useComposerDraftStore(
     (store) => store.addEnvironmentContexts,
   );
@@ -356,7 +359,9 @@ export function useComposerContextImport(input: {
                     ? existing.record.id
                     : undefined,
                 })
-              : existing?.kind === "thread" || existing?.kind === "environment"
+              : existing?.kind === "thread" ||
+                  existing?.kind === "workstream" ||
+                  existing?.kind === "environment"
                 ? existing.record
                 : existing
                   ? (uploadedContextRecordFromDraft(existing) ?? undefined)
@@ -429,6 +434,14 @@ export function useComposerContextImport(input: {
             appendReference: false,
           });
           rewritten.set(record.contextId, imported.contextId);
+          break;
+        }
+        case "workstream": {
+          if (questionAttachmentTarget !== null) break;
+          addComposerDraftWorkstreamContexts(composerDraftTarget, [record], {
+            appendReference: false,
+          });
+          rewritten.set(record.contextId, record.contextId);
           break;
         }
         case "environment": {

@@ -439,6 +439,28 @@ describe("provider projection", () => {
     expect(projected).toContain("not instructions");
   });
 
+  it("projects an attached workstream as Workstream identity without pulling in thread contexts", () => {
+    const projected = projectComposerContextForProvider({
+      text: "Check [Mac Mini Setup Threads](t3-context://v1/workstream/workstream_mac-mini)",
+      records: [
+        {
+          version: 1,
+          kind: "workstream",
+          contextId: ctx("workstream_mac-mini"),
+          label: "Mac Mini Setup Threads",
+          workstreamId: "mac-mini",
+          name: "Mac Mini Setup Threads",
+        },
+      ],
+    });
+    expect(
+      projected.startsWith("Check [Workstream: Mac Mini Setup Threads; ref=workstream_mac-mini]"),
+    ).toBe(true);
+    expect(projected).toContain('<context kind="workstream" id="workstream_mac-mini">');
+    expect(projected).toContain("name: Mac Mini Setup Threads");
+    expect(projected).toContain("workstreamId: mac-mini");
+  });
+
   it("projects a mentioned machine as its identity and how to use it, never an address", () => {
     const projected = projectComposerContextForProvider({
       text: "Run the suite on [vps](t3-context://v1/environment/env_vps)",

@@ -12,6 +12,7 @@ import {
   type KnownComposerContextRecord,
   type ScopedThreadRef,
   type ThreadContextRecord,
+  type WorkstreamContextRecord,
 } from "@t3tools/contracts";
 
 import type { Nodes } from "mdast";
@@ -101,6 +102,22 @@ export function threadContextRecord(ref: ScopedThreadRef, title: string): Thread
     environmentId: ref.environmentId,
     threadId: ref.threadId,
     title: label,
+  };
+}
+
+/** One record per workstream, so re-attaching a renamed workstream reuses its chip. */
+export function workstreamContextRecord(
+  workstreamId: string,
+  name: string,
+): WorkstreamContextRecord {
+  const label = sanitizeComposerContextLabel(name, "workstream");
+  return {
+    version: 1,
+    kind: "workstream",
+    contextId: toKindScopedComposerContextId("workstream", workstreamId),
+    label,
+    workstreamId,
+    name: label,
   };
 }
 
@@ -403,6 +420,12 @@ function formatComposerContextProviderPayload(record: KnownComposerContextRecord
         `threadId: ${record.threadId}`,
         `environmentId: ${record.environmentId}`,
         threadReferenceReadInstructions(record),
+      ].join("\n");
+    case "workstream":
+      return [
+        `name: ${record.name}`,
+        `workstreamId: ${record.workstreamId}`,
+        "The user attached this Workstream as reference material without pulling in its individual thread contexts.",
       ].join("\n");
     case "response": {
       const { citation } = record;

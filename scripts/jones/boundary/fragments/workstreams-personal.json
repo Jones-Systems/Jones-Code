@@ -59,6 +59,8 @@
     "apps/web/src/jones/workstreams/personalEnvironmentBinding.ts",
     "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
     "apps/web/src/jones/workstreams/workstreamReferenceDrop.ts",
+    "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx",
+    "apps/web/src/jones/workstreams/workstreamSidebarFocus.ts",
     "apps/web/src/jones/workstreams/personalNotifications.test.ts",
     "apps/web/src/jones/workstreams/personalNotifications.tsx",
     "apps/web/src/jones/workstreams/personalPresentation.test.ts",
@@ -1047,6 +1049,22 @@
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/personalPresentation.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/workstreamSidebarFocus.ts"
+    },
+    {
+      "from": "apps/web/src/components/composerContextPresentation.tsx",
+      "to": "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/UserMessageContextChips.tsx",
+      "to": "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx"
+    },
+    {
+      "from": "packages/contracts/src/composerContext.ts",
+      "to": "packages/contracts/src/jones/workstreamsPersonal.ts"
     }
   ]
 }
