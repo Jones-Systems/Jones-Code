@@ -237,7 +237,9 @@ export const make = Effect.gen(function* () {
         Effect.mapError(
           (cause) =>
             new RecoveryFailure(
-              "Git could not create the recovery worktree. The branch may already be checked out elsewhere.",
+              input.choice === "branch"
+                ? "Git could not create the recovery worktree. The branch may already be checked out elsewhere."
+                : "Git could not create the recovery worktree from the default branch.",
               { cause },
             ),
         ),

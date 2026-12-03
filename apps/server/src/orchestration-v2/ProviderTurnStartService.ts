@@ -2042,6 +2042,7 @@ export const layer: Layer.Layer<
                 choice: selected,
                 branch: savedBranch,
                 detail,
+                cause: result.failure,
               });
               yield* offerRecovery(detail, recovery);
               return;
@@ -2114,6 +2115,7 @@ export const layer: Layer.Layer<
                   type: "thread.metadata-updated",
                   id: yield* idAllocator.allocate.event({ threadId: input.threadId }),
                   threadId: input.threadId,
+                  runId,
                   occurredAt: now,
                   payload: {
                     ...projection.thread,

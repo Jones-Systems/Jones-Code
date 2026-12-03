@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  OrchestrationV2UserInputQuestion,
   UserInputAttachmentAnswerPayload,
   UserInputAttachments,
 } from "@t3tools/contracts";
@@ -43,7 +44,11 @@ function AnswerFile(props: {
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
   answer: UserInputAttachmentAnswerPayload;
+  questions?: ReadonlyArray<OrchestrationV2UserInputQuestion> | undefined;
 }) {
+  const optionsByQuestionId = props.questions
+    ? new Map(props.questions.map((question) => [question.id, question.options]))
+    : undefined;
   return (
     <View className="gap-2">
       {[
@@ -52,27 +57,31 @@ export function QuestionAnswerHistory(props: {
           ...Object.keys(props.answer.answers),
           ...Object.keys(props.answer.attachmentsByQuestionId),
         ]),
-      ].map((questionId) => (
-        <View key={questionId} className="gap-1">
-          {props.answer.questionTextById?.[questionId] ? (
-            <Text className="text-sm text-foreground-muted">
-              {props.answer.questionTextById[questionId]}
-            </Text>
-          ) : null}
-          {getQuestionAnswerText(props.answer.answers[questionId]) ? (
-            <Text className="ml-3 text-sm text-foreground-muted">
-              {getQuestionAnswerText(props.answer.answers[questionId])}
-            </Text>
-          ) : null}
-          {(props.answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => (
-            <AnswerFile
-              key={attachment.id}
-              environmentId={props.environmentId}
-              attachment={attachment}
-            />
-          ))}
-        </View>
-      ))}
+      ].map((questionId) => {
+        const answerText = getQuestionAnswerText(
+          props.answer.answers[questionId],
+          optionsByQuestionId?.get(questionId),
+        );
+        return (
+          <View key={questionId} className="gap-1">
+            {props.answer.questionTextById?.[questionId] ? (
+              <Text className="text-sm text-foreground-muted">
+                {props.answer.questionTextById[questionId]}
+              </Text>
+            ) : null}
+            {answerText ? (
+              <Text className="ml-3 text-sm text-foreground-muted">{answerText}</Text>
+            ) : null}
+            {(props.answer.attachmentsByQuestionId[questionId] ?? []).map((attachment) => (
+              <AnswerFile
+                key={attachment.id}
+                environmentId={props.environmentId}
+                attachment={attachment}
+              />
+            ))}
+          </View>
+        );
+      })}
     </View>
   );
 }

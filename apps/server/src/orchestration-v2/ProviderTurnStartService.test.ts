@@ -21,6 +21,7 @@ import * as ContinuityAdmissionTestkit from "../jones/goals/continuity/admission
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
 import { registerPreSessionFailureTests } from "../jones/workspaceRecreation/PreSessionFailure.testkit.ts";
+import { bindRecreatedCheckout } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { git as nativeGit } from "../jones/workspaceRetirement/Filesystem.ts";
 import {
   acquireNativeFixture,
@@ -321,9 +322,19 @@ function startWithMissingWorktree(
   } as unknown as OrchestrationV2ThreadProjection;
   let projectionReadCount = 0;
   const writeIfRunCurrent = vi.fn(
-    ({ events }: Parameters<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>[0]) =>
+    ({
+      events,
+      checkoutRecreation,
+    }: Parameters<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>[0]) =>
       Effect.sync(() => {
-        for (const event of events)
+        const committedEvents =
+          checkoutRecreation === undefined
+            ? events
+            : bindRecreatedCheckout(projection.thread, checkoutRecreation, events);
+        if (committedEvents === null) {
+          return { committed: false, storedEvents: [] } as never;
+        }
+        for (const event of committedEvents)
           projection = ProjectionStore.applyToProjection(projection, event);
         return { committed: true, storedEvents: [] } as never;
       }),
@@ -434,6 +445,7 @@ function startWithMissingWorktree(
                       ({
                         id: recoveryId,
                         nodeId: NodeId.make("earlier-checkout-recovery-node"),
+                        kind: "user_input",
                         status: "resolved",
                         answers: { "checkout-recovery": ["branch"] },
                         responseCapability: {
