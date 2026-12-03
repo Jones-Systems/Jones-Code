@@ -17,9 +17,7 @@ export function WorkstreamContextChip(props: {
   const gt = useGT();
   const state = useAtomValue(personalWorkstreamsController.state);
   const workstream =
-    state.workstreams.find(
-      (entry) => entry.id === props.record.workstreamId && entry.deletedAt === null,
-    ) ?? null;
+    state.workstreams.find((entry) => entry.id === props.record.workstreamId) ?? null;
   const name = workstream?.name.trim() || props.record.name;
   const accentColor = workstream?.color
     ? contextChipAccentWithHueOf("workstream", workstream.color)

@@ -12,7 +12,7 @@ export function requestWorkstreamSidebarFocus(workstreamId: string): void {
   }
 }
 
-export function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => void {
+function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => void {
   focusListeners.add(listener);
   return () => {
     focusListeners.delete(listener);
@@ -21,7 +21,9 @@ export function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => 
 
 export function useRegisterNamedWorkstreamsReveal(reveal: () => void): void {
   const revealRef = useRef(reveal);
-  revealRef.current = reveal;
+  useEffect(() => {
+    revealRef.current = reveal;
+  });
   useEffect(() => {
     const listener: NamedRevealListener = () => revealRef.current();
     namedRevealListeners.add(listener);
@@ -37,16 +39,12 @@ function escapeAttributeValue(value: string): string {
     : value.replace(/["\\]/g, "\\$&");
 }
 
-function findWorkstreamSidebarTarget(
-  root: ParentNode,
-  workstreamId: string,
-): HTMLElement | null {
+function findWorkstreamSidebarTarget(root: ParentNode, workstreamId: string): HTMLElement | null {
   const escaped = escapeAttributeValue(workstreamId);
   return (
     root.querySelector<HTMLElement>(
       `[data-workstream-group-slot="${escaped}"] [data-workstream-header]`,
-    ) ??
-    root.querySelector<HTMLElement>(`[data-snoozed-workstream-id="${escaped}"]`)
+    ) ?? root.querySelector<HTMLElement>(`[data-snoozed-workstream-id="${escaped}"]`)
   );
 }
 
@@ -61,7 +59,9 @@ export function useWorkstreamSidebarReveal(options: {
   readonly expandSnoozedShelf: () => void;
 }): void {
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+  useEffect(() => {
+    optionsRef.current = options;
+  });
 
   useEffect(() => {
     let rafId: number | null = null;

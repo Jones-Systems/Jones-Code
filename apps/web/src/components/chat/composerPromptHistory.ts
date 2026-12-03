@@ -34,11 +34,7 @@ export interface ComposerPromptHistoryMentions {
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
 }
 
-const NO_MENTIONS: ComposerPromptHistoryMentions = {
-  threadContexts: [],
-  workstreamContexts: [],
-  environmentContexts: [],
-};
+const NO_MENTIONS: ComposerPromptHistoryMentions = { threadContexts: [], environmentContexts: [] };
 
 interface ComposerPromptHistoryEntry {
   readonly id: string;
