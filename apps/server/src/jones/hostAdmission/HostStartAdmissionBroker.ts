@@ -1,6 +1,20 @@
 import {
+  HOST_ADMISSION_MAX_BATCH_CAP,
+  HOST_ADMISSION_MAX_COOLDOWN_MS,
+  HOST_ADMISSION_MAX_SWAP_RECHECK_MS,
+  HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
+  HOST_ADMISSION_MAX_SWAP_WINDOW_MS,
+  HOST_ADMISSION_MIN_BATCH_CAP,
+  HOST_ADMISSION_MIN_COOLDOWN_MS,
+  HOST_ADMISSION_MIN_SWAP_RECHECK_MS,
+  HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
+  HOST_ADMISSION_MIN_SWAP_WINDOW_MS,
+  HostStartAdmissionConfigError,
   type EnvironmentMachineKind,
+  type HostStartAdmissionCustomConfig,
   type HostStartAdmissionHoldReason,
+  type HostStartAdmissionMode,
+  type HostStartAdmissionModeUpdateInput,
   type HostStartAdmissionProfile,
   type HostStartAdmissionSnapshot,
   type HostStartAdmissionStatus,
@@ -10,6 +24,7 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -182,6 +197,147 @@ export function resolveHostAdmissionPolicy(input: {
   }
 }
 
+function resolveHostAdmissionFastPolicy(
+  standardPolicy: HostStartAdmissionPolicy,
+): HostStartAdmissionPolicy {
+  return {
+    ...standardPolicy,
+    batchCap: Math.min(HOST_ADMISSION_MAX_BATCH_CAP, standardPolicy.batchCap * 2),
+    cooldownMs: Math.floor(standardPolicy.cooldownMs / 2),
+  };
+}
+
+function validateBoundedInt(
+  name: string,
+  value: number,
+  min: number,
+  max: number,
+): HostStartAdmissionConfigError | null {
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    return new HostStartAdmissionConfigError({
+      detail: `${name} must be an integer between ${min} and ${max}.`,
+    });
+  }
+  return null;
+}
+
+function validateBoundedNumber(
+  name: string,
+  value: number,
+  min: number,
+  max: number,
+): HostStartAdmissionConfigError | null {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    return new HostStartAdmissionConfigError({
+      detail: `${name} must be a finite number between ${min} and ${max}.`,
+    });
+  }
+  return null;
+}
+
+function resolveHostAdmissionPolicyForMode(input: {
+  readonly standardPolicy: HostStartAdmissionPolicy;
+  readonly mode: HostStartAdmissionMode;
+  readonly custom?: HostStartAdmissionCustomConfig | undefined;
+}): Effect.Effect<
+  {
+    readonly policy: HostStartAdmissionPolicy;
+    readonly custom: HostStartAdmissionCustomConfig | null;
+  },
+  HostStartAdmissionConfigError
+> {
+  const { standardPolicy, mode, custom } = input;
+  if (mode !== "custom") {
+    if (custom !== undefined && Object.values(custom).some((value) => value !== undefined)) {
+      return Effect.fail(
+        new HostStartAdmissionConfigError({
+          detail: "Custom admission values can only be supplied when mode is 'custom'.",
+        }),
+      );
+    }
+    return Effect.succeed({
+      policy: mode === "fast" ? resolveHostAdmissionFastPolicy(standardPolicy) : standardPolicy,
+      custom: null,
+    });
+  }
+
+  if (custom === undefined) {
+    return Effect.succeed({ policy: standardPolicy, custom: {} });
+  }
+
+  const errors = [
+    custom.batchCap === undefined
+      ? null
+      : validateBoundedInt(
+          "batchCap",
+          custom.batchCap,
+          HOST_ADMISSION_MIN_BATCH_CAP,
+          HOST_ADMISSION_MAX_BATCH_CAP,
+        ),
+    custom.cooldownMs === undefined
+      ? null
+      : validateBoundedInt(
+          "cooldownMs",
+          custom.cooldownMs,
+          HOST_ADMISSION_MIN_COOLDOWN_MS,
+          HOST_ADMISSION_MAX_COOLDOWN_MS,
+        ),
+    custom.swapWindowMs === undefined
+      ? null
+      : validateBoundedInt(
+          "swapWindowMs",
+          custom.swapWindowMs,
+          HOST_ADMISSION_MIN_SWAP_WINDOW_MS,
+          HOST_ADMISSION_MAX_SWAP_WINDOW_MS,
+        ),
+    custom.swapThresholdMiBPerSec === undefined
+      ? null
+      : validateBoundedNumber(
+          "swapThresholdMiBPerSec",
+          custom.swapThresholdMiBPerSec,
+          HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
+          HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
+        ),
+    custom.swapRecheckMs === undefined
+      ? null
+      : validateBoundedInt(
+          "swapRecheckMs",
+          custom.swapRecheckMs,
+          HOST_ADMISSION_MIN_SWAP_RECHECK_MS,
+          HOST_ADMISSION_MAX_SWAP_RECHECK_MS,
+        ),
+  ];
+  const firstError = errors.find((error) => error !== null);
+  if (firstError !== undefined && firstError !== null) {
+    return Effect.fail(firstError);
+  }
+
+  const normalizedCustom: HostStartAdmissionCustomConfig = {
+    ...(custom.batchCap === undefined ? {} : { batchCap: custom.batchCap }),
+    ...(custom.cooldownMs === undefined ? {} : { cooldownMs: custom.cooldownMs }),
+    ...(custom.swapHoldEnabled === undefined ? {} : { swapHoldEnabled: custom.swapHoldEnabled }),
+    ...(custom.swapWindowMs === undefined ? {} : { swapWindowMs: custom.swapWindowMs }),
+    ...(custom.swapThresholdMiBPerSec === undefined
+      ? {}
+      : { swapThresholdMiBPerSec: custom.swapThresholdMiBPerSec }),
+    ...(custom.swapRecheckMs === undefined ? {} : { swapRecheckMs: custom.swapRecheckMs }),
+  };
+
+  return Effect.succeed({
+    policy: {
+      profile: standardPolicy.profile,
+      batchCap: custom.batchCap ?? standardPolicy.batchCap,
+      cooldownMs: custom.cooldownMs ?? standardPolicy.cooldownMs,
+      swapHoldEnabled: custom.swapHoldEnabled ?? standardPolicy.swapHoldEnabled,
+      swapWindowMs: custom.swapWindowMs ?? standardPolicy.swapWindowMs,
+      swapThresholdMiBPerSec:
+        custom.swapThresholdMiBPerSec ?? standardPolicy.swapThresholdMiBPerSec,
+      swapRecheckMs: custom.swapRecheckMs ?? standardPolicy.swapRecheckMs,
+    },
+    custom: normalizedCustom,
+  });
+}
+
 function roundTenth(value: number): number {
   return Math.round(value * 10) / 10;
 }
@@ -224,6 +380,9 @@ export interface HostStartAdmissionBrokerService {
     readonly runId?: RunId | null | undefined;
   }) => Effect.Effect<HostStartAdmissionStatus | undefined>;
   readonly snapshot: Effect.Effect<HostStartAdmissionSnapshot | undefined>;
+  readonly setMode: (
+    input: HostStartAdmissionModeUpdateInput,
+  ) => Effect.Effect<HostStartAdmissionSnapshot, HostStartAdmissionConfigError>;
 }
 
 const permissiveBroker: HostStartAdmissionBrokerService = {
@@ -239,6 +398,12 @@ const permissiveBroker: HostStartAdmissionBrokerService = {
   recordSwapSample: () => Effect.void,
   getHoldStatus: () => Effect.undefined,
   snapshot: Effect.undefined,
+  setMode: () =>
+    Effect.fail(
+      new HostStartAdmissionConfigError({
+        detail: "Host start admission broker is not enabled in this runtime.",
+      }),
+    ),
 };
 
 export class HostStartAdmissionBroker extends Context.Reference<HostStartAdmissionBrokerService>(
@@ -302,7 +467,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
   const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
   const hostPlatform = yield* HostProcess.Platform;
 
-  const policy: HostStartAdmissionPolicy =
+  const standardPolicy: HostStartAdmissionPolicy =
     options.policy ??
     (yield* Effect.gen(function* () {
       const descriptor = Option.isSome(serverEnvironment)
@@ -324,13 +489,20 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
       });
     }));
 
+  const fastPolicy = resolveHostAdmissionFastPolicy(standardPolicy);
+  // Every server always starts in standard mode. Live mode changes are runtime-only.
+  let activeMode: HostStartAdmissionMode = "standard";
+  let activeCustom: HostStartAdmissionCustomConfig | null = null;
+  let policy: HostStartAdmissionPolicy = standardPolicy;
+
   const sampleSwap: Effect.Effect<number | null> | undefined =
     options.sampleSwapMiBPerSec ??
-    (policy.swapHoldEnabled && Option.isSome(processRunner)
+    (standardPolicy.swapHoldEnabled && Option.isSome(processRunner)
       ? makeMacosVmStatSampler(processRunner.value)
       : undefined);
 
   const mutex = yield* Semaphore.make(1);
+  let policyChanged = yield* Deferred.make<void>();
   let batchUsed = 0;
   let batchStartedAtMs: number | null = null;
   let cooldownUntilMs: number | null = null;
@@ -438,6 +610,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     const nextEligibleAt = DateTime.formatIso(DateTime.makeUnsafe(estimatedEligibleAtMs));
     return {
       state: "held",
+      mode: activeMode,
       reason: entry.reason,
       detail: formatHoldDetail({
         reason: entry.reason,
@@ -590,7 +763,12 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         batchUsed += 1;
         admittedKeys.set(request.key, nowMs);
         if (batchUsed >= policy.batchCap) {
-          cooldownUntilMs = nowMs + policy.cooldownMs;
+          if (policy.cooldownMs > 0) {
+            cooldownUntilMs = nowMs + policy.cooldownMs;
+          } else {
+            batchUsed = 0;
+            batchStartedAtMs = null;
+          }
         }
         if (request.trackInFlight) {
           inFlightKeys.add(request.key);
@@ -632,11 +810,12 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     if (request.lane === "control" || request.lane === "owner_input") return Effect.void;
     return yield* Effect.gen(function* () {
       while (true) {
+        const signal = policyChanged;
         const decision = yield* tryAdmit(request);
         if (decision.admitted) return decision.release;
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const delayMs = Math.max(50, decision.wakeAtMs - nowMs);
-        yield* Effect.sleep(Duration.millis(delayMs));
+        yield* Effect.raceFirst(Effect.sleep(Duration.millis(delayMs)), Deferred.await(signal));
       }
     }).pipe(Effect.onInterrupt(() => cancelHeld({ key: request.key })));
   });
@@ -677,64 +856,145 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     );
   });
 
+  // Untraced: called inside already-traced snapshot and setMode operations while holding mutex.
+  const buildSnapshotLocked = Effect.fnUntraced(function* (nowMs: number) {
+    yield* advanceState(nowMs, false);
+    const swapAvg = policy.swapHoldEnabled ? currentSwapAverage(nowMs) : null;
+    let holdReason: HostStartAdmissionHoldReason | null = null;
+    let nextEligibleAtMs: number | null = null;
+
+    if (policy.swapHoldEnabled && swapHoldUntilMs !== null && nowMs < swapHoldUntilMs) {
+      holdReason = "macos_swap_hold";
+      nextEligibleAtMs = swapHoldUntilMs;
+    } else if (
+      policy.swapHoldEnabled &&
+      swapAvg !== null &&
+      swapAvg > policy.swapThresholdMiBPerSec
+    ) {
+      holdReason = "macos_swap_hold";
+      nextEligibleAtMs = nowMs + policy.swapRecheckMs;
+    } else if (cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
+      holdReason = "batch_cooldown";
+      nextEligibleAtMs = cooldownUntilMs;
+    }
+
+    const nextEligibleAt =
+      nextEligibleAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(nextEligibleAtMs));
+
+    return {
+      profile: policy.profile,
+      mode: activeMode,
+      custom: activeMode === "custom" ? activeCustom : null,
+      batchCap: policy.batchCap,
+      batchUsed,
+      cooldownMs: policy.cooldownMs,
+      defaultBatchCap: standardPolicy.batchCap,
+      defaultCooldownMs: standardPolicy.cooldownMs,
+      fastBatchCap: fastPolicy.batchCap,
+      fastCooldownMs: fastPolicy.cooldownMs,
+      activeStarts: inFlightKeys.size,
+      state: holdReason === null ? "open" : "held",
+      holdReason,
+      detail:
+        holdReason === null || nextEligibleAt === null
+          ? null
+          : formatHoldDetail({
+              reason: holdReason,
+              nextEligibleAt,
+              policy,
+              swapAverageMiBPerSec: swapAvg,
+            }),
+      nextEligibleAt,
+      queueDepth: heldQueue.size,
+      swapHoldEnabled: policy.swapHoldEnabled,
+      ...(policy.swapHoldEnabled
+        ? {
+            swapWindowMs: policy.swapWindowMs,
+            swapThresholdMiBPerSec: policy.swapThresholdMiBPerSec,
+            swapRecheckMs: policy.swapRecheckMs,
+            swapAverageMiBPerSec: swapAvg === null ? null : roundTenth(swapAvg),
+          }
+        : {}),
+    } satisfies HostStartAdmissionSnapshot;
+  });
+
   const snapshot = mutex.withPermits(1)(
     Effect.gen(function* () {
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      yield* advanceState(nowMs, false);
-      const swapAvg = policy.swapHoldEnabled ? currentSwapAverage(nowMs) : null;
-      let holdReason: HostStartAdmissionHoldReason | null = null;
-      let nextEligibleAtMs: number | null = null;
-
-      if (policy.swapHoldEnabled && swapHoldUntilMs !== null && nowMs < swapHoldUntilMs) {
-        holdReason = "macos_swap_hold";
-        nextEligibleAtMs = swapHoldUntilMs;
-      } else if (
-        policy.swapHoldEnabled &&
-        swapAvg !== null &&
-        swapAvg > policy.swapThresholdMiBPerSec
-      ) {
-        holdReason = "macos_swap_hold";
-        nextEligibleAtMs = nowMs + policy.swapRecheckMs;
-      } else if (cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
-        holdReason = "batch_cooldown";
-        nextEligibleAtMs = cooldownUntilMs;
-      }
-
-      const nextEligibleAt =
-        nextEligibleAtMs === null
-          ? null
-          : DateTime.formatIso(DateTime.makeUnsafe(nextEligibleAtMs));
-
-      return {
-        profile: policy.profile,
-        batchCap: policy.batchCap,
-        batchUsed,
-        cooldownMs: policy.cooldownMs,
-        state: holdReason === null ? "open" : "held",
-        holdReason,
-        detail:
-          holdReason === null || nextEligibleAt === null
-            ? null
-            : formatHoldDetail({
-                reason: holdReason,
-                nextEligibleAt,
-                policy,
-                swapAverageMiBPerSec: swapAvg,
-              }),
-        nextEligibleAt,
-        queueDepth: heldQueue.size,
-        swapHoldEnabled: policy.swapHoldEnabled,
-        ...(policy.swapHoldEnabled
-          ? {
-              swapWindowMs: policy.swapWindowMs,
-              swapThresholdMiBPerSec: policy.swapThresholdMiBPerSec,
-              swapRecheckMs: policy.swapRecheckMs,
-              swapAverageMiBPerSec: swapAvg === null ? null : roundTenth(swapAvg),
-            }
-          : {}),
-      } satisfies HostStartAdmissionSnapshot;
+      return yield* buildSnapshotLocked(nowMs);
     }),
   );
+
+  const setMode = Effect.fn("HostStartAdmissionBroker.setMode")(function* (
+    input: HostStartAdmissionModeUpdateInput,
+  ): Effect.fn.Return<HostStartAdmissionSnapshot, HostStartAdmissionConfigError> {
+    const resolved = yield* resolveHostAdmissionPolicyForMode({
+      standardPolicy,
+      mode: input.mode,
+      custom: input.custom,
+    });
+    return yield* mutex.withPermits(1)(
+      Effect.gen(function* () {
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        yield* advanceState(nowMs, false);
+
+        activeMode = input.mode;
+        activeCustom = resolved.custom;
+        policy = resolved.policy;
+
+        if (!policy.swapHoldEnabled) {
+          swapHoldUntilMs = null;
+        } else if (swapHoldUntilMs !== null) {
+          swapHoldUntilMs = Math.min(swapHoldUntilMs, nowMs + policy.swapRecheckMs);
+        }
+
+        if (cooldownUntilMs !== null) {
+          if (policy.cooldownMs === 0) {
+            cooldownUntilMs = null;
+            batchUsed = 0;
+            batchStartedAtMs = null;
+          } else if (batchUsed < policy.batchCap) {
+            cooldownUntilMs = null;
+          } else {
+            cooldownUntilMs = Math.min(cooldownUntilMs, nowMs + policy.cooldownMs);
+          }
+        } else if (batchUsed >= policy.batchCap) {
+          if (policy.cooldownMs === 0) {
+            batchUsed = 0;
+            batchStartedAtMs = null;
+          } else {
+            const targetEnd = (batchStartedAtMs ?? nowMs) + policy.cooldownMs;
+            if (targetEnd <= nowMs) {
+              batchUsed = 0;
+              batchStartedAtMs = null;
+            } else {
+              cooldownUntilMs = targetEnd;
+            }
+          }
+        }
+
+        for (const entry of heldQueue.values()) {
+          if (entry.reason === "batch_cooldown") {
+            entry.wakeAtMs =
+              cooldownUntilMs === null
+                ? Math.min(entry.wakeAtMs, nowMs)
+                : Math.min(entry.wakeAtMs, cooldownUntilMs);
+          } else if (entry.reason === "macos_swap_hold") {
+            entry.wakeAtMs =
+              !policy.swapHoldEnabled || swapHoldUntilMs === null
+                ? Math.min(entry.wakeAtMs, nowMs)
+                : Math.min(entry.wakeAtMs, swapHoldUntilMs);
+          }
+        }
+
+        const previousSignal = policyChanged;
+        policyChanged = yield* Deferred.make<void>();
+        yield* Deferred.succeed(previousSignal, undefined);
+
+        return yield* buildSnapshotLocked(nowMs);
+      }),
+    );
+  });
 
   return {
     enabled: true,
@@ -744,6 +1004,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     recordSwapSample,
     getHoldStatus,
     snapshot,
+    setMode,
   } satisfies HostStartAdmissionBrokerService;
 });
 

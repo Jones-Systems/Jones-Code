@@ -4279,9 +4279,10 @@
     },
     {
       "id": "host-start-admission",
-      "scope": "Shared destination-owned host start admission broker, batch cooldown, macOS swap hold, reserved control/owner lanes, and MCP hold-status contracts.",
+      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI.",
       "tests": [
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "apps/server/src/jones/hostAdmission/tools.test.ts",
         "packages/contracts/src/jones/hostStartAdmission.test.ts"
       ]
     },

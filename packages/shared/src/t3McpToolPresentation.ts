@@ -449,6 +449,14 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
+  t3_host_start_admission_read: tool(
+    ["Read", "Reading", "Read", "thread spawn mode"],
+    "environment-read",
+  ),
+  t3_host_start_admission_set: tool(
+    ["Set", "Setting", "Set", "thread spawn mode"],
+    "environment-update",
+  ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
   t3_thread_launch: tool(["Launch", "Launching", "Launched", "a project thread"], "thread-create"),

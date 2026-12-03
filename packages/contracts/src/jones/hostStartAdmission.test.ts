@@ -5,7 +5,11 @@ import {
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadReadResult,
 } from "../orchestratorMcp.ts";
-import { HostStartAdmissionSnapshot, HostStartAdmissionStatus } from "./hostStartAdmission.ts";
+import {
+  HostStartAdmissionModeUpdateInput,
+  HostStartAdmissionSnapshot,
+  HostStartAdmissionStatus,
+} from "./hostStartAdmission.ts";
 
 describe("host start admission MCP contracts", () => {
   it("decodes optional hostAdmission status without breaking existing delegate_task payloads", () => {
@@ -141,5 +145,36 @@ describe("host start admission MCP contracts", () => {
         },
       }).hostAdmission?.reason,
     ).toBe("batch_cooldown");
+  });
+
+  it("validates standard, fast, and bounded custom mode update inputs", () => {
+    const decodeUpdate = Schema.decodeUnknownSync(HostStartAdmissionModeUpdateInput);
+    expect(decodeUpdate({ mode: "standard" })).toEqual({ mode: "standard" });
+    expect(decodeUpdate({ mode: "fast" })).toEqual({ mode: "fast" });
+    expect(
+      decodeUpdate({
+        mode: "custom",
+        custom: {
+          batchCap: 25,
+          cooldownMs: 3_000,
+          swapHoldEnabled: false,
+          swapThresholdMiBPerSec: 250,
+        },
+      }),
+    ).toEqual({
+      mode: "custom",
+      custom: {
+        batchCap: 25,
+        cooldownMs: 3_000,
+        swapHoldEnabled: false,
+        swapThresholdMiBPerSec: 250,
+      },
+    });
+
+    expect(() => decodeUpdate({ mode: "custom", custom: { batchCap: 0 } })).toThrow();
+    expect(() => decodeUpdate({ mode: "custom", custom: { batchCap: 101 } })).toThrow();
+    expect(() => decodeUpdate({ mode: "custom", custom: { cooldownMs: -1 } })).toThrow();
+    expect(() => decodeUpdate({ mode: "custom", custom: { cooldownMs: 300_001 } })).toThrow();
+    expect(() => decodeUpdate({ mode: "custom", custom: { swapThresholdMiBPerSec: 5 } })).toThrow();
   });
 });

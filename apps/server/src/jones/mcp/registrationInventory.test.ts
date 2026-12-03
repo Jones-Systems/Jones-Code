@@ -17,6 +17,7 @@ const jonesRegistrations = [
   "OrganizationMetadataRegistrationLive",
   "ProviderUsageLimitsRegistrationLive",
   "layerStorageCleanupReportToolkit",
+  "layerHostStartAdmissionToolkit",
   "SettlementRestoreRegistrationLive",
   "RemoteAdmissionCancel.toolkit",
   "RequestManagementMcp.toolkit",

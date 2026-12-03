@@ -17,6 +17,7 @@ import { refreshItems as dependencyRefreshItems } from "./jones/orchestration/sh
 import { createShellDeliveryGuard } from "./jones/orchestration/shellDelivery.ts";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
 import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
+import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
 import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts";
 import { makeCompactVisitCompatibility } from "./jones/compactThreadVisits/compatibility.ts";
 import { AgentToolsListError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
@@ -1760,6 +1761,7 @@ export const layerWsRpc = (
         }),
       );
       const tokenAccounting = yield* TokenAccountingService.TokenAccountingService;
+      const hostStartAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -2240,6 +2242,9 @@ export const layerWsRpc = (
         ...retainedHandlers,
         [WS_METHODS.pullRequestsCiStatus]: (input) => pullRequests.ciStatus(input),
         [WS_METHODS.serverReadTokenAccounting]: (_input) => tokenAccounting.read,
+        [WS_METHODS.serverGetHostStartAdmission]: (_input) =>
+          hostStartAdmission.snapshot.pipe(Effect.map((value) => value ?? null)),
+        [WS_METHODS.serverSetHostStartAdmissionMode]: (input) => hostStartAdmission.setMode(input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           isQueueDispatchCommand(command)
             ? Effect.annotateCurrentSpan({
