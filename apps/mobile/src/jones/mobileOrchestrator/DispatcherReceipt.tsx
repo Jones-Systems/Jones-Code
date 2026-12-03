@@ -59,10 +59,12 @@ export function DispatcherReceipt(props: {
     receipt.waitingForInput && !failed
       ? gt("Dispatcher needs your input")
       : dispatcherStatus(receipt.status, receipt.beforeStart, gt);
+  const recoveryRunId = recovery?.runId;
+  const receiptRunId = receipt.run?.id;
   const failure =
     receipt.failure ??
     dispatcherProviderFailure(receipt.run, [], props.thread.source).reason ??
-    (recovery?.runId === receipt.run?.id ? recovery?.failure?.message : undefined);
+    (recoveryRunId === receiptRunId ? recovery?.failure?.message : undefined);
   const destinations = recovery?.destinations ?? [];
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
