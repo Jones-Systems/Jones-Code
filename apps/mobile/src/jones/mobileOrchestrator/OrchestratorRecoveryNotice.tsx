@@ -18,6 +18,7 @@ export function OrchestratorRecoveryNotice(props: {
   readonly detail?: string;
   readonly actions: ReadonlyArray<RecoveryAction>;
   readonly children?: ReactNode;
+  readonly onOpen?: () => void;
   readonly dismissDisabled?: boolean;
   readonly onDismiss: () => void;
 }) {
@@ -27,11 +28,19 @@ export function OrchestratorRecoveryNotice(props: {
     <View className="gap-2 rounded-2xl bg-grouped-card p-3">
       <View className="flex-row items-start gap-2">
         <Pressable
-          accessibilityRole={props.text ? "button" : undefined}
-          accessibilityState={props.text ? { expanded } : undefined}
-          accessibilityHint={props.text ? gt("Show or hide the full message") : undefined}
+          accessibilityRole={props.onOpen || props.text ? "button" : undefined}
+          accessibilityState={!props.onOpen && props.text ? { expanded } : undefined}
+          accessibilityHint={
+            props.onOpen
+              ? gt("Open the clarification")
+              : props.text
+                ? gt("Show or hide the full message")
+                : undefined
+          }
           className="min-w-0 flex-1 gap-1"
-          onPress={props.text ? () => setExpanded((current) => !current) : undefined}
+          onPress={
+            props.onOpen ?? (props.text ? () => setExpanded((current) => !current) : undefined)
+          }
         >
           <Text accessibilityLiveRegion="polite" className="font-t3-medium text-foreground">
             {props.title}
