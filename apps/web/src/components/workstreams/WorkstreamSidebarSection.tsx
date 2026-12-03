@@ -190,9 +190,7 @@ function ThreadWindowFooter({
         aria-hidden
         className={`size-2.5 shrink-0 ${expanded ? "rotate-180" : ""}`}
       />
-      {expanded
-        ? gt("Show fewer")
-        : gt("Show {count} more", { count: overflowCount })}
+      {expanded ? gt("Show fewer") : gt("Show {count} more", { count: overflowCount })}
     </button>
   );
 }
