@@ -30,11 +30,15 @@
   ],
   "hookPaths": [
     "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
+    "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
     "apps/web/src/pendingUserInput.ts",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx",
+    "apps/mobile/src/features/threads/QuestionAnswerHistory.tsx",
     "apps/mobile/src/features/threads/QuestionAttachments.tsx",
     "apps/mobile/src/state/use-selected-thread-requests.ts",
-    "apps/web/src/components/chat/usePendingThreadRequests.ts"
+    "apps/web/src/components/chat/usePendingThreadRequests.ts",
+    "packages/client-runtime/src/work-log/userInput.ts",
+    "packages/client-runtime/src/work-log/userInput.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [
