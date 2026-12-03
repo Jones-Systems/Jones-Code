@@ -3017,6 +3017,11 @@
     {
       "id": "jones-question-answer-field",
       "tests": [
+        "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
+        "apps/mobile/src/state/use-selected-thread-requests.test.tsx",
+        "apps/mobile/src/features/threads/PendingUserInputCard.test.tsx",
+        "apps/mobile/src/features/threads/composerSendPresentation.test.ts",
+        "apps/mobile/src/state/thread-task-permissions.test.ts",
         "apps/mobile/src/jones/questionAnswer/composerDispatch.test.ts",
         "apps/mobile/src/jones/questionAnswer/composerLayout.test.ts",
         "apps/web/src/jones/questionAnswer/QuestionAnswerCard.browser.test.tsx",
@@ -3035,6 +3040,7 @@
         "apps/web/src/jones/questionAnswer/displacedAnswer.test.ts"
       ],
       "commands": [
+        "cd apps/mobile && vp test run --project unit --project react src/jones/questionAnswer/requestSelection.test.ts src/state/use-selected-thread-requests.test.tsx src/features/threads/PendingUserInputCard.test.tsx src/features/threads/composerSendPresentation.test.ts src/state/thread-task-permissions.test.ts --maxWorkers=1 --no-file-parallelism",
         "cd apps/web && vp test run src/reactCompilerCoverage.test.ts --project unit --maxWorkers=1 -t 'compiles apps/web/src/jones/questionAnswer/'",
         "cd apps/web && vp test run src/jones/questionAnswer/QuestionAnswerCard.browser.test.tsx src/jones/questionAnswer/QuestionAnswerInteractions.browser.test.tsx src/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx src/jones/questionAnswer/ComposerPendingUserInputPanel.permissions.browser.test.tsx --project browser --maxWorkers=1",
         "vp test run apps/web/src/jones/questionAnswer/questionAnswerCard.test.ts apps/web/src/components/chat/workspaceFileDrop.test.ts apps/web/src/pendingUserInput.test.ts apps/web/src/composer-logic.test.ts apps/web/src/components/chat/composerSubmission.test.ts apps/web/src/components/chat/composerTypingGuard.test.ts apps/web/src/questionAttachments.test.ts apps/web/src/components/ChatView.logic.test.ts apps/mobile/src/jones/questionAnswer/composerDispatch.test.ts apps/mobile/src/jones/questionAnswer/composerLayout.test.ts --maxWorkers=1",

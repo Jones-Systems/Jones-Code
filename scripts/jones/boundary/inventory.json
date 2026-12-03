@@ -398,6 +398,7 @@
     "apps/mobile/src/features/threads/pending-thread-feed.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/threads/pending-thread-feed.ts": "hook",
     "apps/mobile/src/features/threads/pendingUserInputLayout.test.ts": "upstream-deleted",
+    "apps/mobile/src/features/threads/pendingUserInputLayout.ts": "accepted-shared",
     "apps/mobile/src/features/threads/projectThreadCreationValidation.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/threads/projectThreadCreationValidation.ts": "accepted-shared",
     "apps/mobile/src/features/threads/projectThreadStartLatch.test.ts": "jones-owned",

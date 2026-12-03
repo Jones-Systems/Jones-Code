@@ -716,13 +716,13 @@ describe("mobile task permissions", () => {
     const requests = useSelectedThreadRequests();
     expect(requests.activePendingUserInputAnswers).toEqual({ language: "TypeScript" });
     state.grantedEnvironments.delete("secondary");
-    await requests.onSubmitUserInput();
+    await requests.onSubmitUserInput(requestId);
     expect(state.answer).not.toHaveBeenCalled();
     expect(useSelectedThreadRequests().activePendingUserInputAnswers).toEqual({
       language: "TypeScript",
     });
     state.grantedEnvironments.add("secondary");
-    await requests.onSubmitUserInput();
+    await requests.onSubmitUserInput(requestId);
     expect(state.answer).toHaveBeenCalledWith({
       environmentId: "secondary",
       input: { threadId: "thread", requestId: "input", answers: { language: "TypeScript" } },
@@ -826,7 +826,7 @@ describe("mobile task permissions", () => {
       "TypeScript",
     );
     expect(state.answer).not.toHaveBeenCalled();
-    await useSelectedThreadRequests().onSubmitUserInput();
+    await useSelectedThreadRequests().onSubmitUserInput(RuntimeRequestId.make("quick-multi"));
     expect(state.answer).toHaveBeenCalledWith(
       expect.objectContaining({
         input: expect.objectContaining({ answers: { language: ["TypeScript"] } }),

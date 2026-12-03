@@ -151,7 +151,10 @@ import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
-import { resolveQuestionAwareDispatchMode } from "../jones/questionAnswer/composerDispatch";
+import {
+  liveInputForcesQueue,
+  resolveQuestionAwareDispatchMode,
+} from "../jones/questionAnswer/composerDispatch";
 import * as Effect from "effect/Effect";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 
@@ -1192,7 +1195,12 @@ export function useThreadComposerState(input: {
           },
     composerDraftKey,
     followUpBehavior,
-    canSteerActiveTurn,
+    canSteerActiveTurn:
+      canSteerActiveTurn &&
+      !liveInputForcesQueue(
+        activeThreadBusy,
+        selectedThreadProjection?.projection.runtimeRequests ?? [],
+      ),
     queueHeld,
     resumableRunId,
     canResume,

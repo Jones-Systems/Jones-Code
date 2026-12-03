@@ -1,17 +1,26 @@
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { act } from "react";
+import { RegistryContext } from "@effect/atom-react";
+import { Gesture } from "react-native-gesture-handler";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { PendingUserInput } from "../../lib/threadActivity";
 
+interface TestPan {
+  end?: (event: { translationX: number; translationY: number }, success: boolean) => void;
+  down?: (event: { changedTouches: Array<{ absoluteX: number }> }, state: { fail(): void }) => void;
+  blocked?: TestPan;
+}
+
 const harness = vi.hoisted(() => ({
+  pan: null as TestPan | null,
   navigate: [] as Array<[string, object | undefined]>,
   openedUrls: [] as string[],
 }));
 
-type Children = { children?: ReactNode };
+type Children = { children?: ReactNode; accessibilityElementsHidden?: boolean };
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
@@ -24,7 +33,11 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-reanimated", () => {
   const animation = { duration: () => ({ easing: () => ({}) }) };
   return {
-    default: { View: ({ children }: Children) => <div>{children}</div> },
+    default: {
+      View: ({ children, accessibilityElementsHidden }: Children) => (
+        <div hidden={accessibilityElementsHidden}>{children}</div>
+      ),
+    },
     Easing: { out: () => () => 0, cubic: () => 0 },
     FadeInUp: animation,
     FadeOutDown: animation,
@@ -36,7 +49,52 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: Children) => <span>{children}</span>,
 }));
-vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
+vi.mock("../../components/ui/ControlPill", () => ({
+  ControlPill: (props: {
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      aria-label={props.accessibilityLabel}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    />
+  ),
+}));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (callback: (...args: number[]) => void, ...args: number[]) => callback(...args),
+}));
+vi.mock("react-native-gesture-handler", () => ({
+  Gesture: {
+    Pan: () => {
+      const pan: TestPan = {};
+      const gesture = Object.assign(pan, {
+        activeOffsetX: () => gesture,
+        failOffsetY: () => gesture,
+        maxPointers: () => gesture,
+        onEnd: (end: TestPan["end"]) => {
+          pan.end = end;
+          return gesture;
+        },
+        onTouchesDown: (down: TestPan["down"]) => {
+          pan.down = down;
+          return gesture;
+        },
+        blocksExternalGesture: (external: TestPan) => {
+          pan.blocked = external;
+          return gesture;
+        },
+      });
+      return gesture;
+    },
+  },
+  GestureDetector: ({ children, gesture }: Children & { gesture: TestPan }) => {
+    harness.pan = gesture;
+    return <div>{children}</div>;
+  },
+}));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("./QuestionAttachments", () => ({ QuestionAttachments: () => null }));
 vi.mock("../files/FileMarkdownPreview", () => ({
@@ -69,9 +127,13 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 import { PendingUserInputCard, type PendingUserInputCardProps } from "./PendingUserInputCard";
+import { QueueThreadPanContext } from "../../jones/questionAnswer/RequestPager";
+import { useInputRequestSelection } from "../../jones/questionAnswer/requestSelection";
+import { appAtomRegistry } from "../../state/atom-registry";
 
 function setup(questionMarkdown: string, overrides: Partial<PendingUserInputCardProps> = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.pan = null;
   harness.navigate = [];
   harness.openedUrls = [];
 
@@ -192,4 +254,105 @@ it("advances after the request owner selects the literal option value and keeps 
     "ThreadFile",
     { environmentId: "env-1", threadId: "thread-1", path: ["docs", "next.md"] },
   ]);
+});
+
+it("renders no pager for a single pending Input", () => {
+  using screen = setup("One request");
+  expect(screen.container.querySelector('[aria-label="Next"]')).toBeNull();
+  expect(screen.container.querySelector('[aria-label="Previous"]')).toBeNull();
+  expect(harness.pan).toBeNull();
+});
+
+it("pages in both swipe directions and with accessible controls, clamping at both bounds", () => {
+  using _base = setup("unused");
+  const requests = ["first", "second", "third"].map((id) => ({
+    requestId: id as RuntimeRequestId,
+    responseCapability: "live" as const,
+    dismissible: false,
+    createdAt: "2026-11-29T00:00:00.000Z",
+    questions: [
+      {
+        id: "question",
+        header: id,
+        question: id,
+        options: [],
+        allowCustomAnswer: false,
+        multiSelect: false,
+      },
+    ],
+  }));
+  const environmentId = "pager-env" as EnvironmentId;
+  const threadId = "pager-thread" as ThreadId;
+  const queuePan = Gesture.Pan();
+  function Cards() {
+    const selection = useInputRequestSelection({ environmentId, id: threadId }, requests);
+    const active = requests.find((request) => request.requestId === selection.requestId)!;
+    return (
+      <PendingUserInputCard
+        environmentId={environmentId}
+        threadId={threadId}
+        workspaceRoot="/repo"
+        canOperateThread
+        pendingUserInput={active}
+        pager={selection.pager}
+        maxHeight={{ value: 400 } as never}
+        cardProgress={{ value: 1, set: () => {} } as never}
+        cardCoverage={{ value: 0, set: () => {} } as never}
+        collapsed={false}
+        expandedInFlow
+        onToggleCollapsed={() => {}}
+        drafts={{}}
+        answers={null}
+        respondingUserInputId={null}
+        onSelectOption={() => undefined}
+        onChangeCustomAnswer={() => {}}
+        onSubmit={async () => {}}
+        onDismiss={async () => {}}
+      />
+    );
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _mount = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  act(() =>
+    root.render(
+      <RegistryContext value={appAtomRegistry}>
+        <QueueThreadPanContext value={queuePan}>
+          <Cards />
+        </QueueThreadPanContext>
+      </RegistryContext>,
+    ),
+  );
+  const previous = () => container.querySelector<HTMLButtonElement>('[aria-label="Previous"]')!;
+  const next = () => container.querySelector<HTMLButtonElement>('[aria-label="Next"]')!;
+  const swipe = (translationX: number, translationY = 0, success = true) =>
+    act(() => harness.pan?.end?.({ translationX, translationY }, success));
+
+  expect(container.textContent).toContain("1 of 3");
+  expect(previous().disabled).toBe(true);
+  expect(next().disabled).toBe(false);
+  expect(harness.pan?.blocked).toBe(queuePan);
+
+  const fail = vi.fn();
+  harness.pan?.down?.({ changedTouches: [{ absoluteX: 23 }] }, { fail });
+  harness.pan?.down?.({ changedTouches: [{ absoluteX: 24 }] }, { fail });
+  expect(fail).toHaveBeenCalledTimes(1);
+  swipe(-90);
+  swipe(10);
+  swipe(22, 80);
+  swipe(90, 0, false);
+  expect(container.textContent).toContain("1 of 3");
+  swipe(90);
+  expect(container.textContent).toContain("2 of 3");
+  expect(container.textContent).toContain("second");
+  act(() => next().click());
+  expect(container.textContent).toContain("3 of 3");
+  expect(next().disabled).toBe(true);
+  swipe(90);
+  expect(container.textContent).toContain("3 of 3");
+  swipe(-90);
+  expect(container.textContent).toContain("2 of 3");
+  act(() => previous().click());
+  expect(container.textContent).toContain("1 of 3");
+  expect(previous().disabled).toBe(true);
 });
