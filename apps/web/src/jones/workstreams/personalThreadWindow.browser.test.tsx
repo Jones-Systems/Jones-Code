@@ -27,7 +27,7 @@ const alphaId = "thread-window-browser-alpha";
 const betaId = "thread-window-browser-beta";
 const at = "2026-11-16T12:00:00.000Z";
 
-function fixture(betaCount = 5) {
+function fixture(betaCount = 5, withPins = false) {
   const keys = [
     ...[alphaId, betaId].flatMap((id) => [
       personalGroupCollapsedKey(id),
@@ -56,7 +56,11 @@ function fixture(betaCount = 5) {
     );
   const alpha = makeThreads("Alpha", 13);
   const beta = makeThreads("Beta", betaCount);
-  const unassigned = makeThreads("Unassigned", 7);
+  const unassigned = makeThreads("Unassigned", 7).map((thread, index) =>
+    withPins && index >= 5
+      ? { ...thread, pinnedAt: at, pinOrderKey: index === 6 ? "m" : "t" }
+      : thread,
+  );
   const threads = [...alpha, ...beta, ...unassigned];
   const initial: PersonalWorkstreamsState = {
     workstreams: [
@@ -414,5 +418,32 @@ describe("personal Workstream thread windows", () => {
       [...setup.alpha.slice(0, 10), currentThread, ...setup.beta],
     );
     expect(setup.unexpectedMutation).not.toHaveBeenCalled();
+  });
+
+  it("applies the Unassigned window after pin ordering and expands both render and traversal", async () => {
+    using setup = fixture(5, true);
+    const ordered = [setup.unassigned[6]!, setup.unassigned[5]!, ...setup.unassigned.slice(0, 5)];
+    await using screen = await render(<Sidebar setup={setup} />);
+    const unassigned = section(screen.container, null);
+    const assertWindow = async (count: number) => {
+      await vi.waitFor(() => {
+        const displayed = ids(ordered.slice(0, count));
+        expect(rowIds(unassigned)).toEqual(displayed);
+        for (const kind of ["visible", "traversal"]) {
+          const output = screen.container.querySelector(`[data-window-${kind}]`)!;
+          expect(JSON.parse(output.textContent!).slice(0, count + 1)).toEqual([
+            ...displayed,
+            setup.alpha[0]!.id,
+          ]);
+        }
+      });
+    };
+    await assertWindow(5);
+    await userEvent.click(showMore("Unassigned", 2));
+    await assertWindow(7);
+    await userEvent.click(showFewer("Unassigned", 5));
+    await assertWindow(5);
+    await chooseLimit("Unassigned", 10);
+    await assertWindow(7);
   });
 });

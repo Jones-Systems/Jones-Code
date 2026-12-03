@@ -1,6 +1,10 @@
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
+  sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
+} from "@t3tools/client-runtime/state/thread-sort";
+import {
   groupPersonalThreads,
   type PersonalWorkstreamsState,
   personalThreadKey,
@@ -57,7 +61,7 @@ export function formatPersonalThreadCount(total: number) {
   return `${total} ${total === 1 ? "thread" : "threads"}`;
 }
 
-/** Named Workstreams own their pinned and working members; the other shelves keep unassigned rows. */
+/** Workstreams and Unassigned own all pins; the Working shelf keeps its unassigned rows. */
 export function personalSidebarRoster(
   state: PersonalWorkstreamsState,
   partition: {
@@ -67,23 +71,46 @@ export function personalSidebarRoster(
   },
   keepsAwakeMemberUnassigned: (thread: EnvironmentThreadShell) => boolean = () => false,
 ) {
-  // Assigned pins follow the sorted active rows in the rendered lane.
-  const candidates = [
-    ...partition.activeThreads,
-    ...partition.pinnedThreads,
-    ...partition.workingThreads,
-  ];
-  const { workstreamIdByThreadKey } = groupPersonalThreads(state, candidates);
+  const { workstreamIdByThreadKey } = groupPersonalThreads(state, partition.workingThreads);
   const assigned = (thread: EnvironmentThreadShell) =>
     workstreamIdByThreadKey.has(personalThreadKey(thread)) || keepsAwakeMemberUnassigned(thread);
-  const activeKeys = new Set(partition.activeThreads.map(personalThreadKey));
   return {
-    pinnedThreads: partition.pinnedThreads.filter((thread) => !assigned(thread)),
-    activeThreads: candidates.filter(
-      (thread) => assigned(thread) || activeKeys.has(personalThreadKey(thread)),
-    ),
+    pinnedThreads: [],
+    activeThreads: [
+      ...partition.activeThreads,
+      ...partition.pinnedThreads,
+      ...partition.workingThreads.filter(assigned),
+    ],
     workingThreads: partition.workingThreads.filter((thread) => !assigned(thread)),
   };
+}
+
+export function orderPersonalUnassignedThreads<
+  T extends Pick<
+    EnvironmentThreadShell,
+    | "id"
+    | "environmentId"
+    | "createdAt"
+    | "unsettledAt"
+    | "activeOrderKey"
+    | "pinnedAt"
+    | "pinOrderKey"
+  >,
+>(threads: readonly T[]): T[] {
+  const pins: T[] = [];
+  const keyless: T[] = [];
+  const arranged: T[] = [];
+  for (const thread of threads) {
+    if (thread.pinnedAt != null) pins.push(thread);
+    else if (thread.activeOrderKey == null) keyless.push(thread);
+    else arranged.push(thread);
+  }
+  // Older manual moves can have leading-tier keys. They still follow truly keyless arrivals.
+  return [
+    ...sortPinnedThreadsByOrderKey(pins),
+    ...sortActiveThreadsByOrderKey(keyless),
+    ...sortActiveThreadsByOrderKey(arranged),
+  ];
 }
 
 export function personalSidebarSummaryThreads(

@@ -279,9 +279,13 @@ async function withSidebar(
     [...screen.container.querySelectorAll<HTMLElement>("[data-personal-thread]")].map(
       (row) => JSON.parse(row.dataset.personalThread!)[1] as string,
     );
-  await vi.waitFor(() => expect(rows()).toHaveLength(activeOrderFixture ? threadIds.length : 8), {
-    timeout: 8000,
-  });
+  await vi.waitFor(
+    () =>
+      expect(rows()).toHaveLength(
+        activeOrderFixture ? threadIds.length : 8 + Number(pinnedFixture),
+      ),
+    { timeout: 8000 },
+  );
   const visit = async (id: string) =>
     router.navigate({
       to: "/$environmentId/$threadId",
@@ -576,29 +580,28 @@ it("steps from the open thread's former position when it starts working and its 
   );
 });
 
-it("shows assigned pinned members once inside Workstreams above the remaining pinned shelf", async () => {
+it("shows each pin once in its lane and starts traversal with the Unassigned pin", async () => {
   await withSidebar(
     async ({ rows, visit, step, router }) => {
-      expect(rows()).toHaveLength(8);
-      const header = document.querySelector("[data-personal-workstreams-header]")!;
+      expect(rows()).toHaveLength(9);
+      expect(rows()[0]).toBe("loose-pin");
       const findPin = () =>
-        [...document.querySelectorAll<HTMLElement>("li[data-thread-item]")].find((row) =>
+        [...document.querySelectorAll<HTMLElement>("li[data-thread-item]")].filter((row) =>
           row.dataset.threadItem?.includes("loose-pin"),
         );
-      await vi.waitFor(() => expect(findPin()).toBeDefined());
-      const pinRow = findPin()!;
+      await vi.waitFor(() => expect(findPin()).toHaveLength(1));
       expect(
-        header.compareDocumentPosition(pinRow) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(document.querySelectorAll("[data-personal-thread]")).toHaveLength(8);
+        findPin()[0]!.closest("[data-native-workstream]")?.getAttribute("data-native-workstream"),
+      ).toBe("null");
+      expect(document.querySelector('[data-testid="sidebar-pinned-header"]')).toBeNull();
       await expect
         .element(page.getByRole("button", { name: "Show 2 more threads in alpha", exact: true }))
         .toBeVisible();
-      await visit(rows().at(-1)!);
-      await step("next", "loose-pin");
+      await visit("loose-pin");
+      await step("next", rows()[1]!);
       await userEvent.keyboard("{Meta>}1{/Meta}");
       await vi.waitFor(() =>
-        expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${rows()[0]}`),
+        expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/loose-pin`),
       );
     },
     { pinnedFixture: true },

@@ -239,7 +239,9 @@ function run(
 
 export interface FakeThread {
   readonly projectId?: ProjectId;
+  readonly createdAt?: OrchestrationV2ThreadShell["createdAt"];
   readonly pinnedAt?: OrchestrationV2ThreadShell["pinnedAt"];
+  readonly pinOrderKey?: OrchestrationV2ThreadShell["pinOrderKey"];
   readonly activeOrderKey?: OrchestrationV2ThreadShell["activeOrderKey"];
   readonly snoozedUntil?: OrchestrationV2ThreadShell["snoozedUntil"];
   readonly lastSnoozeWakeAt?: OrchestrationV2ThreadShell["lastSnoozeWakeAt"];
@@ -340,6 +342,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const settled = thread.settled || thread.olderSettled;
   return {
     ...(thread.pinnedAt === undefined ? {} : { pinnedAt: thread.pinnedAt }),
+    ...(thread.pinOrderKey === undefined ? {} : { pinOrderKey: thread.pinOrderKey }),
     ...(thread.activeOrderKey === undefined ? {} : { activeOrderKey: thread.activeOrderKey }),
     ...(thread.snoozedUntil === undefined ? {} : { snoozedUntil: thread.snoozedUntil }),
     ...(thread.lastSnoozeWakeAt === undefined ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
@@ -375,7 +378,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     hasActionableProposedPlan: false,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
-    createdAt: AT,
+    createdAt: thread.createdAt ?? AT,
     updatedAt: AT,
     archivedAt: null,
     settledOverride: settled ? "settled" : null,
@@ -399,6 +402,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
   return {
     thread: {
       ...(shell.pinnedAt === undefined ? {} : { pinnedAt: shell.pinnedAt }),
+      ...(shell.pinOrderKey === undefined ? {} : { pinOrderKey: shell.pinOrderKey }),
       ...(shell.snoozedUntil === undefined ? {} : { snoozedUntil: shell.snoozedUntil }),
       id: shell.id,
       projectId: shell.projectId,
@@ -414,7 +418,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       forkedFrom: null,
       createdBy: shell.createdBy,
       creationSource: shell.creationSource,
-      createdAt: AT,
+      createdAt: shell.createdAt,
       updatedAt: AT,
       archivedAt: null,
       settledOverride: shell.settledOverride,
