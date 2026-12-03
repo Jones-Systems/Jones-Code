@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const branding = vi.hoisted(() => ({
@@ -6,8 +7,16 @@ const branding = vi.hoisted(() => ({
 }));
 vi.mock("../../branding", () => branding);
 
-import { resolveVersionMismatch } from "../../versionSkew";
-import { isJonesPreviewBuildPair } from "./versionSkew";
+import {
+  resolveServerConfigClientUpdateNotice,
+  resolveServerConfigVersionMismatch,
+  resolveVersionMismatch,
+} from "../../versionSkew";
+import {
+  isJonesPreviewBuildPair,
+  JONES_CLIENT_UPDATE_HINT,
+  resolveJonesClientUpdateNotice,
+} from "./versionSkew";
 
 describe("Jones preview version skew", () => {
   it.each([
@@ -46,5 +55,70 @@ describe("Jones preview version skew", () => {
     expect(resolveVersionMismatch("0.0.45")).toBeNull();
     expect(resolveVersionMismatch("0.0.45-nightly.20261008.2801")).toBeNull();
     expect(isJonesPreviewBuildPair(branding.APP_VERSION, "0.0.45-preview.unqualified")).toBe(false);
+  });
+});
+
+describe("Jones client update notice", () => {
+  const environment = (serverVersion: string, sha?: string) => ({
+    environment: {
+      environmentId: EnvironmentId.make("environment-newer-server"),
+      label: "Remote",
+      platform: { os: "darwin", arch: "arm64" } as const,
+      serverVersion,
+      capabilities: { repositoryIdentity: true },
+      ...(sha === undefined
+        ? {}
+        : { jonesSource: { repository: "Jones-Systems/Jones-Code" as const, sha, tree: sha } }),
+    },
+  });
+
+  it.each([
+    ["0.0.46", "0.0.45"],
+    ["0.1.0", "0.0.45-preview.20261010.38048764253.1"],
+    ["0.0.45-nightly.20261009.2", "0.0.45-nightly.20261009.1"],
+  ])("tells the user to update this app when server %s is newer than client %s", (server, client) => {
+    expect(resolveJonesClientUpdateNotice(server, client, "unknown")).toEqual({
+      clientVersion: client,
+      serverVersion: server,
+      hint: JONES_CLIENT_UPDATE_HINT,
+    });
+  });
+
+  it("uses source ancestry, not artifact numbers, for Jones preview pairs", () => {
+    const lowerRun = "0.0.45-preview.20261008.37762212791.1";
+    expect(resolveJonesClientUpdateNotice(lowerRun, branding.APP_VERSION, "ahead")).toMatchObject({
+      serverVersion: lowerRun,
+    });
+    const higherRun = "0.0.45-preview.20261011.38048764299.2";
+    for (const currency of ["current", "behind", "unknown", "diverged"] as const) {
+      expect(resolveJonesClientUpdateNotice(higherRun, branding.APP_VERSION, currency)).toBeNull();
+    }
+  });
+
+  it.each([
+    ["0.0.45", "0.0.45"],
+    ["0.0.44", "0.0.45"],
+    ["0.0.45-nightly.20261009.1", "0.0.45"],
+    ["0.0.45", "0.0.45-nightly.20261009.1"],
+    ["dev", "0.0.45"],
+    ["0.0.46", "dev"],
+    ["", "0.0.45"],
+  ])("does not warn for equal, older, or unordered server %s and client %s", (server, client) => {
+    expect(resolveJonesClientUpdateNotice(server, client, "unknown")).toBeNull();
+  });
+
+  it("never offers both a server update and a client update for one pair", () => {
+    expect(resolveServerConfigVersionMismatch(environment("0.0.46"))).toBeNull();
+    expect(resolveServerConfigClientUpdateNotice(environment("0.0.46"))).toMatchObject({
+      serverVersion: "0.0.46",
+      clientVersion: branding.APP_VERSION,
+      hint: JONES_CLIENT_UPDATE_HINT,
+    });
+    expect(resolveServerConfigClientUpdateNotice(environment("0.0.44"))).toBeNull();
+    expect(
+      resolveServerConfigClientUpdateNotice(
+        environment("0.0.45-preview.20261011.38048764299.2", branding.APP_SOURCE_SHA),
+      ),
+    ).toBeNull();
   });
 });
