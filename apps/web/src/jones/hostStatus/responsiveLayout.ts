@@ -50,7 +50,7 @@ function displayStages() {
 export const HOST_DISPLAY_STAGES = displayStages();
 
 export function stripHostRamUnit(ram: string): string {
-  return ram.replace(/ (?:GiB avail|MiB\/s swap|mb\/s)$/, "");
+  return ram.replace(/ (?:GB|MB\/s)$/, "");
 }
 
 export function hostDisplayValues(

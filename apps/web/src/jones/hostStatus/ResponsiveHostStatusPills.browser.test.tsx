@@ -12,14 +12,14 @@ const hosts: HostStatusDisplay[] = ["VPS", "Test", "Mini", "Laptop"].map((name, 
   label: `${name}: CPU 26%; original complete readings`,
   metrics: {
     cpu: index === 1 ? "0%" : "26%",
-    ram: index > 1 ? "0.0 MiB/s swap" : "42 GiB avail",
+    ram: index > 1 ? "0.0 MB/s" : "42 GB",
     health: "healthy",
     cpuHealth: "healthy",
     ramHealth: "healthy",
     tooltipLines: [
       `CPU ${index === 1 ? "0%" : "26%"} of total cores`,
-      "RAM 42 GiB available of 64 GiB",
-      ...(index > 1 ? ["Swap I/O 0.0 MiB/s"] : []),
+      "RAM 42 GB available of 64 GB",
+      ...(index > 1 ? ["Swap I/O 0.0 MB/s"] : []),
       "Storage unavailable",
     ],
   },
@@ -79,10 +79,10 @@ it("keeps the original wide formatting and left alignment without spreading spar
   const pills = () => [...container.querySelectorAll<HTMLElement>('[role="img"]')];
   await expect.poll(() => pills().length).toBe(4);
   expect(pills().map((p) => p.textContent)).toEqual([
-    "VPS · 26% · 42 GiB avail",
-    "Test · 0% · 42 GiB avail",
-    "Mini · 26% · 0.0 MiB/s swap",
-    "Laptop · 26% · 0.0 MiB/s swap",
+    "VPS · 26% · 42 GB",
+    "Test · 0% · 42 GB",
+    "Mini · 26% · 0.0 MB/s",
+    "Laptop · 26% · 0.0 MB/s",
   ]);
   expect(pills()[0]!.getBoundingClientRect().left).toBe(group.getBoundingClientRect().left);
   const width =
@@ -92,7 +92,7 @@ it("keeps the original wide formatting and left alignment without spreading spar
   expect(
     pills().at(-1)!.getBoundingClientRect().right - pills()[0]!.getBoundingClientRect().left,
   ).toBe(width);
-  expect(pills().some((p) => p.textContent?.includes("GiB avail"))).toBe(true);
+  expect(pills().some((p) => p.textContent?.includes("GB"))).toBe(true);
 });
 
 it("preserves all numbers through individual name reductions, diagonal and vertical layouts, then restores", async () => {
@@ -148,7 +148,7 @@ it("preserves all numbers through individual name reductions, diagonal and verti
     for (const [index, pill] of pills.entries()) {
       seen.add(pill.dataset.pair!);
       const values = [...pill.querySelectorAll<HTMLElement>("[data-host-value]")];
-      expect(values.map((n) => n.textContent?.replace(/%| GiB avail| MiB\/s swap/g, ""))).toEqual([
+      expect(values.map((n) => n.textContent?.replace(/%| GB| MB\/s/g, ""))).toEqual([
         index === 1 ? "0" : "26",
         index > 1 ? "0.0" : "42",
       ]);
@@ -169,7 +169,7 @@ it("preserves all numbers through individual name reductions, diagonal and verti
   container.style.width = "1000px";
   await expect
     .poll(() => container.querySelector('[role="img"]')?.textContent)
-    .toBe("VPS · 26% · 42 GiB avail");
+    .toBe("VPS · 26% · 42 GB");
   expect(names()).toEqual(["VPS", "Test", "Mini", "Laptop"]);
 });
 
@@ -209,9 +209,9 @@ it.each(["vps", "home"] as const)(
     const popup = () => document.querySelector<HTMLElement>('[data-slot="tooltip-popup"]');
     const expected = [
       "CPU 18% of total cores",
-      "RAM 46 GiB available of 64 GiB",
-      ...(id === "home" ? ["Swap I/O 0.3 MiB/s"] : []),
-      "Storage 220 GiB free of 500 GiB",
+      "RAM 46 GB available of 64 GB",
+      ...(id === "home" ? ["Swap I/O 0.3 MB/s"] : []),
+      "Storage 220 GB free of 500 GB",
     ];
     await userEvent.hover(pill);
     await expect

@@ -1123,7 +1123,7 @@ it("compresses host readings before they reach the chat toolbar", async () => {
   const readings = page.getByRole("group", { name: "Host status" });
   const laptop = readings.getByRole("img", { name: /^Laptop: CPU 38%/ });
   const rightPanel = page.getByRole("button", { name: "Toggle right panel", exact: true });
-  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MiB/s swap");
+  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
   const toolbar = rightPanel.element().closest("[data-workspace-titlebar-controls]")!;
   const readingsRight = () => readings.element().getBoundingClientRect().right;
   const clearance = () => toolbar.getBoundingClientRect().left - readingsRight();
@@ -1140,7 +1140,7 @@ it("compresses host readings before they reach the chat toolbar", async () => {
 
   await page.viewport(wideViewportWidth, 900);
   await expect.poll(() => pillRow().width).toBe(wideRow.width);
-  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MiB/s swap");
+  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
 });
 
 it("selecting a side-chat tab focuses that side chat's composer", async () => {
