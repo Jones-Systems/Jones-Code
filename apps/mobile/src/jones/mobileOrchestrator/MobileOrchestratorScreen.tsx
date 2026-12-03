@@ -7,12 +7,9 @@ import {
   EnvironmentId,
   resolveEnvironmentMachineKind,
   ThreadId,
+  type EnvironmentId as EnvironmentIdType,
 } from "@t3tools/contracts";
-import {
-  assignOrchestratorDraft,
-  composerDraftsAtom,
-  flushComposerDrafts,
-} from "../../state/use-composer-drafts";
+import { composerDraftsAtom } from "../../state/use-composer-drafts";
 import {
   orchestratorDraftKey,
   readOrchestratorDraftKey,
@@ -20,7 +17,7 @@ import {
 } from "./draft";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
-import { use, useRef, useState } from "react";
+import { use, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -46,15 +43,20 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cn } from "../../lib/cn";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useProject, useThreadShell } from "../../state/entities";
-import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
 import { restingFooterClearance } from "./composeLayout";
+import {
+  NewDispatcherProjectPicker,
+  type NewDispatcherSettings,
+} from "./NewDispatcherProjectPicker";
+import { useDispatcherSelection } from "./useDispatcherSelection";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
@@ -80,13 +82,9 @@ export function MobileOrchestratorScreen() {
   const { threads, queues, hideThread, restoreThread } = useOrchestratorQueues();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomCommand(saveMobilePreferences);
-  const [choosingThread, setChoosingThread] = useState(false);
+  const [picker, setPicker] = useState<"threads" | "new" | null>(null);
   const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
   const drafts = useAtomValue(composerDraftsAtom);
-  const [targetError, setTargetError] = useState<string | null>(null);
-  const [savingTarget, setSavingTarget] = useState(false);
-  const savingTargetRef = useRef(false);
   const tabs = useWorkspaceTabs();
   const bottomClearance = tabs?.bottomClearance;
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
@@ -113,6 +111,18 @@ export function MobileOrchestratorScreen() {
       }
     : null;
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
+  const selection = useDispatcherSelection(draftKey, () => {
+    setOpenedDraftKey(null);
+    setPicker(null);
+  });
+  const connectedForCreation = new Set(
+    environments
+      .filter(
+        (environment) =>
+          environment.connectionState === "connected" && permitted.has(environment.environmentId),
+      )
+      .map((environment) => environment.environmentId),
+  );
   const otherDrafts = Object.entries(drafts).flatMap(([key, draft]) => {
     if (
       key === draftKey ||
@@ -247,13 +257,11 @@ export function MobileOrchestratorScreen() {
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }
           onCreateChat={
-            !routingThread && workspace.hasReadyEnvironment
-              ? () => navigation.dispatch(StackActions.push("NewTaskProject"))
-              : undefined
+            !routingThread && workspace.hasReadyEnvironment ? () => setPicker("new") : undefined
           }
           onChooseThread={() => {
-            setTargetError(null);
-            setChoosingThread(true);
+            selection.clearError();
+            setPicker("threads");
           }}
           leading={
             openedDraftKey !== null ? (
@@ -393,40 +401,29 @@ export function MobileOrchestratorScreen() {
           }}
         />
       </View>
-      {choosingThread ? (
+      {picker ? (
         <RoutingThreadPicker
           threads={threads.filter((thread) => permitted.has(thread.environmentId))}
           environmentLabel={environmentLabel}
-          saving={savingTarget}
-          error={targetError}
+          saving={selection.saving}
+          error={selection.error}
           onClose={() => {
-            if (!savingTargetRef.current) setChoosingThread(false);
+            if (selection.canClose()) setPicker(null);
           }}
-          onSelect={(thread) => {
-            if (savingTargetRef.current) return;
-            const mobileOrchestratorTarget = orchestratorThreadRef(thread);
-            savingTargetRef.current = true;
-            setSavingTarget(true);
-            setTargetError(null);
-            void savePreferences({ mobileOrchestratorTarget })
-              .then(async (result) => {
-                if (result._tag !== "Success") {
-                  setTargetError(gt("Could not save the dispatcher."));
-                  return;
-                }
-                if (draftKey === UNASSIGNED_ORCHESTRATOR_DRAFT) {
-                  assignOrchestratorDraft(draftKey, orchestratorDraftKey(mobileOrchestratorTarget));
-                  await flushComposerDrafts();
-                }
-                setOpenedDraftKey(null);
-                setChoosingThread(false);
-              })
-              .catch(() => setTargetError(gt("Could not save the dispatcher draft.")))
-              .finally(() => {
-                savingTargetRef.current = false;
-                setSavingTarget(false);
-              });
+          creating={picker === "new"}
+          pendingStage={selection.pendingStage}
+          createEnvironments={connectedForCreation}
+          preferredEnvironment={targetRef?.environmentId ?? null}
+          onNew={() => {
+            selection.clearError();
+            setPicker("new");
           }}
+          onBack={() => setPicker("threads")}
+          onCreate={(project, settings) => void selection.create(project, settings)}
+          onRetryCreation={() => void selection.retryCreation()}
+          onSelect={(thread) =>
+            void selection.select({ environmentId: thread.environmentId, threadId: thread.id })
+          }
         />
       ) : null}
     </View>
@@ -520,6 +517,14 @@ function RoutingThreadPicker(props: {
   readonly threads: readonly EnvironmentThreadShell[];
   readonly environmentLabel: (thread: EnvironmentThreadShell) => string | undefined;
   readonly onClose: () => void;
+  readonly creating: boolean;
+  readonly pendingStage: "create" | "save" | null;
+  readonly createEnvironments: ReadonlySet<EnvironmentIdType>;
+  readonly preferredEnvironment: EnvironmentIdType | null;
+  readonly onNew: () => void;
+  readonly onBack: () => void;
+  readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
+  readonly onRetryCreation: () => void;
   readonly saving: boolean;
   readonly error: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
@@ -556,52 +561,86 @@ function RoutingThreadPicker(props: {
                   accessibilityRole="header"
                   className="text-xl font-t3-semibold text-foreground"
                 >
-                  {gt("Choose dispatcher")}
+                  {props.creating ? gt("Choose project") : gt("Choose dispatcher")}
                 </Text>
-                <Button
-                  label={gt("Close")}
-                  size="compact"
-                  onPress={props.onClose}
-                  disabled={props.saving}
-                />
+                <View className="flex-row items-center gap-1">
+                  <Button
+                    label={props.creating ? gt("Back") : gt("New Dispatcher")}
+                    size="compact"
+                    onPress={props.creating ? props.onBack : props.onNew}
+                    disabled={props.saving}
+                  />
+                  <Button
+                    label={gt("Close")}
+                    size="compact"
+                    onPress={props.onClose}
+                    disabled={props.saving}
+                  />
+                </View>
               </View>
-              <TextInput
-                accessibilityLabel={gt("Search threads")}
-                placeholder={gt("Search threads")}
-                placeholderTextColor={colors["--color-foreground-muted"]}
-                value={query}
-                onChangeText={setQuery}
-                className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
-              />
+              {!props.creating ? (
+                <TextInput
+                  accessibilityLabel={gt("Search threads")}
+                  placeholder={gt("Search threads")}
+                  placeholderTextColor={colors["--color-foreground-muted"]}
+                  value={query}
+                  onChangeText={setQuery}
+                  className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
+                />
+              ) : null}
               {props.error ? <Notice message={props.error} tone="danger" /> : null}
             </View>
-            {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The modal uses an inline header. */}
-            <LegendList
-              style={{ flex: 1 }}
-              contentContainerStyle={{ paddingHorizontal: 16 }}
-              data={candidates}
-              estimatedItemSize={60}
-              extraData={props.saving}
-              keyExtractor={threadKey}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item, index }) => (
-                <OrchestratorThreadRow
-                  thread={item}
-                  title={item.title}
-                  environmentLabel={props.environmentLabel(item)}
-                  separated={index > 0}
-                  disabled={props.saving}
-                  onPress={() => props.onSelect(item)}
+            {props.creating ? (
+              props.pendingStage ? (
+                <View className="px-4">
+                  <Button
+                    label={
+                      props.pendingStage === "save"
+                        ? gt("Retry dispatcher selection")
+                        : gt("Retry dispatcher creation")
+                    }
+                    size="compact"
+                    onPress={props.onRetryCreation}
+                    disabled={props.saving}
+                  />
+                </View>
+              ) : (
+                <NewDispatcherProjectPicker
+                  permitted={props.createEnvironments}
+                  preferredEnvironment={props.preferredEnvironment}
+                  saving={props.saving}
+                  onCreate={props.onCreate}
                 />
-              )}
-              ListEmptyComponent={
-                <Text className="px-6 py-4 text-foreground-muted">
-                  {search
-                    ? gt("No matching threads.")
-                    : gt("Choose an environment with send access and create a chat.")}
-                </Text>
-              }
-            />
+              )
+            ) : (
+              // oxlint-disable-next-line t3code/require-registered-list-scroll -- The picker is a standalone page sheet.
+              <LegendList
+                style={{ flex: 1 }}
+                contentContainerStyle={{ paddingHorizontal: 16 }}
+                data={candidates}
+                estimatedItemSize={60}
+                extraData={props.saving}
+                keyExtractor={threadKey}
+                keyboardShouldPersistTaps="handled"
+                renderItem={({ item, index }) => (
+                  <OrchestratorThreadRow
+                    thread={item}
+                    title={item.title}
+                    environmentLabel={props.environmentLabel(item)}
+                    separated={index > 0}
+                    disabled={props.saving}
+                    onPress={() => props.onSelect(item)}
+                  />
+                )}
+                ListEmptyComponent={
+                  <Text className="px-6 py-4 text-foreground-muted">
+                    {search
+                      ? gt("No matching threads.")
+                      : gt("Choose an environment with send access and create a chat.")}
+                  </Text>
+                }
+              />
+            )}
           </SafeAreaView>
         </View>
       </SafeAreaProvider>

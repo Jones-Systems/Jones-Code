@@ -138,6 +138,7 @@
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
         "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
@@ -155,7 +156,7 @@
         "apps/mobile/app.config.test.ts"
       ],
       "commands": [
-        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/jones/mobileOrchestrator/composeLayout.test.ts src/jones/mobileOrchestrator/hiddenItems.test.ts src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/jones/mobileOrchestrator/requestRecovery.test.ts src/state/preferences.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/state/use-thread-outbox.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts",
+        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/jones/mobileOrchestrator/composeLayout.test.ts src/jones/mobileOrchestrator/dispatcherFailure.test.ts src/jones/mobileOrchestrator/hiddenItems.test.ts src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/jones/mobileOrchestrator/requestRecovery.test.ts src/state/preferences.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/state/use-thread-outbox.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts",
         "vp run --filter @t3tools/mobile typecheck",
         "node scripts/mobile-native-static-check.ts",
         "node scripts/jones/check-boundary.ts --strict"

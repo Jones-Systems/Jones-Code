@@ -21,6 +21,7 @@ import type { PreparedTurnAttachments } from "../lib/attachmentUpload";
 
 const harness = vi.hoisted(() => ({
   canOperate: true,
+  retainAccepted: vi.fn(async (_message: QueuedThreadMessage) => {}),
   threadState: null as unknown as import("effect/reactivity").Atom.Writable<{
     readonly data: import("effect/Option").Option<{
       readonly messages: ReadonlyArray<{ readonly id: string }>;
@@ -77,6 +78,10 @@ const harness = vi.hoisted(() => ({
       },
     };
   })(),
+}));
+
+vi.mock("../jones/mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: harness.retainAccepted,
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
@@ -1120,6 +1125,26 @@ describe("thread outbox recovery rollback", () => {
           `${message.environmentId}:${message.threadId}`
         ],
       ).toEqual({ kind: "failed", message, reason: "rejected by server" });
+    }),
+  );
+
+  it.effect("keeps an accepted dispatcher message until the recovery reference is durable", () =>
+    Effect.gen(function* () {
+      const message = {
+        ...queuedMessage({
+          messageId: "accepted-message",
+          text: orchestratorRequest("Route me", "request"),
+        }),
+        fromOrchestrator: true as const,
+      };
+      yield* Effect.promise(() => harness.manager.enqueue(message));
+      const revision = harness.manager.revisionOf(message.messageId);
+      harness.retainAccepted.mockRejectedValueOnce(new Error("Preferences unavailable"));
+      expect(yield* completeQueuedMessageDelivery(message, revision)).toBe("failed");
+      expect(remainingMessages()).toEqual([message]);
+      expect(harness.retainAccepted).toHaveBeenLastCalledWith(message);
+      expect(yield* completeQueuedMessageDelivery(message, revision)).toBe("removed");
+      expect(remainingMessages()).toEqual([]);
     }),
   );
 

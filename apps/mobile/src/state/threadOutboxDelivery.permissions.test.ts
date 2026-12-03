@@ -84,6 +84,10 @@ const state = vi.hoisted(() => ({
     environment: { capabilities: {} as { accountAutoRouting?: boolean } },
   },
 }));
+vi.mock("../jones/mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
+
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");

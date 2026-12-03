@@ -108,6 +108,7 @@ import {
   openOrchestratorAttachments,
   orchestratorEditorHeight,
 } from "./composeLayout";
+import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { dispatcherBlockReason } from "./dispatcherAvailability";
 import {
@@ -328,23 +329,26 @@ export function OrchestratorComposer(props: {
           : target && !canQueue
             ? gt("Checking dispatcher permissions and models…")
             : null;
-  const openModelPicker = () => {
-    if (!target || !optionsKey) return;
+  const openModelPicker = (ref = props.savedTarget) => {
+    if (!ref) return;
     dismissKeyboard();
     navigation.dispatch(
       StackActions.push("ThreadSettingsSheet", {
-        environmentId: target.environmentId,
-        threadId: target.id,
-        draftKey: optionsKey,
+        environmentId: ref.environmentId,
+        threadId: ref.threadId,
+        draftKey: orchestratorOptionsKey(ref),
         orchestrator: true,
       } satisfies ExistingThreadSettingsRouteParams),
     );
   };
-  const openDispatcher = () => {
-    if (!target) return;
+  const openDispatcher = (ref = props.savedTarget) => {
+    if (!ref) return;
     dismissKeyboard();
     navigation.dispatch(
-      StackActions.push("ThreadInspectorFullscreen", orchestratorThreadRef(target)),
+      StackActions.push("ThreadInspectorFullscreen", {
+        environmentId: ref.environmentId,
+        threadId: ref.threadId,
+      }),
     );
   };
   const chooseThread = () => {
@@ -575,7 +579,7 @@ export function OrchestratorComposer(props: {
                         label={gt("Open dispatcher")}
                         tone="text"
                         size="compact"
-                        onPress={openDispatcher}
+                        onPress={() => openDispatcher()}
                       />
                     ) : null}
                   </View>
@@ -636,6 +640,34 @@ export function OrchestratorComposer(props: {
                 />
               ) : null}
               {props.children}
+              <DispatcherFailureRecovery
+                onChangeModel={openModelPicker}
+                onChangeDispatcher={chooseThread}
+                onOpenDispatcher={openDispatcher}
+                retryDispatcher={() => {
+                  if (!canQueue || !target || !selection || offline) return null;
+                  const ref = { environmentId: target.environmentId, threadId: target.id };
+                  const current = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+                  if (
+                    !current ||
+                    !readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
+                  )
+                    return null;
+                  const modelSelection = options.modelSelection ?? current.modelSelection;
+                  if (
+                    dispatcherBlockReason(current, modelSelection, config) ||
+                    isModelSelectionUnavailable(config, modelSelection, current.projectId)
+                  )
+                    return null;
+                  return {
+                    ...ref,
+                    modelSelection,
+                    modelSelectionExplicit: options.modelSelection !== undefined,
+                    runtimeMode: options.runtimeMode ?? current.runtimeMode,
+                    interactionMode: current.interactionMode,
+                  };
+                }}
+              />
               {!clarification.active && !continuingUnknown ? (
                 <>
                   {clarification.pending.map((request) => {
@@ -661,7 +693,7 @@ export function OrchestratorComposer(props: {
                                 clarification.begin(request);
                               }, gt("Could not open the clarification.")),
                           },
-                          { label: gt("Open dispatcher"), onPress: openDispatcher },
+                          { label: gt("Open dispatcher"), onPress: () => openDispatcher() },
                         ]}
                         onDismiss={() => dismissNotice(noticeKey)}
                       />
@@ -896,7 +928,7 @@ export function OrchestratorComposer(props: {
                         label={modelLabel}
                         accessibilityLabel={gt("Choose dispatcher model")}
                         maxWidth="100%"
-                        onPress={openModelPicker}
+                        onPress={() => openModelPicker()}
                       />
                     ) : null}
                   </View>
@@ -930,7 +962,7 @@ export function OrchestratorComposer(props: {
                   key={descriptor.id}
                   descriptor={descriptor}
                   selection={selection}
-                  onMore={openModelPicker}
+                  onMore={() => openModelPicker()}
                   onChange={(value) => {
                     if (inFlight.current || draftBlocked) return;
                     const change =

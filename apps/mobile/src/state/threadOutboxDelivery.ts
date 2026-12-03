@@ -1,3 +1,4 @@
+import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
 import { dispatcherBlockReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
 import {
   orchestratorDraftKey,
@@ -287,6 +288,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
       "load-drafts",
       "flush-drafts",
       "finalize-orchestrator-draft",
+      "retain-dispatcher-recovery",
       "remove-recovered",
       "remove-restored",
     ]),
@@ -411,6 +413,20 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
     queuedThreadContentChanged(queuedMessage)
   ) {
     return "edited" as const;
+  }
+  if (queuedMessage.fromOrchestrator) {
+    const saved = yield* storage("retain-dispatcher-recovery", queuedMessage.messageId, () =>
+      retainAcceptedDispatcherRequest(queuedMessage),
+    ).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "[thread-outbox] could not retain the accepted dispatcher request",
+          error,
+        ).pipe(Effect.as(false)),
+      ),
+    );
+    if (!saved || !canComplete()) return "failed" as const;
   }
   retainAcknowledgedThreadMessage(
     sequence === undefined ? queuedMessage : { ...queuedMessage, sequence },

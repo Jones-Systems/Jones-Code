@@ -33,6 +33,10 @@ import {
   readOrchestratorHides,
   type DurableOrchestratorHide,
 } from "../jones/mobileOrchestrator/hiddenItems";
+import {
+  readDispatcherRecoveries,
+  type DispatcherRecovery,
+} from "../jones/mobileOrchestrator/dispatcherFailure";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -199,6 +203,7 @@ export interface Preferences {
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
+  readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
   readonly mobileOrchestratorHides?: readonly DurableOrchestratorHide[];
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
@@ -297,6 +302,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
+    mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
     mobileOrchestratorHides?: Preferences["mobileOrchestratorHides"];
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
@@ -494,6 +500,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.mobileOrchestratorTarget = orchestratorTarget;
   }
+  const recoveries = readDispatcherRecoveries(parsed.mobileDispatcherRecoveries);
+  if (recoveries !== undefined) preferences.mobileDispatcherRecoveries = recoveries;
   const orchestratorHides = readOrchestratorHides(parsed.mobileOrchestratorHides);
   if (orchestratorHides !== undefined) preferences.mobileOrchestratorHides = orchestratorHides;
   if (typeof parsed.threadListSettledShelfExpanded === "boolean") {

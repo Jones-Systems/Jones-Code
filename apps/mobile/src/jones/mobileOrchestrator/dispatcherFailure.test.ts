@@ -1,0 +1,303 @@
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import { orchestratorRequest } from "./draft";
+import {
+  acceptedDispatcherRequest,
+  dismissDispatcherRecovery,
+  dispatcherRecoveryKey,
+  dispatcherRoutingCalls,
+  dispatcherRoutingOutcome,
+  observeDispatcherRequest,
+  readDispatcherRecoveries,
+  type DispatcherRecovery,
+} from "./dispatcherFailure";
+import { routingReceiptEntries } from "./receipts";
+import { isUnknownOrchestratorDelivery } from "./requestRecovery";
+
+const now = DateTime.makeUnsafe("2026-12-02T09:00:00Z");
+const threadId = ThreadId.make("dispatcher");
+const environmentId = EnvironmentId.make("vps");
+const messageId = MessageId.make("original-message");
+const runId = RunId.make("original-run");
+const nodeId = NodeId.make("root-node");
+const routingRequestId = "original-operation";
+const record = {
+  threadId,
+  environmentId,
+  messageId,
+  routingRequestId,
+  text: "Original owner text",
+  attachmentNames: ["pasted.png"],
+} satisfies DispatcherRecovery;
+const original = {
+  id: messageId,
+  threadId,
+  runId,
+  nodeId,
+  createdBy: "user",
+  creationSource: "mobile",
+  role: "user",
+  text: orchestratorRequest(record.text, routingRequestId),
+  attachments: [],
+  streaming: false,
+  createdAt: now,
+  updatedAt: now,
+} satisfies OrchestrationV2ConversationMessage;
+const run = {
+  id: runId,
+  threadId,
+  userMessageId: messageId,
+  ordinal: 1,
+  rootNodeId: nodeId,
+  status: "failed",
+  providerInstanceId: ProviderInstanceId.make("codex"),
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+  providerThreadId: null,
+  activeAttemptId: null,
+  requestedAt: now,
+  startedAt: null,
+  completedAt: now,
+  checkpointId: null,
+  contextHandoffId: null,
+} satisfies OrchestrationV2Run;
+const item = {
+  id: TurnItemId.make("error"),
+  threadId,
+  runId,
+  nodeId,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  ordinal: 1,
+  title: null,
+  startedAt: null,
+  completedAt: now,
+  updatedAt: now,
+} as const;
+const failure = (code: string, overrides: Partial<typeof item> = {}): OrchestrationV2TurnItem => ({
+  ...item,
+  ...overrides,
+  type: "error",
+  status: "failed",
+  failure: { code, class: "unknown", message: "The provider stopped", retryable: false },
+});
+const projection = (
+  turnItems: readonly OrchestrationV2TurnItem[],
+  runs: readonly OrchestrationV2Run[] = [run],
+) => ({
+  thread: { id: threadId },
+  messages: [original],
+  runs,
+  turnItems,
+});
+
+const destination = {
+  environmentId: EnvironmentId.make("peer"),
+  threadId: ThreadId.make("receiver"),
+};
+const routingTool = (index: number, output: unknown, toolName = "t3-code.t3_thread_send") => ({
+  ...item,
+  id: TurnItemId.make(`tool-${index}`),
+  ordinal: index,
+  type: "dynamic_tool" as const,
+  status: "completed" as const,
+  toolName,
+  input: {
+    clientRequestId: `${routingRequestId}:action-${index}`,
+    environmentId: destination.environmentId,
+    threadId: destination.threadId,
+  },
+  output,
+});
+const routed = {
+  threadId: destination.threadId,
+  runId: "destination-run",
+  link: `t3-thread://v2/${destination.environmentId}/${destination.threadId}`,
+};
+
+describe("accepted dispatcher request recovery", () => {
+  it.each(["queued_start_failed", "context_handoff_unsupported"])(
+    "detects %s on the root as positive pre-start evidence",
+    (code) => {
+      const detail = projection([failure(code)]);
+      const found = observeDispatcherRequest(record, detail);
+      expect(found).toMatchObject({
+        run: { id: runId },
+        failure: { message: "The provider stopped" },
+        failedBeforeStart: true,
+      });
+      expect(
+        dispatcherRoutingOutcome(
+          record,
+          dispatcherRoutingCalls(record, detail),
+          found!.failedBeforeStart,
+        ).canRetry,
+      ).toBe(true);
+    },
+  );
+
+  it("detects a root provider failure even after a new message while treating routing as unknown", () => {
+    const newer = {
+      ...run,
+      id: RunId.make("newer"),
+      userMessageId: MessageId.make("next"),
+      ordinal: 2,
+      status: "running" as const,
+    };
+    const rootError = failure("provider_disconnect");
+    const childError = {
+      ...failure("queued_start_failed"),
+      nodeId: NodeId.make("child"),
+      ordinal: 2,
+    };
+    const detail = projection([rootError, childError], [{ ...run, startedAt: now }, newer]);
+    expect(observeDispatcherRequest(record, detail)).toMatchObject({
+      run: { id: runId },
+      failure: { message: "The provider stopped" },
+      failedBeforeStart: false,
+    });
+    expect(dispatcherRoutingOutcome(record, [], false).canRetry).toBe(false);
+  });
+
+  it("uses a thread error only when the failed run owns its source", () => {
+    const shellError = { lastError: "Provider unavailable", lastErrorSource: `${runId}@end-time` };
+    expect(observeDispatcherRequest(record, projection([]), shellError)?.failure?.message).toBe(
+      "Provider unavailable",
+    );
+    expect(
+      observeDispatcherRequest(record, projection([]), {
+        ...shellError,
+        lastErrorSource: "other-run@end-time",
+      })?.failure?.message,
+    ).toBeUndefined();
+  });
+
+  it("separates definitive rejection and unknown delivery from accepted execution failures", () => {
+    const queued = {
+      ...record,
+      fromOrchestrator: true,
+      text: original.text,
+      commandId: CommandId.make(routingRequestId),
+      attachments: [],
+      createdAt: DateTime.formatIso(now),
+    } as const;
+    expect(isUnknownOrchestratorDelivery(queued)).toBe(true);
+    expect(isUnknownOrchestratorDelivery({ ...queued, issuance: { state: "unissued" } })).toBe(
+      false,
+    );
+    expect(acceptedDispatcherRequest({ ...queued, fromOrchestrator: undefined })).toBeNull();
+    const accepted = acceptedDispatcherRequest(queued)!;
+    expect(observeDispatcherRequest(accepted, projection([], []))?.failure).toBeUndefined();
+    expect(
+      observeDispatcherRequest(accepted, projection([], [{ ...run, status: "queued" }]))?.failure,
+    ).toBeUndefined();
+    expect(
+      observeDispatcherRequest(accepted, projection([failure("queued_start_failed")]))?.failure,
+    ).toBeDefined();
+  });
+
+  it("round trips original text, attachment IDs and the failed run across loads and dispatcher changes", () => {
+    const stored = {
+      ...record,
+      runId,
+      attachmentIds: ["pasted-1"],
+      failure: { message: "Start failed" },
+    };
+    const next = { ...record, threadId: ThreadId.make("next-dispatcher") };
+    const restored = readDispatcherRecoveries(
+      JSON.parse(JSON.stringify([stored, { text: "unbound" }, next])),
+    );
+    expect(restored).toEqual([stored, next]);
+    expect(dispatcherRecoveryKey(stored)).not.toEqual(dispatcherRecoveryKey(next));
+    expect(
+      observeDispatcherRequest(stored, {
+        ...projection([failure("queued_start_failed")]),
+        messages: [],
+      })?.run?.id,
+    ).toBe(runId);
+    expect(
+      observeDispatcherRequest(stored, { ...projection([]), thread: { id: next.threadId } }),
+    ).toBeNull();
+  });
+
+  it("retains only the original identity after dismissal to prevent acceptance replay", () => {
+    const dismissed = dismissDispatcherRecovery({
+      ...record,
+      runId,
+      failure: { message: "Failed" },
+    });
+    expect(readDispatcherRecoveries(JSON.parse(JSON.stringify([dismissed])))).toEqual([dismissed]);
+    expect(dispatcherRecoveryKey(dismissed)).toBe(dispatcherRecoveryKey(record));
+    expect(dismissed).toEqual({
+      environmentId,
+      threadId,
+      messageId,
+      routingRequestId,
+      text: "",
+      attachmentNames: [],
+      dismissed: true,
+    });
+  });
+
+  it.each([
+    ["t3-code.t3_thread_send", { ...routed, delivery: "started" }],
+    ["t3-code.t3_thread_launch", { ...routed, initialMessage: "accepted" }],
+  ])("finds confirmed %s beyond the three preview entries and fences retry", (toolName, output) => {
+    const related = [
+      routingTool(2, output, toolName),
+      ...[3, 4, 5].map((n) => routingTool(n, { code: "remote_admission_denied" })),
+    ];
+    expect(routingReceiptEntries(environmentId, routingRequestId, related).length).toBe(3);
+    const detail = projection([failure("queued_start_failed"), ...related]);
+    expect(dispatcherRoutingOutcome(record, dispatcherRoutingCalls(record, detail), true)).toEqual({
+      destinations: [destination],
+      held: false,
+      unknown: false,
+      canRetry: false,
+    });
+  });
+
+  it("fences held, unknown and compacted evidence and remembers that a call existed", () => {
+    const calls = [
+      routingTool(2, { code: "remote_admission_pending" }),
+      routingTool(3, { initialMessage: "unknown" }, "t3-code.t3_thread_launch"),
+      { ...routingTool(4, null), input: { truncated: true }, outputOmitted: true },
+    ];
+    expect(
+      dispatcherRoutingOutcome(record, dispatcherRoutingCalls(record, projection(calls)), true),
+    ).toMatchObject({
+      held: true,
+      unknown: true,
+      canRetry: false,
+    });
+    expect(dispatcherRoutingOutcome({ ...record, routingObserved: true }, [], true).canRetry).toBe(
+      false,
+    );
+  });
+
+  it("ignores unrelated run and request IDs but finds the original operation in a later run", () => {
+    const otherRun = RunId.make("other-run");
+    const correct = { ...routingTool(2, { ...routed, delivery: "queued" }), runId: otherRun };
+    const unrelated = {
+      ...routingTool(3, { ...routed, delivery: "queued" }),
+      runId: otherRun,
+      input: { ...correct.input, clientRequestId: `${routingRequestId}2:action` },
+    };
+    expect(dispatcherRoutingCalls(record, projection([unrelated, correct]))).toEqual([correct]);
+  });
+});
