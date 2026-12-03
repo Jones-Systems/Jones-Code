@@ -95,7 +95,7 @@ function SentMessagePreview({ text }: { readonly text: string }) {
       <SymbolView
         name={expanded ? "chevron.up" : "chevron.down"}
         size={12}
-        tintColorClassName="foreground-muted"
+        tintColorClassName="accent-foreground-muted"
         style={{ marginTop: 4 }}
       />
     </Pressable>
