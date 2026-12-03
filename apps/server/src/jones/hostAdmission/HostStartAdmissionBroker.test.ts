@@ -602,3 +602,104 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       }),
   );
 });
+
+describe("HostStartAdmissionBroker live mode switching", () => {
+  it.effect(
+    "starts in standard mode, switches live to fast/custom without restart, and wakes held starts",
+    () =>
+      Effect.gen(function* () {
+        const broker = yield* HostStartAdmissionBroker;
+
+        const initial = yield* broker.snapshot;
+        assert.isDefined(initial);
+        assert.equal(initial!.mode, "standard");
+        assert.equal(initial!.profile, "linux");
+        assert.equal(initial!.batchCap, 10);
+        assert.equal(initial!.cooldownMs, 10_000);
+        assert.equal(initial!.defaultBatchCap, 10);
+        assert.equal(initial!.defaultCooldownMs, 10_000);
+        assert.equal(initial!.fastBatchCap, 20);
+        assert.equal(initial!.fastCooldownMs, 5_000);
+
+        // Fill standard batch (10/10) so the 11th worker start enters cooldown.
+        for (let i = 1; i <= 10; i++) {
+          const decision = yield* broker.tryAdmit({
+            key: `run:std-${i}`,
+            threadId: `thread:std-${i}` as ThreadId,
+            runId: `run:std-${i}` as RunId,
+            lane: "worker_launch",
+          });
+          assert.isTrue(decision.admitted);
+        }
+
+        const held11 = yield* broker.tryAdmit({
+          key: "run:std-11",
+          threadId: "thread:std-11" as ThreadId,
+          runId: "run:std-11" as RunId,
+          lane: "worker_launch",
+        });
+        assert.isFalse(held11.admitted);
+        if (!held11.admitted) {
+          assert.equal(held11.status.mode, "standard");
+          assert.equal(held11.status.reason, "batch_cooldown");
+        }
+
+        // Start a fiber awaiting admission during cooldown.
+        const woke = yield* Deferred.make<boolean>();
+        yield* broker
+          .awaitAdmit({
+            key: "run:std-11",
+            threadId: "thread:std-11" as ThreadId,
+            runId: "run:std-11" as RunId,
+            lane: "worker_launch",
+          })
+          .pipe(Effect.andThen(Deferred.succeed(woke, true)), Effect.forkScoped);
+        yield* Effect.yieldNow;
+
+        // Switching to fast mode live doubles batchCap to 20 and halves cooldownMs to 5000,
+        // immediately clearing cooldown and waking the waiting fiber without advancing the clock!
+        const fastSnap = yield* broker.setMode({ mode: "fast" });
+        assert.equal(fastSnap.mode, "fast");
+        assert.equal(fastSnap.batchCap, 20);
+        assert.equal(fastSnap.cooldownMs, 5_000);
+        assert.equal(fastSnap.state, "open");
+
+        const didWake = yield* Deferred.await(woke);
+        assert.isTrue(didWake);
+
+        // Switch to custom mode with 30/batch and 2000ms cooldown.
+        const customSnap = yield* broker.setMode({
+          mode: "custom",
+          custom: { batchCap: 30, cooldownMs: 2_000 },
+        });
+        assert.equal(customSnap.mode, "custom");
+        assert.equal(customSnap.batchCap, 30);
+        assert.equal(customSnap.cooldownMs, 2_000);
+        assert.deepEqual(customSnap.custom, { batchCap: 30, cooldownMs: 2_000 });
+
+        // Rejects custom payload when mode is not custom, and rejects out-of-range values.
+        const mismatchErr = yield* broker
+          .setMode({ mode: "fast", custom: { batchCap: 25 } })
+          .pipe(Effect.flip);
+        assert.equal(mismatchErr._tag, "HostStartAdmissionConfigError");
+
+        const boundsErr = yield* broker
+          .setMode({ mode: "custom", custom: { batchCap: 500 } })
+          .pipe(Effect.flip);
+        assert.equal(boundsErr._tag, "HostStartAdmissionConfigError");
+
+        // Switching back to standard restores defaults (10/batch, 10s cooldown).
+        const backToStandard = yield* broker.setMode({ mode: "standard" });
+        assert.equal(backToStandard.mode, "standard");
+        assert.equal(backToStandard.batchCap, 10);
+        assert.equal(backToStandard.cooldownMs, 10_000);
+        assert.isNull(backToStandard.custom);
+      }).pipe(
+        Effect.provide(
+          layerWithOptions({
+            policy: resolveHostAdmissionPolicy({ os: "linux" }),
+          }),
+        ),
+      ),
+  );
+});

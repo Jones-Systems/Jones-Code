@@ -16,6 +16,7 @@ const jonesRegistrations = [
   "UserResponseRequestToolkit",
   "OrganizationMetadataRegistrationLive",
   "layerStorageCleanupReportToolkit",
+  "layerHostStartAdmissionToolkit",
   "SettlementRestoreRegistrationLive",
   "RemoteAdmissionCancel.toolkit",
   "RequestManagementMcp.toolkit",

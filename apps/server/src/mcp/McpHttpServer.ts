@@ -84,6 +84,10 @@ import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
 import * as TaskContinuation from "../jones/taskContinuation/TaskContinuation.ts";
 import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
 import * as SlotPoolRuntime from "../jones/slotPool/runtime.ts";
+import {
+  HostStartAdmissionToolkit,
+  hostStartAdmissionHandlers,
+} from "../jones/hostAdmission/tools.ts";
 import * as OrganizationMetadata from "../jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
@@ -1742,6 +1746,11 @@ export const layerStorageCleanupReportToolkit = toolkitRegistration(
   StorageCleanupReportHandlersLive,
 );
 
+export const layerHostStartAdmissionToolkit = toolkitRegistration(
+  HostStartAdmissionToolkit,
+  hostStartAdmissionHandlers,
+);
+
 const SettlementRestoreRegistrationLive = toolkitRegistration(
   SettlementRestoreToolkit,
   SettlementRestoreHandlersLive,
@@ -1782,6 +1791,7 @@ export const layerTools = Layer.mergeAll(
   ),
   OrganizationMetadataRegistrationLive,
   layerStorageCleanupReportToolkit,
+  layerHostStartAdmissionToolkit,
   SettlementRestoreRegistrationLive,
   toolkitRegistration(RemoteAdmissionCancel.toolkit, RemoteAdmissionCancel.handlers),
   Layer.unwrap(

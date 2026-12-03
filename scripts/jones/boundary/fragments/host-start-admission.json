@@ -1,7 +1,10 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "host-start-admission",
-  "jonesOwnedPaths": ["apps/server/src/jones/hostAdmission/"],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/hostAdmission/",
+    "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx"
+  ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
@@ -12,6 +15,10 @@
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/hostStartAdmission.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/hostStartAdmissionRpc.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/EffectWorker.ts",
@@ -26,8 +33,20 @@
       "to": "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.ts"
     },
     {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/hostAdmission/tools.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.ts"
+    },
+    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/settings/HostStartAdmissionSettings.tsx"
     }
   ]
 }

@@ -1608,6 +1608,18 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetStorageCleanupReport,
       idleTtlMs: 0,
     }),
+    hostStartAdmission: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:host-start-admission",
+      tag: WS_METHODS.serverGetHostStartAdmission,
+      staleTimeMs: 2_000,
+      refreshIntervalMs: 5_000,
+      idleTtlMs: 0,
+    }),
+    setHostStartAdmissionMode: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:set-host-start-admission-mode",
+      tag: WS_METHODS.serverSetHostStartAdmissionMode,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     updateStateAtom,
     settingsValueAtom,
     hiddenThreadTagsAtom,

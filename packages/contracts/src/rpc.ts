@@ -1,4 +1,9 @@
 import {
+  GetHostStartAdmissionRpc,
+  HOST_START_ADMISSION_RPC_METHODS,
+  SetHostStartAdmissionModeRpc,
+} from "./jones/hostStartAdmissionRpc.ts";
+import {
   GetSourceReadGrantsRpc,
   SetSourceReadGrantRpc,
   WORKSPACE_INSPECTION_RPC_METHODS,
@@ -674,6 +679,7 @@ export const WS_METHODS = {
   serverGetStorageCleanupReport: "server.getStorageCleanupReport",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  ...HOST_START_ADMISSION_RPC_METHODS,
   ...WORKSPACE_INSPECTION_RPC_METHODS,
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
@@ -2966,6 +2972,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  GetHostStartAdmissionRpc,
+  SetHostStartAdmissionModeRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsStopCurrentThreadRuntimeRpc,
   WsPreviewProviderConversationReselectionRpc,
