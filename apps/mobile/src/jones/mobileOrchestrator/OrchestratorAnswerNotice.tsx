@@ -1,8 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useGT } from "gt-react-native";
-import { use, useRef, useState } from "react";
-import { Keyboard, Modal, Pressable, View, type NativeScrollEvent } from "react-native";
+import { use, useState } from "react";
+import { Keyboard, Modal, Pressable, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -20,9 +20,9 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { resolveThreadLink } from "../../state/entities";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
 import { OrchestratorThreadLinkContext } from "./directThreadNavigation";
+import { useSheetScrollReturn } from "./useSheetScrollReturn";
 
 const noop = () => {};
-type ScrollOffset = NativeScrollEvent["contentOffset"];
 
 export function OrchestratorAnswerNotice(props: {
   readonly answer: AnswerNotice;
@@ -111,8 +111,7 @@ function AnswerSheet(props: {
   const environmentId = EnvironmentId.make(props.answer.environmentId);
   const openThread = useOpenThreadLink(environmentId);
   const openDirectThread = use(OrchestratorThreadLinkContext);
-  const scrollOffset = useRef<ScrollOffset | undefined>(undefined);
-  const [returnOffset, setReturnOffset] = useState<ScrollOffset | undefined>(undefined);
+  const scroll = useSheetScrollReturn();
   function openLink(href: string) {
     const link = parseThreadLinkHref(href);
     if (link) {
@@ -121,8 +120,7 @@ function AnswerSheet(props: {
         link,
         environmentId,
       ) ?? { environmentId: link.environmentId ?? environmentId, threadId: link.threadId };
-      // The native sheet is hidden while the thread covers Home and remounts its scroll on return.
-      if (openDirectThread) setReturnOffset(scrollOffset.current);
+      if (openDirectThread) scroll.rememberOffset();
       else props.onClose();
       openThread(target);
       return;
@@ -153,10 +151,8 @@ function AnswerSheet(props: {
           <ScreenScrollView
             className="flex-1 bg-screen"
             contentContainerStyle={{ padding: 16 }}
-            contentOffset={returnOffset}
-            onScroll={(event) => {
-              scrollOffset.current = event.nativeEvent.contentOffset;
-            }}
+            contentOffset={scroll.contentOffset}
+            onScroll={scroll.onScroll}
             scrollEventThrottle={16}
           >
             <SelectableMarkdownText

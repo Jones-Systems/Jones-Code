@@ -130,6 +130,7 @@ import {
   removeUnknownOrchestratorMessage,
   storeOrchestratorRequest,
 } from "./draftSubmission";
+import { OrchestratorClarificationSheet } from "./OrchestratorClarificationSheet";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
 import { attachOrchestratorPastedImages } from "./pastedImages";
 import { orchestratorThreadRef } from "./queues";
@@ -182,12 +183,14 @@ export function OrchestratorComposer(props: {
     (recoveryDraft.text !== "" ||
       recoveryDraft.attachments.length > 0 ||
       recoveryDraft.orchestratorSubmission !== undefined);
+  const dispatcherRef = target
+    ? { environmentId: target.environmentId, threadId: target.id }
+    : null;
   const clarification = useDispatcherClarification(
-    target ? { environmentId: target.environmentId, threadId: target.id } : null,
-    !props.hidden,
+    dispatcherRef,
+    !props.hidden || props.keepStatusMounted,
   );
-  const draftKey =
-    clarification.draftKey ?? (continuingUnknown ? recoveryDraftKey : dispatcherDraftKey);
+  const draftKey = continuingUnknown ? recoveryDraftKey : dispatcherDraftKey;
   const { orchestratorFailure } = useComposerDraft(dispatcherDraftKey);
   const {
     text,
@@ -298,7 +301,6 @@ export function OrchestratorComposer(props: {
     target && selection ? dispatcherBlockReason(target, selection, config) : null;
   const canQueue =
     target !== undefined && canOperate && config != null && !admissionBlock && !modelUnavailable;
-  const canSubmit = clarification.active ? canOperate && !offline : canQueue;
   const limitedRouting = target && config && !config.environment.capabilities?.workstreamsPersonal;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(attachments, (attachment) =>
@@ -319,12 +321,10 @@ export function OrchestratorComposer(props: {
       )
     : null;
   // An image still being prepared is not content yet; Send enables once it joins the draft.
-  const hasContent = clarification.active
-    ? text.trim() !== "" && text.trim() !== clarification.active.text.trim()
-    : text.trim() !== "" || attachments.length > 0;
+  const hasContent = text.trim() !== "" || attachments.length > 0;
   const sendDisabled =
     draftBlocked ||
-    !canSubmit ||
+    !canQueue ||
     voice.blocksSubmission ||
     !hasContent ||
     attachmentBlockReason !== null;
@@ -457,23 +457,10 @@ export function OrchestratorComposer(props: {
     setLastSubmitted(messageId);
   };
   const send = async () => {
-    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canSubmit || !target) return;
+    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue || !target) return;
     if (attachmentBlockReason !== null || nativeImageSubmit.deferSend()) return;
     await runComposerAction(async () => {
       await inputRef.current?.flushPendingInput();
-      if (clarification.active) {
-        const result = await clarification.submit(getComposerDraftSnapshot(draftKey).text);
-        if (result === "unavailable") {
-          setFeedback(
-            gt("This question is no longer available here. Open the dispatcher to check it."),
-          );
-        } else if (result === "failed") {
-          setFeedback(gt("Could not submit the clarification. Your reply is still here."));
-        } else if (result === "too-long") {
-          setFeedback(gt("This reply is too long. Shorten it and try again."));
-        }
-        return;
-      }
       const original = continuingUnknown
         ? unknown.find((message) => message.messageId === recoveryDraft.lastOrchestratorRecoveryId)
         : undefined;
@@ -544,8 +531,7 @@ export function OrchestratorComposer(props: {
   ) : pending.length > unknown.length ? (
     <Notice message={gt("Waiting to reach the dispatcher.")} />
   ) : null;
-  const quickOptions =
-    selection && optionsKey && !clarification.active ? descriptors.filter(isQuickModelOption) : [];
+  const quickOptions = selection && optionsKey ? descriptors.filter(isQuickModelOption) : [];
   const recoveryBlocked = saving || draftBlocked || voice.blocksSubmission || pendingImageCount > 0;
   const dismissNotice = (key: string) =>
     setDismissedNotices((current) => new Set([...current, key]));
@@ -677,40 +663,35 @@ export function OrchestratorComposer(props: {
                   };
                 }}
               />
-              {!clarification.active && !continuingUnknown ? (
+              {clarification.pending.map((request) => {
+                const noticeKey = JSON.stringify([threadKey, "clarification", request.requestId]);
+                if (dismissedNotices.has(noticeKey)) return null;
+                const openClarification = () => {
+                  dismissKeyboard();
+                  clarification.begin(request);
+                };
+                return (
+                  <OrchestratorRecoveryNotice
+                    key={noticeKey}
+                    title={gt("Delivered · Needs clarification")}
+                    text={request.text}
+                    onOpen={openClarification}
+                    actions={[
+                      {
+                        label: gt("View clarification"),
+                        onPress: openClarification,
+                      },
+                      {
+                        label: gt("Open dispatcher"),
+                        onPress: () => openDispatcher(dispatcherRef),
+                      },
+                    ]}
+                    onDismiss={() => dismissNotice(noticeKey)}
+                  />
+                );
+              })}
+              {!continuingUnknown ? (
                 <>
-                  {clarification.pending.map((request) => {
-                    const noticeKey = JSON.stringify([
-                      threadKey,
-                      "clarification",
-                      request.requestId,
-                    ]);
-                    if (dismissedNotices.has(noticeKey)) return null;
-                    return (
-                      <OrchestratorRecoveryNotice
-                        key={noticeKey}
-                        title={gt("Delivered · Needs clarification")}
-                        text={request.text}
-                        detail={request.question}
-                        actions={[
-                          {
-                            label: gt("Add to message"),
-                            disabled: recoveryBlocked || !request.questionId,
-                            onPress: () =>
-                              void runComposerAction(async () => {
-                                await inputRef.current?.flushPendingInput();
-                                clarification.begin(request);
-                              }, gt("Could not open the clarification.")),
-                          },
-                          {
-                            label: gt("Open dispatcher"),
-                            onPress: () => openDispatcher(props.savedTarget),
-                          },
-                        ]}
-                        onDismiss={() => dismissNotice(noticeKey)}
-                      />
-                    );
-                  })}
                   {orchestratorFailure ? (
                     <OrchestratorRecoveryNotice
                       key={orchestratorFailure.messageId}
@@ -782,7 +763,7 @@ export function OrchestratorComposer(props: {
                   })}
                 </>
               ) : null}
-              {target && !clarification.active ? (
+              {target ? (
                 <DispatcherReceipt thread={target} latestSubmitted={lastSubmitted} />
               ) : null}
             </View>
@@ -790,26 +771,19 @@ export function OrchestratorComposer(props: {
         ) : null}
         <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
-          {clarification.active || continuingUnknown ? (
+          {continuingUnknown ? (
             <View className="flex-row items-center justify-between gap-2">
               <Text className="flex-1 text-sm text-foreground-muted">
-                {clarification.active
-                  ? gt("Completing your message")
-                  : gt("Editing an unconfirmed message")}
+                {gt("Editing an unconfirmed message")}
               </Text>
               <Button
-                label={clarification.active ? gt("Back to composer") : gt("Discard this draft")}
+                label={gt("Discard this draft")}
                 tone="text"
                 size="compact"
                 disabled={recoveryBlocked}
                 onPress={() =>
                   void runComposerAction(async () => {
-                    if (clarification.active) {
-                      await inputRef.current?.flushPendingInput();
-                      clarification.cancel();
-                    } else if (recoveryDraftKey) {
-                      clearComposerDraft(recoveryDraftKey);
-                    }
+                    clearComposerDraft(recoveryDraftKey);
                   }, gt("Could not close this draft."))
                 }
               />
@@ -876,27 +850,17 @@ export function OrchestratorComposer(props: {
                   end: paste.selection.start + paste.text.length,
                 });
               }}
-              onPasteImages={
-                clarification.active
-                  ? undefined
-                  : (uris) => {
-                      if (inFlight.current || draftBlocked) return;
-                      setPendingImageCount((count) => count + uris.length);
-                      void nativeImageSubmit
-                        .pasteImages(uris)
-                        .finally(() => setPendingImageCount((count) => count - uris.length));
-                    }
-              }
-              onPasteImagesPending={
-                clarification.active
-                  ? undefined
-                  : (delta) => setPendingImageCount((count) => count + delta)
-              }
+              onPasteImages={(uris) => {
+                if (inFlight.current || draftBlocked) return;
+                setPendingImageCount((count) => count + uris.length);
+                void nativeImageSubmit
+                  .pasteImages(uris)
+                  .finally(() => setPendingImageCount((count) => count - uris.length));
+              }}
+              onPasteImagesPending={(delta) => setPendingImageCount((count) => count + delta)}
               readResetGeneration={readResetGeneration}
               readOnly={saving || draftBlocked || voice.freezesEditor}
-              placeholder={
-                clarification.active ? gt("Finish your message") : gt("What should I route?")
-              }
+              placeholder={gt("What should I route?")}
               enterBehavior="newline"
               contentInsetVertical={8}
               style={{ height: editorHeight }}
@@ -935,7 +899,7 @@ export function OrchestratorComposer(props: {
                 // One fixed-height row: a long model name truncates instead of wrapping the controls.
                 <View className="h-11 flex-row items-center">
                   <View className="min-w-0 flex-1 items-start">
-                    {target && !clarification.active ? (
+                    {target ? (
                       <ComposerInlineControl
                         label={modelLabel}
                         accessibilityLabel={gt("Choose dispatcher model")}
@@ -1008,6 +972,30 @@ export function OrchestratorComposer(props: {
         ) : null}
       </View>
       <FilePreviewModal source={previewFile} onRequestClose={() => setPreviewFile(null)} />
+      {clarification.active && clarification.draftKey ? (
+        <OrchestratorClarificationSheet
+          key={clarification.draftKey}
+          request={clarification.active}
+          visible={!props.hidden}
+          draftKey={clarification.draftKey}
+          draftsLoaded={draftsLoaded}
+          replyBlock={
+            offline
+              ? gt("Reconnect to the dispatcher to send your reply.")
+              : !canOperate
+                ? gt("This pairing does not have permission to send replies.")
+                : null
+          }
+          status={clarification.status}
+          onSend={clarification.submit}
+          onClose={clarification.close}
+          onOpenDispatcher={() => {
+            if (openDirectThread) clarification.suspendForDispatcher();
+            else clarification.close();
+            openDispatcher(dispatcherRef);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
