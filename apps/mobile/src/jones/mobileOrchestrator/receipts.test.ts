@@ -72,7 +72,7 @@ describe("Orchestrator routing evidence", () => {
     const detailed = { ...item, toolName, output };
     const compact = { ...detailed, output: compactDynamicToolOutput(output), outputOmitted: true };
     expect(routingReceiptEntries(dispatcher, "request-1", [compact])).toMatchObject([
-      { key: args.clientRequestId, evidence: null, fetch: true },
+      { key: item.id, evidence: null, fetch: true },
     ]);
     expect(observedRoutingEvidence(dispatcher, "request-1", detailed)).toEqual({
       operationId: args.clientRequestId,

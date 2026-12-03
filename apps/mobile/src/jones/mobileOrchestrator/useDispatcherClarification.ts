@@ -1,29 +1,31 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
-  AuthOrchestrationOperateScope,
+  CommandId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 
-import { appAtomRegistry } from "../../state/atom-registry";
+import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { readEnvironmentScope } from "../../state/session";
-import {
-  environmentThreadDetails,
-  threadEnvironment,
-  useEnvironmentThread,
-} from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { useEnvironmentThread } from "../../state/threads";
 import { clearComposerDraft, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
+import {
+  clarificationReplyInput,
+  clarificationReplyKey,
+  type ClarificationReply,
+} from "./clarificationReply";
+import { saveClarificationReply } from "./clarificationReplyStore";
 import {
   clarificationDraftKey,
   dispatcherClarifications,
-  dispatcherContinuation,
   type DispatcherClarification,
 } from "./requestRecovery";
 
-export type ClarificationReplyStatus = "sending" | "sent" | "failed" | "unavailable" | "too-long";
+export type ClarificationReplyStatus = "saving" | "failed" | "too-long";
 
 export function useDispatcherClarification(target: ScopedThreadRef | null, mounted: boolean) {
   const targetKey = target ? scopedThreadKey(target.environmentId, target.threadId) : null;
@@ -32,10 +34,17 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
     readonly request: DispatcherClarification;
     readonly returningFromDispatcher: boolean;
   } | null>(null);
-  const [statuses, setStatuses] = useState<ReadonlyMap<string, ClarificationReplyStatus>>(
-    () => new Map(),
-  );
-  const inFlight = useRef(new Set<string>());
+  const [submission, setSubmission] = useState<{
+    key: string;
+    status: ClarificationReplyStatus;
+  } | null>(null);
+  const inFlight = useRef(false);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const replies = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.mobileOrchestratorReplies ?? []).filter(
+        (row) => target?.environmentId === row.environmentId && target.threadId === row.threadId,
+      )
+    : [];
   const observedTarget = mounted ? target : null;
   const detail = useEnvironmentThread(
     observedTarget?.environmentId ?? null,
@@ -50,71 +59,54 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
     );
   if (resolvedInDispatcher) setSelected(null);
   const active = mounted && !resolvedInDispatcher ? (scopedSelection?.request ?? null) : null;
-  const pending = observedTarget
-    ? dispatcherClarifications(projection).filter(
-        (request) =>
-          statuses.get(clarificationDraftKey(observedTarget, request.requestId)) !== "sent",
-      )
-    : [];
+  const pending = dispatcherClarifications(projection).filter(
+    (request) => !replies.some((reply) => reply.requestId === request.requestId),
+  );
   const draftKey = target && active ? clarificationDraftKey(target, active.requestId) : null;
-  const respond = useAtomCommand(threadEnvironment.respondToUserInput, "dispatcher clarification");
 
   function begin(request: DispatcherClarification) {
     if (targetKey) setSelected({ targetKey, request, returningFromDispatcher: false });
   }
 
-  function recordStatus(key: string, status: ClarificationReplyStatus) {
-    setStatuses((previous) => new Map(previous).set(key, status));
-  }
-
   function submit() {
-    if (!target || !active?.questionId || !draftKey || inFlight.current.has(draftKey)) return;
-    if (statuses.get(draftKey) === "sent") return;
+    if (!target || !active?.questionId || !draftKey || inFlight.current) return;
     const text = getComposerDraftSnapshot(draftKey).text;
     if (!text.trim()) return;
-    const latest = appAtomRegistry.get(environmentThreadDetails.stateAtom(target));
-    const current = dispatcherClarifications(Option.getOrUndefined(latest.data)).find(
-      (request) => request.requestId === active.requestId,
-    );
+    const reply: ClarificationReply = {
+      ...target,
+      requestId: active.requestId,
+      questionId: active.questionId,
+      originalMessageId: active.messageId,
+      routingRequestId: active.routingRequestId,
+      text,
+      commandId: CommandId.make(makeQueuedMessageMetadata().commandId),
+      state: "queued",
+    };
+    if (replies.some((row) => clarificationReplyKey(row) === clarificationReplyKey(reply))) return;
     if (
-      !readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope) ||
-      !current ||
-      current.questionId !== active.questionId ||
-      current.messageId !== active.messageId ||
-      current.routingRequestId !== active.routingRequestId
+      clarificationReplyInput(reply).answers[reply.questionId]!.length >
+      PROVIDER_SEND_TURN_MAX_INPUT_CHARS
     ) {
-      recordStatus(draftKey, "unavailable");
+      setSubmission({ key: draftKey, status: "too-long" });
       return;
     }
-    const answer = dispatcherContinuation(active, text);
-    if (answer.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
-      recordStatus(draftKey, "too-long");
-      return;
-    }
-    inFlight.current.add(draftKey);
-    recordStatus(draftKey, "sending");
-    const finish = (status: "sent" | "failed") => {
-      inFlight.current.delete(draftKey);
-      recordStatus(draftKey, status);
-      if (status === "sent") {
-        clearComposerDraft(draftKey);
+    inFlight.current = true;
+    setSubmission({ key: draftKey, status: "saving" });
+    void saveClarificationReply(reply).then(
+      () => {
+        inFlight.current = false;
+        setSubmission(null);
+        if (getComposerDraftSnapshot(draftKey).text === text) clearComposerDraft(draftKey);
         setSelected((current) =>
           current?.targetKey === targetKey && current.request.requestId === active.requestId
             ? null
             : current,
         );
-      }
-    };
-    void respond({
-      environmentId: target.environmentId,
-      input: {
-        threadId: target.threadId,
-        requestId: active.requestId,
-        answers: { [active.questionId]: answer },
       },
-    }).then(
-      (result) => finish(result._tag === "Success" ? "sent" : "failed"),
-      () => finish("failed"),
+      () => {
+        inFlight.current = false;
+        setSubmission({ key: draftKey, status: "failed" });
+      },
     );
   }
 
@@ -123,7 +115,8 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
     begin,
     draftKey,
     pending,
-    status: draftKey ? statuses.get(draftKey) : undefined,
+    replies,
+    status: submission?.key === draftKey ? submission.status : undefined,
     submit,
     suspendForDispatcher: () =>
       setSelected((current) => current && { ...current, returningFromDispatcher: true }),

@@ -49,6 +49,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     });
   let loadPromise: Promise<boolean> | null = null;
   let mutationQueue: Promise<void> = Promise.resolve();
+  let lastEnqueueOrder = 0;
   const revisions = new Map<MessageId, number>();
   const bumpRevision = (messageId: MessageId): void => {
     revisions.set(messageId, (revisions.get(messageId) ?? 0) + 1);
@@ -77,6 +78,9 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     }
     loadPromise = serialize(async () => {
       const result = await options.storage.load();
+      for (const message of result.messages) {
+        lastEnqueueOrder = Math.max(lastEnqueueOrder, message.enqueueOrder ?? 0);
+      }
       const current = currentMessages();
       const currentIds = new Set(current.map((message) => message.messageId));
       const recovered = result.messages.filter(
@@ -105,13 +109,25 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
   };
 
   const enqueue = (message: QueuedThreadMessage): Promise<void> => {
-    const previous = currentMessages().find(
-      (candidate) => candidate.messageId === message.messageId,
-    );
+    const messages = currentMessages();
+    const previous = messages.find((candidate) => candidate.messageId === message.messageId);
+    // Once a dispatcher queue has an explicit order, later messages in the same
+    // queue must follow it, including messages composed from the Chats tab.
+    if (
+      message.fromOrchestrator ||
+      messages.some(
+        (candidate) =>
+          candidate.enqueueOrder !== undefined &&
+          candidate.environmentId === message.environmentId &&
+          candidate.threadId === message.threadId,
+      )
+    ) {
+      message = { ...message, enqueueOrder: previous?.enqueueOrder ?? ++lastEnqueueOrder };
+    }
     message = preserveQueuedThreadIssuance(previous, message);
     bumpRevision(message.messageId);
     setMessages([
-      ...currentMessages().filter((candidate) => candidate.messageId !== message.messageId),
+      ...messages.filter((candidate) => candidate.messageId !== message.messageId),
       message,
     ]);
     return serialize(async () => {

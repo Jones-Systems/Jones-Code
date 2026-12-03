@@ -16,6 +16,7 @@ import { useEnvironmentThread } from "../../state/threads";
 import { useTurnItemDetail } from "../../state/queries";
 import { EMPTY_ANSWER_RECORDS, hasDirectAnswer } from "./answerNotices";
 import {
+  dispatcherProviderFailure,
   observedRoutingEvidence,
   recentOrchestratorReceipt,
   type routingReceiptEntries,
@@ -24,9 +25,11 @@ import {
 export function DispatcherReceipt(props: {
   readonly thread: EnvironmentThreadShell;
   readonly latestSubmitted: MessageId | null;
+  readonly onOpenDispatcher: () => void;
 }) {
   const gt = useGT();
   const { environmentId, id } = props.thread;
+  const openThread = useOpenThreadLink(environmentId);
   const preferences = useAtomValue(mobilePreferencesAtom);
   const detail = useEnvironmentThread(environmentId, id);
   const projection = Option.getOrUndefined(detail.data);
@@ -35,44 +38,97 @@ export function DispatcherReceipt(props: {
   const records = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileOrchestratorAnswers
     : undefined;
+  const recovery = AsyncResult.isSuccess(preferences)
+    ? preferences.value.mobileDispatcherRecoveries?.find(
+        (row) =>
+          row.environmentId === environmentId &&
+          row.threadId === id &&
+          row.messageId === receipt.messageId &&
+          row.routingRequestId === receipt.requestId,
+      )
+    : undefined;
+  const failed = receipt.status === "failed";
   const showUnconfirmed =
-    receipt.status === "completed" &&
+    (receipt.status === "completed" || failed) &&
     !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, {
       environmentId,
       threadId: id,
       requestId: receipt.requestId,
     });
-  const status = receipt.waitingForInput
-    ? gt("Dispatcher needs your input")
-    : dispatcherStatus(receipt.status, gt);
+  const status =
+    receipt.waitingForInput && !failed
+      ? gt("Dispatcher needs your input")
+      : dispatcherStatus(receipt.status, receipt.beforeStart, gt);
+  const failure =
+    receipt.failure ??
+    dispatcherProviderFailure(receipt.run, [], props.thread.source).reason ??
+    (recovery?.runId === receipt.run?.id ? recovery?.failure?.message : undefined);
+  const destinations = recovery?.destinations ?? [];
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
-      <Text accessibilityLiveRegion="polite" className="font-t3-medium text-foreground">
+      <Text
+        accessibilityLiveRegion="polite"
+        className={
+          failed ? "font-t3-medium text-danger-foreground" : "font-t3-medium text-foreground"
+        }
+      >
         {status}
       </Text>
-      {receipt.text.trim() ? (
-        <SentMessagePreview
-          key={JSON.stringify([environmentId, id, receipt.messageId])}
-          text={receipt.text}
+      <SentMessagePreview
+        key={JSON.stringify([environmentId, id, receipt.messageId])}
+        text={receipt.text.trim() ? receipt.text : gt("Attachments without a message")}
+        requestId={receipt.requestId}
+        runOrdinal={receipt.run?.ordinal}
+        originalOrdinal={receipt.superseded?.ordinal}
+      />
+      {failed ? (
+        <Text className="text-sm text-danger-foreground">
+          {failure ?? gt("Failure details unavailable.")}
+        </Text>
+      ) : null}
+      {destinations.map((target) => (
+        <Button
+          key={JSON.stringify([target.environmentId, target.threadId])}
+          label={gt("Open routed thread {thread}", { thread: target.threadId })}
+          size="compact"
+          tone="text"
+          onPress={() => openThread(target)}
         />
-      ) : (
-        <Text className="text-sm text-foreground-muted">{gt("Images without a message")}</Text>
-      )}
-      {showUnconfirmed && receipt.entries.length === 0 ? <UnconfirmedDestination /> : null}
+      ))}
+      {showUnconfirmed && (failed || receipt.entries.length === 0) ? (
+        <UnconfirmedDestination />
+      ) : null}
       {receipt.entries.map((entry) => (
         <RoutingOutcome
           key={entry.key}
           environmentId={environmentId}
           requestId={receipt.requestId}
           entry={entry}
-          showUnconfirmed={showUnconfirmed}
+          showUnconfirmed={showUnconfirmed && !failed}
+          destinations={destinations}
         />
       ))}
+      <Button
+        label={gt("Open dispatcher")}
+        tone="text"
+        size="compact"
+        onPress={props.onOpenDispatcher}
+      />
     </View>
   );
 }
 
-function SentMessagePreview({ text }: { readonly text: string }) {
+function SentMessagePreview({
+  text,
+  requestId,
+  runOrdinal,
+  originalOrdinal,
+}: {
+  readonly text: string;
+  readonly requestId: string;
+  readonly runOrdinal: number | undefined;
+  readonly originalOrdinal: number | undefined;
+}) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   return (
@@ -86,12 +142,28 @@ function SentMessagePreview({ text }: { readonly text: string }) {
       className="min-h-11 flex-row items-start gap-2 py-1 active:opacity-70"
       onPress={() => setExpanded((current) => !current)}
     >
-      <Text
-        className="flex-1 text-sm text-foreground-muted"
-        numberOfLines={expanded ? undefined : 2}
-      >
-        {text}
-      </Text>
+      <View className="flex-1 gap-1">
+        <Text className="text-sm text-foreground-muted" numberOfLines={expanded ? undefined : 2}>
+          {text}
+        </Text>
+        {expanded ? (
+          <>
+            <Text selectable className="text-sm text-foreground-muted">
+              {gt("Request ID {id}", { id: requestId })}
+            </Text>
+            {runOrdinal === undefined ? null : (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Dispatcher run #{ordinal}", { ordinal: runOrdinal })}
+              </Text>
+            )}
+            {originalOrdinal === undefined ? null : (
+              <Text className="text-sm text-foreground-muted">
+                {gt("Original queued run #{ordinal}", { ordinal: originalOrdinal })}
+              </Text>
+            )}
+          </>
+        ) : null}
+      </View>
       <SymbolView
         name={expanded ? "chevron.up" : "chevron.down"}
         size={12}
@@ -116,6 +188,7 @@ function RoutingOutcome(props: {
   readonly requestId: string;
   readonly entry: ReturnType<typeof routingReceiptEntries>[number];
   readonly showUnconfirmed: boolean;
+  readonly destinations: readonly { environmentId: EnvironmentId; threadId: string }[];
 }) {
   const gt = useGT();
   const openThread = useOpenThreadLink(props.environmentId);
@@ -145,6 +218,14 @@ function RoutingOutcome(props: {
       : null);
   if (!evidence) return props.showUnconfirmed ? <UnconfirmedDestination /> : null;
   if (evidence.kind === "routed") {
+    if (
+      props.destinations.some(
+        (row) =>
+          row.environmentId === evidence.target.environmentId &&
+          row.threadId === evidence.target.threadId,
+      )
+    )
+      return null;
     return (
       <Button
         label={gt("Open routed thread")}
@@ -167,16 +248,22 @@ function RoutingOutcome(props: {
   );
 }
 
-function dispatcherStatus(status: OrchestrationV2RunStatus | null, gt: ReturnType<typeof useGT>) {
+export function dispatcherStatus(
+  status: OrchestrationV2RunStatus | null,
+  beforeStart: boolean,
+  gt: ReturnType<typeof useGT>,
+) {
   switch (status) {
     case "completed":
       return gt("Dispatcher finished");
     case "failed":
       return gt("Dispatcher failed");
     case "cancelled":
+      return beforeStart ? gt("Cancelled before start") : gt("Dispatcher cancelled");
     case "interrupted":
+      return gt("Dispatcher interrupted");
     case "rolled_back":
-      return gt("Dispatcher stopped");
+      return gt("Dispatcher rolled back");
     case "starting":
     case "running":
     case "waiting":

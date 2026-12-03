@@ -47,19 +47,12 @@ import { resolveVoiceComposerPresentation } from "../../features/voice-input/voi
 import type { ExistingThreadSettingsRouteParams } from "../../features/threads/ThreadSettingsSheet";
 import { useSubmitAfterNativeImages } from "../../features/threads/useSubmitAfterNativeImages";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
-import {
-  composerAttachmentUploadBlockReason,
-  composerAttachmentUploadKey,
-} from "../../lib/composerAttachmentUploadQueue";
+import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { composerStripAttachments } from "../../lib/composerImages";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import {
-  describeUnavailableModelSelection,
-  isModelSelectionUnavailable,
-  serverConfigForCwd,
-} from "../../lib/modelOptions";
+import { isModelSelectionUnavailable, serverConfigForCwd } from "../../lib/modelOptions";
 import {
   applyProviderOptionSelection,
   resolveProviderOptionDescriptors,
@@ -69,26 +62,19 @@ import type { ComposerEditorHandle } from "../../native/T3ComposerEditor.types";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { composerAttachmentUploadsAtom } from "../../state/composer-attachment-uploads";
 import { useProject } from "../../state/entities";
-import {
-  readEnvironmentScope,
-  useEnvironmentScope,
-  useEnvironmentScopeDenied,
-} from "../../state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
-import { threadOutboxRevision, type QueuedThreadMessage } from "../../state/thread-outbox";
 import { environmentThreadShells } from "../../state/threads";
 import {
   clearComposerDraft,
   composerDraftsLoadedAtom,
   dismissOrchestratorFailure,
-  flushComposerDrafts,
   getComposerDraftSnapshot,
   insertComposerDraftText,
   rememberComposerDraftSelection,
-  recoverOrchestratorSubmission,
   removeComposerDraftAttachment,
   setComposerDraftText,
   updateComposerDraftSettings,
@@ -108,6 +94,9 @@ import {
   openOrchestratorAttachments,
   orchestratorEditorHeight,
 } from "./composeLayout";
+import { clarificationReplyKey } from "./clarificationReply";
+import { dismissClarificationReply } from "./clarificationReplyStore";
+import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import {
@@ -115,26 +104,20 @@ import {
   OrchestratorThreadLinkContext,
   type OrchestratorDirectThreadParams,
 } from "./directThreadNavigation";
-import { dispatcherBlockReason } from "./dispatcherAvailability";
+import { dispatcherBlockReason, dispatcherWaitReason } from "./dispatcherAvailability";
 import {
   orchestratorDraftKey,
   orchestratorOptionsKey,
   orchestratorRecoveryDraftKey,
   orchestratorRequest,
-  readOrchestratorRequest,
   recoverOrchestratorDraft,
   UNASSIGNED_ORCHESTRATOR_DRAFT,
 } from "./draft";
-import {
-  isCurrentUnknownOrchestratorMessage,
-  removeUnknownOrchestratorMessage,
-  storeOrchestratorRequest,
-} from "./draftSubmission";
+import { editSavedOrchestratorRequest, storeOrchestratorRequest } from "./draftSubmission";
 import { OrchestratorClarificationSheet } from "./OrchestratorClarificationSheet";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
 import { attachOrchestratorPastedImages } from "./pastedImages";
-import { orchestratorThreadRef } from "./queues";
-import { isUnknownOrchestratorDelivery, uncertainDispatcherResend } from "./requestRecovery";
+import { isUnknownOrchestratorDelivery } from "./requestRecovery";
 import { useDispatcherClarification } from "./useDispatcherClarification";
 
 function dismissComposerKeyboard(editor: ComposerEditorHandle | null) {
@@ -170,22 +153,18 @@ export function OrchestratorComposer(props: {
           navigation.dispatch(StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, params))
       : null;
   const target = props.thread;
-  const environmentId = target?.environmentId ?? null;
+  const dispatcherRef = props.savedTarget;
+  const environmentId = dispatcherRef?.environmentId ?? null;
   const dispatcherDraftKey = props.savedTarget
     ? orchestratorDraftKey(props.savedTarget)
     : UNASSIGNED_ORCHESTRATOR_DRAFT;
-  const recoveryDraftKey = target
-    ? orchestratorRecoveryDraftKey(orchestratorThreadRef(target))
-    : null;
+  const recoveryDraftKey = dispatcherRef ? orchestratorRecoveryDraftKey(dispatcherRef) : null;
   const recoveryDraft = useComposerDraft(recoveryDraftKey);
   const continuingUnknown =
     recoveryDraftKey !== null &&
     (recoveryDraft.text !== "" ||
       recoveryDraft.attachments.length > 0 ||
       recoveryDraft.orchestratorSubmission !== undefined);
-  const dispatcherRef = target
-    ? { environmentId: target.environmentId, threadId: target.id }
-    : null;
   const clarification = useDispatcherClarification(
     dispatcherRef,
     !props.hidden || props.keepStatusMounted,
@@ -201,7 +180,7 @@ export function OrchestratorComposer(props: {
   const draftBlocked = !draftsLoaded || orchestratorSubmission !== undefined;
   const attachments = openOrchestratorAttachments(
     draftAttachments,
-    orchestratorSubmission?.attachmentIds,
+    orchestratorSubmission?.keepsEditorText ? undefined : orchestratorSubmission?.attachmentIds,
   );
   const [pendingImageCount, setPendingImageCount] = useState(0);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
@@ -231,14 +210,13 @@ export function OrchestratorComposer(props: {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- draftKey also keys the native editor, so a replacement needs a new handle
   }, [props.hidden, draftKey]);
   const readResetGeneration = useComposerDraftResetGeneration(draftKey);
-  const optionsKey = target ? orchestratorOptionsKey(orchestratorThreadRef(target)) : null;
+  const optionsKey = dispatcherRef ? orchestratorOptionsKey(dispatcherRef) : null;
   const options = useComposerDraftSettings(optionsKey);
   const runtime = useRemoteEnvironmentRuntime(environmentId);
   const project = useProject(
     target ? { environmentId: target.environmentId, projectId: target.projectId } : null,
   );
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const operateDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const retryEnvironment = useRetryEnvironment();
   const selection = options.modelSelection ?? target?.modelSelection ?? null;
   const config = serverConfigForCwd(
@@ -292,15 +270,18 @@ export function OrchestratorComposer(props: {
   });
   const dictation = resolveVoiceComposerPresentation(voice.state, voice.elapsedSeconds, messages);
   const showsDictation = dictation.statusKind === "active";
-  const offline = target !== undefined && runtime?.connectionState !== "connected";
-  const modelUnavailable =
-    target !== undefined &&
-    selection !== null &&
-    isModelSelectionUnavailable(config, selection, target.projectId);
-  const admissionBlock =
-    target && selection ? dispatcherBlockReason(target, selection, config) : null;
-  const canQueue =
-    target !== undefined && canOperate && config != null && !admissionBlock && !modelUnavailable;
+  const offline = runtime?.connectionState !== "connected";
+  const legacyUnconfirmedDraft =
+    continuingUnknown && recoveryDraft.lastOrchestratorRecoveryId !== undefined;
+  const canQueue = dispatcherRef !== null && !legacyUnconfirmedDraft;
+  const waitReason = dispatcherWaitReason({
+    connected: !offline,
+    permitted: canOperate,
+    config,
+    thread: target,
+    selection,
+  });
+  const blockedReason = dispatcherRef && waitReason ? messages(waitReason) : null;
   const limitedRouting = target && config && !config.environment.capabilities?.workstreamsPersonal;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(attachments, (attachment) =>
@@ -308,39 +289,9 @@ export function OrchestratorComposer(props: {
       ? uploadStates[composerAttachmentUploadKey(environmentId, attachment.id)]
       : undefined,
   );
-  const attachmentBlockReason = environmentId
-    ? composerAttachmentUploadBlockReason(
-        {
-          environmentId,
-          attachments,
-          connected: runtime?.connectionState === "connected",
-          serverConfig: config ?? null,
-          states: uploadStates,
-        },
-        messages,
-      )
-    : null;
   // An image still being prepared is not content yet; Send enables once it joins the draft.
   const hasContent = text.trim() !== "" || attachments.length > 0;
-  const sendDisabled =
-    draftBlocked ||
-    !canQueue ||
-    voice.blocksSubmission ||
-    !hasContent ||
-    attachmentBlockReason !== null;
-  const blockedReason = admissionBlock
-    ? messages(admissionBlock)
-    : operateDenied
-      ? gt("This pairing does not have permission to send messages.")
-      : modelUnavailable && target && selection
-        ? describeUnavailableModelSelection(config, selection, target.projectId).detail
-        : offline
-          ? canQueue
-            ? gt("Requests will wait on this device until the dispatcher reconnects.")
-            : gt("Reconnect to the dispatcher to check its models and permissions.")
-          : target && !canQueue
-            ? gt("Checking dispatcher permissions and models…")
-            : null;
+  const sendDisabled = draftBlocked || !canQueue || voice.blocksSubmission || !hasContent;
   const openModelPicker = (ref: ScopedThreadRef | null) => {
     if (!ref) return;
     dismissKeyboard();
@@ -366,52 +317,24 @@ export function OrchestratorComposer(props: {
     props.onChooseThread();
   };
 
-  const runComposerAction = async (action: () => Promise<void>, error: string) => {
+  const runComposerAction = (action: () => Promise<void>, error: string) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setSaving(true);
     setFeedback(null);
-    try {
-      await action();
-    } catch {
-      setFeedback(error);
-    }
-    inFlight.current = false;
-    setSaving(false);
+    return action()
+      .catch(() => setFeedback(error))
+      .finally(() => {
+        inFlight.current = false;
+        setSaving(false);
+      });
   };
 
-  const queueMessage = async (
-    key: string,
-    original?: { readonly message: QueuedThreadMessage; readonly revision: number },
-  ) => {
-    if (!target) return;
+  const queueMessage = async (key: string) => {
+    if (!dispatcherRef) return;
     const snapshot = getComposerDraftSnapshot(key);
     const draft = snapshot.text;
     if (!draft.trim() && snapshot.attachments.length === 0) return;
-
-    const current = appAtomRegistry.get(
-      environmentThreadShells.threadShellAtom({
-        environmentId: target.environmentId,
-        threadId: target.id,
-      }),
-    );
-    if (!current || !readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)) {
-      setFeedback(gt("The routing thread is unavailable. Your draft is still here."));
-      return;
-    }
-
-    const currentSelection = options.modelSelection ?? current.modelSelection;
-    const currentBlock = dispatcherBlockReason(current, currentSelection, config);
-    if (currentBlock) {
-      setFeedback(messages(currentBlock));
-      return;
-    }
-    if (isModelSelectionUnavailable(config, currentSelection, current.projectId)) {
-      setFeedback(
-        describeUnavailableModelSelection(config, currentSelection, current.projectId).detail,
-      );
-      return;
-    }
 
     const metadata = makeQueuedMessageMetadata();
     const request = orchestratorRequest(draft, metadata.commandId);
@@ -419,21 +342,9 @@ export function OrchestratorComposer(props: {
       setFeedback(gt("This request is too long to send. Shorten it and try again."));
       return;
     }
-    if (original) {
-      // Keep the replacement draft durable before giving up the original row or its files.
-      await flushComposerDrafts();
-      if (!(await removeUnknownOrchestratorMessage(original.message, original.revision))) {
-        setFeedback(
-          gt("Delivery changed while this message was open. Review your draft before sending."),
-        );
-        return;
-      }
-      clearThreadComposerError(dispatcherDraftKey, original.message.messageId);
-    }
     const messageId = MessageId.make(metadata.messageId);
     await storeOrchestratorRequest(key, draft, {
-      environmentId: target.environmentId,
-      threadId: target.id,
+      ...dispatcherRef,
       messageId,
       commandId: CommandId.make(metadata.commandId),
       text: request,
@@ -457,61 +368,17 @@ export function OrchestratorComposer(props: {
     setLastSubmitted(messageId);
   };
   const send = async () => {
-    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue || !target) return;
-    if (attachmentBlockReason !== null || nativeImageSubmit.deferSend()) return;
+    if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue) return;
+    if (nativeImageSubmit.deferSend()) return;
     await runComposerAction(async () => {
       await inputRef.current?.flushPendingInput();
-      const original = continuingUnknown
-        ? unknown.find((message) => message.messageId === recoveryDraft.lastOrchestratorRecoveryId)
-        : undefined;
-      await queueMessage(
-        draftKey,
-        original && {
-          message: original,
-          revision: threadOutboxRevision(original.messageId),
-        },
-      );
+      await queueMessage(draftKey);
     }, gt("Could not save the message. Your draft is still here."));
-  };
-  const recoverUnknown = (
-    message: QueuedThreadMessage,
-    revision: number,
-    action: "resend" | "add" | "clear",
-  ) => {
-    if (!recoveryDraftKey || !isCurrentUnknownOrchestratorMessage(message, revision)) return;
-    void runComposerAction(async () => {
-      if (action === "clear") {
-        if (await removeUnknownOrchestratorMessage(message, revision)) {
-          clearThreadComposerError(dispatcherDraftKey, message.messageId);
-        } else {
-          setFeedback(gt("Delivery changed before this message could be cleared."));
-        }
-        return;
-      }
-      await inputRef.current?.flushPendingInput();
-      if (!isCurrentUnknownOrchestratorMessage(message, revision)) {
-        setFeedback(gt("Delivery changed before this message could be recovered."));
-        return;
-      }
-      const original = readOrchestratorRequest(message.text);
-      const replacement = uncertainDispatcherResend(
-        original?.id ?? message.commandId,
-        original?.text ?? message.text,
-      );
-      const text = action === "add" ? replacement + "\n\n" : replacement;
-      recoverOrchestratorSubmission(recoveryDraftKey, message.messageId, text, message.attachments);
-      rememberComposerDraftSelection(recoveryDraftKey, text, {
-        start: text.length,
-        end: text.length,
-      });
-      await flushComposerDrafts();
-      if (action === "resend") await queueMessage(recoveryDraftKey, { message, revision });
-    }, gt("Could not recover this message. Check the draft and try again."));
   };
   const nativeImageSubmit = useSubmitAfterNativeImages({
     draftKey,
     readResetGeneration,
-    blocked: saving || draftBlocked || attachmentBlockReason !== null,
+    blocked: saving || draftBlocked,
     onPasteImages: (uris) => attachOrchestratorPastedImages(draftKey, uris),
     onSubmit: () => void send(),
   });
@@ -558,7 +425,10 @@ export function OrchestratorComposer(props: {
                 <View className="min-w-0 flex-1 gap-2">
                   <View className="flex-row flex-wrap items-center gap-2">
                     <Button
-                      label={target ? target.title : gt("Choose dispatcher")}
+                      label={
+                        target?.title ??
+                        (dispatcherRef ? gt("Saved dispatcher") : gt("Choose dispatcher"))
+                      }
                       accessibilityLabel={
                         target
                           ? gt("Change dispatcher, currently {thread}", { thread: target.title })
@@ -578,7 +448,7 @@ export function OrchestratorComposer(props: {
                       />
                     ) : null}
                   </View>
-                  {target ? (
+                  {props.environmentLabel || project?.title ? (
                     <Text className="text-sm text-foreground-muted">
                       {[props.environmentLabel, project?.title].filter(Boolean).join(" · ")}
                     </Text>
@@ -594,9 +464,7 @@ export function OrchestratorComposer(props: {
                     loading={saving}
                     disabled={sendDisabled}
                     accessibilityHint={
-                      voice.blocksSubmission
-                        ? gt("Finish dictation to send.")
-                        : (attachmentBlockReason ?? undefined)
+                      voice.blocksSubmission ? gt("Finish dictation to send.") : undefined
                     }
                     onPress={() => void send()}
                   />
@@ -624,14 +492,19 @@ export function OrchestratorComposer(props: {
               {props.onCreateChat ? (
                 <Button label={gt("Create a chat")} size="compact" onPress={props.onCreateChat} />
               ) : null}
-              {offline &&
-              environmentId &&
-              runtime?.connectionState !== "connecting" &&
-              !canQueue ? (
+              {offline && environmentId && runtime?.connectionState !== "connecting" && target ? (
                 <Button
                   label={gt("Reconnect")}
                   size="compact"
                   onPress={() => void retryEnvironment(environmentId)}
+                />
+              ) : null}
+              {dispatcherRef && !target ? (
+                <Button
+                  label={gt("Open dispatcher")}
+                  tone="text"
+                  size="compact"
+                  onPress={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
               {props.children}
@@ -640,7 +513,7 @@ export function OrchestratorComposer(props: {
                 onChangeDispatcher={chooseThread}
                 onOpenDispatcher={openDispatcher}
                 retryDispatcher={() => {
-                  if (!canQueue || !target || !selection || offline) return null;
+                  if (waitReason || !target || !selection) return null;
                   const ref = { environmentId: target.environmentId, threadId: target.id };
                   const current = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
                   if (
@@ -690,6 +563,39 @@ export function OrchestratorComposer(props: {
                   />
                 );
               })}
+              {clarification.replies.map((reply) => (
+                <OrchestratorRecoveryNotice
+                  key={clarificationReplyKey(reply)}
+                  title={
+                    reply.state === "accepted"
+                      ? gt("Clarification delivered")
+                      : reply.state === "unavailable"
+                        ? gt("Clarification unavailable")
+                        : reply.state === "issued"
+                          ? gt("Clarification delivery unconfirmed")
+                          : gt("Clarification reply saved on device")
+                  }
+                  text={reply.text}
+                  detail={
+                    reply.state === "unavailable"
+                      ? gt("This question is no longer available here. Your reply is still saved.")
+                      : reply.state === "issued"
+                        ? gt("The original reply is kept for delivery reconciliation.")
+                        : reply.state === "queued"
+                          ? (blockedReason ?? gt("Waiting for dispatcher state."))
+                          : undefined
+                  }
+                  actions={[{ label: gt("Open dispatcher"), onPress: () => openDispatcher(reply) }]}
+                  onDismiss={
+                    reply.state === "accepted" || reply.state === "unavailable"
+                      ? () =>
+                          void dismissClarificationReply(reply).catch(() =>
+                            setFeedback(gt("Could not dismiss this reply.")),
+                          )
+                      : undefined
+                  }
+                />
+              ))}
               {!continuingUnknown ? (
                 <>
                   {orchestratorFailure ? (
@@ -730,41 +636,71 @@ export function OrchestratorComposer(props: {
                       }}
                     />
                   ) : null}
-                  {unknown.map((message) => {
-                    const noticeKey = JSON.stringify([threadKey, "delivery", message.messageId]);
-                    if (dismissedNotices.has(noticeKey)) return null;
-                    const revision = threadOutboxRevision(message.messageId);
-                    const disabled = recoveryBlocked || dispatching[message.messageId] === true;
-                    return (
-                      <OrchestratorRecoveryNotice
-                        key={noticeKey}
-                        title={gt("Delivery unknown")}
-                        text={recoverOrchestratorDraft(message.text)}
-                        actions={[
-                          {
-                            label: gt("Resend"),
-                            disabled: disabled || !canQueue,
-                            onPress: () => recoverUnknown(message, revision, "resend"),
-                          },
-                          {
-                            label: gt("Add to message"),
-                            disabled,
-                            onPress: () => recoverUnknown(message, revision, "add"),
-                          },
-                          {
-                            label: gt("Clear message"),
-                            disabled,
-                            onPress: () => recoverUnknown(message, revision, "clear"),
-                          },
-                        ]}
-                        onDismiss={() => dismissNotice(noticeKey)}
-                      />
-                    );
-                  })}
                 </>
               ) : null}
+              {pending.map((message, index) => {
+                const sending = dispatching[message.messageId] === true;
+                const unconfirmed = isUnknownOrchestratorDelivery(message);
+                const delivered = queuedThreadDeliveryStatus(message) === "accepted";
+                const reason =
+                  index > 0
+                    ? gt("Waiting for earlier requests.")
+                    : (blockedReason ?? gt("Waiting to send."));
+                return (
+                  <OrchestratorRecoveryNotice
+                    key={message.messageId}
+                    title={
+                      sending
+                        ? gt("Sending")
+                        : unconfirmed
+                          ? gt("Delivery unconfirmed")
+                          : delivered
+                            ? gt("Delivered to dispatcher")
+                            : gt("Saved on device")
+                    }
+                    text={recoverOrchestratorDraft(message.text)}
+                    detail={
+                      sending || delivered
+                        ? undefined
+                        : unconfirmed
+                          ? gt("The original submission is kept for delivery reconciliation.")
+                          : reason
+                    }
+                    actions={[
+                      ...(message.issuance?.state === "unissued"
+                        ? [
+                            {
+                              label: gt("Move to draft"),
+                              disabled: sending || recoveryBlocked,
+                              onPress: () =>
+                                void runComposerAction(async () => {
+                                  await inputRef.current?.flushPendingInput();
+                                  await editSavedOrchestratorRequest(message);
+                                  inputRef.current?.focus();
+                                }, gt("Could not move the request. Check the dispatcher draft and queue.")),
+                            },
+                          ]
+                        : []),
+                      {
+                        label: gt("Open dispatcher"),
+                        onPress: () => openDispatcher(dispatcherRef),
+                      },
+                    ]}
+                  >
+                    {message.attachments.length ? (
+                      <Text className="text-sm text-foreground-muted">
+                        {message.attachments.map(({ name }) => name).join(", ")}
+                      </Text>
+                    ) : null}
+                  </OrchestratorRecoveryNotice>
+                );
+              })}
               {target ? (
-                <DispatcherReceipt thread={target} latestSubmitted={lastSubmitted} />
+                <DispatcherReceipt
+                  thread={target}
+                  latestSubmitted={lastSubmitted}
+                  onOpenDispatcher={() => openDispatcher(dispatcherRef)}
+                />
               ) : null}
             </View>
           </OrchestratorStatusScroll>
@@ -774,7 +710,11 @@ export function OrchestratorComposer(props: {
           {continuingUnknown ? (
             <View className="flex-row items-center justify-between gap-2">
               <Text className="flex-1 text-sm text-foreground-muted">
-                {gt("Editing an unconfirmed message")}
+                {legacyUnconfirmedDraft
+                  ? gt(
+                      "This earlier copy is saved. Check the original submission in the dispatcher.",
+                    )
+                  : gt("Editing an unconfirmed message")}
               </Text>
               <Button
                 label={gt("Discard this draft")}
@@ -823,8 +763,7 @@ export function OrchestratorComposer(props: {
                   }
                 />
                 <Text className="text-xs text-foreground-muted">
-                  {attachmentBlockReason ??
-                    gt("The dispatcher can give the destination a reference to these images.")}
+                  {gt("The dispatcher can give the destination a reference to these attachments.")}
                 </Text>
               </View>
             ) : null}
@@ -979,12 +918,14 @@ export function OrchestratorComposer(props: {
           visible={!props.hidden}
           draftKey={clarification.draftKey}
           draftsLoaded={draftsLoaded}
-          replyBlock={
+          waitReason={
             offline
-              ? gt("Reconnect to the dispatcher to send your reply.")
+              ? gt("Waiting for connection.")
               : !canOperate
-                ? gt("This pairing does not have permission to send replies.")
-                : null
+                ? gt("Waiting for permission to send replies.")
+                : !config
+                  ? gt("Waiting for dispatcher configuration.")
+                  : null
           }
           status={clarification.status}
           onSend={clarification.submit}

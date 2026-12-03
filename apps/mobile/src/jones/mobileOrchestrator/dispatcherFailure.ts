@@ -9,13 +9,16 @@ import {
   type OrchestrationV2TurnItem,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { readOrchestratorRequest } from "./draft";
-import { observedRoutingEvidence } from "./receipts";
+import {
+  dispatcherProviderFailure,
+  dispatcherRunBinding,
+  observedRoutingEvidence,
+} from "./receipts";
 
 const identity = {
   environmentId: EnvironmentId,
@@ -109,29 +112,29 @@ export function observeDispatcherRequest(
       entry.creationSource === "mobile" &&
       readOrchestratorRequest(entry.text)?.id === record.routingRequestId,
   );
-  // Once known, preserve the original run binding through projections that omit the message.
-  const run = projection.runs.find(
-    (entry) =>
-      entry.userMessageId === record.messageId &&
-      entry.threadId === record.threadId &&
-      (record.runId === undefined || entry.id === record.runId),
+  const { run, runId } = dispatcherRunBinding(
+    projection.runs,
+    record.threadId,
+    record.messageId,
+    message?.runId,
+    record.runId,
   );
   if (!run && !message) return null;
-  const items = projection.turnItems.filter((item) => item.threadId === record.threadId);
-  const rootFailure = latestRootProviderFailureItem(run ?? null, items);
-  const correlatedError =
-    run && threadError?.lastErrorSource?.startsWith(`${run.id}@`) ? threadError.lastError : null;
-  const failure =
-    run?.status === "failed"
-      ? { message: rootFailure?.failure.message ?? correlatedError ?? undefined }
-      : undefined;
+  const { item: rootFailure, reason } = dispatcherProviderFailure(
+    run,
+    projection.turnItems.filter((item) => item.threadId === record.threadId),
+    threadError,
+  );
+  const failure = run?.status === "failed" ? { message: reason } : undefined;
   return {
     message,
     run,
+    runId,
     failure,
     // These codes are emitted by the server when it fails a still-queued run.
     failedBeforeStart:
       run?.startedAt === null &&
+      run.userMessageId === record.messageId &&
       run.workStartedAt === undefined &&
       (rootFailure?.failure.code === "queued_start_failed" ||
         rootFailure?.failure.code === "context_handoff_unsupported"),
@@ -139,12 +142,9 @@ export function observeDispatcherRequest(
 }
 
 function dispatcherRunIds(record: DispatcherRecovery, projection: Projection): ReadonlySet<RunId> {
-  const scopedRuns = new Set(
-    projection.runs
-      .filter((run) => run.threadId === record.threadId && run.userMessageId === record.messageId)
-      .map((run) => run.id),
-  );
-  if (record.runId !== undefined) scopedRuns.add(record.runId);
+  const observation = observeDispatcherRequest(record, projection);
+  const scopedRuns = new Set<RunId>();
+  if (observation?.runId !== undefined) scopedRuns.add(observation.runId);
   return scopedRuns;
 }
 

@@ -5,6 +5,7 @@ import {
 import type {
   MessageId,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
   RuntimeRequestId,
   ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -21,24 +22,14 @@ export function isUnknownOrchestratorDelivery(message: QueuedThreadMessage): boo
   );
 }
 
-export function uncertainDispatcherResend(requestId: string, text: string): string {
-  return (
-    // oxlint-disable-next-line t3code/no-em-dash-copy -- preserve the exact resend wording in the routing protocol
-    `Attempting to resend this message — not sure if it was already received (original request ${requestId}). Check whether it was already routed before acting:\n\n` +
-    text
-      .split("\n")
-      .map((line) => `> ${line}`)
-      .join("\n")
-  );
-}
-
 type RecoveryProjection = Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "turnItems"> & {
   readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
   readonly messages: ReadonlyArray<
     Pick<
       OrchestrationV2ThreadProjection["messages"][number],
       "id" | "threadId" | "role" | "creationSource" | "text"
-    >
+    > &
+      Partial<Pick<OrchestrationV2ThreadProjection["messages"][number], "runId">>
   >;
   readonly runs: ReadonlyArray<
     Pick<OrchestrationV2ThreadProjection["runs"][number], "id" | "userMessageId">
@@ -69,7 +60,42 @@ export function dispatcherClarifications(
   return derivePendingThreadRequests(projection).userInputs.flatMap((input) => {
     const item = items.get(input.requestId);
     const run = item?.runId ? runs.get(item.runId) : undefined;
-    const message = run?.userMessageId ? messages.get(run.userMessageId) : undefined;
+    if (!item || !run) return [];
+    const linkedItems = projection.turnItems.filter(
+      (entry): entry is Extract<OrchestrationV2TurnItem, { type: "user_message" }> =>
+        entry.type === "user_message" &&
+        entry.threadId === projection.thread.id &&
+        entry.runId === run.id,
+    );
+    const parent = linkedItems.find((entry) => entry.id === item.parentItemId);
+    const candidates = new Set([
+      run.userMessageId,
+      ...linkedItems.map((entry) => entry.messageId),
+      ...projection.messages
+        .filter(
+          (entry) =>
+            entry.threadId === projection.thread.id &&
+            entry.role === "user" &&
+            entry.runId === run.id,
+        )
+        .map((entry) => entry.id),
+    ]);
+    // A provider turn can consume several steers. Match it only if every
+    // candidate has a turn binding and that turn has exactly one input.
+    const sameTurn =
+      item.providerTurnId === null
+        ? []
+        : linkedItems.filter((entry) => entry.providerTurnId === item.providerTurnId);
+    const uniquelyBound =
+      sameTurn.length === 1 &&
+      [...candidates].every((candidate) =>
+        linkedItems.some((entry) => entry.messageId === candidate && entry.providerTurnId !== null),
+      )
+        ? sameTurn[0]?.messageId
+        : undefined;
+    const messageId =
+      parent?.messageId ?? uniquelyBound ?? (candidates.size === 1 ? run.userMessageId : undefined);
+    const message = messageId ? messages.get(messageId) : undefined;
     if (
       item?.threadId !== projection.thread.id ||
       message?.threadId !== projection.thread.id ||
@@ -112,7 +138,7 @@ export function clarificationDraftKey(
 }
 
 export function dispatcherContinuation(
-  clarification: DispatcherClarification,
+  clarification: Pick<DispatcherClarification, "routingRequestId" | "messageId" | "requestId">,
   text: string,
 ): string {
   return (

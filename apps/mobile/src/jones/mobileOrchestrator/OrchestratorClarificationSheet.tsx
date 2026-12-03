@@ -20,7 +20,7 @@ export function OrchestratorClarificationSheet(props: {
   readonly visible: boolean;
   readonly draftKey: string;
   readonly draftsLoaded: boolean;
-  readonly replyBlock: string | null;
+  readonly waitReason: string | null;
   readonly status: ClarificationReplyStatus | undefined;
   readonly onSend: () => void;
   readonly onClose: () => void;
@@ -32,16 +32,18 @@ export function OrchestratorClarificationSheet(props: {
   const scroll = useSheetScrollReturn();
   const { text } = useComposerDraft(props.draftKey);
   const { request, status } = props;
-  const sending = status === "sending";
+  const saving = status === "saving";
   const error =
     status === "failed"
-      ? gt("Could not submit the clarification. Your reply is still here.")
-      : status === "unavailable"
-        ? gt("This question is no longer available here. Open the dispatcher to check it.")
-        : status === "too-long"
-          ? gt("This reply is too long. Shorten it and try again.")
-          : null;
-  const replyNotice = error ?? props.replyBlock;
+      ? gt("Could not save the clarification. Your reply is still here.")
+      : status === "too-long"
+        ? gt("This reply is too long. Shorten it and try again.")
+        : null;
+  const replyNotice =
+    error ??
+    (props.waitReason
+      ? gt("Your reply will be saved on this device. {reason}", { reason: props.waitReason })
+      : null);
 
   function close() {
     Keyboard.dismiss();
@@ -109,7 +111,7 @@ export function OrchestratorClarificationSheet(props: {
                       accessibilityLabel={gt("Your reply")}
                       placeholder={gt("Write your reply")}
                       multiline
-                      editable={props.draftsLoaded && !sending}
+                      editable={props.draftsLoaded && !saving}
                       value={text}
                       onChangeText={(value) => setComposerDraftText(props.draftKey, value)}
                       className="min-h-28"
@@ -121,10 +123,8 @@ export function OrchestratorClarificationSheet(props: {
                     <Button
                       label={gt("Send")}
                       tone="contrast"
-                      loading={sending}
-                      disabled={
-                        sending || !props.draftsLoaded || !!props.replyBlock || !text.trim()
-                      }
+                      loading={saving}
+                      disabled={saving || !props.draftsLoaded || !text.trim()}
                       onPress={props.onSend}
                     />
                   </>

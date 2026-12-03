@@ -92,6 +92,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   creation: Schema.optional(QueuedThreadCreationSchema),
   issuance: Schema.optional(QueuedThreadIssuance),
   createdAt: IsoDateTime,
+  enqueueOrder: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 
 const decodeStoredQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
@@ -137,6 +138,7 @@ export interface QueuedThreadMessage {
   readonly creation?: QueuedThreadCreation;
   readonly issuance?: QueuedThreadIssuance;
   readonly createdAt: string;
+  readonly enqueueOrder?: number;
 }
 
 export interface ThreadSettingsSnapshot {
@@ -267,7 +269,12 @@ export function groupQueuedThreadMessages(
     (grouped[threadKey] ??= []).push(message);
   }
   for (const queue of Object.values(grouped)) {
-    queue.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    queue.sort((left, right) => {
+      if (left.enqueueOrder !== undefined || right.enqueueOrder !== undefined) {
+        return (left.enqueueOrder ?? 0) - (right.enqueueOrder ?? 0);
+      }
+      return left.createdAt.localeCompare(right.createdAt);
+    });
   }
   return grouped;
 }

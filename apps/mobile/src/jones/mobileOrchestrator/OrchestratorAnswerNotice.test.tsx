@@ -244,7 +244,11 @@ function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
           onDismiss={() => dismiss(answer)}
         />
       ))}
-      <DispatcherReceipt thread={thread} latestSubmitted={latestSubmitted} />
+      <DispatcherReceipt
+        thread={thread}
+        latestSubmitted={latestSubmitted}
+        onOpenDispatcher={() => {}}
+      />
     </>
   );
 }

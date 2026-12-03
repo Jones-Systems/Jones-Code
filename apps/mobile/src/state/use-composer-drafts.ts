@@ -467,6 +467,7 @@ export interface ComposerDraft {
   readonly orchestratorSubmission?: {
     readonly messageId: MessageId;
     readonly text: string;
+    readonly keepsEditorText?: true;
     /** Draft attachments the outbox row takes; they leave this draft only once it is queued. */
     readonly attachmentIds?: ReadonlyArray<string>;
   };
@@ -563,6 +564,7 @@ const ComposerDraftSchema = Schema.Struct({
     Schema.Struct({
       messageId: MessageId,
       text: Schema.String,
+      keepsEditorText: Schema.optionalKey(Schema.Literal(true)),
       attachmentIds: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
@@ -1729,8 +1731,8 @@ export function assignOrchestratorDraft(from: string, to: string): void {
 }
 
 /**
- * Save a handoff record and consume the submitted text in the same draft write. Submitted
- * attachments stay in the draft, which keeps their files owned, until the outbox row exists.
+ * Journal the handoff while the editor still owns the contents. The outbox row
+ * takes ownership only after its durable write succeeds.
  */
 export function stageOrchestratorSubmission(
   draftKey: string,
@@ -1746,14 +1748,15 @@ export function stageOrchestratorSubmission(
     !attachmentIds.every((id) => draft.attachments.some((attachment) => attachment.id === id))
   )
     return false;
+  // Invalidate late native events without clearing the text during the write.
   markComposerDraftReset(draftKey);
   updateComposerDrafts((current) =>
     withComposerDraft(current, draftKey, {
       ...draft,
-      text: "",
       orchestratorSubmission: {
         messageId,
         text,
+        keepsEditorText: true,
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       },
     }),
@@ -1783,10 +1786,17 @@ export function finishOrchestratorSubmission(
     const submission = draft.orchestratorSubmission;
     const submittedIds = new Set(queued ? submission.attachmentIds : []);
     released = draft.attachments.filter((attachment) => submittedIds.has(attachment.id));
-    if (!queued) markComposerDraftReset(draftKey);
+    const text = submission.keepsEditorText
+      ? queued && draft.text === submission.text
+        ? ""
+        : draft.text
+      : queued
+        ? draft.text
+        : prependDraftText(submission.text, draft.text);
+    if (text !== draft.text) markComposerDraftReset(draftKey);
     return withComposerDraft(current, draftKey, {
       ...draft,
-      text: queued ? draft.text : prependDraftText(submission.text, draft.text),
+      text,
       // Attachments pasted during the handoff belong to the next request.
       attachments:
         released.length === 0

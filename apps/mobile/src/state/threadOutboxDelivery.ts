@@ -1,5 +1,5 @@
 import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
-import { dispatcherBlockReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
+import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
 import {
   orchestratorDraftKey,
   orchestratorRecoveryDraftKey,
@@ -1038,6 +1038,28 @@ export function createThreadOutboxDelivery(): {
       message.messageId,
     );
 
+  function canDeliverDispatcherMessage(message: QueuedThreadMessage): boolean {
+    const { connectedEnvironments, operableEnvironments, serverConfigs, threads, shellStatuses } =
+      appAtomRegistry.get(deliveryInputsAtom);
+    const config = serverConfigs.get(message.environmentId);
+    const thread = findThread(threads, message);
+    return (
+      dispatcherWaitReason({
+        connected: connectedEnvironments.some(
+          (environment) =>
+            environment.environmentId === message.environmentId &&
+            environment.connectionState === "connected",
+        ),
+        permitted: operableEnvironments.has(message.environmentId),
+        config,
+        thread: shellStatuses.get(message.environmentId) === "live" ? thread : undefined,
+        selection: thread
+          ? resolveQueuedThreadSettings(message, thread, config?.providers).modelSelection
+          : null,
+      }) === null
+    );
+  }
+
   const deliverPreparedMessage = Effect.fn("ThreadOutbox.deliverPreparedMessage")(
     function* (
       queuedMessage: QueuedThreadMessage,
@@ -1059,6 +1081,13 @@ export function createThreadOutboxDelivery(): {
       ) {
         return;
       }
+
+      if (
+        queuedMessage.fromOrchestrator &&
+        queuedThreadDeliveryStatus(queuedMessage) !== "accepted" &&
+        !canDeliverDispatcherMessage(queuedMessage)
+      )
+        return yield* retryDelivery;
 
       let message = queuedMessage;
       if (message.issuance?.state === "unissued" && prepared !== undefined) {
@@ -1112,6 +1141,8 @@ export function createThreadOutboxDelivery(): {
         evidence = acceptedQueuedThreadDelivery(message);
       }
       if (evidence === undefined || threadTurnDeliveryStatus(evidence) === "unknown") {
+        if (message.fromOrchestrator && !canDeliverDispatcherMessage(message))
+          return yield* retryDelivery;
         const result = yield* deliveryCommand(threadEnvironment.dispatchPreparedTurn, {
           environmentId: message.environmentId,
           input: issuance.prepared,
@@ -1300,9 +1331,8 @@ export function createThreadOutboxDelivery(): {
     );
     if (!serverConfig) return yield* retryDelivery;
     const settings = resolveQueuedThreadSettings(queuedMessage, thread, serverConfig.providers);
-    if (queuedMessage.fromOrchestrator) {
-      const block = dispatcherBlockReason(thread, settings.modelSelection, serverConfig);
-      if (block) return yield* restoreQueuedMessage(queuedMessage, m(block));
+    if (queuedMessage.fromOrchestrator && !canDeliverDispatcherMessage(queuedMessage)) {
+      return yield* retryDelivery;
     }
     if (isModelSelectionUnavailable(serverConfig, settings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
@@ -1372,9 +1402,8 @@ export function createThreadOutboxDelivery(): {
       liveThread,
       currentConfig.providers,
     );
-    if (persistedMessage.fromOrchestrator) {
-      const block = dispatcherBlockReason(liveThread, sendSettings.modelSelection, currentConfig);
-      if (block) return yield* restoreQueuedMessage(persistedMessage, m(block));
+    if (persistedMessage.fromOrchestrator && !canDeliverDispatcherMessage(persistedMessage)) {
+      return yield* retryDelivery;
     }
     if (isModelSelectionUnavailable(currentConfig, sendSettings.modelSelection, thread.projectId)) {
       const { title, detail } = describeUnavailableModelSelection(
@@ -1653,7 +1682,11 @@ export function createThreadOutboxDelivery(): {
       );
       return { _tag: "Wait" };
     }
-    if (nextQueuedMessage.issuance.state === "issued") {
+    if (
+      nextQueuedMessage.issuance.state === "issued" &&
+      (!nextQueuedMessage.fromOrchestrator ||
+        queuedThreadDeliveryStatus(nextQueuedMessage) === "accepted")
+    ) {
       // The recorded request can reconcile through its receipt before the shell or catalog catches up.
       if (
         environment?.connectionState !== "connected" ||
@@ -1722,6 +1755,21 @@ export function createThreadOutboxDelivery(): {
         );
       }
     }
+    if (
+      nextQueuedMessage.fromOrchestrator &&
+      queuedThreadDeliveryStatus(nextQueuedMessage) !== "accepted" &&
+      !canDeliverDispatcherMessage(nextQueuedMessage)
+    ) {
+      return familyRead === "failed" ? { _tag: "Backoff", messageId } : { _tag: "Wait" };
+    }
+    if (nextQueuedMessage.issuance.state === "issued") {
+      return {
+        _tag: "Dispatch",
+        messageId,
+        run: deliverPreparedMessage(nextQueuedMessage, revision),
+      };
+    }
+
     const deliveryAction = resolveThreadOutboxDeliveryAction({
       isCreation: creation !== undefined,
       threadExists: thread !== undefined,
@@ -1831,12 +1879,7 @@ export function createThreadOutboxDelivery(): {
         // A reserved creation that now has a thread can hand its unsent text to that composer.
         return yield* creation !== undefined
           ? recoverEditedCreationAfterDelivery(nextQueuedMessage)
-          : nextQueuedMessage.fromOrchestrator
-            ? restoreQueuedMessage(
-                nextQueuedMessage,
-                m(msg("The dispatcher is unavailable. The unsent request is back in its draft.")),
-              )
-            : removeQueuedMessage("[thread-outbox] failed to remove message for a missing thread");
+          : removeQueuedMessage("[thread-outbox] failed to remove message for a missing thread");
       }
       if (creation !== undefined) {
         return yield* creationProjectCwd !== null

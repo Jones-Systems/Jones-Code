@@ -3,6 +3,7 @@ import type { PreparedThreadTurn, StartThreadTurnInput } from "@t3tools/client-r
 import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/threads";
 import {
   AuthOrchestrationOperateScope,
+  ChatAttachmentId,
   CommandId,
   EnvironmentId,
   MessageId,
@@ -77,6 +78,12 @@ const state = vi.hoisted(() => ({
     runtimeMode: "full-access",
     interactionMode: "default",
     session: null,
+    archivedAt: null,
+    deletedAt: null,
+    delegatedFrom: null,
+    workflowRun: null,
+    lineage: {},
+    source: {},
   },
   config: {
     shellThreadFamilies: false,
@@ -268,7 +275,7 @@ import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { cloudOutboxArchiveFencesAtom } from "./use-composer-drafts";
 import { workspaceConnections } from "./workspace";
-import { orchestratorDraftKey, orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import { orchestratorRequest } from "../jones/mobileOrchestrator/draft";
 
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),
@@ -735,36 +742,150 @@ describe("queued task operation access", () => {
   });
 
   it.each([false, true])(
-    "restores an unsent prompt after its dispatcher disappears (families: %s)",
+    "holds the original dispatcher row while its shell is missing (families: %s)",
     async (hasFamilies) => {
       setOperateGrant("secondary", true);
       state.config.shellThreadFamilies = hasFamilies;
       appAtomRegistry.set(state.threadShells, []);
-      const prompt = "Find the thread handling the iOS build";
       const queued = message({
         fromOrchestrator: true,
-        text: orchestratorRequest(prompt, "command"),
+        text: orchestratorRequest("Find the thread handling the iOS build", "command"),
       });
       await state.manager.enqueue(queued);
-      await runDrain();
+      startDelivery();
 
       expect(state.familyMount).toHaveBeenCalledTimes(hasFamilies ? 1 : 0);
-      expect(state.finishOrchestratorSubmission).toHaveBeenCalledWith(
-        orchestratorDraftKey(queued),
-        queued.messageId,
-        true,
-      );
-      expect(state.recoverOrchestratorSubmission).toHaveBeenCalledWith(
-        orchestratorDraftKey(queued),
-        queued.messageId,
-        prompt,
-        queued.attachments,
-        expect.any(String),
-      );
+      expect(state.recoverOrchestratorSubmission).not.toHaveBeenCalled();
       expect(state.start).not.toHaveBeenCalled();
-      expect(remaining()).toEqual([]);
+      expect(remaining()).toEqual([expect.objectContaining(queued)]);
     },
   );
+
+  it("drains cold-start dispatcher requests in saved order and replays the original issued payload after a lost acknowledgment", async () => {
+    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
+      ReadonlyArray<{ environmentId: string; connectionState: string }>
+    >;
+    const connected = [{ environmentId: "secondary", connectionState: "connected" }];
+    const offline = [{ environmentId: "secondary", connectionState: "disconnected" }];
+    state.cleanups.push(() => appAtomRegistry.set(environments, connected));
+    appAtomRegistry.set(environments, offline);
+    const image = {
+      id: "local-image",
+      type: "image",
+      name: "local.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      previewUri: "file:///draft/local.png",
+      fileUri: "file:///draft/local.png",
+    } as const;
+    const uploadedAttachmentId = ChatAttachmentId.make("local-image");
+    const first = message({
+      fromOrchestrator: true,
+      attachments: [image],
+      text: orchestratorRequest("first", "command"),
+    });
+    const second = message({
+      fromOrchestrator: true,
+      messageId: MessageId.make("second"),
+      commandId: CommandId.make("second-command"),
+      text: orchestratorRequest("second", "second-command"),
+    });
+    const third = message({
+      fromOrchestrator: true,
+      createdAt: "2026-09-04T00:00:00.000Z",
+      messageId: MessageId.make("third"),
+      commandId: CommandId.make("third-command"),
+      text: orchestratorRequest("third", "third-command"),
+    });
+    const chat = message({
+      messageId: MessageId.make("ordinary-chat"),
+      commandId: CommandId.make("ordinary-chat-command"),
+      createdAt: "2026-09-03T00:00:00.000Z",
+    });
+    const other = message({
+      ...second,
+      environmentId: EnvironmentId.make("other-environment"),
+      messageId: MessageId.make("other-message"),
+      commandId: CommandId.make("other-command"),
+    });
+    for (const queued of [first, second, third, chat, other]) await state.manager.enqueue(queued);
+    expect(state.prepare).not.toHaveBeenCalled();
+    state.restartManager();
+    await state.manager.load();
+    expect(remaining().map(({ enqueueOrder }) => enqueueOrder)).toEqual([1, 2, 3, 4, 5]);
+
+    state.prepare.mockImplementationOnce(({ attachments, persistUploadedReferences }) =>
+      Effect.gen(function* () {
+        const persisted = [
+          { ...attachments[0], uploadedAttachmentId, uploadEnvironmentId: first.environmentId },
+        ];
+        yield* persistUploadedReferences(persisted);
+        return {
+          status: "ready",
+          attachments: [
+            {
+              type: "image",
+              id: uploadedAttachmentId,
+              name: image.name,
+              mimeType: image.mimeType,
+              sizeBytes: image.sizeBytes,
+            },
+          ],
+          draftAttachments: persisted,
+          pendingAttachmentIds: [],
+        };
+      }),
+    );
+    state.start.mockImplementationOnce(async ({ input }) => {
+      expect(savedMessage(first.messageId)).toMatchObject({
+        issuance: { state: "issued", prepared: input },
+        attachments: [{ uploadedAttachmentId, uploadEnvironmentId: first.environmentId }],
+      });
+      appAtomRegistry.set(environments, offline);
+      return AsyncResult.failure(Cause.fail(new Error("Socket is not connected")));
+    });
+    startDelivery();
+    appAtomRegistry.set(environments, connected);
+    // A connected socket alone does not authorize a queued send.
+    expect(state.start).not.toHaveBeenCalled();
+    const firstDone = Promise.withResolvers<void>();
+    const stopFirst = appAtomRegistry.subscribe(dispatchingQueuedMessageIdsAtom, (ids) => {
+      if (Object.keys(ids).length === 0) firstDone.resolve();
+    });
+    setOperateGrant("secondary", true);
+    await firstDone.promise.finally(stopFirst);
+    expect(state.start).toHaveBeenCalledOnce();
+    const lostAck = state.start.mock.calls[0]?.[0].input;
+    expect(lostAck.payload).toMatchObject({
+      commandId: first.commandId,
+      messageId: first.messageId,
+    });
+
+    state.cleanups.splice(1).forEach((dispose) => dispose());
+    state.restartManager();
+    await state.manager.load();
+    startDelivery();
+    const drained = Promise.withResolvers<void>();
+    const stopDrained = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().every(({ environmentId }) => environmentId !== first.environmentId))
+          drained.resolve();
+      },
+    );
+    appAtomRegistry.set(environments, connected);
+    await drained.promise.finally(stopDrained);
+    expect(state.start.mock.calls.map(([call]) => call.input.payload.commandId)).toEqual([
+      first.commandId,
+      first.commandId,
+      second.commandId,
+      third.commandId,
+      chat.commandId,
+    ]);
+    expect(state.start.mock.calls[1]?.[0].input).toEqual(lostAck);
+    expect(state.prepare).toHaveBeenCalledTimes(4);
+    expect(remaining()).toEqual([expect.objectContaining(other)]);
+  });
 
   it("starts one delivery when mounting a thread family changes the rows mid-pass", async () => {
     setOperateGrant("secondary", true);
