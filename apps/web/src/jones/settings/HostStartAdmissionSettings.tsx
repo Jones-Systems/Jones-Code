@@ -141,17 +141,16 @@ function EnvironmentAdmissionRow({
               ? squashed
               : gt("Failed to update thread spawn mode."),
         );
-        return;
+      } else {
+        refreshSnapshot();
+        setEditingCustom(mode === "custom");
       }
-      refreshSnapshot();
-      setEditingCustom(mode === "custom");
     } catch (error) {
       setErrorMessage(
         error instanceof Error ? error.message : gt("Failed to update thread spawn mode."),
       );
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
 
   const handleModeChange = (nextMode: HostStartAdmissionMode) => {
