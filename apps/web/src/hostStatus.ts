@@ -60,10 +60,7 @@ function storageFreeHealth(
   return "healthy";
 }
 
-function worstHealth(
-  base: MetricHealth,
-  ...others: ReadonlyArray<HostMetricHealth>
-): MetricHealth {
+function worstHealth(base: MetricHealth, ...others: ReadonlyArray<HostMetricHealth>): MetricHealth {
   let worst = base;
   for (const health of others) {
     if (health !== "unavailable" && HEALTH_SEVERITY[health] > HEALTH_SEVERITY[worst]) {
