@@ -78,6 +78,7 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../jones/questionAnswer/QuestionProgress", () => ({ QuestionProgress: () => null }));
+vi.mock("../questionAnswer/RequestPager", () => ({ RequestPager: () => null }));
 vi.mock("../../features/threads/QuestionAttachments", () => ({
   QuestionAttachments: ({
     value,
