@@ -25,24 +25,33 @@ import {
 
 export type ClarificationReplyStatus = "sending" | "sent" | "failed" | "unavailable" | "too-long";
 
-export function useDispatcherClarification(target: ScopedThreadRef | null, visible: boolean) {
+export function useDispatcherClarification(target: ScopedThreadRef | null, mounted: boolean) {
   const targetKey = target ? scopedThreadKey(target.environmentId, target.threadId) : null;
   const [selected, setSelected] = useState<{
     readonly targetKey: string;
     readonly request: DispatcherClarification;
+    readonly returningFromDispatcher: boolean;
   } | null>(null);
   const [statuses, setStatuses] = useState<ReadonlyMap<string, ClarificationReplyStatus>>(
     () => new Map(),
   );
   const inFlight = useRef(new Set<string>());
-  const active = visible && selected?.targetKey === targetKey ? selected.request : null;
-  const observedTarget = visible ? target : null;
+  const observedTarget = mounted ? target : null;
   const detail = useEnvironmentThread(
     observedTarget?.environmentId ?? null,
     observedTarget?.threadId ?? null,
   );
+  const projection = Option.getOrUndefined(detail.data);
+  const scopedSelection = selected?.targetKey === targetKey ? selected : null;
+  const resolvedInDispatcher =
+    scopedSelection?.returningFromDispatcher &&
+    projection?.runtimeRequests.some(
+      (request) => request.id === scopedSelection.request.requestId && request.status !== "pending",
+    );
+  if (resolvedInDispatcher) setSelected(null);
+  const active = mounted && !resolvedInDispatcher ? (scopedSelection?.request ?? null) : null;
   const pending = observedTarget
-    ? dispatcherClarifications(Option.getOrUndefined(detail.data)).filter(
+    ? dispatcherClarifications(projection).filter(
         (request) =>
           statuses.get(clarificationDraftKey(observedTarget, request.requestId)) !== "sent",
       )
@@ -51,7 +60,7 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, visib
   const respond = useAtomCommand(threadEnvironment.respondToUserInput, "dispatcher clarification");
 
   function begin(request: DispatcherClarification) {
-    if (targetKey) setSelected({ targetKey, request });
+    if (targetKey) setSelected({ targetKey, request, returningFromDispatcher: false });
   }
 
   function recordStatus(key: string, status: ClarificationReplyStatus) {
@@ -116,6 +125,8 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, visib
     pending,
     status: draftKey ? statuses.get(draftKey) : undefined,
     submit,
+    suspendForDispatcher: () =>
+      setSelected((current) => current && { ...current, returningFromDispatcher: true }),
     close: () => setSelected(null),
   };
 }

@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { use, useState } from "react";
 import { Keyboard, Modal, Pressable, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
@@ -19,12 +19,15 @@ import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { resolveThreadLink } from "../../state/entities";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
+import { OrchestratorThreadLinkContext } from "./directThreadNavigation";
+import { useSheetScrollReturn } from "./useSheetScrollReturn";
 
 const noop = () => {};
 
 export function OrchestratorAnswerNotice(props: {
   readonly answer: AnswerNotice;
   readonly onDismiss: () => void;
+  readonly composerVisible?: boolean;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -86,17 +89,29 @@ export function OrchestratorAnswerNotice(props: {
           </View>
         )}
       </ThreadSwipeable>
-      {open ? <AnswerSheet answer={answer} onClose={() => setOpen(false)} /> : null}
+      {open ? (
+        <AnswerSheet
+          answer={answer}
+          visible={props.composerVisible !== false}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
     </View>
   );
 }
 
-function AnswerSheet(props: { readonly answer: AnswerNotice; readonly onClose: () => void }) {
+function AnswerSheet(props: {
+  readonly answer: AnswerNotice;
+  readonly visible: boolean;
+  readonly onClose: () => void;
+}) {
   const gt = useGT();
   const { colors } = useControlTheme();
   const styles = useMarkdownPreviewStyles();
   const environmentId = EnvironmentId.make(props.answer.environmentId);
   const openThread = useOpenThreadLink(environmentId);
+  const openDirectThread = use(OrchestratorThreadLinkContext);
+  const scroll = useSheetScrollReturn();
   function openLink(href: string) {
     const link = parseThreadLinkHref(href);
     if (link) {
@@ -105,7 +120,8 @@ function AnswerSheet(props: { readonly answer: AnswerNotice; readonly onClose: (
         link,
         environmentId,
       ) ?? { environmentId: link.environmentId ?? environmentId, threadId: link.threadId };
-      props.onClose();
+      if (openDirectThread) scroll.rememberOffset();
+      else props.onClose();
       openThread(target);
       return;
     }
@@ -114,7 +130,7 @@ function AnswerSheet(props: { readonly answer: AnswerNotice; readonly onClose: (
 
   return (
     <Modal
-      visible
+      visible={props.visible}
       animationType="slide"
       presentationStyle="pageSheet"
       backdropColor={colors["--color-screen"]}
@@ -132,7 +148,13 @@ function AnswerSheet(props: { readonly answer: AnswerNotice; readonly onClose: (
             </Text>
             <Button label={gt("Close")} size="compact" onPress={props.onClose} />
           </View>
-          <ScreenScrollView className="flex-1 bg-screen" contentContainerStyle={{ padding: 16 }}>
+          <ScreenScrollView
+            className="flex-1 bg-screen"
+            contentContainerStyle={{ padding: 16 }}
+            contentOffset={scroll.contentOffset}
+            onScroll={scroll.onScroll}
+            scrollEventThrottle={16}
+          >
             <SelectableMarkdownText
               markdown={props.answer.markdown}
               textStyle={styles.nativeTextStyle}

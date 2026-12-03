@@ -1,5 +1,11 @@
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  CommonActions,
+  StackActions,
+  StackRouter,
+  type NavigationState,
+} from "@react-navigation/native";
+import {
   CommandId,
   EnvironmentId,
   MessageId,
@@ -22,6 +28,7 @@ import { AsyncResult } from "effect/reactivity";
 import {
   act,
   createContext,
+  type ComponentProps,
   useContext,
   useImperativeHandle,
   useState,
@@ -33,6 +40,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorProps } from "../../native/T3ComposerEditor.types";
+import {
+  isPresentedRoute,
+  nativeStackPopAction,
+  projectWorkspaceStack,
+} from "../../native/workspace-stack-projection";
+import {
+  selectWorkspaceDetail,
+  workspaceDetailRouter,
+} from "../../features/layout/workspace/workspace-detail-selection";
+import { workspaceSelectionsIn } from "../../features/layout/workspace/workspace-tab-navigation";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { makeRawThreadShell } from "../../test-fixtures";
 import {
@@ -46,6 +63,11 @@ import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import type { AnswerNotice } from "./answerNotices";
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
+import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
+import {
+  OrchestratorDirectThreadScreen,
+  orchestratorDirectThreadOptions,
+} from "./OrchestratorDirectThreadScreen";
 import { clarificationDraftKey } from "./requestRecovery";
 
 type SwipeEnd = (event: { translationX: number; translationY: number }, success: boolean) => void;
@@ -55,6 +77,10 @@ const mocks = vi.hoisted(() => ({
   blur: vi.fn(),
   focus: vi.fn(),
   dispatch: vi.fn(),
+  goBack: vi.fn(),
+  answerInput: vi.fn(),
+  pendingInput: null as ScopedThreadRef | null,
+  linkedReader: false,
   flushPendingInput: vi.fn(async () => {}),
   storeRequest: vi.fn(async () => {}),
   create: vi.fn(),
@@ -77,8 +103,13 @@ const mocks = vi.hoisted(() => ({
   swipeEnd: undefined as SwipeEnd | undefined,
 }));
 const screenState = createContext({ keyboardShowing: false, screenFocused: true });
+const navigationState = createContext<NavigationState | undefined>(undefined);
 
 const target = { environmentId: EnvironmentId.make("vps"), threadId: ThreadId.make("dispatcher") };
+const routedTarget = {
+  environmentId: EnvironmentId.make("laptop"),
+  threadId: ThreadId.make("routed"),
+};
 const thread = presentThreadShell(
   target.environmentId,
   makeRawThreadShell({ id: target.threadId, title: "Dispatcher" }),
@@ -124,17 +155,22 @@ function Host({ children }: { children?: ReactNode }) {
 function Pressable({
   children,
   accessibilityLabel,
+  accessibilityHint,
+  accessibilityState,
   accessibilityRole,
   disabled,
   onPress,
 }: {
   children?: ReactNode;
   accessibilityLabel?: string;
+  accessibilityHint?: string;
+  accessibilityState?: { expanded?: boolean };
   accessibilityRole?: string;
   disabled?: boolean;
   onPress?: () => void;
 }) {
-  if (!accessibilityLabel && accessibilityRole !== "button") {
+  const label = accessibilityLabel ?? accessibilityHint;
+  if (!label && accessibilityRole !== "button") {
     return (
       <div data-outside="" onClick={onPress}>
         {children}
@@ -143,7 +179,8 @@ function Pressable({
   }
   return (
     <button
-      aria-label={accessibilityLabel}
+      aria-label={label}
+      aria-expanded={accessibilityState?.expanded}
       disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();
@@ -157,9 +194,20 @@ function Pressable({
 
 vi.mock("react-native", () => ({
   Keyboard: { dismiss: mocks.dismiss },
-  Modal: ({ children, presentationStyle }: { children: ReactNode; presentationStyle?: string }) => (
-    <div data-presentation={presentationStyle}>{children}</div>
-  ),
+  Modal: ({
+    children,
+    visible = true,
+    presentationStyle,
+  }: {
+    children: ReactNode;
+    visible?: boolean;
+    presentationStyle?: string;
+  }) =>
+    visible ? (
+      <section role="dialog" data-presentation={presentationStyle}>
+        {children}
+      </section>
+    ) : null,
   TextInput: () => null,
   Platform: { OS: "ios" },
   Pressable,
@@ -200,11 +248,25 @@ vi.mock("react-native-keyboard-controller", () => ({
 vi.mock("../../features/keyboard/useSoftKeyboardShowing", () => ({
   useSoftKeyboardShowing: () => useContext(screenState).keyboardShowing,
 }));
-vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => useContext(screenState).screenFocused,
-  useNavigation: () => ({ dispatch: mocks.dispatch }),
-  StackActions: { push: (name: string, params: unknown) => ({ name, params }) },
-}));
+vi.mock("@react-navigation/native", async () => {
+  const { createRequire } = await import("node:module");
+  const requireFromNative = createRequire(
+    createRequire(import.meta.url).resolve("@react-navigation/native/package.json"),
+  );
+  const requireFromCore = createRequire(
+    requireFromNative.resolve("@react-navigation/core/package.json"),
+  );
+  return {
+    ...requireFromCore("@react-navigation/routers"),
+    useIsFocused: () => useContext(screenState).screenFocused,
+    useNavigation: () => ({ dispatch: mocks.dispatch, goBack: mocks.goBack }),
+    useNavigationState: (select: (state: NavigationState) => unknown) => {
+      const state = useContext(navigationState);
+      return state ? select(state) : undefined;
+    },
+  };
+});
+vi.mock("expo-glass-effect", () => ({ isGlassEffectAPIAvailable: () => false }));
 vi.mock("@effect/atom-react", () => ({
   useAtom: () => useState("compose"),
   useAtomValue: (read: () => unknown, select?: (value: unknown) => unknown) =>
@@ -246,12 +308,6 @@ vi.mock("../../components/ui/Notice", () => ({
   Notice: ({ message }: { message: string }) => <div role="status">{message}</div>,
 }));
 vi.mock("../../components/ui/useControlTheme", () => ({ useControlTheme: () => ({ colors: {} }) }));
-vi.mock("../../features/files/FileMarkdownPreview", () => ({
-  useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
-}));
-vi.mock("../../native/SelectableMarkdownText", () => ({
-  SelectableMarkdownText: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
-}));
 vi.mock("../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: ({
     children,
@@ -260,6 +316,8 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({
     keyboardDismissMode,
     keyboardShouldPersistTaps,
     onScrollBeginDrag,
+    contentOffset,
+    onScroll,
   }: {
     children: ReactNode;
     alwaysBounceVertical?: boolean;
@@ -267,6 +325,8 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({
     keyboardDismissMode?: string;
     keyboardShouldPersistTaps?: string;
     onScrollBeginDrag?: () => void;
+    contentOffset?: { y: number };
+    onScroll?: (event: { nativeEvent: { contentOffset: { x: number; y: number } } }) => void;
   }) => {
     if (onScrollBeginDrag) mocks.drag = onScrollBeginDrag;
     return (
@@ -276,6 +336,10 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({
         data-fill={contentContainerStyle?.flexGrow}
         data-dismiss-mode={keyboardDismissMode}
         data-taps={keyboardShouldPersistTaps}
+        data-content-offset={contentOffset?.y}
+        onScroll={(event) =>
+          onScroll?.({ nativeEvent: { contentOffset: { x: 0, y: event.currentTarget.scrollTop } } })
+        }
       >
         {children}
       </div>
@@ -307,6 +371,8 @@ vi.mock("../../features/connection/useRetryEnvironment", () => ({
   useRetryEnvironment: () => vi.fn(),
 }));
 vi.mock("../../features/home/thread-swipe-actions", () => ({
+  ThreadSwipeable: ({ children }: { children: (close: () => void) => ReactNode }) =>
+    children(() => {}),
   SwipeableScrollGateProvider: Host,
   useSwipeableScrollGate: () => ({ swipeEnabled: false, scrollGateHandlers: {} }),
 }));
@@ -324,6 +390,48 @@ vi.mock("../../features/voice-input/useVoiceInputController", () => ({
 vi.mock("../../features/threads/useSubmitAfterNativeImages", () => ({
   useSubmitAfterNativeImages: () => ({ deferSend: () => false }),
 }));
+vi.mock("../../features/threads/ThreadRouteScreen", () => ({
+  ThreadRouteScreen: ({
+    route,
+    inspectorPresentation,
+  }: {
+    route: { params: ScopedThreadRef };
+    inspectorPresentation: { onClose: () => void };
+  }) => (
+    <section data-thread={route.params.threadId}>
+      <button onClick={inspectorPresentation.onClose}>Close thread</button>
+      {mocks.pendingInput?.threadId === route.params.threadId ? (
+        <button onClick={mocks.answerInput}>Answer input</button>
+      ) : null}
+    </section>
+  ),
+}));
+vi.mock("../../features/threads/thread-inspector-preview", () => ({ InspectorContentScope: Host }));
+vi.mock("../../features/threads/LinkedThreadSheet", () => ({
+  LinkedThreadSheet: ({
+    route,
+  }: ComponentProps<
+    typeof import("../../features/threads/LinkedThreadSheet").LinkedThreadSheet
+  >) => <section data-thread={route.params.threadId} data-via={route.params.viaEnvironmentId} />,
+}));
+vi.mock("../../features/files/FileMarkdownPreview", () => ({
+  useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
+}));
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: ({
+    markdown,
+    onLinkPress,
+  }: {
+    markdown: string;
+    onLinkPress?: (href: string) => void;
+  }) =>
+    onLinkPress ? (
+      <button onClick={() => onLinkPress("t3-thread://v2/laptop/routed")}>Research</button>
+    ) : (
+      <div>{markdown}</div>
+    ),
+}));
+vi.mock("../../lib/openExternalUrl", () => ({ tryOpenWebLink: vi.fn() }));
 vi.mock("../../native/T3ComposerEditor", () => ({
   ComposerEditor: (props: ComposerEditorProps) => {
     useImperativeHandle(props.ref, () => ({
@@ -352,9 +460,13 @@ function threadDetail() {
       ? Option.some({
           thread: { id: target.threadId },
           messages: [],
-          runtimeRequests: [],
           visibleTurnItems: [],
+          runtimeRequests: [],
           ...mocks.origin,
+          nodes: [
+            ...mocks.origin.runs.map((run) => ({ id: "root", runId: run.id })),
+            ...mocks.origin.turnItems.map(({ nodeId, runId }) => ({ id: nodeId, runId })),
+          ],
         })
       : Option.none(),
     status: mocks.origin ? "live" : "empty",
@@ -369,6 +481,7 @@ vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentUploadsAtom: () => ({}),
 }));
 vi.mock("../../state/entities", () => ({
+  resolveThreadLink: () => routedTarget,
   useProject: () => undefined,
   useThreadShell: (ref: ScopedThreadRef | null) =>
     ref
@@ -381,6 +494,13 @@ vi.mock("../../state/entities", () => ({
           }),
         )
       : null,
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ presentationById: new Map() }),
+}));
+vi.mock("../../state/peerLinks", () => ({
+  useLinkedEnvironments: () =>
+    mocks.linkedReader ? new Map([[routedTarget.environmentId, "Laptop"]]) : new Map(),
 }));
 vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: () =>
@@ -468,7 +588,6 @@ vi.mock("../../lib/modelOptions", () => ({
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "fixture-id" }));
 vi.mock("../modelOptions/QuickModelOptions", () => ({ isQuickModelOption: () => false }));
-vi.mock("./DispatcherReceipt", () => ({ DispatcherReceipt: () => null }));
 vi.mock("./dispatcherRecoveryStore", () => ({
   updateDispatcherRecoveries: async (
     update: (records: readonly DispatcherRecovery[]) => readonly DispatcherRecovery[],
@@ -477,7 +596,10 @@ vi.mock("./dispatcherRecoveryStore", () => ({
   },
 }));
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
-vi.mock("../../features/threads/useOpenThreadLink", () => ({ useOpenThreadLink: () => vi.fn() }));
+vi.mock("../../features/threads/useOpenLinkedThread", () => ({
+  useOpenLinkedThread: () => vi.fn(),
+  useOpenLinkedThreadRead: () => vi.fn(),
+}));
 vi.mock("./NewDispatcherProjectPicker", () => ({
   NewDispatcherProjectPicker: ({
     onCreate,
@@ -502,11 +624,6 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
     </button>
   ),
 }));
-vi.mock("./OrchestratorAnswerNotice", () => ({
-  OrchestratorAnswerNotice: ({ answer }: { answer: AnswerNotice }) => (
-    <button>Answer · {answer.title}</button>
-  ),
-}));
 vi.mock("./useOrchestratorAnswers", () => ({
   useOrchestratorAnswers: () => ({ notices: mocks.answers }),
 }));
@@ -518,7 +635,10 @@ vi.mock("./useOrchestratorQueues", () => ({
   orchestratorViewAtom: {},
   useOrchestratorQueues: () => ({
     threads: [thread],
-    queues: { done: { visible: [], hidden: [] }, input: { visible: [], hidden: [] } },
+    queues: {
+      done: { visible: [], hidden: [] },
+      input: { visible: mocks.pendingInput ? [mocks.pendingInput] : [], hidden: [] },
+    },
   }),
 }));
 
@@ -527,6 +647,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.keyboardShowing = false;
   mocks.screenFocused = true;
+  mocks.pendingInput = null;
+  mocks.linkedReader = false;
   mocks.blocked = false;
   mocks.canOperate = true;
   mocks.savedTarget = target;
@@ -534,6 +656,9 @@ beforeEach(() => {
   mocks.answers = [];
   mocks.outbox = {};
   mocks.origin = undefined;
+  mocks.dispatch.mockReset();
+  mocks.goBack.mockReset();
+  mocks.answerInput.mockReset();
   mocks.prepare.mockReset();
   mocks.dispatchPrepared.mockReset();
   mocks.respond.mockReset().mockResolvedValue({ _tag: "Success" });
@@ -561,21 +686,32 @@ function mountScreen() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const render = (active = true) =>
-    act(() =>
-      root.render(
+  const render = (active = true, state?: NavigationState) => {
+    const top = state?.routes[state.index];
+    root.render(
+      <navigationState.Provider value={state}>
         <NativeWorkspaceTabActivityContext value={{ active, isActive: () => active }}>
           <screenState.Provider
-            value={{ keyboardShowing: mocks.keyboardShowing, screenFocused: mocks.screenFocused }}
+            value={{
+              keyboardShowing: mocks.keyboardShowing,
+              screenFocused: top ? top.name === "Home" : mocks.screenFocused,
+            }}
           >
             <MobileOrchestratorScreen />
           </screenState.Provider>
-        </NativeWorkspaceTabActivityContext>,
-      ),
+        </NativeWorkspaceTabActivityContext>
+        {top?.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE ? (
+          <OrchestratorDirectThreadScreen
+            route={top as ComponentProps<typeof OrchestratorDirectThreadScreen>["route"]}
+          />
+        ) : null}
+      </navigationState.Provider>,
     );
-  render();
+  };
+  act(() => render());
   return {
-    render,
+    render: (active = true) => act(() => render(active)),
+    renderNavigation: render,
     container,
     editor: () => container.querySelector("textarea")!,
     hide: () => container.querySelector<HTMLButtonElement>('[aria-label="Hide keyboard"]'),
@@ -709,7 +845,9 @@ describe("Orchestrator keyboard dismissal", () => {
     expect(mocks.blur).toHaveBeenCalledOnce();
     expect(mocks.dismiss).toHaveBeenCalledOnce();
     expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ name: "ThreadSettingsSheet" }),
+      expect.objectContaining({
+        payload: expect.objectContaining({ name: "ThreadSettingsSheet" }),
+      }),
     );
   });
 });
@@ -719,6 +857,250 @@ function button(container: HTMLElement, name: string) {
     (candidate) => candidate.getAttribute("aria-label") === name || candidate.textContent === name,
   );
 }
+
+function dispatcherReceiptFixture(pendingInput: ScopedThreadRef) {
+  const runId = RunId.make("routing-run");
+  const messageId = MessageId.make("routing-message");
+  const nodeId = NodeId.make("root");
+  const now = DateTime.makeUnsafe("2026-11-30T00:00:00Z");
+  mocks.pendingInput = pendingInput;
+  mocks.origin = {
+    messages: [
+      {
+        id: messageId,
+        role: "user",
+        creationSource: "mobile",
+        text: orchestratorRequest("Route a request", "routing-request"),
+        threadId: target.threadId,
+      },
+    ],
+    runs: [
+      {
+        id: runId,
+        threadId: target.threadId,
+        userMessageId: messageId,
+        ordinal: 1,
+        rootNodeId: nodeId,
+        status: "running",
+        providerInstanceId: thread.providerInstanceId,
+        modelSelection: thread.modelSelection,
+        providerThreadId: null,
+        activeAttemptId: null,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      },
+    ],
+    runtimeRequests:
+      pendingInput.threadId === target.threadId
+        ? [
+            {
+              id: RuntimeRequestId.make("receipt-input"),
+              nodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              createdAt: now,
+              resolvedAt: null,
+            },
+          ]
+        : [],
+    turnItems: [
+      {
+        id: TurnItemId.make("dispatch"),
+        type: "dynamic_tool",
+        threadId: target.threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        title: null,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: now,
+        status: "completed",
+        toolName: "t3-code.t3_thread_send",
+        input: { ...routedTarget, clientRequestId: "routing-request:send" },
+        output: {
+          threadId: routedTarget.threadId,
+          runId: "routed-run",
+          delivery: "started",
+          link: "t3-thread://v2/laptop/routed",
+        },
+      },
+    ],
+  };
+}
+
+function mountNavigationScreen() {
+  const screen = mountScreen();
+  const base = StackRouter({});
+  const router = { ...base, ...workspaceDetailRouter(base) };
+  const options = {
+    routeNames: ["Home", ORCHESTRATOR_DIRECT_THREAD_ROUTE, "Thread"],
+    routeParamList: {},
+    routeGetIdList: {},
+  };
+  let state = router.getInitialState(options);
+  const home = state.routes[0]!;
+  let orchestratorActive = true;
+  type RouterAction = Parameters<typeof router.getStateForAction>[1];
+  const dispatch = (action: RouterAction) => {
+    const next = router.getStateForAction(state, action, options);
+    if (!next) throw new Error(`Rejected ${action.type}`);
+    state = router.getRehydratedState(next, options);
+    screen.renderNavigation(orchestratorActive, state);
+  };
+  mocks.dispatch.mockImplementation(dispatch);
+  mocks.goBack.mockImplementation(() => dispatch(CommonActions.goBack()));
+  mocks.answerInput.mockImplementation(() => {
+    mocks.pendingInput = null;
+    if (mocks.origin?.runtimeRequests) {
+      mocks.origin = {
+        ...mocks.origin,
+        runtimeRequests: mocks.origin.runtimeRequests.map((request) => ({
+          ...request,
+          status: "resolved",
+        })),
+      };
+    }
+    screen.renderNavigation(orchestratorActive, state);
+  });
+  act(() => screen.renderNavigation(true, state));
+  return {
+    ...screen,
+    home,
+    state: () => state,
+    click: (label: string) => act(() => button(screen.container, label)!.click()),
+    nativeBack() {
+      const action = nativeStackPopAction(state, state.routes[state.index]!.key, home.key);
+      if (!action) throw new Error("No native pop");
+      act(() => dispatch(action));
+    },
+    openFromThreads(params: ScopedThreadRef) {
+      orchestratorActive = false;
+      act(() =>
+        dispatch(selectWorkspaceDetail({ name: "Thread", params }) as unknown as RouterAction),
+      );
+    },
+  };
+}
+
+describe("direct Orchestrator thread navigation", () => {
+  it.each([
+    { label: "Open dispatcher", destination: target, answer: false },
+    { label: "Open dispatcher", destination: target, answer: true },
+    { label: "Open routed thread", destination: routedTarget, answer: false },
+    { label: "Open routed thread", destination: routedTarget, answer: true },
+  ])(
+    "returns from $label to the same Composer with answer submitted $answer",
+    ({ label, destination, answer }) => {
+      dispatcherReceiptFixture(destination);
+      using screen = mountNavigationScreen();
+      const scroll = screen.container.querySelector<HTMLElement>("[data-scroll]")!;
+      scroll.scrollTop = 87;
+      const receipt = "Sent message: Route a request";
+      screen.click(receipt);
+      expect(button(screen.container, receipt)?.getAttribute("aria-expanded")).toBe("true");
+      expect(button(screen.container, "Input 1")).toBeDefined();
+
+      screen.click(label);
+      const state = screen.state();
+      const stack = projectWorkspaceStack(
+        state,
+        (route) =>
+          route.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE &&
+          isPresentedRoute(orchestratorDirectThreadOptions),
+      );
+      expect(stack.primary).toEqual(screen.home);
+      expect(stack.detail).toMatchObject([
+        { name: ORCHESTRATOR_DIRECT_THREAD_ROUTE, params: destination },
+      ]);
+      expect(stack.overlays).toEqual([]);
+      expect(orchestratorDirectThreadOptions.gestureEnabled).toBe(true);
+      expect(screen.container.querySelector("[data-thread]")?.getAttribute("data-thread")).toBe(
+        destination.threadId,
+      );
+      expect(workspaceSelectionsIn(state.routes, {})).toEqual({});
+
+      if (answer) screen.click("Answer input");
+      screen.nativeBack();
+      expect(screen.state().routes).toEqual([screen.home]);
+      expect(screen.container.querySelector("[data-thread]")).toBeNull();
+      expect(screen.container.querySelector("[data-scroll]")).toBe(scroll);
+      expect(scroll.scrollTop).toBe(87);
+      expect(button(screen.container, receipt)?.getAttribute("aria-expanded")).toBe("true");
+      expect(button(screen.container, answer ? "Input 0" : "Input 1")).toBeDefined();
+      if (destination === target) {
+        expect(scroll.textContent).toContain(
+          answer ? "Dispatcher is working" : "Dispatcher needs your input",
+        );
+      }
+    },
+  );
+
+  it("pops the scoped card on X and keeps a later Threads selection in normal history", () => {
+    using screen = mountNavigationScreen();
+    screen.click("Open dispatcher");
+    screen.click("Close thread");
+    expect(mocks.goBack).toHaveBeenCalledOnce();
+    expect(screen.state().routes).toEqual([screen.home]);
+    screen.openFromThreads(routedTarget);
+    expect(screen.state().routes.map((route) => route.name)).toEqual(["Home", "Thread"]);
+    expect(workspaceSelectionsIn(screen.state().routes, {}).threads).toMatchObject(routedTarget);
+    screen.nativeBack();
+    expect(screen.state().routes).toEqual([screen.home]);
+    expect(button(screen.container, "Open dispatcher")).toBeUndefined();
+  });
+
+  it("restores the selected Answer sheet and its scroll after opening a linked read-only thread", () => {
+    mocks.linkedReader = true;
+    mocks.answers = [
+      {
+        ...target,
+        kind: "answer",
+        requestId: "answer-request",
+        title: "A completed answer",
+        preview: "A completed answer",
+        markdown: "Completed answer",
+        answeredAt: 0,
+        direct: true,
+      },
+    ];
+    using screen = mountNavigationScreen();
+    screen.click("Open the full answer");
+    const sheetScroll = screen.container.querySelector<HTMLElement>(
+      '[role="dialog"] [data-scroll]',
+    )!;
+    sheetScroll.scrollTop = 63;
+    act(() => sheetScroll.dispatchEvent(new Event("scroll")));
+    screen.click("Research");
+    expect(screen.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(screen.container.querySelector("[data-thread]")?.getAttribute("data-via")).toBe(
+      target.environmentId,
+    );
+    expect(screen.state().routes[1]).toMatchObject({
+      name: ORCHESTRATOR_DIRECT_THREAD_ROUTE,
+      params: { ...routedTarget, viaEnvironmentId: target.environmentId, label: "Laptop" },
+    });
+    screen.nativeBack();
+    expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain(
+      "A completed answer",
+    );
+    expect(
+      screen.container
+        .querySelector('[role="dialog"] [data-scroll]')
+        ?.getAttribute("data-content-offset"),
+    ).toBe("63");
+  });
+});
 
 function clarificationFixture(
   name: string,
@@ -896,7 +1278,7 @@ describe("Orchestrator clarification replies", () => {
       ]),
     );
     drafts[recoveryKey] = { text: "Unconfirmed draft", attachments: [] };
-    using screen = mountScreen();
+    using screen = mountNavigationScreen();
     act(() => button(screen.container, "Delivered · Needs clarificationRoute this.")!.click());
     expect(sheet(screen.container)?.textContent).toContain("Where?");
     expect(sheet(screen.container)?.textContent).toContain("Use the current workspace");
@@ -908,15 +1290,56 @@ describe("Orchestrator clarification replies", () => {
     act(() => button(screen.container, "View clarification")!.click());
     act(() => button(sheet(screen.container)!, "Open dispatcher")!.click());
     expect(sheet(screen.container)).toBeNull();
-    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({
-      name: "ThreadInspectorFullscreen",
-      params: target,
-    });
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, target),
+    );
+    screen.nativeBack();
+    expect(sheet(screen.container)?.textContent).toContain("Where?");
+    act(() => button(sheet(screen.container)!, "Close")!.click());
     expect(button(screen.container, "Open dispatcher")).toBeDefined();
     act(() => button(screen.container, "Dismiss notice")!.click());
     expect(button(screen.container, "View clarification")).toBeUndefined();
     expect(mocks.respond).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "swipes back from the dispatcher with clarification answered %s",
+    (answered) => {
+      showRequests(first);
+      mocks.pendingInput = target;
+      using screen = mountNavigationScreen();
+      const composerScroll = screen.container.querySelector<HTMLElement>("[data-scroll]")!;
+      composerScroll.scrollTop = 88;
+      screen.click("View clarification");
+      typeReply(screen.container, "The preview build.");
+      const sheetScroll = sheet(screen.container)!.querySelector<HTMLElement>("[data-scroll]")!;
+      sheetScroll.scrollTop = 37;
+      act(() => sheetScroll.dispatchEvent(new Event("scroll")));
+      act(() => button(sheet(screen.container)!, "Open dispatcher")!.click());
+      expect(sheet(screen.container)).toBeNull();
+      expect(screen.state().routes[1]).toMatchObject({
+        name: ORCHESTRATOR_DIRECT_THREAD_ROUTE,
+        params: target,
+      });
+
+      if (answered) screen.click("Answer input");
+      screen.nativeBack();
+      expect(screen.state().routes).toEqual([screen.home]);
+      expect(screen.container.querySelector("[data-scroll]")).toBe(composerScroll);
+      expect(composerScroll.scrollTop).toBe(88);
+      if (answered) {
+        expect(sheet(screen.container)).toBeNull();
+        expect(button(screen.container, "View clarification")).toBeUndefined();
+      } else {
+        expect(reply(screen.container).value).toBe("The preview build.");
+        expect(
+          sheet(screen.container)
+            ?.querySelector("[data-scroll]")
+            ?.getAttribute("data-content-offset"),
+        ).toBe("37");
+      }
+    },
+  );
 
   it("holds the reply when the latest request no longer matches the selected message", () => {
     showRequests(first);
@@ -958,10 +1381,13 @@ describe("Dispatcher failure and selection", () => {
     expect(button(screen.container, "Retry")).toBeUndefined();
     expect(button(screen.container, "Change provider/model")?.disabled).toBe(false);
     act(() => button(screen.container, "Change provider/model")!.click());
-    expect(mocks.dispatch).toHaveBeenCalledWith({
-      name: "ThreadSettingsSheet",
-      params: { ...target, draftKey: expect.any(String), orchestrator: true },
-    });
+    expect(mocks.dispatch).toHaveBeenCalledWith(
+      StackActions.push("ThreadSettingsSheet", {
+        ...target,
+        draftKey: expect.any(String),
+        orchestrator: true,
+      }),
+    );
     act(() => button(screen.container, "Change dispatcher")!.click());
     expect(button(screen.container, "New Dispatcher")).toBeDefined();
     act(() => button(screen.container, "Close")!.click());
