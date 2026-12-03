@@ -4,6 +4,17 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "provider-usage-limits-mcp",
+      "tests": [
+        "apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/provider/resetCreditCoordinator.test.ts",
+        "apps/server/src/usage/UsageLimitSources.test.ts"
+      ],
+      "scope": "Deferred MCP tools read provider and hub limits and spend one banked reset credit through the same dispatch as WebSocket. The MCP registration and WebSocket hooks delegate to Jones-owned modules. The Claude allowlist admits the read tool, and the shared context budget fixture measures the registered tool definitions and agent instructions."
+    },
+    {
       "id": "workspace-inspection",
       "tests": [
         "apps/server/src/jones/workspaceInspection/WorkspaceInspection.integration.test.ts",

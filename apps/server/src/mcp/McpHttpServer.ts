@@ -71,6 +71,8 @@ import {
 import { DecisionSnapshotToolkit } from "../jones/mcp/decisionSnapshot/tools.ts";
 import { OrganizationMetadataHandlersLive } from "../jones/mcp/organizationMetadata/handlers.ts";
 import { OrganizationMetadataToolkit } from "../jones/mcp/organizationMetadata/tools.ts";
+import { ProviderUsageLimitsHandlersLive } from "../jones/mcp/providerUsageLimits/handlers.ts";
+import { ProviderUsageLimitsToolkit } from "../jones/mcp/providerUsageLimits/tools.ts";
 import { StorageCleanupReportHandlersLive } from "../jones/mcp/storageCleanup/handlers.ts";
 import { StorageCleanupReportToolkit } from "../jones/mcp/storageCleanup/tools.ts";
 import { FleetCheckpointHandlersLive } from "../jones/mcp/fleetCheckpoint/handlers.ts";
@@ -1741,6 +1743,11 @@ export const OrganizationMetadataRegistrationLive = toolkitRegistration(
   OrganizationMetadataHandlersLive,
 ).pipe(Layer.provide(OrganizationMetadata.layer));
 
+export const ProviderUsageLimitsRegistrationLive = toolkitRegistration(
+  ProviderUsageLimitsToolkit,
+  ProviderUsageLimitsHandlersLive,
+);
+
 export const layerStorageCleanupReportToolkit = toolkitRegistration(
   StorageCleanupReportToolkit,
   StorageCleanupReportHandlersLive,
@@ -1790,6 +1797,7 @@ export const layerTools = Layer.mergeAll(
     Layer.provide(UserResponseRequest.layer),
   ),
   OrganizationMetadataRegistrationLive,
+  ProviderUsageLimitsRegistrationLive,
   layerStorageCleanupReportToolkit,
   layerHostStartAdmissionToolkit,
   SettlementRestoreRegistrationLive,
