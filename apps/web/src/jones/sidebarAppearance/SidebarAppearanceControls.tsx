@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { BrainIcon, HouseIcon } from "lucide-react";
 import { PersonalMachineSymbol } from "../devicePresentation/PersonalMachineSymbol";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
@@ -204,8 +205,10 @@ export function SidebarAppearanceControls() {
           : `Stored record: written (${differences} fields differ from the default). Reset all removes it.`}
       </p>
       <p className="text-xs text-muted-foreground">
-        Saved in this browser profile only. Presets keep thread title brightness. Card size applies
-        to thread cards only.
+        <T>
+          Saved in this browser profile only. Presets keep thread title brightness. Card size
+          applies to thread cards only.
+        </T>
       </p>
       <p role="status" className="text-xs">
         {host.saveFailed ? "Couldn't save; showing the saved appearance." : message}

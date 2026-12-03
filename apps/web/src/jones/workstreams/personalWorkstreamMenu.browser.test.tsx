@@ -617,7 +617,7 @@ describe("Workstream options and header ordering", () => {
     const indicator = () =>
       section(screen.container, "Alpha").querySelector("[data-personal-group-filter-indicator]");
     expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("working");
-    expect(indicator()?.getAttribute("title")).toBe("Filtered: Working — right-click to change");
+    expect(indicator()?.getAttribute("aria-label")).toBe("Filtered: Working, right-click to change");
     const filter = async (label: string, choice: string) => {
       await options();
       await userEvent.click(page.getByRole("menuitem", { name: label, exact: true }));

@@ -1,3 +1,4 @@
+import { T, useGT } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import "../../jones/sidebarAppearance/sidebarAppearance.workstreams.css";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
@@ -166,6 +167,7 @@ function ThreadWindowFooter({
   memberCount: number;
   threadWindow: ThreadWindow;
 }) {
+  const gt = useGT();
   const { expanded, limit, setExpanded } = threadWindow;
   const overflowCount = memberCount - limit;
   if (overflowCount <= 0 && !expanded) return null;
@@ -177,8 +179,10 @@ function ThreadWindowFooter({
       aria-expanded={expanded}
       aria-label={
         expanded
-          ? `Show only ${limit} threads in ${name}`
-          : `Show ${overflowCount} more ${overflowCount === 1 ? "thread" : "threads"} in ${name}`
+          ? gt("Show only {limit} threads in {name}", { limit, name })
+          : overflowCount === 1
+            ? gt("Show 1 more thread in {name}", { name })
+            : gt("Show {count} more threads in {name}", { count: overflowCount, name })
       }
       onClick={() => setExpanded((value) => !value)}
     >
@@ -186,7 +190,9 @@ function ThreadWindowFooter({
         aria-hidden
         className={`size-2.5 shrink-0 ${expanded ? "rotate-180" : ""}`}
       />
-      {expanded ? "Show fewer" : `Show ${overflowCount} more`}
+      {expanded
+        ? gt("Show fewer")
+        : gt("Show {count} more", { count: overflowCount })}
     </button>
   );
 }
@@ -397,6 +403,7 @@ function Group({
   const openWorkstreams = openPersonalWorkstreams(state).filter(
     (entry) => !snoozedIds.has(entry.id),
   );
+  const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const snoozeEnvironmentId = state.environments.find(
     (entry) => entry.status === "ready",
@@ -429,7 +436,9 @@ function Group({
         </MenuItem>
       ))}
       <MenuSeparator />
-      <MenuItem onClick={() => void snooze("custom")}>Custom…</MenuItem>
+      <MenuItem onClick={() => void snooze("custom")}>
+        <T>Custom…</T>
+      </MenuItem>
     </>
   );
   const index = openWorkstreams.findIndex((entry) => entry.id === item.id);
@@ -487,7 +496,7 @@ function Group({
               >
                 <MenuTrigger
                   type="button"
-                  aria-label={`Snooze ${item.name}`}
+                  aria-label={gt("Snooze {name}", { name: item.name })}
                   draggable={false}
                   data-workstream-header-control
                   data-snooze-open={snoozeOpen ? "" : undefined}
@@ -502,7 +511,7 @@ function Group({
                 >
                   <AlarmClockIcon aria-hidden="true" className="size-3.5" />
                 </MenuTrigger>
-                <MenuPopup aria-label={`Snooze ${item.name}`} align="end">
+                <MenuPopup aria-label={gt("Snooze {name}", { name: item.name })} align="end">
                   {snoozeItems}
                 </MenuPopup>
               </Menu>
@@ -567,16 +576,16 @@ function Group({
           </MenuSub>
           <MenuSub>
             <MenuSubTrigger>
-              <FilterIcon aria-hidden="true" /> Filter
+              <FilterIcon aria-hidden="true" /> <T>Filter</T>
               {activeFilter ? (
                 <MenuItemDetail>{personalStatusFilterLabels[activeFilter]}</MenuItemDetail>
               ) : null}
             </MenuSubTrigger>
-            <MenuSubPopup aria-label="Filter">
+            <MenuSubPopup aria-label={gt("Filter")}>
               <MenuRadioGroup value={activeFilter ?? "all"}>
                 <MenuRadioItem value="all" closeOnClick onClick={clearFilter}>
                   <span className="flex items-center gap-2">
-                    All
+                    <T>All</T>
                     <MenuRadioItemIndicator className="ms-auto" />
                   </span>
                 </MenuRadioItem>
@@ -746,6 +755,7 @@ export function WorkstreamSidebarSection({
     false,
     collapsedSchema,
   );
+  const gt = useGT();
   const namedGroupsId = useId();
   const allOpenWorkstreams = openPersonalWorkstreams(state);
   const openWorkstreams = allOpenWorkstreams.filter((entry) => !snoozedIds.has(entry.id));
@@ -1037,7 +1047,7 @@ export function WorkstreamSidebarSection({
           </button>
           <Menu open={unassignedMenu.open} onOpenChange={unassignedMenu.onOpenChange}>
             <MenuPopup
-              aria-label="Unassigned actions"
+              aria-label={gt("Unassigned actions")}
               align="start"
               {...(unassignedMenu.anchor ? { anchor: unassignedMenu.anchor } : {})}
             >

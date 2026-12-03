@@ -71,7 +71,7 @@ export function PersonalSidebarGroupHeader({
   const showFilterButtons = appearance?.workstreamFilterButtons === "visible";
   const activeFilter = effectiveStatusFilter === "all" ? null : effectiveStatusFilter;
   const filterDescription = activeFilter
-    ? `Filtered: ${personalStatusFilterLabels[activeFilter]} — right-click to change`
+    ? `Filtered: ${personalStatusFilterLabels[activeFilter]}, right-click to change`
     : undefined;
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
@@ -86,6 +86,7 @@ export function PersonalSidebarGroupHeader({
   const hasNameIcon = Boolean(nameIcon);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the DOM counter pill to measured title lines and keep resize/font subscriptions mounted.
   useLayoutEffect(() => {
+    if (!showFilterButtons) return;
     const lane = titleLaneRef.current;
     const probe = titleProbeRef.current;
     const probeText = titleProbeTextRef.current;
@@ -251,7 +252,6 @@ export function PersonalSidebarGroupHeader({
               role="img"
               data-personal-group-filter-indicator={activeFilter}
               aria-label={filterDescription}
-              title={filterDescription}
               className="flex items-center justify-center"
             >
               <PersonalStatusFilterIcon filter={activeFilter} />

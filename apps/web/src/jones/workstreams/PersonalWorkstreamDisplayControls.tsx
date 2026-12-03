@@ -1,4 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
+import { T, useGT } from "gt-react";
 import { useState } from "react";
 import { MenuGroup, MenuGroupLabel } from "../../components/ui/menu";
 import {
@@ -14,6 +15,7 @@ export function PersonalWorkstreamVisibleThreads({
   limit: PersonalThreadLimit;
   onChange: (limit: PersonalThreadLimit) => void;
 }) {
+  const gt = useGT();
   const [draft, setDraft] = useState<string | null>(null);
   const commit = (value: string) => {
     const count = /^[0-9]+$/.test(value) ? Number(value) : NaN;
@@ -22,15 +24,17 @@ export function PersonalWorkstreamVisibleThreads({
   };
 
   return (
-    <MenuGroup className="flex items-center justify-between gap-1">
-      <MenuGroupLabel>Visible threads</MenuGroupLabel>
+    <MenuGroup className="flex items-center justify-between">
+      <MenuGroupLabel>
+        <T>Visible threads</T>
+      </MenuGroupLabel>
       <div className="mr-2 flex items-center gap-1">
         <input
           type="text"
           inputMode="numeric"
           tabIndex={-1}
-          aria-label="Visible threads count"
-          className="h-6 w-9 rounded-md border border-border bg-input/50 px-1 text-center text-xs tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          aria-label={gt("Visible threads count")}
+          className="h-6 w-9 rounded-md border border-border bg-input/50 px-1 text-center text-xs tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           value={draft ?? String(limit)}
           onChange={(event) => setDraft(event.currentTarget.value)}
           onBlur={(event) => commit(event.currentTarget.value)}
@@ -52,7 +56,7 @@ export function PersonalWorkstreamVisibleThreads({
         <Menu.RadioGroup
           value={String(limit)}
           className="flex items-center gap-0.5"
-          aria-label="Default visible threads"
+          aria-label={gt("Default visible threads")}
         >
           {PERSONAL_THREAD_LIMITS.map((value, index) => (
             <span key={value} className="contents">
