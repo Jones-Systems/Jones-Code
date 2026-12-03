@@ -493,19 +493,23 @@ function Group({
                 }}
               >
                 <MenuTrigger
-                  type="button"
-                  aria-label={gt("Snooze {name}", { name: item.name })}
-                  draggable={false}
-                  data-workstream-header-control
-                  data-snooze-open={snoozeOpen ? "" : undefined}
-                  className="pointer-events-none grid size-5 cursor-pointer place-items-center rounded-sm text-sidebar-muted-foreground opacity-0 outline-none group-hover/ws-header:pointer-events-auto group-hover/ws-header:opacity-100 group-focus-within/ws-header:pointer-events-auto group-focus-within/ws-header:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-snooze-open:pointer-events-auto data-snooze-open:opacity-100"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => event.stopPropagation()}
-                  onDoubleClick={(event) => event.stopPropagation()}
-                  onDragStart={(event) => {
-                    event.stopPropagation();
-                    event.preventDefault();
-                  }}
+                  render={
+                    <button
+                      type="button"
+                      aria-label={gt("Snooze {name}", { name: item.name })}
+                      draggable={false}
+                      data-workstream-header-control
+                      data-snooze-open={snoozeOpen ? "" : undefined}
+                      className="pointer-events-none grid size-5 cursor-pointer place-items-center rounded-sm text-sidebar-muted-foreground opacity-0 outline-none group-hover/ws-header:pointer-events-auto group-hover/ws-header:opacity-100 group-focus-within/ws-header:pointer-events-auto group-focus-within/ws-header:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-snooze-open:pointer-events-auto data-snooze-open:opacity-100"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onDragStart={(event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                      }}
+                    />
+                  }
                 >
                   <AlarmClockIcon aria-hidden="true" className="size-3.5" />
                 </MenuTrigger>
