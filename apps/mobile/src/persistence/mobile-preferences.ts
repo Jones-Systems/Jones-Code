@@ -34,6 +34,10 @@ import {
   type DurableOrchestratorHide,
 } from "../jones/mobileOrchestrator/hiddenItems";
 import {
+  readClarificationReplies,
+  type ClarificationReply,
+} from "../jones/mobileOrchestrator/clarificationReply";
+import {
   readDispatcherRecoveries,
   type DispatcherRecovery,
 } from "../jones/mobileOrchestrator/dispatcherFailure";
@@ -204,6 +208,7 @@ export interface Preferences {
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
+  readonly mobileOrchestratorReplies?: readonly ClarificationReply[];
   readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
   readonly mobileOrchestratorHides?: readonly DurableOrchestratorHide[];
   readonly mobileOrchestratorAnswers?: readonly AnswerRecord[];
@@ -304,6 +309,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
+    mobileOrchestratorReplies?: Preferences["mobileOrchestratorReplies"];
     mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
     mobileOrchestratorHides?: Preferences["mobileOrchestratorHides"];
     mobileOrchestratorAnswers?: Preferences["mobileOrchestratorAnswers"];
@@ -503,6 +509,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.mobileOrchestratorTarget = orchestratorTarget;
   }
+  const replies = readClarificationReplies(parsed.mobileOrchestratorReplies);
+  if (replies !== undefined) preferences.mobileOrchestratorReplies = replies;
   const recoveries = readDispatcherRecoveries(parsed.mobileDispatcherRecoveries);
   if (recoveries !== undefined) preferences.mobileDispatcherRecoveries = recoveries;
   const orchestratorHides = readOrchestratorHides(parsed.mobileOrchestratorHides);

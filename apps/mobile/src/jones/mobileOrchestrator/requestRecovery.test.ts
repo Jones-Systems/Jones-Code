@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ProviderTurnId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -23,7 +24,6 @@ import {
   clarificationDraftKey,
   dispatcherClarifications,
   dispatcherContinuation,
-  uncertainDispatcherResend,
 } from "./requestRecovery";
 
 const now = DateTime.makeUnsafe("2026-12-02T07:34:00Z");
@@ -91,15 +91,11 @@ const projection = {
 };
 
 describe("dispatcher delivery recovery", () => {
-  it("retains exact whitespace and puts each original line inside the resend quote", () => {
+  it("retains exact whitespace under the original routing identity", () => {
     const raw = " First line\n\n> Another line \n";
     const routingText = orchestratorRequest(raw, "first-send");
     const request = readOrchestratorRequest(routingText)!;
     expect(request).toEqual({ id: "first-send", text: raw });
-    expect(uncertainDispatcherResend(request.id, request.text)).toBe(
-      "Attempting to resend this message — not sure if it was already received (original request first-send). Check whether it was already routed before acting:\n\n" +
-        ">  First line\n> \n> > Another line \n> ",
-    );
     expect(routingText).toContain(
       "dispatcher environment ID, thread ID, and owner message ID with a brief image description",
     );
@@ -157,6 +153,62 @@ describe("dispatcher clarification recovery", () => {
         questions: [{ ...question, multiSelect: false }],
       },
     ]);
+  });
+
+  it("opens the dispatcher for ambiguous steers and uses an explicit parent message when available", () => {
+    const steeredId = MessageId.make("steered-message");
+    const steered = {
+      ...original,
+      id: steeredId,
+      runId,
+      text: orchestratorRequest("Steered request", "steer-operation"),
+    };
+    const sharedRun = { ...projection, messages: [original, steered] };
+    expect(dispatcherClarifications(sharedRun)).toEqual([]);
+    const userItem = {
+      ...item,
+      id: TurnItemId.make("steered-item"),
+      type: "user_message",
+      messageId: steeredId,
+      createdBy: "user",
+      creationSource: "mobile",
+      text: steered.text,
+      inputIntent: "steer",
+      attachments: [],
+    } as const satisfies OrchestrationV2TurnItem;
+    expect(
+      dispatcherClarifications({
+        ...sharedRun,
+        turnItems: [userItem, { ...item, parentItemId: userItem.id }],
+      }),
+    ).toMatchObject([{ messageId: steeredId, routingRequestId: "steer-operation" }]);
+    const steeredTurn = ProviderTurnId.make("steered-provider-turn");
+    const originalItem = {
+      ...userItem,
+      id: TurnItemId.make("original-user-item"),
+      messageId: original.id,
+      providerTurnId: ProviderTurnId.make("original-provider-turn"),
+    };
+    expect(
+      dispatcherClarifications({
+        ...sharedRun,
+        turnItems: [
+          originalItem,
+          { ...userItem, providerTurnId: steeredTurn },
+          { ...item, providerTurnId: steeredTurn },
+        ],
+      }),
+    ).toMatchObject([{ messageId: steeredId }]);
+    expect(
+      dispatcherClarifications({
+        ...sharedRun,
+        turnItems: [
+          { ...originalItem, providerTurnId: steeredTurn },
+          { ...userItem, providerTurnId: steeredTurn },
+          { ...item, providerTurnId: steeredTurn },
+        ],
+      }),
+    ).toEqual([]);
   });
 
   it("leaves structured and expired requests to the native thread flow", () => {

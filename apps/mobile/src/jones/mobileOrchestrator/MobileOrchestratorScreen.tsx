@@ -62,6 +62,7 @@ import {
   NewDispatcherProjectPicker,
   type NewDispatcherSettings,
 } from "./NewDispatcherProjectPicker";
+import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import { useDispatcherSelection } from "./useDispatcherSelection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
@@ -140,12 +141,26 @@ export function MobileOrchestratorScreen() {
       )
       .map((environment) => environment.environmentId),
   );
-  const otherDrafts = Object.entries(drafts).flatMap(([key, draft]) => {
-    if (
-      key === draftKey ||
-      (!draft.text.trim() && draft.attachments.length === 0 && !draft.orchestratorSubmission)
-    )
-      return [];
+  const queued = useThreadOutboxMessages();
+  const requestDraftKeys = new Set(
+    Object.keys(drafts).filter((key) => {
+      const draft = drafts[key];
+      return (
+        draft && (draft.text.trim() || draft.attachments.length > 0 || draft.orchestratorSubmission)
+      );
+    }),
+  );
+  for (const queue of Object.values(queued)) {
+    const row = queue.find((message) => message.fromOrchestrator);
+    if (row) requestDraftKeys.add(orchestratorDraftKey(row));
+  }
+  if (AsyncResult.isSuccess(preferences)) {
+    for (const reply of preferences.value.mobileOrchestratorReplies ?? []) {
+      requestDraftKeys.add(orchestratorDraftKey(reply));
+    }
+  }
+  const otherDrafts = [...requestDraftKeys].flatMap((key) => {
+    if (key === draftKey) return [];
     const owner = readOrchestratorDraftKey(key);
     if (!owner && key !== UNASSIGNED_ORCHESTRATOR_DRAFT) return [];
     const thread = threads.find(
@@ -167,21 +182,13 @@ export function MobileOrchestratorScreen() {
     targetShell && isOrchestratorConversation(targetShell) ? targetShell : undefined;
   const loading = AsyncResult.isInitial(preferences) || workspace.isLoadingConnections;
   const canAddEnvironment = !loading && !workspace.hasConnections;
-  const setupMessage = routingThread
+  const setupMessage = targetRef
     ? null
     : loading
       ? gt("Loading dispatcher…")
       : canAddEnvironment
         ? gt("Pair with the Jones Code environment that will route your requests.")
-        : !target
-          ? gt("Choose your Jarvis chat or create a dedicated chat to dispatch requests.")
-          : targetConnection && targetConnection.connectionState !== "connected"
-            ? gt("Your saved dispatcher’s environment is disconnected.")
-            : targetShell || !targetConnection || family.isSuccess
-              ? gt("Your saved dispatcher is unavailable. Choose a chat to continue.")
-              : family.error
-                ? gt("Could not load the saved dispatcher. Retry or choose a chat.")
-                : gt("Loading your saved dispatcher…");
+        : gt("Choose your Jarvis chat or create a dedicated chat to dispatch requests.");
   const incompleteQueues =
     workspace.hasPendingShellSnapshot ||
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
@@ -270,7 +277,9 @@ export function MobileOrchestratorScreen() {
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
           coveredHeight={footerHeight}
-          environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
+          environmentLabel={
+            targetRef ? savedConnectionsById[targetRef.environmentId]?.environmentLabel : undefined
+          }
           onAddEnvironment={
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }
@@ -313,7 +322,9 @@ export function MobileOrchestratorScreen() {
           ) : null}
           {otherDrafts.length > 0 ? (
             <View className="gap-1">
-              <Text className="font-t3-medium text-foreground">{gt("Other drafts")}</Text>
+              <Text className="font-t3-medium text-foreground">
+                {gt("Other dispatcher requests and drafts")}
+              </Text>
               {otherDrafts.map(({ key, owner, thread }, index) => (
                 <OrchestratorThreadRow
                   key={key}

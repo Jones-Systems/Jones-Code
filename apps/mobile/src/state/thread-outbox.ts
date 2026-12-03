@@ -20,6 +20,8 @@ export async function flushThreadOutbox(): Promise<void> {
 }
 
 export async function enqueueThreadOutboxMessage(message: QueuedThreadMessage): Promise<void> {
+  // Read the durable ordering floor before assigning a position after cold start.
+  await threadOutboxManager.load();
   if (appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId)) {
     throw new Error(m(msg("Could not preserve queued messages.")));
   }

@@ -1,10 +1,14 @@
 import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import {
   type EnvironmentId,
+  type MessageId,
+  type RunId,
+  type ThreadId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
   parseThreadLinkHref,
@@ -82,29 +86,52 @@ export function routingReceiptEntries(
   requestId: string,
   items: ReadonlyArray<DynamicToolItem>,
 ) {
-  const entries = new Map<
-    string,
-    { key: string; item: DynamicToolItem; evidence: ObservedRoutingEvidence | null; fetch: boolean }
-  >();
+  const entries = [];
   for (const item of items) {
     if (!routingTool(item.toolName)) continue;
     const { args } = readT3ToolCall(item.input, undefined);
     const operationId = args?.clientRequestId;
     const matches = matchesRequest(operationId, requestId);
-    // The stream may summarize large routing arguments as well as the result.
-    const summarized = args?.truncated === true;
-    if (!matches && !summarized) continue;
-    const key = matches ? operationId : `item:${item.id}`;
-    if ((entries.get(key)?.item.ordinal ?? -1) > item.ordinal) continue;
+    if (!matches && args?.truncated !== true) continue;
+    const key = item.id;
     const evidence = observedRoutingEvidence(environmentId, requestId, item);
-    entries.set(key, {
+    entries.push({
       key,
       item,
       evidence,
       fetch: !evidence && item.outputOmitted === true,
     });
   }
-  return [...entries.values()].sort((a, b) => b.item.ordinal - a.item.ordinal).slice(0, 3);
+  return entries.sort((a, b) => b.item.ordinal - a.item.ordinal);
+}
+
+export function dispatcherRunBinding(
+  runs: OrchestrationV2ThreadProjection["runs"],
+  threadId: ThreadId,
+  messageId: MessageId,
+  assignedRunId: RunId | null | undefined,
+  observedRunId?: RunId,
+) {
+  const original = runs.find((run) => run.threadId === threadId && run.userMessageId === messageId);
+  // The message assignment survives a queue-to-steer move. The old run still names
+  // this message as its input, even after cancellation.
+  const runId = assignedRunId ?? observedRunId ?? original?.id;
+  const run = runs.find((entry) => entry.threadId === threadId && entry.id === runId);
+  return { runId, run, superseded: original?.id === runId ? undefined : original };
+}
+
+export function dispatcherProviderFailure(
+  run: OrchestrationV2ThreadProjection["runs"][number] | undefined,
+  items: OrchestrationV2ThreadProjection["turnItems"],
+  threadError?: {
+    readonly lastError?: string | null;
+    readonly lastErrorSource?: string | null;
+  } | null,
+) {
+  const item = latestRootProviderFailureItem(run ?? null, items);
+  const correlatedError =
+    run && threadError?.lastErrorSource?.startsWith(`${run.id}@`) ? threadError.lastError : null;
+  return { item, reason: item?.failure.message.trim() || correlatedError?.trim() || undefined };
 }
 
 export function recentOrchestratorReceipt(
@@ -124,8 +151,12 @@ export function recentOrchestratorReceipt(
       continue;
     const request = readOrchestratorRequest(message.text);
     if (!request) continue;
-    const run = projection.runs.findLast((row) => row.userMessageId === message.id);
-    const runId = run?.id ?? message.runId;
+    const { run, runId, superseded } = dispatcherRunBinding(
+      projection.runs,
+      message.threadId,
+      message.id,
+      message.runId,
+    );
     const entries = routingReceiptEntries(
       environmentId,
       request.id,
@@ -133,17 +164,24 @@ export function recentOrchestratorReceipt(
         (item): item is DynamicToolItem =>
           item.type === "dynamic_tool" &&
           item.threadId === message.threadId &&
-          runId !== null &&
-          item.runId === runId,
+          (item.runId === runId ||
+            matchesRequest(
+              readT3ToolCall(item.input, undefined).args?.clientRequestId,
+              request.id,
+            )),
       ),
     );
     return {
       messageId: message.id,
       text: request.text,
       status: run?.status ?? null,
+      beforeStart: run?.startedAt === null,
+      run,
+      superseded,
+      failure: dispatcherProviderFailure(run, projection.turnItems).reason,
       waitingForInput: projection.runtimeRequests.some(
         (entry) =>
-          runId !== null &&
+          runId !== undefined &&
           entry.status === "pending" &&
           entry.kind !== "auth_refresh" &&
           projection.nodes.some((node) => node.id === entry.nodeId && node.runId === runId),

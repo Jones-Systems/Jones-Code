@@ -1,3 +1,4 @@
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { cloudOutboxArchiveFencesAtom } from "../accountRouting/cloudOutboxFence";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -12,6 +13,8 @@ import {
   composerDraftsAtom,
   finishOrchestratorSubmission,
   flushComposerDrafts,
+  getComposerDraftSnapshot,
+  recoverOrchestratorSubmission,
   stageOrchestratorSubmission,
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
@@ -21,44 +24,7 @@ import {
   holdEditingQueuedMessage,
   releaseEditingQueuedMessage,
 } from "../../state/use-thread-outbox";
-import { readOrchestratorDraftKey } from "./draft";
-import { isUnknownOrchestratorDelivery } from "./requestRecovery";
-
-export function isCurrentUnknownOrchestratorMessage(
-  message: QueuedThreadMessage,
-  revision: number,
-): boolean {
-  const key = scopedThreadKey(message.environmentId, message.threadId);
-  const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
-  return (
-    queued[key]?.includes(message) === true &&
-    threadOutboxRevision(message.messageId) === revision &&
-    !appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId) &&
-    !appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[message.messageId] &&
-    isUnknownOrchestratorDelivery(message)
-  );
-}
-
-/** The published row and its receipt must still match when removal becomes durable. */
-export async function removeUnknownOrchestratorMessage(
-  message: QueuedThreadMessage,
-  revision: number,
-): Promise<boolean> {
-  if (
-    appAtomRegistry.get(editingQueuedMessageIdsAtom)[message.messageId] ||
-    !isCurrentUnknownOrchestratorMessage(message, revision)
-  ) {
-    return false;
-  }
-  holdEditingQueuedMessage(message.messageId);
-  try {
-    return await removeThreadOutboxMessage(message, revision, () =>
-      isCurrentUnknownOrchestratorMessage(message, revision),
-    );
-  } finally {
-    releaseEditingQueuedMessage(message.messageId);
-  }
-}
+import { orchestratorDraftKey, readOrchestratorDraftKey, recoverOrchestratorDraft } from "./draft";
 
 export async function storeOrchestratorRequest(
   draftKey: string,
@@ -89,6 +55,63 @@ export async function storeOrchestratorRequest(
     finishOrchestratorSubmission(draftKey, message.messageId, true);
   } finally {
     releaseEditingQueuedMessage(message.messageId);
+  }
+}
+
+/** An unissued request can give its contents back to its original dispatcher draft. */
+export async function editSavedOrchestratorRequest(message: QueuedThreadMessage): Promise<void> {
+  const { messageId } = message;
+  const key = scopedThreadKey(message.environmentId, message.threadId);
+  const readQueue = () =>
+    appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[key];
+  const currentQueue = readQueue();
+  const headId = currentQueue?.[0]?.messageId;
+  const isCurrent = () =>
+    message.issuance?.state === "unissued" &&
+    !appAtomRegistry.get(cloudOutboxArchiveFencesAtom).has(message.environmentId) &&
+    !appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[messageId] &&
+    readQueue()?.includes(message) === true;
+  const editing = appAtomRegistry.get(editingQueuedMessageIdsAtom);
+  if (
+    !isCurrent() ||
+    !headId ||
+    editing[headId] ||
+    editing[messageId] ||
+    appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[headId]
+  ) {
+    throw new Error("The request has already started sending.");
+  }
+  holdEditingQueuedMessage(headId);
+  if (headId !== messageId) holdEditingQueuedMessage(messageId);
+  try {
+    const revision = threadOutboxRevision(messageId);
+    const draftKey = orchestratorDraftKey(message);
+    const draft = getComposerDraftSnapshot(draftKey);
+    const attachmentIds = new Set(
+      [...draft.attachments, ...message.attachments].map(({ id }) => id),
+    );
+    if (
+      draft.orchestratorSubmission ||
+      attachmentIds.size > PROVIDER_SEND_TURN_MAX_ATTACHMENTS ||
+      (draft.lastOrchestratorRecoveryId !== messageId &&
+        currentQueue?.some((row) => row.messageId === draft.lastOrchestratorRecoveryId))
+    ) {
+      throw new Error("Make room in the dispatcher draft before moving this request.");
+    }
+    // The recovery ID fences delivery if the app exits after the draft write but before removal.
+    recoverOrchestratorSubmission(
+      draftKey,
+      messageId,
+      recoverOrchestratorDraft(message.text),
+      message.attachments,
+    );
+    await flushComposerDrafts();
+    if (!(await removeThreadOutboxMessage(message, revision, () => isCurrent() === true))) {
+      throw new Error("Could not move the request to its dispatcher draft.");
+    }
+  } finally {
+    if (headId !== messageId) releaseEditingQueuedMessage(messageId);
+    releaseEditingQueuedMessage(headId);
   }
 }
 

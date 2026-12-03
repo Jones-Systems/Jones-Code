@@ -174,6 +174,31 @@ describe("accepted dispatcher request recovery", () => {
     expect(dispatcherRoutingOutcome(record, [], false).canRetry).toBe(false);
   });
 
+  it("follows a queued request to the run that received the steer", () => {
+    const active = {
+      ...run,
+      id: RunId.make("active-run"),
+      userMessageId: MessageId.make("original-active-input"),
+      startedAt: now,
+    };
+    const cancelled = { ...run, status: "cancelled", ordinal: 2 } as const;
+    const activeFailure = failure("provider_disconnect", { runId: active.id });
+    const detail = {
+      ...projection([activeFailure], [active, cancelled]),
+      messages: [{ ...original, runId: active.id }],
+    };
+    const observed = observeDispatcherRequest({ ...record, runId }, detail);
+    expect(observed).toMatchObject({
+      runId: active.id,
+      run: active,
+      failure: { message: "The provider stopped" },
+      failedBeforeStart: false,
+    });
+    expect(
+      observeDispatcherRequest({ ...record, runId: active.id }, { ...detail, messages: [] }),
+    ).toMatchObject({ run: active });
+  });
+
   it("uses a thread error only when the failed run owns its source", () => {
     const shellError = { lastError: "Provider unavailable", lastErrorSource: `${runId}@end-time` };
     expect(observeDispatcherRequest(record, projection([]), shellError)?.failure?.message).toBe(
@@ -257,12 +282,12 @@ describe("accepted dispatcher request recovery", () => {
   it.each([
     ["t3-code.t3_thread_send", { ...routed, delivery: "started" }],
     ["t3-code.t3_thread_launch", { ...routed, initialMessage: "accepted" }],
-  ])("finds confirmed %s beyond the three preview entries and fences retry", (toolName, output) => {
+  ])("finds confirmed %s alongside other routing results and fences retry", (toolName, output) => {
     const related = [
       routingTool(2, output, toolName),
       ...[3, 4, 5].map((n) => routingTool(n, { code: "remote_admission_denied" })),
     ];
-    expect(routingReceiptEntries(environmentId, routingRequestId, related).length).toBe(3);
+    expect(routingReceiptEntries(environmentId, routingRequestId, related).length).toBe(4);
     const detail = projection([failure("queued_start_failed"), ...related]);
     expect(dispatcherRoutingOutcome(record, dispatcherRoutingCalls(record, detail), true)).toEqual({
       destinations: [destination],

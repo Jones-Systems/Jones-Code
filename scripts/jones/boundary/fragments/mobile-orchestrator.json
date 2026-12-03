@@ -14,7 +14,8 @@
     "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
     "apps/mobile/src/features/threads/useOpenThreadLink.ts",
     "apps/mobile/src/native/T3ComposerEditor.native.tsx",
-    "apps/mobile/src/native/T3ComposerEditor.types.ts"
+    "apps/mobile/src/native/T3ComposerEditor.types.ts",
+    "apps/mobile/src/App.tsx"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -97,6 +98,14 @@
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
+    },
+    {
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/clarificationReplyDelivery.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.ts"
     }
   ]
 }

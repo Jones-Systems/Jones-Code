@@ -177,7 +177,7 @@ import {
 } from "../jones/mobileOrchestrator/draft";
 import {
   reconcileOrchestratorDraftSubmissions,
-  removeUnknownOrchestratorMessage,
+  editSavedOrchestratorRequest,
 } from "../jones/mobileOrchestrator/draftSubmission";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
@@ -1138,12 +1138,14 @@ describe("thread outbox recovery rollback", () => {
         fromOrchestrator: true as const,
       };
       yield* Effect.promise(() => harness.manager.enqueue(message));
+      const [current] = remainingMessages();
+      if (!current) throw new Error("Missing accepted row");
       const revision = harness.manager.revisionOf(message.messageId);
       harness.retainAccepted.mockRejectedValueOnce(new Error("Preferences unavailable"));
-      expect(yield* completeQueuedMessageDelivery(message, revision)).toBe("failed");
-      expect(remainingMessages()).toEqual([message]);
-      expect(harness.retainAccepted).toHaveBeenLastCalledWith(message);
-      expect(yield* completeQueuedMessageDelivery(message, revision)).toBe("removed");
+      expect(yield* completeQueuedMessageDelivery(current, revision)).toBe("failed");
+      expect(remainingMessages()).toEqual([current]);
+      expect(harness.retainAccepted).toHaveBeenLastCalledWith(current);
+      expect(yield* completeQueuedMessageDelivery(current, revision)).toBe("removed");
       expect(remainingMessages()).toEqual([]);
     }),
   );
@@ -1173,16 +1175,18 @@ describe("thread outbox recovery rollback", () => {
       });
       const chatDraft = composerDrafts.getComposerDraftSnapshot(threadKey);
       yield* Effect.promise(() => harness.manager.enqueue(message));
+      const [current] = remainingMessages();
+      if (!current) throw new Error("Missing queued row");
 
       harness.removeOutboxMessage.mockRejectedValueOnce(new Error("Failed before queue removal"));
-      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("retry");
+      expect(yield* restoreRejectedQueuedMessage(current, "rejected")).toBe("retry");
 
       // Replaying after a restart must not prepend the same request again.
       appAtomRegistry.set(
         composerDrafts.composerDraftsAtom,
         composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument()).drafts,
       );
-      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      expect(yield* restoreRejectedQueuedMessage(current, "rejected")).toBe("restored");
       expect(composerDrafts.getComposerDraftSnapshot(threadKey)).toEqual(chatDraft);
       expect(composerDrafts.getComposerDraftSnapshot(otherDraftKey).text).toBe(
         "Draft for a different environment",
@@ -1242,32 +1246,31 @@ describe("thread outbox recovery rollback", () => {
       const saved = composerDrafts.decodePersistedComposerState(harness.draftFile.getDocument())
         .drafts[key];
       expect(saved?.orchestratorSubmission).toBeUndefined();
-      expect(saved?.text).toBe(queued ? "Subsequent edit" : `${text}\n\nSubsequent edit`);
-      expect(remainingMessages()).toEqual(queued ? [message] : []);
+      expect(saved?.text).toBe("Subsequent edit");
+      expect(remainingMessages()).toEqual(queued ? [expect.objectContaining(message)] : []);
     },
   );
 
-  it("clears only the exact unconfirmed row when delivery is idle", async () => {
-    const { issuance: _issuance, ...legacy } = queuedMessage({
-      messageId: "unknown-orchestrator",
-      text: "Still unconfirmed",
-    });
-    const message = { ...legacy, fromOrchestrator: true as const };
+  it("only moves the exact unissued request back into its own dispatcher draft", async () => {
+    const message = {
+      ...queuedMessage({
+        messageId: "queued-orchestrator",
+        text: orchestratorRequest("Edit me", "edit-orchestrator"),
+      }),
+      fromOrchestrator: true as const,
+    };
+    await composerDrafts.waitForComposerDraftsLoaded();
     await harness.manager.enqueue(message);
-    const originalRevision = harness.manager.revisionOf(message.messageId);
-    await harness.manager.update({ ...message, text: "Newer payload" }, originalRevision);
-    expect(await removeUnknownOrchestratorMessage(message, originalRevision)).toBe(false);
-    expect(harness.removeOutboxMessage).not.toHaveBeenCalled();
     const [current] = remainingMessages();
-    if (!current) throw new Error("The replacement row was removed");
-    const revision = harness.manager.revisionOf(current.messageId);
+    if (!current) throw new Error("Missing saved request");
+    await expect(editSavedOrchestratorRequest(message)).rejects.toThrow();
     appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, { [current.messageId]: true });
-    try {
-      expect(await removeUnknownOrchestratorMessage(current, revision)).toBe(false);
-    } finally {
-      appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
-    }
-    expect(await removeUnknownOrchestratorMessage(current, revision)).toBe(true);
+    await expect(editSavedOrchestratorRequest(current)).rejects.toThrow();
+    appAtomRegistry.set(dispatchingQueuedMessageIdsAtom, {});
+    await editSavedOrchestratorRequest(current);
+    expect(composerDrafts.getComposerDraftSnapshot(orchestratorDraftKey(current)).text).toBe(
+      "Edit me",
+    );
     expect(remainingMessages()).toEqual([]);
   });
 
@@ -1322,7 +1325,7 @@ describe("thread outbox recovery rollback", () => {
       expect(saved?.orchestratorSubmission).toBeUndefined();
       expect(saved?.attachments).toEqual(queued ? [pastedLater] : [submitted, pastedLater]);
       expect(saved?.text).toBe("Next request");
-      expect(remainingMessages()).toEqual(queued ? [message] : []);
+      expect(remainingMessages()).toEqual(queued ? [expect.objectContaining(message)] : []);
     },
   );
 
@@ -1348,15 +1351,17 @@ describe("thread outbox recovery rollback", () => {
         },
       });
       yield* Effect.promise(() => harness.manager.enqueue(message));
+      const [current] = remainingMessages();
+      if (!current) throw new Error("Missing queued row");
 
       // The draft cannot exceed what one message may carry, so the request waits in the outbox.
-      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("blocked");
-      expect(remainingMessages()).toEqual([message]);
+      expect(yield* restoreRejectedQueuedMessage(current, "rejected")).toBe("blocked");
+      expect(remainingMessages()).toEqual([current]);
 
       appAtomRegistry.set(composerDrafts.composerDraftsAtom, {
         [draftKey]: { text: "Next request", attachments: [drafted] },
       });
-      expect(yield* restoreRejectedQueuedMessage(message, "rejected")).toBe("restored");
+      expect(yield* restoreRejectedQueuedMessage(current, "rejected")).toBe("restored");
       const recovered = composerDrafts.getComposerDraftSnapshot(draftKey);
       expect(recovered.text).toBe("Route this screenshot.\n\nNext request");
       expect(recovered.attachments).toEqual([drafted, sent]);

@@ -47,6 +47,7 @@ import {
 } from "./dispatcherFailure";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
 import { orchestratorRequest } from "./draft";
+import { dispatcherStatus } from "./DispatcherReceipt";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
 import { observedRoutingEvidence } from "./receipts";
 
@@ -100,14 +101,15 @@ function DispatcherFailureCard({
   const outcome = dispatcherRoutingOutcome(
     record,
     calls,
-    observation?.failedBeforeStart === true && deferredWork.length === 0,
+    observation?.failedBeforeStart === true &&
+      deferredWork.length === 0 &&
+      !state.history.hasMoreHistory,
   );
   const destinationCount = outcome.destinations.length;
   const openThread = useOpenThreadLink(record.environmentId);
-  const runId = observation?.run?.id;
+  const runId = observation?.runId;
   const failure = observation?.failure;
   const attachments = observation?.message?.attachments;
-  const terminal = observation?.run?.status;
   const key = dispatcherRecoveryKey(record);
   const editRecord = useCallback(
     (
@@ -182,12 +184,6 @@ function DispatcherFailureCard({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- commits correlated dispatcher evidence to the device's serialized store
   useEffect(() => {
     if (state.status !== "live") return;
-    const finished =
-      terminal !== undefined &&
-      (terminal === "completed" ||
-        terminal === "cancelled" ||
-        terminal === "interrupted" ||
-        terminal === "rolled_back");
     const needsSave =
       (runId !== undefined && record.runId !== runId) ||
       (attachments !== undefined && record.attachments === undefined) ||
@@ -196,9 +192,8 @@ function DispatcherFailureCard({
       (failed &&
         (record.failure === undefined ||
           (failureMessage !== undefined && record.failure.message !== failureMessage)));
-    if (!needsSave && (!finished || record.failure)) return;
+    if (!needsSave) return;
     void editRecord((current) => {
-      if (finished && !current.failure) return null;
       return {
         ...current,
         ...(runId === undefined ? {} : { runId }),
@@ -211,7 +206,17 @@ function DispatcherFailureCard({
           : {
               destinations: dispatcherRoutingOutcome(current, calls, false).destinations,
             }),
-        ...(failed ? { failure: { message: failureMessage ?? current.failure?.message } } : {}),
+        ...(failed
+          ? {
+              failure: {
+                message:
+                  failureMessage ??
+                  (runId === current.runId ? current.failure?.message : undefined),
+              },
+            }
+          : runId !== undefined && runId !== current.runId
+            ? { failure: undefined }
+            : {}),
       };
     }).then(
       () => setStorageError(false),
@@ -220,7 +225,6 @@ function DispatcherFailureCard({
   }, [
     record,
     state.status,
-    terminal,
     runId,
     attachments,
     routingObserved,
@@ -273,6 +277,7 @@ function DispatcherFailureCard({
     attachmentsAvailable &&
     retryTarget !== null &&
     !record.retry &&
+    record.runId === runId &&
     record.failure !== undefined;
 
   async function retryRequest() {
@@ -391,26 +396,24 @@ function DispatcherFailureCard({
     }
   }
 
-  const displayedFailure = failure ?? record.failure;
-  if (!displayedFailure && !record.retry) {
-    if (storageError)
-      return <Notice message={gt("Could not save dispatcher recovery.")} tone="danger" />;
-    if (state.status !== "live" || runId || (!state.history.error && !historyError)) return null;
-    return (
-      <Button
-        label={gt("Check earlier dispatcher history")}
-        size="compact"
-        onPress={() => void checkRouting()}
-        disabled={checking || state.history.loading}
-      />
-    );
-  }
-
+  const retainedFailure =
+    runId === undefined || runId === record.runId ? record.failure : undefined;
+  const displayedFailure = failure ?? retainedFailure;
+  const failureDetail = failure?.message ?? retainedFailure?.message;
   return (
     <OrchestratorRecoveryNotice
-      title={gt("Dispatcher execution failed")}
+      title={
+        displayedFailure
+          ? gt("Dispatcher failed")
+          : dispatcherStatus(
+              observation?.run?.status ?? null,
+              observation?.run?.startedAt === null,
+              gt,
+            )
+      }
+      danger={displayedFailure !== undefined}
       text={record.text}
-      detail={failure?.message ?? record.failure?.message}
+      detail={displayedFailure ? (failureDetail ?? gt("Failure details unavailable.")) : undefined}
       actions={[
         ...(outcome.canRetry && !record.retry
           ? [
@@ -426,9 +429,13 @@ function DispatcherFailureCard({
               },
             ]
           : []),
-        { label: gt("Change provider/model"), onPress: () => actions.onChangeModel(record) },
-        { label: gt("Change dispatcher"), onPress: actions.onChangeDispatcher },
-        { label: gt("Open original dispatcher"), onPress: () => actions.onOpenDispatcher(record) },
+        ...(displayedFailure
+          ? [
+              { label: gt("Change provider/model"), onPress: () => actions.onChangeModel(record) },
+              { label: gt("Change dispatcher"), onPress: actions.onChangeDispatcher },
+            ]
+          : []),
+        { label: gt("Open dispatcher"), onPress: () => actions.onOpenDispatcher(record) },
         ...(state.history.hasMoreHistory || deferredWork.length > 0
           ? [
               {
@@ -452,7 +459,14 @@ function DispatcherFailureCard({
         <Text className="text-sm text-foreground-muted">
           {gt("Retry delivery is unconfirmed. Check the dispatcher before sending again.")}
         </Text>
-      ) : calls.length === 0 && outcome.destinations.length === 0 && !outcome.canRetry ? (
+      ) : displayedFailure &&
+        !outcome.canRetry &&
+        (outcome.unknown ||
+          deferredWork.length > 0 ||
+          state.history.hasMoreHistory ||
+          state.history.error ||
+          historyError ||
+          calls.length === 0) ? (
         <Text className="text-sm text-foreground-muted">
           {gt("Routing is unconfirmed. Open the dispatcher to check before sending again.")}
         </Text>
