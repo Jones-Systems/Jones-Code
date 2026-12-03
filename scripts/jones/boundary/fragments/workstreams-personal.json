@@ -155,7 +155,18 @@
     "packages/shared/src/atomicWrite.test.ts",
     "packages/shared/src/atomicWrite.ts",
     "vite.config.ts",
-    "apps/web/test/fakeEnvironment.ts"
+    "apps/web/test/fakeEnvironment.ts",
+    "apps/mobile/src/lib/composerChipPresentation.ts",
+    "apps/web/src/components/ContextChip.tsx",
+    "apps/web/src/components/chat/CollapsedComposerPromptPreview.tsx",
+    "apps/web/src/components/chat/UserMessageContextChips.tsx",
+    "apps/web/src/components/chat/composerContextUndo.ts",
+    "apps/web/src/components/chat/composerPromptHistory.ts",
+    "apps/web/src/components/chat/useQueuedRunEdit.ts",
+    "apps/web/src/components/contextPresentationRegistry.ts",
+    "apps/web/src/lib/contextChipAccents.ts",
+    "packages/contracts/src/composerContext.test.ts",
+    "packages/shared/src/composerContextReferences.test.ts"
   ],
   "tombstones": [
     "apps/desktop/src/jones/workstreams/DesktopNativeOwner.test.ts",
