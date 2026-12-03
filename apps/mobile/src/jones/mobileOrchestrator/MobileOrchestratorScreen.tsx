@@ -1,6 +1,11 @@
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
-import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
+import {
+  StackActions,
+  useIsFocused,
+  useNavigation,
+  useNavigationState,
+} from "@react-navigation/native";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
@@ -52,6 +57,7 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useWorkspaceState } from "../../state/workspace";
 import { answerNoticeKey } from "./answerNotices";
 import { restingFooterClearance } from "./composeLayout";
+import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
   NewDispatcherProjectPicker,
   type NewDispatcherSettings,
@@ -80,8 +86,15 @@ export function MobileOrchestratorScreen() {
   const locale = useLocale();
   const navigation = useNavigation();
   const screenFocused = useIsFocused();
+  const directThreadOpen = useNavigationState((state) =>
+    state.routes.some(
+      (route, index) => index <= state.index && route.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE,
+    ),
+  );
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const [view, setView] = useAtom(orchestratorViewAtom);
+  const composerActive = view === "compose" && tabActive;
+  const composerVisible = composerActive && screenFocused;
   const { threads, queues, hideThread, restoreThread } = useOrchestratorQueues();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const preferences = useAtomValue(mobilePreferencesAtom);
@@ -254,7 +267,8 @@ export function MobileOrchestratorScreen() {
           thread={routingThread}
           savedTarget={targetRef}
           setupMessage={setupMessage}
-          hidden={view !== "compose" || !tabActive || !screenFocused}
+          hidden={!composerVisible}
+          keepStatusMounted={composerActive && directThreadOpen}
           coveredHeight={footerHeight}
           environmentLabel={routingThread ? environmentLabel(routingThread) : undefined}
           onAddEnvironment={
@@ -282,6 +296,7 @@ export function MobileOrchestratorScreen() {
             <OrchestratorAnswerNotice
               key={answerNoticeKey(answer)}
               answer={answer}
+              composerVisible={composerVisible}
               onDismiss={() => answers.dismiss(answer)}
             />
           ))}

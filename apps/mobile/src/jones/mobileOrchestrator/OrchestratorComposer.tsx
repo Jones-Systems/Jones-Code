@@ -15,7 +15,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react-native";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Keyboard, Pressable, useWindowDimensions, View } from "react-native";
+import { Keyboard, Platform, Pressable, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
@@ -110,6 +110,11 @@ import {
 } from "./composeLayout";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
+import {
+  ORCHESTRATOR_DIRECT_THREAD_ROUTE,
+  OrchestratorThreadLinkContext,
+  type OrchestratorDirectThreadParams,
+} from "./directThreadNavigation";
 import { dispatcherBlockReason } from "./dispatcherAvailability";
 import {
   orchestratorDraftKey,
@@ -146,6 +151,8 @@ export function OrchestratorComposer(props: {
   readonly onCreateChat: (() => void) | undefined;
   readonly onAddEnvironment: (() => void) | undefined;
   readonly hidden: boolean;
+  /** Keep the scroll and open notice state while a direct thread covers the composer. */
+  readonly keepStatusMounted: boolean;
   /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
   readonly coveredHeight: number;
   /** Shown above the dispatcher row. */
@@ -156,6 +163,11 @@ export function OrchestratorComposer(props: {
   const gt = useGT();
   const messages = useMessages();
   const navigation = useNavigation();
+  const openDirectThread =
+    Platform.OS === "ios"
+      ? (params: OrchestratorDirectThreadParams) =>
+          navigation.dispatch(StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, params))
+      : null;
   const target = props.thread;
   const environmentId = target?.environmentId ?? null;
   const dispatcherDraftKey = props.savedTarget
@@ -344,12 +356,8 @@ export function OrchestratorComposer(props: {
   const openDispatcher = (ref: ScopedThreadRef | null) => {
     if (!ref) return;
     dismissKeyboard();
-    navigation.dispatch(
-      StackActions.push("ThreadInspectorFullscreen", {
-        environmentId: ref.environmentId,
-        threadId: ref.threadId,
-      }),
-    );
+    if (openDirectThread) openDirectThread(ref);
+    else navigation.dispatch(StackActions.push("ThreadInspectorFullscreen", ref));
   };
   const chooseThread = () => {
     dismissKeyboard();
@@ -553,8 +561,9 @@ export function OrchestratorComposer(props: {
   return (
     <View className="flex-1">
       <Animated.View style={[{ flex: 1 }, keyboardLift]}>
-        {props.hidden ? null : (
+        {!props.hidden || props.keepStatusMounted ? (
           <OrchestratorStatusScroll
+            openThread={openDirectThread}
             onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
             <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
@@ -778,7 +787,7 @@ export function OrchestratorComposer(props: {
               ) : null}
             </View>
           </OrchestratorStatusScroll>
-        )}
+        ) : null}
         <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
           {clarification.active || continuingUnknown ? (
@@ -1036,9 +1045,11 @@ function OrchestratorDock({
 function OrchestratorStatusScroll({
   children,
   onDismissKeyboard,
+  openThread,
 }: {
   readonly children: ReactNode;
   readonly onDismissKeyboard: (() => void) | undefined;
+  readonly openThread: ((params: OrchestratorDirectThreadParams) => void) | null;
 }) {
   return (
     <ScreenScrollView
@@ -1051,7 +1062,7 @@ function OrchestratorStatusScroll({
       onScrollBeginDrag={onDismissKeyboard}
     >
       <Pressable accessible={false} style={{ flexGrow: 1 }} onPress={onDismissKeyboard}>
-        {children}
+        <OrchestratorThreadLinkContext value={openThread}>{children}</OrchestratorThreadLinkContext>
       </Pressable>
     </ScreenScrollView>
   );

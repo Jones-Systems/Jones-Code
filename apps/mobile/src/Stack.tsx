@@ -81,6 +81,11 @@ import {
   ThreadRouteScreen,
 } from "./features/threads/ThreadRouteScreen";
 import { OrchestratorThreadScreen } from "./jones/mobileOrchestrator/OrchestratorThreadScreen";
+import {
+  OrchestratorDirectThreadScreen,
+  orchestratorDirectThreadOptions,
+} from "./jones/mobileOrchestrator/OrchestratorDirectThreadScreen";
+import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./jones/mobileOrchestrator/directThreadNavigation";
 import { McpAppFullscreenScreen } from "./features/threads/McpAppFullscreenScreen";
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { ConnectionsNewRouteScreen } from "./features/connection/ConnectionsNewRouteScreen";
@@ -749,6 +754,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     OrchestratorThread: createNativeStackScreen({
       screen: OrchestratorThreadScreen,
       options: { ...modalRoute({ header: "glass", itemStyle: "editor" }), gestureEnabled: false },
+    }),
+    [ORCHESTRATOR_DIRECT_THREAD_ROUTE]: createNativeStackScreen({
+      screen: OrchestratorDirectThreadScreen,
+      options: orchestratorDirectThreadOptions,
     }),
     ThreadDevicePreview: createNativeStackScreen({
       screen: DevicePreviewRouteScreen,
