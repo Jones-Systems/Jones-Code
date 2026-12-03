@@ -36,4 +36,34 @@ describe("question answer display", () => {
       'Use this XML literally: <t3_context version="1"><context kind="review-comment" id="example">keep me</context></t3_context>';
     expect(getQuestionAnswerText(typedXml)).toBe(typedXml);
   });
+
+  it("maps structured option values to human-readable labels when questions are provided", () => {
+    const questions = [
+      {
+        id: "checkout-recovery",
+        options: [
+          { value: "branch", label: "Restore saved branch" },
+          { value: "default", label: "New worktree from latest main" },
+        ],
+      },
+    ];
+    expect(getQuestionAnswerText("branch", questions[0]?.options)).toBe("Restore saved branch");
+    expect(getQuestionAnswerText(["branch", "custom"], questions[0]?.options)).toBe(
+      "Restore saved branch, custom",
+    );
+    expect(
+      getQuestionAnswerPreview(
+        {
+          requestId: "request-2",
+          answers: { "checkout-recovery": "default" },
+          attachmentsByQuestionId: {},
+          questionTextById: {
+            "checkout-recovery":
+              "This thread's worktree is missing. How would you like to continue?",
+          },
+        },
+        questions,
+      ),
+    ).toBe("New worktree from latest main");
+  });
 });
