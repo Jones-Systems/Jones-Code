@@ -35,6 +35,8 @@ function fixture(betaCount = 5) {
       personalThreadExpandedKey(id),
     ]),
     personalGroupCollapsedKey(null),
+    personalThreadLimitKey(null),
+    personalThreadExpandedKey(null),
     personalNamedGroupsHiddenKey,
     personalSharedStatusFilterKey,
   ];
@@ -211,7 +213,7 @@ describe("personal Workstream thread windows", () => {
     await using screen = await render(<Sidebar setup={setup} />);
     await userEvent.click(showMore("Alpha", 8));
     const title = () =>
-      section(screen.container, alphaId).querySelector("[data-workstream-header] .line-clamp-2")!;
+      section(screen.container, alphaId).querySelector("[data-personal-group-title]")!;
     await act(() => title().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     expect(rowIds(section(screen.container, alphaId))).toEqual([]);
     await act(() => {
@@ -224,7 +226,7 @@ describe("personal Workstream thread windows", () => {
     await expect.element(showFewer("Alpha", 5)).toBeVisible();
   });
 
-  it("shows 5/10/15 in natural order, expands and resets, and leaves Unassigned unlimited", async () => {
+  it("shows 5/10/15 in natural order, then expands and resets the named window", async () => {
     using setup = fixture();
     await using screen = await render(<Sidebar setup={setup} />);
     const alpha = section(screen.container, alphaId);
@@ -232,16 +234,13 @@ describe("personal Workstream thread windows", () => {
     const unassigned = section(screen.container, null);
     expect(rowIds(alpha)).toEqual(ids(setup.alpha.slice(0, 5)));
     expect(rowIds(beta)).toEqual(ids(setup.beta));
-    expect(rowIds(unassigned)).toEqual(ids(setup.unassigned));
+    expect(rowIds(unassigned)).toEqual(ids(setup.unassigned.slice(0, 5)));
     await expect
       .element(page.getByRole("button", { name: "Collapse Alpha", exact: true }))
       .toHaveAccessibleDescription(/13 threads/);
     await expect.element(showMore("Alpha", 8)).toHaveTextContent("Show 8 more");
     await expect.element(showMore("Alpha", 8)).toHaveAttribute("aria-expanded", "false");
     expect(beta.querySelector("[data-workstream-window-footer]")).toBeNull();
-    await groupHeader("Unassigned").click({ button: "right" });
-    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-    expect(unassigned.querySelector("[data-workstream-window-footer]")).toBeNull();
 
     await groupHeader("Alpha").click({ button: "right" });
     await expect.element(page.getByText("Visible threads", { exact: true })).toBeVisible();
@@ -280,7 +279,48 @@ describe("personal Workstream thread windows", () => {
     await expect.poll(() => rowIds(alpha)).toEqual(ids(setup.alpha.slice(0, 10)));
     await expect.element(showMore("Alpha", 3)).toHaveAttribute("aria-expanded", "false");
     expect(rowIds(beta)).toEqual(ids(setup.beta));
+    expect(rowIds(unassigned)).toEqual(ids(setup.unassigned.slice(0, 5)));
+    expect(setup.unexpectedMutation).not.toHaveBeenCalled();
+  });
+
+  it("opens Unassigned actions by right-click and keyboard, and resets expansion on edit or collapse", async () => {
+    using setup = fixture();
+    const currentThread = setup.unassigned[6]!;
+    await using screen = await render(<Sidebar setup={setup} currentThread={currentThread} />);
+    const unassigned = section(screen.container, null);
+    const loose = setup.unassigned.slice(0, 5);
+    const named = [...setup.alpha.slice(0, 5), ...setup.beta];
+    const traversal = () =>
+      JSON.parse(screen.container.querySelector("[data-window-traversal]")!.textContent!);
+    expect(rowIds(unassigned)).toEqual(ids(loose));
+    expect(traversal()).toEqual(ids([...loose, currentThread, ...named]));
+    await userEvent.click(showMore("Unassigned", 2));
     expect(rowIds(unassigned)).toEqual(ids(setup.unassigned));
+    expect(traversal()).toEqual(ids([...setup.unassigned, ...named]));
+    await expect.element(showFewer("Unassigned", 5)).toHaveTextContent("Show fewer");
+
+    await groupHeader("Unassigned").click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Unassigned actions" });
+    const input = page.getByRole("textbox", { name: "Visible threads count" });
+    await expect.element(input).toHaveValue("5");
+    await userEvent.fill(input, "4");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(menu).toBeVisible();
+    expect(rowIds(unassigned)).toEqual(ids(loose.slice(0, 4)));
+    expect(traversal()).toEqual(ids([...loose.slice(0, 4), currentThread, ...named]));
+    expect(rowIds(section(screen.container, alphaId))).toEqual(ids(setup.alpha.slice(0, 5)));
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await userEvent.click(showMore("Unassigned", 3));
+    await userEvent.click(groupHeader("Unassigned"));
+    expect(rowIds(unassigned)).toEqual([]);
+    expect(traversal()).toEqual(ids([currentThread, ...named]));
+    await userEvent.click(groupHeader("Unassigned"));
+    expect(rowIds(unassigned)).toEqual(ids(loose.slice(0, 4)));
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await expect.element(menu).toBeVisible();
+    await expect.element(input).toHaveValue("4");
+    await userEvent.keyboard("{Escape}");
     expect(setup.unexpectedMutation).not.toHaveBeenCalled();
   });
 
@@ -331,6 +371,7 @@ describe("personal Workstream thread windows", () => {
   it("keeps keyboard visibility aligned with rows while retaining a hidden current-route anchor", async () => {
     using setup = fixture();
     const currentThread = setup.alpha[12]!;
+    const unassigned = setup.unassigned.slice(0, 5);
     await using screen = await render(<Sidebar setup={setup} currentThread={currentThread} />);
     const navigation = (kind: "visible" | "traversal") =>
       JSON.parse(screen.container.querySelector(`[data-window-${kind}]`)!.textContent!) as string[];
@@ -345,25 +386,25 @@ describe("personal Workstream thread windows", () => {
       });
     };
     await assertNavigation(
-      [...setup.unassigned, ...setup.alpha.slice(0, 5), ...setup.beta],
-      [...setup.unassigned, ...setup.alpha.slice(0, 5), currentThread, ...setup.beta],
+      [...unassigned, ...setup.alpha.slice(0, 5), ...setup.beta],
+      [...unassigned, ...setup.alpha.slice(0, 5), currentThread, ...setup.beta],
     );
     await chooseLimit("Alpha", 10);
     await assertNavigation(
-      [...setup.unassigned, ...setup.alpha.slice(0, 10), ...setup.beta],
-      [...setup.unassigned, ...setup.alpha.slice(0, 10), currentThread, ...setup.beta],
+      [...unassigned, ...setup.alpha.slice(0, 10), ...setup.beta],
+      [...unassigned, ...setup.alpha.slice(0, 10), currentThread, ...setup.beta],
     );
     await userEvent.click(showMore("Alpha", 3));
-    await assertNavigation([...setup.unassigned, ...setup.alpha, ...setup.beta]);
+    await assertNavigation([...unassigned, ...setup.alpha, ...setup.beta]);
     await userEvent.click(showFewer("Alpha", 10));
     await assertNavigation(
-      [...setup.unassigned, ...setup.alpha.slice(0, 10), ...setup.beta],
-      [...setup.unassigned, ...setup.alpha.slice(0, 10), currentThread, ...setup.beta],
+      [...unassigned, ...setup.alpha.slice(0, 10), ...setup.beta],
+      [...unassigned, ...setup.alpha.slice(0, 10), currentThread, ...setup.beta],
     );
     await userEvent.click(page.getByRole("button", { name: "Collapse Alpha", exact: true }));
     await assertNavigation(
-      [...setup.unassigned, ...setup.beta],
-      [...setup.unassigned, currentThread, ...setup.beta],
+      [...unassigned, ...setup.beta],
+      [...unassigned, currentThread, ...setup.beta],
     );
     await userEvent.click(page.getByRole("button", { name: "Collapse Unassigned", exact: true }));
     await assertNavigation(setup.beta, [currentThread, ...setup.beta]);

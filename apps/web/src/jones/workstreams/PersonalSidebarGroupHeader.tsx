@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { BanIcon } from "lucide-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
@@ -6,6 +7,35 @@ import { formatPersonalThreadCount, type PersonalThreadSummary } from "./persona
 import type { PersonalStatusFilter } from "./personalStatusFilter";
 
 const nameIconClassName = "me-[0.4em] inline-block size-[1em] align-[-0.125em] [&>*]:size-full";
+
+type ActivePersonalStatusFilter = Exclude<PersonalStatusFilter, "all">;
+
+export const personalStatusFilterLabels: Record<ActivePersonalStatusFilter, string> = {
+  working: "Working",
+  "hide-working": "Not working",
+  input: "Needs input",
+  "hide-input": "Doesn’t need input",
+  done: "Done",
+  "hide-done": "Not done",
+};
+
+const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
+  working: "text-info-foreground",
+  "hide-working": "text-info-foreground",
+  input: "text-waiting",
+  "hide-input": "text-waiting",
+  done: "text-success-foreground",
+  "hide-done": "text-success-foreground",
+};
+
+export function PersonalStatusFilterIcon({ filter }: { filter: ActivePersonalStatusFilter }) {
+  const color = personalStatusFilterColors[filter];
+  return filter.startsWith("hide-") ? (
+    <BanIcon aria-hidden="true" className={`size-3 shrink-0 ${color}`} />
+  ) : (
+    <span aria-hidden="true" className={`size-2 shrink-0 rounded-full bg-current ${color}`} />
+  );
+}
 
 export function PersonalSidebarGroupHeader({
   name,
@@ -18,7 +48,9 @@ export function PersonalSidebarGroupHeader({
   nameEditor,
   hasContextMenu,
   statusFilter = null,
+  effectiveStatusFilter = statusFilter,
   onStatusFilterChange,
+  snoozeControl,
 }: {
   name: string;
   collapsed: boolean;
@@ -26,15 +58,21 @@ export function PersonalSidebarGroupHeader({
   onToggle: () => void | (() => void);
   summary: PersonalThreadSummary;
   rosterTotal?: number;
-  visibleCount?: number;
   nameIcon?: ReactNode;
   onRenameRequested?: () => void;
   nameEditor?: ReactNode;
   hasContextMenu?: boolean;
   statusFilter?: PersonalStatusFilter | null;
+  effectiveStatusFilter?: PersonalStatusFilter | null;
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
+  snoozeControl?: ReactNode;
 }) {
   const appearance = useSidebarAppearancePresentation();
+  const showFilterButtons = appearance?.workstreamFilterButtons === "visible";
+  const activeFilter = effectiveStatusFilter === "all" ? null : effectiveStatusFilter;
+  const filterDescription = activeFilter
+    ? `Filtered: ${personalStatusFilterLabels[activeFilter]} — right-click to change`
+    : undefined;
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
@@ -99,11 +137,15 @@ export function PersonalSidebarGroupHeader({
     // The unwrapped probe observes typography independently of the fitted title;
     // all temporary measurements finish synchronously, without a frame loop.
     return observePersonalStatusSpacing(counters, [lane, probe, counters], fit);
-  }, [name, nameEditor, hasNameIcon]);
+  }, [name, nameEditor, hasNameIcon, showFilterButtons]);
   return (
     <div
       data-personal-group-header
-      className="relative grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] items-start gap-x-0.75 rounded-md px-2 py-1 text-left hover:bg-sidebar-row-hover"
+      className={`group/ws-header relative flex-1 rounded-md px-2 py-1 text-left hover:bg-sidebar-row-hover ${
+        showFilterButtons
+          ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-x-0.75"
+          : "flex min-w-0 items-center justify-between gap-x-1.5"
+      }`}
     >
       <Tooltip>
         <TooltipTrigger
@@ -125,26 +167,33 @@ export function PersonalSidebarGroupHeader({
         <TooltipPopup side="right">
           <span className="block">{name}</span>
           <span className="block">{description}</span>
+          {!showFilterButtons && filterDescription ? (
+            <span className="block">{filterDescription}</span>
+          ) : null}
         </TooltipPopup>
       </Tooltip>
       <div
         ref={titleLaneRef}
         data-personal-group-title-lane
-        className="pointer-events-none relative col-start-1 row-start-1 flex min-w-0 items-start gap-x-0.75"
+        className={`pointer-events-none relative flex min-w-0 gap-x-0.75 ${
+          showFilterButtons ? "col-start-1 row-start-1 items-start" : "flex-1 items-center"
+        }`}
       >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute inset-0 overflow-hidden"
-        >
+        {showFilterButtons ? (
           <span
-            data-personal-group-title
-            ref={titleProbeRef}
-            className="block w-max break-words text-sm font-semibold leading-5"
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute inset-0 overflow-hidden"
           >
-            {hasNameIcon ? <span ref={titleProbeIconRef} className={nameIconClassName} /> : null}
-            <span ref={titleProbeTextRef}>Mw0123456789</span>
+            <span
+              data-personal-group-title
+              ref={titleProbeRef}
+              className="block w-max break-words text-sm font-semibold leading-5"
+            >
+              {hasNameIcon ? <span ref={titleProbeIconRef} className={nameIconClassName} /> : null}
+              <span ref={titleProbeTextRef}>Mw0123456789</span>
+            </span>
           </span>
-        </span>
+        ) : null}
         <div className="relative min-w-0 flex-auto [&_input]:pointer-events-auto">
           {nameEditor ?? (
             <span
@@ -170,7 +219,9 @@ export function PersonalSidebarGroupHeader({
                     }
                   : undefined
               }
-              className="pointer-events-auto line-clamp-2 w-fit min-w-0 max-w-full cursor-pointer [[data-workstream-header][draggable=true]_&]:cursor-grab [[data-workstream-header][draggable=true]_&]:active:cursor-grabbing break-words text-sm font-semibold leading-5"
+              className={`pointer-events-auto w-fit min-w-0 max-w-full cursor-pointer [[data-workstream-header][draggable=true]_&]:cursor-grab [[data-workstream-header][draggable=true]_&]:active:cursor-grabbing text-sm font-semibold leading-5 ${
+                showFilterButtons ? "line-clamp-2 break-words" : "block truncate"
+              }`}
             >
               {hasNameIcon ? (
                 <span aria-hidden="true" className={nameIconClassName}>
@@ -181,51 +232,101 @@ export function PersonalSidebarGroupHeader({
             </span>
           )}
         </div>
-        <PersonalStatusPill
-          ref={countersRef}
-          summary={summary}
-          statusFilter={statusFilter}
-          {...(onStatusFilterChange ? { onStatusFilterChange } : {})}
-          onInteract={() => {
-            undoTitleClickRef.current = null;
-          }}
-        />
+        {showFilterButtons ? (
+          <PersonalStatusPill
+            ref={countersRef}
+            summary={summary}
+            statusFilter={statusFilter}
+            {...(onStatusFilterChange ? { onStatusFilterChange } : {})}
+            onInteract={() => {
+              undoTitleClickRef.current = null;
+            }}
+          />
+        ) : null}
       </div>
-      {numericCount ? (
-        <span
-          data-personal-group-count
-          data-jones-board-count
-          aria-hidden="true"
-          className="pointer-events-none col-start-1 row-start-2 mt-0.5 flex min-w-0 items-baseline justify-end whitespace-nowrap font-medium tabular-nums"
-        >
-          {summary.failed > 0 ? (
-            <>
-              <span className="text-thread-failed">{summary.failed} failed</span>
-              <span
-                data-jones-board-count-separator
-                className="mx-[0.4em] text-muted-foreground/60"
-              >
-                ·
-              </span>
-            </>
-          ) : null}
-          <span className="text-muted-foreground">{total}</span>
-        </span>
-      ) : (
-        <span
-          data-jones-board-count
-          className="pointer-events-none col-start-1 row-start-2 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 text-xs leading-4 text-sidebar-muted-foreground"
-        >
-          <span className="tabular-nums">{formatPersonalThreadCount(total)}</span>
-          {summary.failed > 0 ? (
-            <span className="ml-auto text-right text-thread-failed tabular-nums">
-              {summary.failed} failed
+      {!showFilterButtons ? (
+        <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5">
+          {activeFilter ? (
+            <span
+              role="img"
+              data-personal-group-filter-indicator={activeFilter}
+              aria-label={filterDescription}
+              title={filterDescription}
+              className="flex items-center justify-center"
+            >
+              <PersonalStatusFilterIcon filter={activeFilter} />
             </span>
           ) : null}
-        </span>
+          <div className="grid items-center justify-items-end [&:has([data-snooze-open])>[data-personal-group-count]]:opacity-0">
+            <span
+              data-personal-group-count="inline"
+              data-jones-board-count
+              aria-hidden="true"
+              className={`col-start-1 row-start-1 whitespace-nowrap text-xs font-medium tabular-nums ${
+                snoozeControl
+                  ? "group-hover/ws-header:opacity-0 group-focus-within/ws-header:opacity-0"
+                  : ""
+              }`}
+            >
+              {summary.failed > 0 ? (
+                <>
+                  <span className="text-thread-failed">{summary.failed}</span>
+                  <span
+                    data-jones-board-count-separator
+                    className="mx-[0.3em] text-muted-foreground/60"
+                  >
+                    ·
+                  </span>
+                </>
+              ) : null}
+              <span className="text-muted-foreground">{total}</span>
+            </span>
+            {snoozeControl ? (
+              <div className="col-start-1 row-start-1 flex">{snoozeControl}</div>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <div className="pointer-events-none relative col-start-1 row-start-2 flex min-w-0 items-center gap-1.5">
+          {numericCount ? (
+            <span
+              data-personal-group-count="footer"
+              data-jones-board-count
+              aria-hidden="true"
+              className="mt-0.5 flex min-w-0 flex-1 items-baseline justify-end whitespace-nowrap font-medium tabular-nums"
+            >
+              {summary.failed > 0 ? (
+                <>
+                  <span className="text-thread-failed">{summary.failed} failed</span>
+                  <span
+                    data-jones-board-count-separator
+                    className="mx-[0.4em] text-muted-foreground/60"
+                  >
+                    ·
+                  </span>
+                </>
+              ) : null}
+              <span className="text-muted-foreground">{total}</span>
+            </span>
+          ) : (
+            <span
+              data-jones-board-count
+              className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-2 text-xs leading-4 text-sidebar-muted-foreground"
+            >
+              <span className="tabular-nums">{formatPersonalThreadCount(total)}</span>
+              {summary.failed > 0 ? (
+                <span className="ml-auto text-right text-thread-failed tabular-nums">
+                  {summary.failed} failed
+                </span>
+              ) : null}
+            </span>
+          )}
+          {snoozeControl ? <div className="flex shrink-0">{snoozeControl}</div> : null}
+        </div>
       )}
       <span id={descriptionId} className="sr-only">
         {description}
+        {!showFilterButtons && filterDescription ? ` ${filterDescription}.` : null}
       </span>
     </div>
   );

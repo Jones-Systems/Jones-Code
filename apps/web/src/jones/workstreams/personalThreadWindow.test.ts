@@ -28,18 +28,28 @@ describe("personal thread window storage", () => {
   });
 
   it("reads valid preferences independently for each workstream", () => {
-    for (const limit of PERSONAL_THREAD_LIMITS) {
+    const limits = [1, ...PERSONAL_THREAD_LIMITS, 7, 999];
+    for (const limit of limits) {
       const id = `work-${limit}`;
       stored.set(personalThreadLimitKey(id), JSON.stringify(limit));
       stored.set(personalThreadExpandedKey(id), "true");
     }
-    for (const limit of PERSONAL_THREAD_LIMITS) {
+    for (const limit of limits) {
       expect(readPersonalThreadWindow(`work-${limit}`)).toEqual({ limit, expanded: true });
     }
     expect(readPersonalThreadWindow("work-unset")).toEqual({ limit: 5, expanded: false });
   });
 
-  it.each(["not-json", "7", '"10"', "null", "{}"])(
+  it("stores Unassigned separately from named workstream IDs", () => {
+    expect(readPersonalThreadWindow(null)).toEqual({ limit: 5, expanded: false });
+    stored.set(personalThreadLimitKey(null), "12");
+    stored.set(personalThreadExpandedKey(null), "true");
+    stored.set(personalThreadLimitKey("unassigned"), "7");
+    expect(readPersonalThreadWindow(null)).toEqual({ limit: 12, expanded: true });
+    expect(readPersonalThreadWindow("unassigned")).toEqual({ limit: 7, expanded: false });
+  });
+
+  it.each(["not-json", "0", "-1", "7.5", '"10"', "null", "{}", "1000"])(
     "falls back for invalid stored limit %s without discarding valid expansion",
     (value) => {
       stored.set(personalThreadLimitKey("work-a"), value);
@@ -71,7 +81,7 @@ describe("personal thread window visibility", () => {
   const threads = Array.from({ length: 16 }, (_, index) => ({ id: `thread-${16 - index}` }));
 
   it("keeps the natural order and thread identities at each limit", () => {
-    for (const limit of PERSONAL_THREAD_LIMITS) {
+    for (const limit of [...PERSONAL_THREAD_LIMITS, 7]) {
       const visible = windowPersonalThreads(threads, limit, false);
       expect(visible).toHaveLength(limit);
       visible.forEach((thread, index) => expect(thread).toBe(threads[index]));

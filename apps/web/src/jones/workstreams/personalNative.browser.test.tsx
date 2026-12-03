@@ -663,7 +663,7 @@ describe("personal Workstreams native presentation", () => {
     await expect.element(header).toHaveAccessibleDescription(/1 need attention/);
     await expect.element(header).toHaveAccessibleDescription(/1 failed/);
   });
-  it("keeps attention in the accessible summary and numbers, with only failures in metadata", async () => {
+  it("keeps attention in the accessible summary and shows failures in the inline count", async () => {
     const summary = { total: 4, running: 1, attention: 2, done: 1, failed: 0 };
     await using screen = await render(
       <PersonalSidebarGroupHeader name="Alpha" collapsed onToggle={() => {}} summary={summary} />,
@@ -672,8 +672,8 @@ describe("personal Workstreams native presentation", () => {
     await expect
       .element(header)
       .toHaveAccessibleDescription("4 threads, 1 working, 2 need attention, 1 done, 0 failed.");
-    await expect.element(page.getByText("4 threads", { exact: true })).toBeVisible();
-    await expect.element(page.getByText("2", { exact: true })).toBeVisible();
+    const count = () => screen.container.querySelector('[data-personal-group-count="inline"]')!;
+    expect(count().textContent).toBe("4");
     await expect.element(page.getByText(/^[0-9]+ needs? attention$/)).not.toBeInTheDocument();
     await expect.element(page.getByText("0 failed", { exact: true })).not.toBeInTheDocument();
     await screen.rerender(
@@ -684,7 +684,8 @@ describe("personal Workstreams native presentation", () => {
         summary={{ ...summary, failed: 1 }}
       />,
     );
-    await expect.element(page.getByText("1 failed", { exact: true })).toBeVisible();
+    expect(count().textContent).toBe("1·4");
+    expect(count().querySelector(".text-thread-failed")?.textContent).toBe("1");
     await expect
       .element(header)
       .toHaveAccessibleDescription("4 threads, 1 working, 2 need attention, 1 done, 1 failed.");

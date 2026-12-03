@@ -48,9 +48,8 @@ export function usePersonalSidebarActiveThreads<T extends PersonalThreadRef>(
     personalNamedGroupsHiddenKey,
     ...groups.flatMap((group) => [
       personalGroupCollapsedKey(group.id),
-      ...(group.id === null
-        ? []
-        : [personalThreadLimitKey(group.id), personalThreadExpandedKey(group.id)]),
+      personalThreadLimitKey(group.id),
+      personalThreadExpandedKey(group.id),
     ]),
   ];
   const subscribe = (onChange: () => void) => {
@@ -67,7 +66,7 @@ export function usePersonalSidebarActiveThreads<T extends PersonalThreadRef>(
           false,
           Schema.Boolean,
         ),
-        ...(group.id === null ? { limit: 5, expanded: true } : readPersonalThreadWindow(group.id)),
+        ...readPersonalThreadWindow(group.id),
       })),
     }),
   );

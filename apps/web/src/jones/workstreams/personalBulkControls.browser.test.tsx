@@ -13,6 +13,8 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { WorkstreamNativeSidebar } from "../../components/workstreams/WorkstreamNativeSidebar";
 import { makeThreadFixture } from "../../test-fixtures";
+import { SidebarAppearanceOverride } from "../sidebarAppearance/SidebarAppearanceContext";
+import { DEFAULT_SIDEBAR_APPEARANCE } from "../sidebarAppearance/model";
 import { personalGroupCollapsedKey, personalNamedGroupsHiddenKey } from "./personalSidebarOrder";
 import {
   personalSharedStatusFilterKey,
@@ -178,15 +180,23 @@ function Sidebar({
   return (
     <RegistryContext.Provider value={setup.registry}>
       <div style={{ width }}>
-        <WorkstreamNativeSidebar
-          controller={setup.controller}
-          threads={rows}
-          summaryThreads={setup.threads}
-          renderThread={(thread) => <li data-bulk-thread={thread.id}>{thread.title}</li>}
-          canOperate={() => true}
-          canReorder={() => false}
-          reorder={setup.unexpectedMutation}
-        />
+        <SidebarAppearanceOverride
+          value={{
+            ...DEFAULT_SIDEBAR_APPEARANCE,
+            countStyle: "verbose",
+            workstreamFilterButtons: "visible",
+          }}
+        >
+          <WorkstreamNativeSidebar
+            controller={setup.controller}
+            threads={rows}
+            summaryThreads={setup.threads}
+            renderThread={(thread) => <li data-bulk-thread={thread.id}>{thread.title}</li>}
+            canOperate={() => true}
+            canReorder={() => false}
+            reorder={setup.unexpectedMutation}
+          />
+        </SidebarAppearanceOverride>
       </div>
     </RegistryContext.Provider>
   );

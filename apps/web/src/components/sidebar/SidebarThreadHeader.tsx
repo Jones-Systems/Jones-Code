@@ -19,6 +19,7 @@ export interface SidebarThreadHeaderProps {
   onNewProject: () => void;
   onNewWorkstream?: () => void;
   newWorkstreamDisabled?: boolean;
+  sidebarAppearanceLauncher?: ReactNode;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -40,6 +41,7 @@ export function SidebarThreadHeader({
   onNewProject,
   onNewWorkstream,
   newWorkstreamDisabled,
+  sidebarAppearanceLauncher,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -120,6 +122,7 @@ export function SidebarThreadHeader({
             <ListPlusIcon />
           </SidebarHeaderIconButton>
         ) : null}
+        {sidebarAppearanceLauncher}
         <SidebarHeaderIconButton
           label={gt("New thread")}
           tooltip={

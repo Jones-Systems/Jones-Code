@@ -587,9 +587,7 @@ export function WorkstreamNativeSidebar({
             id === null
               ? grouping.ungrouped
               : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
-          const members = window
-            ? windowPersonalThreads(allMembers, window.limit, window.expanded)
-            : allMembers;
+          const members = windowPersonalThreads(allMembers, window.limit, window.expanded);
           return (
             <ul
               data-personal-thread-list
