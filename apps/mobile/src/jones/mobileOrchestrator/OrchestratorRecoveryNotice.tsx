@@ -1,5 +1,5 @@
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -17,6 +17,8 @@ export function OrchestratorRecoveryNotice(props: {
   readonly text: string;
   readonly detail?: string;
   readonly actions: ReadonlyArray<RecoveryAction>;
+  readonly children?: ReactNode;
+  readonly dismissDisabled?: boolean;
   readonly onDismiss: () => void;
 }) {
   const gt = useGT();
@@ -48,12 +50,14 @@ export function OrchestratorRecoveryNotice(props: {
           accessibilityLabel={gt("Dismiss notice")}
           hitSlop={10}
           className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
+          disabled={props.dismissDisabled}
           onPress={props.onDismiss}
         >
           <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
         </Pressable>
       </View>
       {props.detail ? <Text className="text-sm text-foreground-muted">{props.detail}</Text> : null}
+      {props.children}
       <View className="flex-row flex-wrap gap-2">
         {props.actions.map((action, index) => (
           <Button

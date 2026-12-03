@@ -1,14 +1,18 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, MessageId, OrchestrationV2RunStatus } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentThread } from "../../state/threads";
 import { useTurnItemDetail } from "../../state/queries";
+import { EMPTY_ANSWER_RECORDS, hasDirectAnswer } from "./answerNotices";
 import {
   observedRoutingEvidence,
   recentOrchestratorReceipt,
@@ -21,10 +25,21 @@ export function DispatcherReceipt(props: {
 }) {
   const gt = useGT();
   const { environmentId, id } = props.thread;
+  const preferences = useAtomValue(mobilePreferencesAtom);
   const detail = useEnvironmentThread(environmentId, id);
   const projection = Option.getOrUndefined(detail.data);
   const receipt = recentOrchestratorReceipt(environmentId, projection, props.latestSubmitted);
   if (!receipt) return null;
+  const records = AsyncResult.isSuccess(preferences)
+    ? preferences.value.mobileOrchestratorAnswers
+    : undefined;
+  const showUnconfirmed =
+    receipt.status === "completed" &&
+    !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, {
+      environmentId,
+      threadId: id,
+      requestId: receipt.requestId,
+    });
   const status = receipt.waitingForInput
     ? gt("Dispatcher needs your input")
     : dispatcherStatus(receipt.status, gt);
@@ -36,16 +51,14 @@ export function DispatcherReceipt(props: {
       <Text className="text-sm text-foreground-muted" numberOfLines={2}>
         {receipt.text.trim() ? receipt.text : gt("Images without a message")}
       </Text>
-      {receipt.status === "completed" && receipt.entries.length === 0 ? (
-        <UnconfirmedDestination />
-      ) : null}
+      {showUnconfirmed && receipt.entries.length === 0 ? <UnconfirmedDestination /> : null}
       {receipt.entries.map((entry) => (
         <RoutingOutcome
           key={entry.key}
           environmentId={environmentId}
           requestId={receipt.requestId}
           entry={entry}
-          finished={receipt.status === "completed"}
+          showUnconfirmed={showUnconfirmed}
         />
       ))}
     </View>
@@ -65,7 +78,7 @@ function RoutingOutcome(props: {
   readonly environmentId: EnvironmentId;
   readonly requestId: string;
   readonly entry: ReturnType<typeof routingReceiptEntries>[number];
-  readonly finished: boolean;
+  readonly showUnconfirmed: boolean;
 }) {
   const gt = useGT();
   const openThread = useOpenThreadLink(props.environmentId);
@@ -93,7 +106,7 @@ function RoutingOutcome(props: {
     fetched.runId === item.runId
       ? observedRoutingEvidence(props.environmentId, props.requestId, fetched)
       : null);
-  if (!evidence) return props.finished ? <UnconfirmedDestination /> : null;
+  if (!evidence) return props.showUnconfirmed ? <UnconfirmedDestination /> : null;
   if (evidence.kind === "routed") {
     return (
       <Button

@@ -4,9 +4,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -31,6 +32,8 @@ vi.mock("../lib/runtime", async () => {
 import { createMobilePreferencesState } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";
 import * as MobilePreferences from "../persistence/mobile-preferences";
+import { MobileDatabase, type StoredPreferencesJson } from "../persistence/mobile-database";
+import { MobileSecureStorage } from "../persistence/mobile-secure-storage";
 
 function deferred<A>() {
   let resolve!: (value: A) => void;
@@ -104,6 +107,129 @@ describe("mobile preferences state", () => {
       expect(Exit.isFailure(saveResult)).toBe(false);
 
       unmountPreferences();
+      registry.dispose();
+    }),
+  );
+
+  it.effect(
+    "reloads dispatcher failure records after concurrent serialized preference updates",
+    () =>
+      Effect.gen(function* () {
+        let stored: StoredPreferencesJson | undefined;
+        const unexpected = () => Effect.die("Unexpected cache operation");
+        const database = MobileDatabase.of({
+          loadCache: unexpected,
+          listCache: unexpected,
+          saveCache: unexpected,
+          removeCache: unexpected,
+          clearCacheKind: unexpected,
+          clearEnvironmentCache: unexpected,
+          clearAllCaches: unexpected(),
+          inspectCaches: unexpected(),
+          loadPreferencesJson: Effect.sync(() => Option.fromUndefinedOr(stored)),
+          savePreferencesJson: (payload, updatedAt) =>
+            Effect.sync(() => {
+              stored = { payload, updatedAt };
+            }),
+        });
+        const secureStorage = MobileSecureStorage.of({
+          getItem: () => Effect.succeed(null),
+          setItem: () => Effect.void,
+          removeItem: () => Effect.void,
+        });
+        const provideStore = <A, E>(
+          effect: Effect.Effect<A, E, MobilePreferences.MobilePreferencesStore>,
+        ) =>
+          effect.pipe(
+            Effect.provide(MobilePreferences.layer),
+            Effect.provideService(MobileDatabase, database),
+            Effect.provideService(MobileSecureStorage, secureStorage),
+          );
+        const environmentId = EnvironmentId.make("vps");
+        const original = {
+          environmentId,
+          threadId: ThreadId.make("old-dispatcher"),
+          messageId: MessageId.make("owner-message"),
+          routingRequestId: "routing-request",
+          runId: RunId.make("failed-run"),
+          text: "Please route this",
+          attachmentIds: ["attachment-1"],
+          attachmentNames: ["snapshot.png"],
+          failure: { message: "Queued provider could not start" },
+        };
+        const replacement = { environmentId, threadId: ThreadId.make("new-dispatcher") };
+        yield* provideStore(
+          Effect.gen(function* () {
+            const store = yield* MobilePreferences.MobilePreferencesStore;
+            yield* Effect.all(
+              [
+                store.update((preferences) => ({
+                  mobileDispatcherRecoveries: [
+                    ...(preferences.mobileDispatcherRecoveries ?? []),
+                    original,
+                  ],
+                })),
+                store.savePatch({ mobileOrchestratorTarget: replacement }),
+              ],
+              { concurrency: "unbounded" },
+            );
+          }),
+        );
+        const read = provideStore(
+          Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) => store.load),
+        );
+        expect(yield* read).toEqual({
+          mobileOrchestratorTarget: replacement,
+          mobileDispatcherRecoveries: [original],
+        });
+        yield* provideStore(
+          Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) =>
+            store.update(() => ({ mobileDispatcherRecoveries: [] })),
+          ),
+        );
+        expect(yield* read).toEqual({
+          mobileOrchestratorTarget: replacement,
+          mobileDispatcherRecoveries: [],
+        });
+      }),
+  );
+
+  it.effect("keeps the prior dispatcher visible until its replacement is saved", () =>
+    Effect.gen(function* () {
+      const previous = { environmentId: EnvironmentId.make("vps"), threadId: ThreadId.make("old") };
+      const replacement = { ...previous, threadId: ThreadId.make("new") };
+      const stored = { mobileOrchestratorTarget: previous };
+      const allowWrite = yield* Deferred.make<void>();
+      const enteredWrite = yield* Deferred.make<void>();
+      const state = makePreferencesState({
+        load: Effect.succeed(stored),
+        savePatch: (patch) => Effect.succeed(patch),
+        update: (transform) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(enteredWrite, undefined);
+            yield* Deferred.await(allowWrite);
+            return { ...stored, ...transform(stored) };
+          }),
+      });
+      const registry = AtomRegistry.make();
+      const unmount = registry.mount(state.preferencesAtom);
+      yield* AtomRegistry.getResult(registry, state.preferencesAtom, { suspendOnWaiting: true });
+      const saving = yield* Effect.forkChild(
+        state.savePreferences.run(registry, {
+          optimistic: false,
+          transform: () => ({ mobileOrchestratorTarget: replacement }),
+        }),
+      );
+      yield* Deferred.await(enteredWrite);
+      expect(AsyncResult.getOrElse(registry.get(state.preferencesAtom), () => ({}))).toEqual(
+        stored,
+      );
+      yield* Deferred.succeed(allowWrite, undefined);
+      yield* Fiber.join(saving);
+      expect(AsyncResult.getOrElse(registry.get(state.preferencesAtom), () => ({}))).toEqual({
+        mobileOrchestratorTarget: replacement,
+      });
+      unmount();
       registry.dispose();
     }),
   );

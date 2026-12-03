@@ -18,6 +18,7 @@ const reactTests = [
   "src/jones/descendantApproval/DescendantApprovalCard.test.tsx",
   "src/jones/descendantApproval/PendingApprovalStack.test.tsx",
   "src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+  "src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx",
   "src/features/threads/git/GitBranchesSheet.test.tsx",
   "src/features/threads/git/GitConfirmSheet.test.tsx",
   "src/features/threads/git/GitCommitSheet.test.tsx",

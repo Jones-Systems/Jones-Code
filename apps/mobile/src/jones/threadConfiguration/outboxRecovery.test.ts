@@ -29,6 +29,9 @@ const harness = vi.hoisted(() => ({
   writeDraft: vi.fn<(value: string) => void>(),
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
 vi.mock("expo-file-system", () => ({
   Directory: class {
     create() {}

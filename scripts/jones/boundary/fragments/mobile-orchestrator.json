@@ -18,8 +18,28 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
+    },
+    {
       "from": "apps/mobile/src/persistence/mobile-preferences.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/answerNotices.ts"
     },
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.ts",

@@ -56,6 +56,8 @@
     "apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts": "accepted-shared",
     "apps/mobile/src/features/threads/thread-inspector-header.tsx": "accepted-shared",
     "apps/mobile/src/persistence/mobile-preferences.ts": "accepted-shared",
+    "apps/mobile/src/state/preferences.ts": "accepted-shared",
+    "apps/mobile/src/state/preferences.test.ts": "jones-tests-in-upstream",
     "docs/operations/mobile-testflight.md": "jones-owned",
     "apps/server/src/mcp/toolkits/issues/handlers.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/ProjectionSettlement.test.ts": "jones-tests-in-upstream",
