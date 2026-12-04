@@ -4098,7 +4098,11 @@
     "patches/effect@4.1.6.patch": "accepted-shared",
     "scripts/jones/updates/stage-laptop-manual-install.ts": "jones-owned",
     "scripts/jones/updates/stage-laptop-manual-install.test.ts": "jones-owned",
-    "docs/operations/fleet-update.md": "jones-owned"
+    "docs/operations/fleet-update.md": "jones-owned",
+    "apps/web/src/components/chat/timelineMinimapItems.ts": "hook",
+    "apps/web/src/jones/timelineMinimap/filter.ts": "jones-owned",
+    "apps/web/src/jones/timelineMinimap/filter.test.ts": "jones-owned",
+    "scripts/jones/boundary/fragments/timeline-minimap-filter.json": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
