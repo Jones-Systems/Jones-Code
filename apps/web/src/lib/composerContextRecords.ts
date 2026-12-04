@@ -29,6 +29,7 @@ import type {
   TerminalContextRecord,
   ThreadContextRecord,
   ThreadId,
+  WorkstreamContextRecord,
 } from "@t3tools/contracts";
 import { decodeMsg, msg } from "gt-react";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
@@ -372,6 +373,13 @@ export function environmentContextReference(
   return { kind: "environment", contextId: record.contextId, label: record.label };
 }
 
+/** One record per workstream: dropping the same workstream twice reuses the chip. */
+export function workstreamContextReference(
+  record: WorkstreamContextRecord,
+): ComposerContextReference {
+  return { kind: "workstream", contextId: record.contextId, label: record.label };
+}
+
 export function environmentContextRecord(
   environmentId: EnvironmentId,
   label: string,
@@ -552,6 +560,7 @@ export function buildMessageContext(input: {
   reviewComments: ReadonlyArray<ReviewCommentContext>;
   previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
   threadContexts?: ReadonlyArray<ThreadContextRecord>;
+  workstreamContexts?: ReadonlyArray<WorkstreamContextRecord>;
   environmentContexts?: ReadonlyArray<EnvironmentContextRecord>;
   replyTo?: ResponseContextRecord | null;
   attachments?: ReadonlyArray<BoundComposerAttachment>;
@@ -565,6 +574,7 @@ export function buildMessageContext(input: {
     ...input.terminalContexts.map(terminalContextRecord),
     ...input.reviewComments.map(reviewCommentContextRecord),
     ...(input.threadContexts ?? []),
+    ...(input.workstreamContexts ?? []),
     ...(input.environmentContexts ?? []),
     ...(input.replyTo ? [input.replyTo] : []),
     ...input.previewAnnotations.map((annotation) =>

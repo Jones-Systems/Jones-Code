@@ -27,6 +27,7 @@ import {
 import { PREFERRED_HIGHLIGHTER } from "../../lib/syntaxHighlighting";
 import ChatMarkdown from "../ChatMarkdown";
 import { EnvironmentContextChip } from "../EnvironmentContextChip";
+import { WorkstreamContextChip } from "../../jones/workstreams/WorkstreamContextChip";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { ResponseReplyCard } from "./AssistantCitationChip";
 import { MessageCircleIcon, MousePointerClickIcon, PaintbrushIcon } from "lucide-react";
@@ -351,6 +352,16 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
             leading={context.reference.leading ?? false}
             trailing={context.reference.trailing ?? false}
           />
+        ) : (
+          <UnavailableUserMessageContextChip {...context} />
+        ),
+    },
+    {
+      kind: "workstream",
+      canRender: (record) => record.kind === "workstream",
+      render: (record, context) =>
+        record.kind === "workstream" ? (
+          <WorkstreamContextChip record={record} copyMarkdown={context.copyMarkdown} />
         ) : (
           <UnavailableUserMessageContextChip {...context} />
         ),

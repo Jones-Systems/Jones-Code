@@ -59,6 +59,8 @@
     "apps/web/src/jones/workstreams/personalEnvironmentBinding.ts",
     "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
     "apps/web/src/jones/workstreams/workstreamReferenceDrop.ts",
+    "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx",
+    "apps/web/src/jones/workstreams/workstreamSidebarFocus.ts",
     "apps/web/src/jones/workstreams/personalNotifications.test.ts",
     "apps/web/src/jones/workstreams/personalNotifications.tsx",
     "apps/web/src/jones/workstreams/personalPresentation.test.ts",
@@ -153,7 +155,18 @@
     "packages/shared/src/atomicWrite.test.ts",
     "packages/shared/src/atomicWrite.ts",
     "vite.config.ts",
-    "apps/web/test/fakeEnvironment.ts"
+    "apps/web/test/fakeEnvironment.ts",
+    "apps/mobile/src/lib/composerChipPresentation.ts",
+    "apps/web/src/components/ContextChip.tsx",
+    "apps/web/src/components/chat/CollapsedComposerPromptPreview.tsx",
+    "apps/web/src/components/chat/UserMessageContextChips.tsx",
+    "apps/web/src/components/chat/composerContextUndo.ts",
+    "apps/web/src/components/chat/composerPromptHistory.ts",
+    "apps/web/src/components/chat/useQueuedRunEdit.ts",
+    "apps/web/src/components/contextPresentationRegistry.ts",
+    "apps/web/src/lib/contextChipAccents.ts",
+    "packages/contracts/src/composerContext.test.ts",
+    "packages/shared/src/composerContextReferences.test.ts"
   ],
   "tombstones": [
     "apps/desktop/src/jones/workstreams/DesktopNativeOwner.test.ts",
@@ -1047,6 +1060,22 @@
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/workstreams/personalPresentation.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/workstreamSidebarFocus.ts"
+    },
+    {
+      "from": "apps/web/src/components/composerContextPresentation.tsx",
+      "to": "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/UserMessageContextChips.tsx",
+      "to": "apps/web/src/jones/workstreams/WorkstreamContextChip.tsx"
+    },
+    {
+      "from": "packages/contracts/src/composerContext.ts",
+      "to": "packages/contracts/src/jones/workstreamsPersonal.ts"
     }
   ]
 }

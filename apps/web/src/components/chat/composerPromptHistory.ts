@@ -3,6 +3,7 @@ import {
   EnvironmentContextRecord,
   type OrchestrationMessageContext,
   ThreadContextRecord,
+  WorkstreamContextRecord,
 } from "@t3tools/contracts";
 import {
   ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
@@ -18,6 +19,7 @@ const TRAILING_LEGACY_CONTEXT =
   /\n*<(terminal_context|element_context|preview_annotation)>\n([\s\S]*?)\n<\/\1>\s*$/;
 
 const isThreadContextRecord = Schema.is(ThreadContextRecord);
+const isWorkstreamContextRecord = Schema.is(WorkstreamContextRecord);
 const isEnvironmentContextRecord = Schema.is(EnvironmentContextRecord);
 
 type ComposerPromptHistoryMessage = Parameters<typeof resolveUserMessagePresentation>[0] & {
@@ -28,6 +30,7 @@ type ComposerPromptHistoryMessage = Parameters<typeof resolveUserMessagePresenta
 /** Thread and machine mentions; the draft holds these records, so recall can restore their chips. */
 export interface ComposerPromptHistoryMentions {
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
+  readonly workstreamContexts?: ReadonlyArray<WorkstreamContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
 }
 
@@ -152,12 +155,15 @@ export function recallComposerMessage(
 ): Pick<ComposerPromptHistoryEntry, "prompt" | "mentions"> {
   const records = message.context?.records ?? [];
   const threadRecords = records.filter(isThreadContextRecord);
+  const workstreamRecords = records.filter(isWorkstreamContextRecord);
   const environmentRecords = records.filter(isEnvironmentContextRecord);
   const prompt = replaceComposerContextReferences(
     recallableComposerPrompt(
       message.text,
       new Set([
-        ...[...threadRecords, ...environmentRecords].map((record) => record.contextId),
+        ...[...threadRecords, ...workstreamRecords, ...environmentRecords].map(
+          (record) => record.contextId,
+        ),
         ...attachmentChips.keys(),
       ]),
     ),
@@ -167,10 +173,12 @@ export function recallComposerMessage(
   const referenced = new Set<string>(
     collectComposerContextReferences(prompt).map((reference) => reference.contextId),
   );
+  const matchedWorkstreams = workstreamRecords.filter((record) => referenced.has(record.contextId));
   return {
     prompt,
     mentions: {
       threadContexts: threadRecords.filter((record) => referenced.has(record.contextId)),
+      ...(matchedWorkstreams.length > 0 ? { workstreamContexts: matchedWorkstreams } : {}),
       environmentContexts: environmentRecords.filter((record) => referenced.has(record.contextId)),
     },
   };

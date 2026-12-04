@@ -22,6 +22,7 @@ import { type PendingUserInput } from "../../session-logic";
 import { promptSuggestionToAccept } from "./usePromptSuggestion";
 import {
   type EnvironmentContextRecord,
+  type WorkstreamContextRecord,
   type PreviewAnnotationPayload,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
@@ -78,6 +79,10 @@ export function composerCommandKeyHandler(input: {
   readonly setComposerDraftThreadContexts: (
     target: ChatComposerProps["composerDraftTarget"],
     records: ReadonlyArray<ThreadContextRecord>,
+  ) => void;
+  readonly setComposerDraftWorkstreamContexts?: (
+    target: ChatComposerProps["composerDraftTarget"],
+    records: ReadonlyArray<WorkstreamContextRecord>,
   ) => void;
   readonly setComposerDraftEnvironmentContexts: (
     target: ChatComposerProps["composerDraftTarget"],
@@ -136,6 +141,7 @@ export function composerCommandKeyHandler(input: {
     activeComposerMenuItemRef,
     setComposerDraftPrompt,
     setComposerDraftThreadContexts,
+    setComposerDraftWorkstreamContexts,
     setComposerDraftEnvironmentContexts,
     setComposerCursor,
     setComposerTrigger,
@@ -163,6 +169,7 @@ export function composerCommandKeyHandler(input: {
     promptRef.current = nextPrompt;
     setComposerDraftPrompt(composerDraftTarget, nextPrompt);
     setComposerDraftThreadContexts(composerDraftTarget, mentions.threadContexts);
+    setComposerDraftWorkstreamContexts?.(composerDraftTarget, mentions.workstreamContexts ?? []);
     setComposerDraftEnvironmentContexts(composerDraftTarget, mentions.environmentContexts);
     setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
     setComposerTrigger(null);

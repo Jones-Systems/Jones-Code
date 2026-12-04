@@ -38,6 +38,8 @@ import {
   insertWorkstreamReference,
   workstreamReferenceDropHandlers,
 } from "./workstreamReferenceDrop";
+import { WorkstreamContextChip } from "./WorkstreamContextChip";
+import { useWorkstreamSidebarReveal } from "./workstreamSidebarFocus";
 const env = EnvironmentId.make("synthetic-env");
 const thread = {
   environmentId: env,
@@ -249,7 +251,6 @@ describe("Workstream composer reference drags", () => {
             <WorkstreamNativeSidebar
               controller={setup.controller}
               threads={[member]}
-              readReferenceThreads={() => [member, snoozed, settled, thread, unassigned]}
               renderThread={(entry) => <li>{entry.title}</li>}
               canOperate={() => false}
               canReorder={() => false}
@@ -260,9 +261,8 @@ describe("Workstream composer reference drags", () => {
               {...workstreamReferenceDropHandlers((reference) =>
                 insertWorkstreamReference({
                   target: destination,
-                  destination,
                   reference,
-                  hasPrompt: true,
+                  prompt: before,
                   insertAtEnd: (text) => {
                     draft.setPrompt(destination, before + text);
                     return true;
@@ -302,27 +302,82 @@ describe("Workstream composer reference drags", () => {
         if (dropOn === "cancelled") {
           expect(result.prompt).toBe(before);
           expect(result.threadContexts).toEqual([]);
+          expect(result.workstreamContexts).toEqual([]);
         } else {
-          expect(result.prompt).toContain(`${before}\n\nWorkstream: Alpha\nUnsettled threads: `);
-          expect(
-            result.threadContexts.map(({ title, environmentId }) => ({ title, environmentId })),
-          ).toEqual([
-            { title: member.title, environmentId: member.environmentId },
-            { title: snoozed.title, environmentId: snoozed.environmentId },
-          ]);
-          expect(collectInlineContextIds(result.prompt)).toEqual(
-            result.threadContexts.map((record) => record.contextId),
+          expect(result.threadContexts).toEqual([]);
+          expect(result.workstreamContexts).toHaveLength(1);
+          const [record] = result.workstreamContexts;
+          expect(record?.workstreamId).toBe(workstream.id);
+          expect(record?.name).toBe("Alpha");
+          expect(result.prompt).toBe(
+            `${before} [Alpha](t3-context://v1/workstream/${record!.contextId}) `,
           );
-          expect(result.threadContexts.every((record) => !record.excerpt)).toBe(true);
+          expect(result.prompt).not.toContain("Workstream:");
+          expect(result.prompt).not.toContain("Unsettled threads:");
+          expect(collectInlineContextIds(result.prompt)).toEqual([record!.contextId]);
         }
         expect(setup.controller.assign).not.toHaveBeenCalled();
         expect(setup.controller.reorder).not.toHaveBeenCalled();
       } finally {
         draft.setThreadContexts(destination, []);
+        draft.setWorkstreamContexts(destination, []);
         draft.setPrompt(destination, "");
       }
     },
   );
+
+  it("focuses and centers the sidebar on the Workstream title when a Workstream chip is clicked", async () => {
+    using setup = fixture();
+    const openSidebar = vi.fn();
+    const clearSearch = vi.fn();
+    const expandSnoozedShelf = vi.fn();
+    function RevealHarness() {
+      useWorkstreamSidebarReveal({
+        openSidebar,
+        clearSearch,
+        isSnoozedWorkstream: () => false,
+        expandSnoozedShelf,
+      });
+      return null;
+    }
+
+    await using screen = await render(
+      <RegistryContext.Provider value={setup.registry}>
+        <RevealHarness />
+        <WorkstreamNativeSidebar
+          controller={setup.controller}
+          threads={[member]}
+          renderThread={(entry) => <li>{entry.title}</li>}
+          canOperate={() => false}
+          canReorder={() => false}
+          reorder={async () => {}}
+        />
+        <WorkstreamContextChip record={{ workstreamId: workstream.id, name: workstream.name }} />
+      </RegistryContext.Provider>,
+    );
+
+    const header = screen.container.querySelector<HTMLElement>("[data-workstream-header]")!;
+    const scrollIntoView = vi.spyOn(header, "scrollIntoView").mockImplementation(() => {});
+    const chip = screen.container.querySelector<HTMLButtonElement>(
+      `[data-workstream-chip-id="${workstream.id}"]`,
+    )!;
+    expect(chip.textContent).toBe("Alpha");
+    expect(chip.getAttribute("aria-label")).toBe("Workstream, Alpha");
+
+    await act(() => {
+      chip.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(scrollIntoView).toHaveBeenCalledWith(
+        expect.objectContaining({ block: "center", inline: "nearest" }),
+      );
+    });
+    expect(openSidebar).toHaveBeenCalledTimes(1);
+    expect(clearSearch).toHaveBeenCalledTimes(1);
+    expect(expandSnoozedShelf).not.toHaveBeenCalled();
+    expect(header.getAttribute("data-workstream-focus-highlight")).toBe("true");
+  });
 });
 
 describe("personal thread composer reference drags", () => {

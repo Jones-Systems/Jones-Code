@@ -324,7 +324,8 @@ import {
   ComboboxTrigger,
   useComboboxFilter,
 } from "./ui/combobox";
-import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { SidebarContent, SidebarGroup, useSidebar, useSidebarMobile } from "./ui/sidebar";
+import { useWorkstreamSidebarReveal } from "../jones/workstreams/workstreamSidebarFocus";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import {
@@ -728,10 +729,6 @@ function useSidebarThreads(input: {
     sidebarThreads,
     partition.snoozeNow,
   );
-  const readWorkstreamReferenceThreads = () =>
-    scopedProjectKeys === null
-      ? scopedThreads
-      : filterSidebarV2VisibleThreads(environmentThreads, null, delegatedUnderParent);
   const readWorkstreamPlacementThreads = () => {
     const delegated = readDelegatedUnderParent();
     const roster = filterSidebarV2VisibleThreads(readThreadShells(), null, delegated);
@@ -754,7 +751,6 @@ function useSidebarThreads(input: {
     environmentThreads,
     workstreamSummaryThreads,
     workstreamRosterThreads: sidebarThreads,
-    readWorkstreamReferenceThreads,
     readWorkstreamPlacementThreads,
     readWorkstreamOrderRoster: () =>
       personalSidebarSummaryThreads(
@@ -787,6 +783,7 @@ function useSidebarThreads(input: {
     settledShelfExpanded,
     toggleSettledShelf: () => setSettledShelfExpanded((value) => !value),
     snoozedShelfExpanded,
+    setSnoozedShelfExpanded,
     toggleSnoozedShelf: () => setSnoozedShelfExpanded((value) => !value),
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
@@ -1157,6 +1154,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const delegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebarMobile();
+  const { setOpen: setSidebarOpen } = useSidebar();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -1561,7 +1559,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     searchableThreads,
     workstreamSummaryThreads,
     workstreamRosterThreads,
-    readWorkstreamReferenceThreads,
     readWorkstreamPlacementThreads,
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
@@ -1574,6 +1571,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settledShelfExpanded,
     toggleSettledShelf,
     snoozedShelfExpanded,
+    setSnoozedShelfExpanded,
     toggleSnoozedShelf,
     workingShelfExpanded,
     toggleWorkingShelf,
@@ -1617,6 +1615,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+  });
+
+  useWorkstreamSidebarReveal({
+    openSidebar: () => {
+      if (isMobile) setOpenMobile(true);
+      else setSidebarOpen(true);
+    },
+    clearSearch: () => {
+      if (threadSearchQuery.length > 0) setThreadSearchQuery("");
+    },
+    isSnoozedWorkstream: (workstreamId) =>
+      snoozedWorkstreams.some((entry) => entry.id === workstreamId),
+    expandSnoozedShelf: () => {
+      if (!snoozedShelfExpanded) setSnoozedShelfExpanded(true);
+    },
   });
 
   const visibleDraftSessionCount = useComposerDraftStore((store) => {
@@ -4429,7 +4442,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 canReorderPinned={canReorderWorkstreamPin}
                                 reorderPinned={reorderWorkstreamPin}
                                 placeThread={placeWorkstreamThread}
-                                readReferenceThreads={readWorkstreamReferenceThreads}
                               />
                             </li>
                           ) : (

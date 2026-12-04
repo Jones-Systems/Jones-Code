@@ -23,6 +23,7 @@ import {
   type RunId,
   type ScopedThreadRef,
   type ThreadContextRecord,
+  type WorkstreamContextRecord,
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -104,12 +105,13 @@ interface QueuedRunEditContent {
   readonly reviewComments: ReadonlyArray<ReviewCommentContext>;
   readonly previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
+  readonly workstreamContexts?: ReadonlyArray<WorkstreamContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   readonly replyTo?: ResponseContextRecord | null;
 }
 
 const isDraftOwnedRecord = (record: ComposerContextRecord) =>
-  record.kind === "thread" || record.kind === "environment";
+  record.kind === "thread" || record.kind === "workstream" || record.kind === "environment";
 
 async function submitQueuedRunEdit(input: {
   readonly environmentId: EnvironmentId;
@@ -169,6 +171,7 @@ async function submitQueuedRunEdit(input: {
         reviewComments: content.reviewComments,
         previewAnnotations: content.previewAnnotations,
         threadContexts: content.threadContexts,
+        workstreamContexts: content.workstreamContexts ?? [],
         environmentContexts: content.environmentContexts,
         replyTo: content.replyTo ?? null,
         attachments: newAttachments.map((attachment, index) => ({
@@ -329,6 +332,10 @@ export function useQueuedRunEdit(input: {
     store.setThreadContexts(
       target,
       records.filter((record): record is ThreadContextRecord => record.kind === "thread"),
+    );
+    store.setWorkstreamContexts(
+      target,
+      records.filter((record): record is WorkstreamContextRecord => record.kind === "workstream"),
     );
     store.setEnvironmentContexts(
       target,
