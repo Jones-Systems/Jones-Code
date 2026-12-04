@@ -6,13 +6,14 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProviderVersionAdvisory,
   type ServerProvider,
 } from "@t3tools/contracts";
 import {
   collectProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "@t3tools/client-runtime/jones/provider-updates";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { createContext, useContext } from "react";
 import type { useJonesProviderUpdates } from "./useProviderUpdates";
 import { ToastProvider, toastManager } from "~/components/ui/toast";
@@ -23,6 +24,21 @@ const state = vi.hoisted(() => ({
   updateEnvironment: vi.fn(async () => []),
   updateAll: vi.fn<ReturnType<typeof useJonesProviderUpdates>["updateAll"]>(async () => []),
 }));
+const fleet = vi.hoisted(() => ({
+  environments: [] as {
+    environmentId: EnvironmentId;
+    label: string;
+    entry: {
+      enabled: true;
+      target: { _tag: "PrimaryConnectionTarget" | "BearerConnectionTarget" };
+    };
+    connection: { phase: "connected" };
+  }[],
+  providers: new Map<EnvironmentId, ReadonlyArray<ServerProvider>>(),
+  manageable: new Set<EnvironmentId>(),
+  updateProvider: vi.fn(),
+  refreshProviders: vi.fn(),
+}));
 const UpdatesContext = createContext<ReturnType<typeof useJonesProviderUpdates> | null>(null);
 vi.mock(import("./useProviderUpdates"), () => ({
   useJonesProviderUpdates: () => useContext(UpdatesContext) ?? state.updates!,
@@ -31,6 +47,37 @@ vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
   useNavigate: () => state.navigate,
 }));
+vi.mock(import("~/state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => ({ environments: fleet.environments })) as never,
+  useEnvironmentProviders: () => fleet.providers,
+}));
+vi.mock(import("~/state/presentation"), async (original) => ({
+  ...(await original()),
+  environmentPresentations: {
+    presentationAtom: Atom.family((environmentId: EnvironmentId) =>
+      Atom.make(() => fleet.environments.find((entry) => entry.environmentId === environmentId)),
+    ),
+    providersByEnvironmentAtom: Atom.make(() => fleet.providers),
+  } as never,
+}));
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentsWithScope: () => fleet.manageable,
+  readEnvironmentScope: (environmentId: EnvironmentId) => fleet.manageable.has(environmentId),
+}));
+vi.mock(import("~/state/use-atom-command"), async (original) => {
+  const actual = await original();
+  const { serverEnvironment } = await import("~/state/server");
+  return {
+    ...actual,
+    useAtomCommand: ((command: unknown, options: unknown) => {
+      if (command === serverEnvironment.updateProvider) return fleet.updateProvider;
+      if (command === serverEnvironment.refreshProviders) return fleet.refreshProviders;
+      return Reflect.apply(actual.useAtomCommand, undefined, [command, options]);
+    }) as typeof actual.useAtomCommand,
+  };
+});
 import { ProviderUpdateEnvironmentRows, ProviderUpdateNotice } from "./ProviderUpdateNotice";
 import { UpdateEverythingDialog } from "~/components/sidebar/UpdateEverythingDialog";
 import { JonesBuildReview } from "~/components/sidebar/SidebarUpdatePill";
@@ -142,13 +189,17 @@ describe("Jones install handoff in the composed update dialog", () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 });
-function provider(id: string, manual = false): ServerProvider {
+function provider(
+  id: string,
+  manual = false,
+  versionAdvisory: Partial<ServerProviderVersionAdvisory> = {},
+): ServerProvider {
   return {
     instanceId: ProviderInstanceId.make(id),
     driver: ProviderDriverKind.make("codex"),
     enabled: true,
     installed: true,
-    version: "1.0.0",
+    version: versionAdvisory.currentVersion ?? "1.0.0",
     status: "ready",
     auth: { status: "authenticated" },
     checkedAt: "2026-10-26T01:00:00.000Z",
@@ -163,6 +214,7 @@ function provider(id: string, manual = false): ServerProvider {
       canUpdate: !manual,
       checkedAt: "2026-10-26T01:00:00.000Z",
       message: "Update available.",
+      ...versionAdvisory,
     },
   };
 }
@@ -235,6 +287,87 @@ function completedRun(
 }
 
 describe("current provider update notice rows", () => {
+  it("offers fleet-wide provider updates and dispatches each instance without refreshing", async () => {
+    localStorage.removeItem("t3code:provider-update-dismissals:v1");
+    const mini = EnvironmentId.make("provider-updates-mini");
+    const vps = EnvironmentId.make("provider-updates-vps");
+    const staleAdvisory = {
+      status: "current",
+      currentVersion: "0.117.0",
+      latestVersion: "0.117.0",
+    } as const;
+    const wallace = provider("codex_codex_wallace", false, {
+      currentVersion: "0.117.0",
+      latestVersion: "0.118.0",
+    });
+    const malcolm = provider("codex_malcolm_codex", false, staleAdvisory);
+    const codex = provider("codex", false, staleAdvisory);
+    fleet.environments = [
+      {
+        environmentId: mini,
+        label: "Mac Mini",
+        entry: { enabled: true, target: { _tag: "PrimaryConnectionTarget" } },
+        connection: { phase: "connected" },
+      },
+      {
+        environmentId: vps,
+        label: "VPS",
+        entry: { enabled: true, target: { _tag: "BearerConnectionTarget" } },
+        connection: { phase: "connected" },
+      },
+    ];
+    fleet.providers = new Map([
+      [mini, [wallace, malcolm]],
+      [vps, [codex]],
+    ]);
+    fleet.manageable = new Set([mini, vps]);
+    fleet.refreshProviders.mockClear();
+    fleet.updateProvider.mockReset();
+    fleet.updateProvider.mockImplementation(async ({ environmentId }) =>
+      AsyncResult.success({ providers: fleet.providers.get(environmentId) ?? [] }),
+    );
+    const { useJonesProviderUpdates: useFleetProviderUpdates } =
+      await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
+    function FleetUpdateNotice() {
+      const updates = useFleetProviderUpdates();
+      return (
+        <UpdatesContext.Provider value={updates}>
+          <ToastProvider>
+            <ProviderUpdateNotice />
+          </ToastProvider>
+        </UpdatesContext.Provider>
+      );
+    }
+    await using _screen = await render(<FleetUpdateNotice />);
+
+    await expect
+      .element(page.getByRole("button", { name: "Provider updates available", exact: true }))
+      .toBeVisible();
+    const miniRow = page.getByRole("region", { name: "Provider updates on Mac Mini" });
+    const vpsRow = page.getByRole("region", { name: "Provider updates on VPS" });
+    await expect
+      .element(miniRow.getByText("Codex · codex_codex_wallace", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(miniRow.getByText("Codex · codex_malcolm_codex", { exact: true }))
+      .toBeVisible();
+    await expect.element(vpsRow.getByText("Codex · codex", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Update All", exact: true }).click();
+
+    expect(fleet.updateProvider).toHaveBeenCalledTimes(3);
+    for (const [environmentId, target] of [
+      [mini, wallace],
+      [mini, malcolm],
+      [vps, codex],
+    ] as const) {
+      expect(fleet.updateProvider).toHaveBeenCalledWith({
+        environmentId,
+        input: { provider: target.driver, instanceId: target.instanceId },
+      });
+    }
+    expect(fleet.refreshProviders).not.toHaveBeenCalled();
+  });
+
   it("keeps Update All in the footer, retains progress through collapse, and permits retry", async () => {
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
     state.updates = { ...updates(), noticeKey: "update-all-footer" };

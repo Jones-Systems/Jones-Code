@@ -1,4 +1,10 @@
-import type { ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ServerProvider,
+} from "@t3tools/contracts";
+import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 
 export type ProviderUpdateCandidate = ServerProvider & {
   readonly versionAdvisory: NonNullable<ServerProvider["versionAdvisory"]> & {
@@ -19,13 +25,104 @@ function freshestProviderSnapshots<T extends ServerProvider>(providers: Readonly
   return [...latest.values()];
 }
 
+function canOfferProviderRelease(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.compatibilityAdvisory?.latestVersionStatus !== "broken" &&
+    provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported"
+  );
+}
+
+export function propagateFleetProviderLatestVersions(
+  providersByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>>,
+): ReadonlyMap<EnvironmentId, ReadonlyArray<ServerProvider>> {
+  const highestByDriver = new Map<
+    ProviderDriverKind,
+    { latestVersion: string; discoveredAt: string | null }
+  >();
+  const propagated = new Map<EnvironmentId, ReadonlyArray<ServerProvider>>();
+
+  for (const [environmentId, providers] of providersByEnvironment) {
+    const freshest = freshestProviderSnapshots(providers);
+    propagated.set(environmentId, freshest);
+    for (const provider of freshest) {
+      const latestVersion = provider.versionAdvisory?.latestVersion;
+      if (!latestVersion || !canOfferProviderRelease(provider)) continue;
+      const release = parseSemver(latestVersion);
+      if (!release || release.prerelease.length > 0) continue;
+
+      const discoveredAt = provider.versionAdvisory?.checkedAt ?? provider.checkedAt;
+      const known = highestByDriver.get(provider.driver);
+      const comparison = known ? compareSemverVersions(latestVersion, known.latestVersion) : 1;
+      if (comparison > 0) {
+        highestByDriver.set(provider.driver, { latestVersion, discoveredAt });
+      } else if (
+        comparison === 0 &&
+        known &&
+        discoveredAt !== null &&
+        (known.discoveredAt === null || discoveredAt < known.discoveredAt)
+      ) {
+        // Later observations of the same release must not re-offer a verified no-op.
+        known.discoveredAt = discoveredAt;
+      }
+    }
+  }
+
+  for (const [environmentId, providers] of propagated) {
+    propagated.set(
+      environmentId,
+      providers.map((provider) => {
+        const known = highestByDriver.get(provider.driver);
+        const advisory = provider.versionAdvisory;
+        if (
+          !known ||
+          !advisory ||
+          advisory.latestVersion === null ||
+          !canOfferProviderRelease(provider)
+        ) {
+          return provider;
+        }
+        const currentVersion =
+          advisory.currentVersion ??
+          (provider.installedVersion !== undefined ? provider.installedVersion : provider.version);
+        if (
+          currentVersion === null ||
+          !parseSemver(currentVersion) ||
+          compareSemverVersions(currentVersion, known.latestVersion) >= 0 ||
+          compareSemverVersions(advisory.latestVersion, known.latestVersion) >= 0
+        ) {
+          return provider;
+        }
+        const update = provider.updateState;
+        if (
+          update?.status === "succeeded" &&
+          update.message === "Already up to date." &&
+          update.finishedAt !== null &&
+          known.discoveredAt !== null &&
+          update.finishedAt >= known.discoveredAt
+        ) {
+          return provider;
+        }
+        return {
+          ...provider,
+          versionAdvisory: {
+            ...advisory,
+            status: "behind_latest",
+            currentVersion,
+            latestVersion: known.latestVersion,
+          },
+        };
+      }),
+    );
+  }
+  return propagated;
+}
+
 export function isProviderUpdateCandidate(
   provider: ServerProvider,
 ): provider is ProviderUpdateCandidate {
   return (
-    provider.enabled &&
-    provider.compatibilityAdvisory?.latestVersionStatus !== "broken" &&
-    provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported" &&
+    canOfferProviderRelease(provider) &&
     provider.versionAdvisory?.status === "behind_latest" &&
     provider.versionAdvisory.latestVersion !== null
   );
