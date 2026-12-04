@@ -9,6 +9,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import type { Nodes } from "hast";
 
+import { isOwnerTimelineMinimapMessage } from "~/jones/timelineMinimap/filter";
 import { markdownTree } from "~/markdown/wordsHast";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
@@ -26,7 +27,7 @@ export function deriveTimelineMinimapItems(
   const items: TimelineMinimapItem[] = [];
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
-    if (row?.kind !== "message" || row.message.role !== "user") {
+    if (row?.kind !== "message" || !isOwnerTimelineMinimapMessage(row.message)) {
       continue;
     }
 

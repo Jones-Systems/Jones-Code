@@ -6683,6 +6683,15 @@
         "vp run --filter @t3tools/contracts --filter t3 --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-timeline-minimap-filter",
+      "tests": ["apps/web/src/jones/timelineMinimap/filter.test.ts"],
+      "commands": [
+        "vp test run apps/web/src/jones/timelineMinimap/filter.test.ts apps/web/src/components/chat/timelineMinimapItems.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

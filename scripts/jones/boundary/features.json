@@ -4312,6 +4312,11 @@
         "packages/contracts/src/jones/slotPool.test.ts",
         "apps/server/src/jones/slotPool/slotPool.test.ts"
       ]
+    },
+    {
+      "id": "timeline-minimap-filter",
+      "scope": "Filter agent-to-agent (T3M), server, scheduled-automation, guest, and idle-compaction messages out of the left-side timeline minimap rail so it only navigates the owner's own messages.",
+      "tests": ["apps/web/src/jones/timelineMinimap/filter.test.ts"]
     }
   ]
 }
