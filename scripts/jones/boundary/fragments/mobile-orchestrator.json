@@ -4,7 +4,9 @@
   "jonesOwnedPaths": [
     ".github/workflows/jones-mobile-testflight.yml",
     "apps/mobile/src/jones/mobileOrchestrator/",
-    "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
+    "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx",
+    "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.ts",
+    "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx"
   ],
   "hookPaths": [
     "apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift",
@@ -86,6 +88,10 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
       "to": "apps/mobile/src/jones/modelOptions/QuickModelOptions.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
+      "to": "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.ts"
     },
     {
       "from": "apps/mobile/src/features/threads/ThreadSettingsSheet.tsx",
