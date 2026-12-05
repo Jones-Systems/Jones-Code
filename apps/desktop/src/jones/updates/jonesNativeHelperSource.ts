@@ -212,16 +212,102 @@ def alive(proof, deadline=None):
     if start[0].startswith('Z') and all(' '.join(value.split()).startswith(prefix) for value in (identity, proof['identity'])): return False
     raise RuntimeError('Process identity changed; signal withheld.')
 
+HELPER_EXIT_SECONDS = 10
+QUIESCENCE_SETTLE_SECONDS = 5
+
+def kernel_child_pids(pid):
+    import ctypes
+    if type(pid) is not int or not 0 < pid <= 2147483647: raise KernelProcessError('process-inspection-failed', 'validate-pid')
+    if sys.platform != 'darwin': raise KernelProcessError('unsupported-platform', 'libSystem')
+    try:
+        lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+        lib.proc_listchildpids.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        lib.proc_listchildpids.restype = ctypes.c_int
+    except (OSError, AttributeError) as error:
+        raise KernelProcessError('process-inspection-failed', 'libSystem', getattr(error, 'errno', None)) from None
+    buffer = (ctypes.c_int * 1024)()
+    ctypes.set_errno(0)
+    count = lib.proc_listchildpids(pid, buffer, ctypes.sizeof(buffer))
+    if count < 0 or count >= len(buffer):
+        raise KernelProcessError('process-inspection-failed', 'proc_listchildpids', ctypes.get_errno() or None)
+    return sorted({value for value in buffer[:count] if 0 < value <= 2147483647})
+
+def owned_helper_processes(proof):
+    # Electron helpers (GPU, network, renderer) run other executables and are
+    # absent from captured plans. Only exact kernel lineage from a live captured
+    # process selects one: each child's own kernel parent PID must name its
+    # parent. Names and paths never select a process, and helpers are only
+    # awaited, never signaled. Inspection gaps fall back to quiescence proof.
+    if not valid_kernel_process(proof): return []
+    helpers, frontier, seen = [], [proof['pid']], {proof['pid'], os.getpid()}
+    try:
+        while frontier and len(helpers) < 256:
+            parent = frontier.pop()
+            for child in kernel_child_pids(parent):
+                if child in seen: continue
+                seen.add(child)
+                try: identity, ppid = kernel_process_sample(child)
+                except KernelProcessError: continue
+                if ppid != parent: continue
+                helpers.append(identity)
+                frontier.append(child)
+    except KernelProcessError: pass
+    return helpers
+
+def helper_running(identity):
+    try: return alive(identity)
+    except KernelProcessError: return False
+
 def stop_exact(proofs):
     if proofs and not valid_process_proofs(proofs): raise SelectionRefused('unknown-state')
+    helpers = []
     for proof in proofs:
-        if alive(proof): os.kill(proof['pid'], signal.SIGTERM)
+        if alive(proof):
+            helpers += owned_helper_processes(proof)
+            os.kill(proof['pid'], signal.SIGTERM)
     deadline = time.monotonic() + 90
     while any(alive(proof) for proof in proofs):
         if time.monotonic() >= deadline: raise RuntimeError('Owned native writers did not stop; recovery held.')
         time.sleep(0.1)
+    if helpers:
+        # Bounded: a helper that outlives this wait is judged by quiescence.
+        deadline = time.monotonic() + HELPER_EXIT_SECONDS
+        while any(helper_running(helper) for helper in helpers) and time.monotonic() < deadline:
+            time.sleep(0.1)
 
-def prove_quiescence(expected):
+class QuiescenceError(RuntimeError):
+    def __init__(self, message, error, descriptors, attempts=1):
+        self.descriptors = descriptors
+        self.diagnostic = {'error': error, 'call': 'lsof', 'attempts': attempts}
+        self.record_attempts(attempts)
+        super().__init__(message)
+    def record_attempts(self, attempts):
+        # Flat str/int values fit every receipt and journal diagnostics record.
+        self.diagnostic['attempts'] = attempts
+        self.diagnostic['descriptorCount'] = len(self.descriptors)
+        summary = '; '.join(' '.join(key + '=' + str(entry[key]) for key in ('pid', 'command', 'fd', 'type', 'access', 'path'))
+                            for entry in self.descriptors[:8])
+        if len(self.descriptors) > 8: summary += '; +' + str(len(self.descriptors) - 8) + ' more'
+        self.diagnostic['descriptors'] = summary[:1024]
+
+def quiescence_label(value, limit):
+    # Process names and paths are user-controlled text; keep a bounded, printable label.
+    if value is None: return 'unknown'
+    text = ''.join(c if c.isascii() and (c.isalnum() or c in ' ._+-()') else '?' for c in value)[:limit]
+    return text or 'unknown'
+
+def quiescence_path(name, roots):
+    # Record only the first component below the owned state or profile root,
+    # never nested store names, origins or file contents.
+    if name is None: return 'unknown'
+    path = pathlib.PurePosixPath(name)
+    for root in roots:
+        try: relative = path.relative_to(root)
+        except ValueError: continue
+        return quiescence_label(relative.parts[0] if relative.parts else '.', 64)
+    return 'other'
+
+def quiescence_observation(expected):
     database = pathlib.Path(expected['databasePath'])
     profile = pathlib.Path(expected['profile'])
     files = [database, pathlib.Path(str(database) + '-wal'), pathlib.Path(str(database) + '-shm')]
@@ -230,28 +316,64 @@ def prove_quiescence(expected):
     if not existing: raise RuntimeError('Native database files are missing; writer inspection held.')
     # Chromium stores are not a fixed filename list. Inspect the profile tree
     # as well as SQLite/settings; this observes outsiders without excluding them.
-    result = subprocess.run(['/usr/sbin/lsof', '-F', 'pfa', '+D', str(profile), '--'] + existing, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(['/usr/sbin/lsof', '-F', 'pcfatn', '+D', str(profile), '--'] + existing, capture_output=True, text=True, timeout=30)
     if result.returncode not in (0, 1): raise RuntimeError('Native file-writer inspection failed.')
     if result.stderr.strip() and (any(path in result.stderr for path in existing + [str(profile)]) or not all(line.startswith("lsof: WARNING: can't stat()") or line.strip() == 'Output information may be incomplete.' for line in result.stderr.splitlines() if line.strip())):
-        raise RuntimeError('Native file-writer inspection was incomplete.')
-    access = None
-    descriptor_open = False
+        # A helper deleting profile files while it exits can race lsof's stat.
+        raise QuiescenceError('Native file-writer inspection was incomplete.', 'inspection-incomplete', [])
+    roots = sorted({str(profile), str(database.parent)}, key=len, reverse=True)
+    findings = []
+    process, descriptor = None, None
+    def close_descriptor():
+        if descriptor is None: return
+        access = descriptor.get('access')
+        reason = 'access-missing' if access is None else 'writer' if access in ('w', 'u') else None if access == 'r' else 'access-unknown'
+        if reason is not None:
+            findings.append({'reason': reason, 'pid': process['pid'] if process else 'unknown',
+                             'command': quiescence_label(process.get('command') if process else None, 32),
+                             'fd': quiescence_label(descriptor.get('fd'), 16), 'type': quiescence_label(descriptor.get('type'), 16),
+                             'access': {None: 'missing', 'w': 'w', 'u': 'u', '': 'blank', ' ': 'blank'}.get(access, quiescence_label(access, 4)),
+                             'path': quiescence_path(descriptor.get('name'), roots)})
     for line in result.stdout.splitlines():
-        if line.startswith('f'):
-            if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
-            access = None
-            descriptor_open = True
-        elif line.startswith('a'):
-            access = line[1:]
-            if access in ('w', 'u'): raise RuntimeError('Native state still has open writers; recovery held.')
-            if access != 'r': raise RuntimeError('Native descriptor access is unknown; recovery held.')
-        elif line.startswith('p'):
-            if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
-            descriptor_open = False
+        if line.startswith('p'):
+            close_descriptor()
+            if not line[1:].isdigit(): raise RuntimeError('Native file-writer output was invalid.')
+            process, descriptor = {'pid': int(line[1:])}, None
+        elif line.startswith('f'):
+            close_descriptor()
+            descriptor = {'fd': line[1:]}
+        elif line[:1] in ('a', 't', 'n', 'c') and (descriptor is not None or line[0] == 'c'):
+            if line[0] == 'c':
+                if process is None or descriptor is not None: raise RuntimeError('Native file-writer output was invalid.')
+                process['command'] = line[1:]
+            else: descriptor[{'a': 'access', 't': 'type', 'n': 'name'}[line[0]]] = line[1:]
         elif line: raise RuntimeError('Native file-writer output was invalid.')
-    if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
+    close_descriptor()
     # lsof exits 1 when any requested item is unmatched, even if other items
-    # produced valid output; the parse above already accepted only read-only access.
+    # produced valid output; the parse above accepts only read-only access.
+    if any(item['reason'] == 'writer' for item in findings):
+        raise QuiescenceError('Native state still has open writers; recovery held.', 'descriptor-writer', findings)
+    if any(item['reason'] == 'access-unknown' for item in findings):
+        raise QuiescenceError('Native descriptor access is unknown; recovery held.', 'descriptor-access-unknown', findings)
+    if findings:
+        raise QuiescenceError('Native descriptor access is missing; recovery held.', 'descriptor-access-missing', findings)
+
+def prove_quiescence(expected):
+    # Exiting Electron helpers can briefly keep mapped or open profile files
+    # after their parent stops. Recheck for a bounded window; only a complete,
+    # read-only observation passes. Inspection failures are not retried.
+    attempts, delay, deadline = 0, 0.25, None
+    while True:
+        attempts += 1
+        try: return quiescence_observation(expected)
+        except QuiescenceError as failure:
+            now = time.monotonic()
+            if deadline is None: deadline = now + QUIESCENCE_SETTLE_SECONDS
+            if now + delay > deadline:
+                failure.record_attempts(attempts)
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 1.0)
 
 
 def preserve_restart_tunnel(expected, transaction_id):
@@ -1833,7 +1955,7 @@ def activate(intent_file):
         record('resumed')
         propose_install_retention()
     except Exception as failure:
-        if isinstance(failure, KernelProcessError):
+        if isinstance(failure, (KernelProcessError, QuiescenceError)):
             journal['diagnostics'] = {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}
         try:
             # Error evidence has its own small reserve. Before durable resume,
@@ -1860,7 +1982,7 @@ def activate(intent_file):
                     release_recovery_reserve(recovery_reserves)
                     evidence = {'phase': journal['phase'], 'step': preparation_step, 'reason': 'preparation-failed',
                                 'diagnostics': {'error': type(failure).__name__[:64]}, 'relaunch': 'skipped'}
-                    if isinstance(failure, KernelProcessError):
+                    if isinstance(failure, (KernelProcessError, QuiescenceError)):
                         evidence['diagnostics'] = {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}
                     elif type(getattr(failure, 'errno', None)) is int: evidence['diagnostics']['errno'] = failure.errno
                     record('rolled-back', preEffect=evidence, message='Update did not start; nothing changed. Transaction ' + transaction_id + '.')
@@ -2183,7 +2305,13 @@ def database_admission(active, exempt=None):
             if not database_hex(directory.name): raise SelectionRefused('unknown-state')
             retention_identity(directory)
             value, _ = database_read(directory / 'receipt.json')
-            if value.get('protocol') != 1 or value.get('operation') != 'manual-install' or value.get('transactionId') != directory.name or value.get('phase') != 'launched' or value.get('recoveryReserveCleanup') == 'held': raise SelectionRefused('reconciliation-required')
+            if value.get('protocol') != 1 or value.get('operation') != 'manual-install' or value.get('transactionId') != directory.name: raise SelectionRefused('reconciliation-required')
+            if value.get('phase') == 'launched' and value.get('recoveryReserveCleanup') != 'held': continue
+            # A preparing hold settled as aborted before swap left no pair or
+            # bundle; a paired abort keeps its existing hold here.
+            try: settled = value.get('stoppedAt') == 'preparing' and manual_aborted_before_swap(directory)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, SelectionRefused): settled = False
+            if not settled: raise SelectionRefused('reconciliation-required')
     audit = manifest_path.parent / 'jones-install-retention'
     if audit.exists() or audit.is_symlink():
         retention_identity(audit)
@@ -2615,14 +2743,67 @@ def manual_pair_inventory(pair_path, expected, recovery, check_live):
     return {'identity': retention_identity(pair_path), 'metadata': database_file(pair_path / 'pair.json'),
             'sha256': hashlib.sha256(raw).hexdigest(), 'files': inventory}, live
 
-def manual_retained(directory, check_live=False):
+MANUAL_PREPARING_RECEIPT = {'protocol','operation','transactionId','phase','stoppedAt','message','planSha256',
+    'originalManifest','installed','candidate','automaticContinuationRequested','stateRecovery'}
+
+def manual_preparing_reserves(directory, receipt, stable):
+    # Reserves exist only as the receipt recorded them; the failure handler
+    # released the journal reserve before it recorded the hold.
+    if 'recoveryReserves' not in receipt: return []
+    reserves = receipt['recoveryReserves']
+    manual_check(isinstance(reserves, list) and len(reserves) in (2, 3) and 'storage' in receipt and receipt['stateRecovery'] == 'clone-required')
+    paths = [directory / 'recovery-journal-reserve.bin', directory / 'recovery-reserve.bin',
+             stable.parent / ('.jones-recovery-reserve-' + directory.name)]
+    for reserve, path, purpose in zip(reserves, paths, ('journal', 'recovery', 'recovery')):
+        manual_check(isinstance(reserve, dict) and set(reserve) == {'path', 'bytes', 'device', 'inode', 'purpose'}
+                     and reserve['path'] == str(path) and reserve['purpose'] == purpose and type(reserve['bytes']) is int
+                     and reserve['bytes'] > 0 and all(isinstance(reserve[key], str) and reserve[key].isdigit() for key in ('device', 'inode')))
+    manual_check(not os.path.lexists(paths[0]))
+    return reserves[1:]
+
+def manual_reserve_present(reserve, committed):
+    # Before the abort marker commits, every recorded reserve must still be the
+    # exact allocated inode. Afterwards an absent reserve is a completed release.
+    path = pathlib.Path(reserve['path'])
+    if not os.path.lexists(path):
+        manual_check(committed)
+        return False
+    info = path.lstat()
+    manual_check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid() and str(info.st_dev) == reserve['device']
+                 and str(info.st_ino) == reserve['inode'] and info.st_size == reserve['bytes'])
+    return True
+
+def manual_preparing_retained(directory, identity, witnesses, receipt, raw, committed):
+    # A hold recorded while still preparing precedes the recovery pair, the
+    # bundle copy and the swap: only its receipt and recorded reserves exist.
+    manual_check(MANUAL_PREPARING_RECEIPT <= set(receipt) <= MANUAL_PREPARING_RECEIPT | {'storage', 'recoveryReserves', 'diagnostics'})
+    manual_check(receipt['protocol'] == 1 and receipt['operation'] == 'manual-install' and receipt['transactionId'] == directory.name
+        and receipt['phase'] == 'held' and receipt['stoppedAt'] == 'preparing' and receipt['stateRecovery'] in ('clone-required', 'clone-or-copy')
+        and receipt['automaticContinuationRequested'] is False and isinstance(receipt['message'], str)
+        and not receipt['message'].endswith('recovery reserve ownership uncertain') and database_hex(receipt['planSha256']))
+    expected = json.loads(receipt['originalManifest'])
+    manual_check(isinstance(expected, dict) and receipt['installed'] == expected)
+    database_binding(expected)
+    stable = pathlib.Path(expected['appPath'])
+    reserves = manual_preparing_reserves(directory, receipt, stable)
+    if len(reserves) < 2: manual_check(not os.path.lexists(stable.parent / ('.jones-recovery-reserve-' + directory.name)))
+    allowed = {'receipt.json', MANUAL_ABORT} | {p.name for p in witnesses}
+    allowed |= {pathlib.Path(reserve['path']).name for reserve in reserves if pathlib.Path(reserve['path']).parent == directory}
+    manual_check(not {p.name for p in directory.iterdir()} - allowed)
+    for reserve in reserves: manual_reserve_present(reserve, committed)
+    return {'transactionId': directory.name, 'stoppedAt': 'preparing', 'directoryIdentity': identity,
+            'receipt': database_file(directory / 'receipt.json'), 'receiptSha256': hashlib.sha256(raw).hexdigest(), 'reserves': reserves}
+
+def manual_retained(directory, check_live=False, committed=False):
     identity = retention_identity(directory)
     manual_check(stat.S_IMODE(directory.stat().st_mode) == 0o700)
     witnesses = [p for p in directory.iterdir() if p.name.startswith(MANUAL_EVIDENCE)]
     manual_check(len(witnesses) <= 1 and all(p.suffix == '.json' and database_hex(p.stem[len(MANUAL_EVIDENCE):]) for p in witnesses))
+    receipt, raw = database_read(directory / 'receipt.json')
+    if receipt.get('stoppedAt') == 'preparing':
+        return receipt, manual_preparing_retained(directory, identity, witnesses, receipt, raw, committed), []
     manual_check(not {p.name for p in directory.iterdir()} - (
         {'receipt.json', 'previous-pair', 'recovery-reserve.bin', MANUAL_ABORT} | {p.name for p in witnesses}))
-    receipt, raw = database_read(directory / 'receipt.json')
     manual_check(set(receipt) == {'protocol','operation','transactionId','phase','stoppedAt','message','planSha256',
         'originalManifest','installed','candidate','automaticContinuationRequested','stateRecovery','pairedState','recovery','recoveryReserves','storage'})
     manual_check(receipt['protocol'] == 1 and receipt['operation'] == 'manual-install' and receipt['transactionId'] == directory.name
@@ -2650,7 +2831,8 @@ def manual_retained(directory, check_live=False):
 def manual_request(receipt, raw):
     request = json.loads(raw)
     manual_check(hashlib.sha256(raw).hexdigest() == receipt['planSha256'] and request['protocol'] == 1
-        and request['restart'] == 'ordinary' and request.get('stateRecovery') == 'clone-required'
+        and request['restart'] == 'ordinary'
+        and (request.get('stateRecovery') == 'clone-required' if receipt['stateRecovery'] == 'clone-required' else 'stateRecovery' not in request)
         and request['expectedManifestSha256'] == hashlib.sha256(receipt['originalManifest'].encode()).hexdigest()
         and request['installed'] == receipt['installed'] and request['candidate'] == receipt['candidate']
         and valid_kernel_processes(request['processes']) and all(p['executable'] == request['installed']['executablePath'] for p in request['processes']))
@@ -2659,7 +2841,7 @@ def manual_request(receipt, raw):
 def manual_abort_record(directory):
     # An exclusive hard link is the commit point. Both names remain as evidence.
     # A lone evidence file, including a short write after a crash, never admits an install.
-    receipt, retained, _ = manual_retained(directory)
+    receipt, retained, _ = manual_retained(directory, committed=True)
     value, raw, info = bounded_native_json(directory / MANUAL_ABORT)
     manual_check(database_hex(value.get('proofSha256')))
     witness = (directory / (MANUAL_EVIDENCE + value['proofSha256'] + '.json')).lstat()
@@ -2691,6 +2873,49 @@ def publish_manual_abort(directory, record):
         os.link(evidence, marker, follow_symlinks=False)
     sync_parent(marker)
 
+def manual_proof_record(directory, proof):
+    sha = retirement_digest(proof)
+    record = {'protocol': 1, 'status': 'aborted-before-swap', 'proofSha256': sha, 'proof': proof}
+    evidence = directory / (MANUAL_EVIDENCE + sha + '.json')
+    for partial in directory.glob(MANUAL_EVIDENCE + '*'):
+        manual_check(partial == evidence)
+        metadata = database_file(partial)
+        expected_bytes = database_canon(record)
+        manual_check(metadata['bytes'] <= len(expected_bytes) and expected_bytes.startswith(partial.read_bytes()))
+    return sha, record
+
+def manual_release_preparing_reserves(directory, record):
+    # Release only after the marker commits, and only each exact recorded inode.
+    retained = record['proof']['retained']
+    present = [reserve for reserve in retained['reserves'] if manual_reserve_present(reserve, True)]
+    release_recovery_reserve(present)
+    manual_check(not any(os.path.lexists(reserve['path']) for reserve in retained['reserves']))
+    return {'proofSha256': record['proofSha256'], 'transactionId': retained['transactionId'], 'recoveryReserves': 'released'}
+
+def manual_preparing_settlement(directory, identifier, raw, request_file, request, active, manifest_raw, expected_proof):
+    # Held while preparing: no pair, bundle copy or swap was made, so the live
+    # state is not compared and the app may already be running again. The
+    # proof binds the receipt, its reserves, the unchanged active record and
+    # installed bundle, and the absence of every later-stage artifact.
+    receipt, retained, _ = manual_retained(directory, check_live=True)
+    manual_check(manual_request(receipt, raw) == request and database_read(manifest_path)[1] == manifest_raw)
+    stable = pathlib.Path(active['appPath'])
+    for suffix in ('.jones-previous-' + active['generation'], '.jones-incoming-' + identifier):
+        manual_check(not os.path.lexists(stable.with_name(stable.name + suffix)))
+    bundle_identity(active)
+    manual_check(app_digest(active['appPath']) == active['appDigest'])
+    manual_check(not any(alive(process) for process in request['processes']))
+    proof = {'retained': retained, 'requestRaw': raw.decode(), 'requestFile': request_file,
+             'manifest': database_file(manifest_path), 'stableIdentity': retention_identity(stable)}
+    manual_check(database_read(manifest_path)[1] == manifest_raw and manual_retained(directory, check_live=True)[1] == retained)
+    sha, record = manual_proof_record(directory, proof)
+    if expected_proof is None:
+        return {'status': 'ready', 'proofSha256': sha, 'transactionId': identifier, 'stoppedAt': 'preparing'}
+    manual_check(expected_proof == sha)
+    publish_manual_abort(directory, record)
+    manual_check(manual_abort_record(directory) == record)
+    return dict(manual_release_preparing_reserves(directory, record), status='settled')
+
 def manual_settlement(identifier, plan_path, expected_proof=None):
     require_retention_exclusion()
     manual_check(database_hex(identifier))
@@ -2704,7 +2929,11 @@ def manual_settlement(identifier, plan_path, expected_proof=None):
         record = manual_abort_record(directory)
         manual_check(record['proof']['requestRaw'] == raw.decode() and record['proof']['requestFile'] == request_file
                      and (expected_proof is None or expected_proof == record['proofSha256']))
-        if expected_proof is not None: sync_parent(directory / MANUAL_ABORT)
+        if expected_proof is not None:
+            sync_parent(directory / MANUAL_ABORT)
+            if record['proof']['retained'].get('stoppedAt') == 'preparing':
+                # Finish a release interrupted after the commit link.
+                return dict(manual_release_preparing_reserves(directory, record), status='settled')
         return {'status': 'settled', 'proofSha256': record['proofSha256'], 'transactionId': identifier}
     receipt = database_read(directory / 'receipt.json')[0]
     request = manual_request(receipt, raw)
@@ -2712,6 +2941,8 @@ def manual_settlement(identifier, plan_path, expected_proof=None):
     manual_check(manifest_raw == receipt['originalManifest'].encode() and active == request['installed'] and
                  not os.path.lexists(manifest_path.parent / 'jones-maintenance'))
     inspect_selection_transactions(active)
+    if receipt.get('stoppedAt') == 'preparing':
+        return manual_preparing_settlement(directory, identifier, raw, request_file, request, active, manifest_raw, expected_proof)
     prove_quiescence(active)
     writers = acquire_writer_exclusion(active, initialize=False)
     try:
@@ -2737,14 +2968,7 @@ def manual_settlement(identifier, plan_path, expected_proof=None):
         proof = {'retained': retained, 'requestRaw': raw.decode(), 'requestFile': request_file, 'liveFiles': live,
                  'manifest': database_file(manifest_path), 'stableIdentity': retention_identity(stable),
                  'candidateIdentity': retention_identity(pathlib.Path(candidate['appPath']))}
-        sha = retirement_digest(proof)
-        record = {'protocol': 1, 'status': 'aborted-before-swap', 'proofSha256': sha, 'proof': proof}
-        evidence = directory / (MANUAL_EVIDENCE + sha + '.json')
-        for partial in directory.glob(MANUAL_EVIDENCE + '*'):
-            manual_check(partial == evidence)
-            metadata = database_file(partial)
-            expected_bytes = database_canon(record)
-            manual_check(metadata['bytes'] <= len(expected_bytes) and expected_bytes.startswith(partial.read_bytes()))
+        sha, record = manual_proof_record(directory, proof)
         if expected_proof is not None:
             manual_check(expected_proof == sha)
             publish_manual_abort(directory, record)
@@ -2885,7 +3109,7 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
         message = str(failure)
         try: release_recovery_reserve(reserves, 'journal')
         except Exception: message += '; recovery reserve ownership uncertain'
-        diagnostics = {'diagnostics': {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}} if isinstance(failure, KernelProcessError) else {}
+        diagnostics = {'diagnostics': {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}} if isinstance(failure, (KernelProcessError, QuiescenceError)) else {}
         record('held', stoppedAt=receipt['phase'], message=message, **diagnostics)
         raise
     finally:
