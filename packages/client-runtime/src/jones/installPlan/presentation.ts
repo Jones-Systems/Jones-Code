@@ -354,6 +354,10 @@ export function installPlanPresentation(
       setupUnconfirmed,
       hasRecoveryDuty: deviceHasRecoveryDuty(device),
       targetBuildRunning,
+      /** Fresh status shows this exact target source running, whatever this plan's ledger says. */
+      runningTarget,
+      /** The latest attempt's raw receipt code, for technical details rather than the status line. */
+      ...(receipt?.code === undefined ? {} : { code: receipt.code }),
       launcherOutcomeUnconfirmed,
       downloadLabel: retryDownload ? "Retry download" : `Download on ${device.label}`,
       installLabel: retryInstall ? "Retry install" : `Install on ${device.label}`,

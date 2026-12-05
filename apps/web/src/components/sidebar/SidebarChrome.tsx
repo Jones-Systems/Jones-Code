@@ -1,5 +1,5 @@
 import { JonesSidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
-import { InstallStatusPanel } from "../../jones/installStatus/InstallStatusPanel";
+import { InstallStatusSidebar } from "../../jones/installStatus/InstallStatusSidebar";
 import { SidebarEnvironmentFilters } from "../../jones/environmentFilters/SidebarEnvironmentFilters";
 import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { memo } from "react";
@@ -221,7 +221,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
       <SidebarHostPressureWarning />
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
-      <InstallStatusPanel />
+      <InstallStatusSidebar />
       <SidebarEnvironmentFilters />
       <JonesSidebarUtilityMenu />
     </SidebarFooter>

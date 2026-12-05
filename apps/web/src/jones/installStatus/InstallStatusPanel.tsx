@@ -1,17 +1,20 @@
-import { msg, T, useMessages } from "gt-react";
-import { type Ref, useEffect, useId, useRef, useState } from "react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
+  JonesInstallPlan,
   JonesInstallPlanHostOperation,
   JonesInstallPlanSelection,
 } from "@t3tools/contracts/jones/installPlan";
 import {
-  CheckIcon,
+  ArrowLeftIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   Clock3Icon,
   LaptopIcon,
+  Maximize2Icon,
+  RefreshCwIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -41,6 +44,7 @@ import { ProgressSteps } from "./ProgressSteps";
 import {
   desktopCanPreviewInstallPlan,
   retainedRecoveryIssue,
+  retainedRecoveryPlan,
   selectionFor,
   targetForDesktop,
 } from "./entrypoints";
@@ -80,6 +84,23 @@ import {
   lastUpdateLabel,
   operationAdmissionMessage,
 } from "./copy";
+import { installDeviceNames } from "./deviceNames";
+import {
+  buildCurrency,
+  canceledPlanSummary,
+  deviceStatusSummary,
+  laptopStatusSummary,
+  planStatus,
+  withoutStatusCode,
+  type BuildCurrency,
+  type StatusSummary,
+} from "./statusSummary";
+import {
+  StatusBadge,
+  TechnicalDetails,
+  UnavailableAction,
+  type TechnicalDetail,
+} from "./StatusParts";
 
 interface EditDraft {
   readonly planId: string;
@@ -87,12 +108,28 @@ interface EditDraft {
   readonly selected: ReadonlySet<EnvironmentId>;
 }
 
+export type InstallStatusLayout = "sidebar" | "page";
+
+export interface InstallStatusPanelProps {
+  readonly store?: InstallStatusStore;
+  /** "page" fills the main area at /install-status; "sidebar" is the compact footer panel. */
+  readonly layout?: InstallStatusLayout;
+  /** Opens the full-page view. The sidebar panel shows its expand button only when supplied. */
+  readonly onExpand?: () => void;
+  /** Returns from the full-page view to the thread it opened over. */
+  readonly onBack?: () => void;
+}
+
 export function InstallStatusPanel({
   store = installStatusStore,
-}: {
-  readonly store?: InstallStatusStore;
-}) {
+  layout = "sidebar",
+  onExpand,
+  onBack,
+}: InstallStatusPanelProps) {
   const snapshot = useInstallPlan(store);
+  const page = layout === "page";
+  // The full page shows the same plan whether or not the sidebar panel is open.
+  const visible = page || snapshot.open;
   const view = panelPresentation(snapshot, snapshot.updatedAt);
   const active = useInstallPlanBinding();
   const binding = active?.store === store ? active : undefined;
@@ -103,7 +140,7 @@ export function InstallStatusPanel({
     snapshot.native?.recoveryHistory?.find((entry) => entry.planId === historyId)?.revision ??
     (snapshot.native?.last?.planId === historyId ? snapshot.native.last.revision : undefined);
   const needsHistory =
-    snapshot.open &&
+    visible &&
     historyId !== null &&
     snapshot.native?.view.recoveryHistory === 1 &&
     snapshot.native.readOnly === undefined &&
@@ -132,10 +169,20 @@ export function InstallStatusPanel({
     };
   }, [binding, store, historyId, requestedRevision, selection]);
 
-  if (!snapshot.open || snapshot.native === null) return null;
+  if (!visible) return null;
+  if (snapshot.native === null)
+    return page ? (
+      <section aria-label="Install status" data-install-status data-install-layout="page">
+        <PageHeader onBack={onBack} />
+        <p role="status" className="mt-6 text-sm text-muted-foreground">
+          <T>Install status is available in the Jones Code desktop app on Laptop.</T>
+        </p>
+      </section>
+    ) : null;
   if (view?.plan == null) {
     const message = snapshot.native.readOnly?.message ?? snapshot.nativeRefusal ?? snapshot.error;
     if (
+      !page &&
       message === null &&
       historyId === null &&
       !snapshot.native.recoveryHistory?.length &&
@@ -145,12 +192,28 @@ export function InstallStatusPanel({
     return (
       <section
         aria-label="Install status"
-        className="shrink-0 rounded-lg border border-sidebar-border p-2 text-xs text-muted-foreground"
+        data-install-status
+        data-install-layout={layout}
+        className={
+          page
+            ? "space-y-4 text-sm text-muted-foreground"
+            : "shrink-0 rounded-lg border border-sidebar-border p-2 text-xs text-muted-foreground"
+        }
       >
-        <h2>Install status</h2>
-        <HistoryNavigation store={store} snapshot={snapshot} binding={binding} preview={false} />
+        {page ? <PageHeader onBack={onBack} /> : <h2>Install status</h2>}
+        <HistoryNavigation
+          store={store}
+          snapshot={snapshot}
+          binding={binding}
+          preview={false}
+          page={page}
+        />
         {message !== null || needsHistory ? (
           <p role="status">{message ?? "Reading recovery history…"}</p>
+        ) : page ? (
+          <p role="status">
+            <T>No update is in progress, and there is no saved update to show.</T>
+          </p>
         ) : null}
       </section>
     );
@@ -163,7 +226,47 @@ export function InstallStatusPanel({
       binding={binding}
       view={view}
       historyRefreshing={needsHistory && historyRevision !== view.plan.revision}
+      layout={layout}
+      onExpand={onExpand}
+      onBack={onBack}
     />
+  );
+}
+
+function PageHeader({
+  onBack,
+  badge,
+  children,
+  controls,
+}: {
+  readonly onBack: (() => void) | undefined;
+  readonly badge?: ReactNode;
+  readonly children?: ReactNode;
+  readonly controls?: ReactNode;
+}) {
+  return (
+    <header className="space-y-3 border-b border-border pb-4" data-install-header>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {onBack === undefined ? (
+          <span />
+        ) : (
+          <Button variant="ghost" size="sm" onClick={onBack}>
+            <ArrowLeftIcon aria-hidden />
+            <T>Back to thread</T>
+          </Button>
+        )}
+        {controls === undefined ? null : (
+          <div className="flex flex-wrap items-center gap-1.5">{controls}</div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground" data-install-title>
+          <T>Install status</T>
+        </h1>
+        {badge}
+      </div>
+      {children}
+    </header>
   );
 }
 
@@ -173,16 +276,27 @@ function InstallStatusPlan({
   binding,
   view,
   historyRefreshing,
+  layout,
+  onExpand,
+  onBack,
 }: {
   readonly store: InstallStatusStore;
   readonly snapshot: InstallStatusSnapshot;
   readonly binding: InstallPlanBinding | undefined;
   readonly view: NonNullable<ReturnType<typeof panelPresentation>>;
   readonly historyRefreshing: boolean;
+  readonly layout: InstallStatusLayout;
+  readonly onExpand: (() => void) | undefined;
+  readonly onBack: (() => void) | undefined;
 }) {
   const messages = useMessages();
+  const gt = useGT();
+  const page = layout === "page";
   const [draft, setDraft] = useState<EditDraft | null>(null);
-  const [detail, setDetail] = useState<EnvironmentId | "laptop" | null>(null);
+  // A Recovery history jump opens this plan with the held device's details showing.
+  const [detail, setDetail] = useState<EnvironmentId | "laptop" | null>(
+    () => snapshot.focusEnvironmentId,
+  );
   const [attemptChoices, setAttemptChoices] = useState<ReadonlyMap<EnvironmentId, string>>(
     () => new Map(),
   );
@@ -208,6 +322,19 @@ function InstallStatusPlan({
   );
   const memberIds = plan.devices.map((d) => d.environmentId);
   const ids = view.archived ? memberIds : [...new Set([...memberIds, ...devices.keys()])];
+  const names = installDeviceNames(
+    ids.map((environmentId) => {
+      const device = devices.get(environmentId);
+      const member = plan.devices.find((d) => d.environmentId === environmentId);
+      return {
+        key: environmentId,
+        label: device?.label ?? member?.label ?? "Device",
+        fullLabel: device?.fullLabel ?? member?.label,
+      };
+    }),
+  );
+  const closed = view.archived || plan.cancelled === true;
+  const laptopVerified = plan.laptop.gate !== undefined && plan.laptop.gateClosed === undefined;
   const choices = ids.map((environmentId) => {
     const device = devices.get(environmentId);
     const member = plan.devices.find((d) => d.environmentId === environmentId);
@@ -232,14 +359,43 @@ function InstallStatusPlan({
     const active = deviceStatusActive(device?.observation, member);
     const health = snapshot.pollHealth[environmentId];
     const liveness = deviceLiveness(device, health, snapshot.updatedAt);
+    const attention = deviceAttention(row?.progress, liveness, snapshot.updatedAt);
+    const name = names.get(environmentId) ?? { short: "Device", full: "Device" };
+    const state = device?.observation.freshness === "fresh" ? device.observation.state : undefined;
+    const currency: BuildCurrency =
+      state?.environmentId === environmentId &&
+      state.installedSource?.repository === plan.target.repository
+        ? buildCurrency(state.installedSource.sha, plan.target.sourceSha)
+        : "unknown";
+    const silent = attention.kind === "unreachable" || attention.kind === "restart-silent";
+    const baseText =
+      view.archived && row?.setupUnconfirmed
+        ? "Setup unconfirmed"
+        : row?.phase === "not-started" && view.laptop?.gateIssue?.phase === "gateClosed"
+          ? "Not started · queue closed"
+          : (row?.text ?? (reason === undefined ? "Not in plan" : `Can't join · ${reason}`));
+    const lineText =
+      silent &&
+      !row?.launcherOutcomeUnconfirmed &&
+      !(view.archived && row?.hasRecoveryDuty) &&
+      row?.attemptText === undefined &&
+      row?.sourceText === undefined
+        ? attention.text
+        : baseText;
     return {
       environmentId,
       active,
       liveness,
-      attention: deviceAttention(row?.progress, liveness, snapshot.updatedAt),
+      attention,
+      silent,
+      lineText,
       heardAt: deviceHeardAt(device, health),
       checkLine: packageCheckLine(row, device, active, snapshot.updatedAt),
-      label: member?.label ?? device?.label ?? "Device",
+      label: name.short,
+      fullLabel: name.full,
+      member,
+      currency,
+      recoveryPlanId: recoveryHeld ? retainedRecoveryPlan(native, environmentId) : undefined,
       selection,
       locked,
       recoveryHeld,
@@ -248,6 +404,44 @@ function InstallStatusPlan({
       device,
     };
   });
+  type Choice = (typeof choices)[number];
+  /** The row's plain-English status, from the same facts its recovery controls use. */
+  const summaryFor = (choice: Choice): StatusSummary => {
+    const { row, member, attention, silent, lineText } = choice;
+    return deviceStatusSummary(
+      {
+        ...(row === undefined ? {} : { phase: row.phase }),
+        text: lineText,
+        ...(member === undefined ? {} : { membership: member.membership }),
+        operationCount: member?.operations.length ?? 0,
+        runningTarget: row?.runningTarget === true,
+        launcherOutcomeUnconfirmed: row?.launcherOutcomeUnconfirmed === true && !row.settled,
+        setupUnconfirmed: row?.setupUnconfirmed === true,
+        recoveryPending: view.archived && row?.hasRecoveryDuty === true,
+        ...(row?.progress === undefined
+          ? {}
+          : {
+              progress: {
+                active: row.progress.active,
+                kind: row.progress.kind,
+                phase: row.progress.phase,
+                restarting: row.progress.restarting === true,
+              },
+            }),
+        ...(silent && "text" in attention && lineText === attention.text ? { attention } : {}),
+        recoveryHeld: choice.recoveryHeld,
+        ...(row === undefined && choice.reason !== undefined && !choice.recoveryHeld
+          ? { joinReason: choice.reason }
+          : {}),
+        currency: choice.currency,
+        ...(row?.code === undefined ? {} : { code: row.code }),
+        laptopVerified,
+        closed,
+      },
+      messages,
+    );
+  };
+  const summaries = new Map(choices.map((choice) => [choice.environmentId, summaryFor(choice)]));
   const perform = async (key: string, work: () => Promise<void>) => {
     if (pending.has(key)) return;
     if (binding === undefined || installPlanServices() !== binding) {
@@ -356,8 +550,10 @@ function InstallStatusPlan({
     setDetail(null);
     store.collapse(!snapshot.collapsed);
   };
-  const rowClass =
-    "flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-sidebar-row-hover focus-visible:outline-2 focus-visible:outline-ring";
+  const rowClass = cn(
+    "flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-sidebar-row-hover focus-visible:outline-2 focus-visible:outline-ring",
+    page ? "text-sm" : "text-xs",
+  );
   const availableLaptop = view.laptop?.actions;
   const laptopOperationId = view.laptop?.operationId;
   const gateIssue = view.laptop?.gateIssue;
@@ -380,111 +576,338 @@ function InstallStatusPlan({
     archivedRecovery &&
     pendingLaptopAbandonment !== undefined &&
     pendingLaptopAbandonment.status !== "retired";
+  const laptopOperation = plan.laptop.operations.at(-1);
+  const laptopPhase = view.laptop?.phase ?? "preview";
+  const laptopSummary = laptopStatusSummary(
+    {
+      phase: laptopPhase,
+      ...(view.laptop?.text === undefined ? {} : { text: view.laptop.text }),
+      archived: view.archived,
+      recoveryPending: view.laptop?.hasRecoveryDuty === true,
+      reopenToCheckInstall,
+      ...(gateIssue === undefined ? {} : { gateIssue }),
+      earlierAttemptFailed:
+        laptopOperation !== undefined && laptopOperation.result?.status !== "committed",
+      ...(laptopOperation === undefined ? {} : { lastStep: laptopOperation.step }),
+      ...(view.laptop?.progress === undefined
+        ? {}
+        : {
+            progress: {
+              active: view.laptop.progress.active,
+              restarting: view.laptop.progress.restarting === true,
+            },
+          }),
+      ...(laptopOperation?.result?.code === undefined ? {} : { code: laptopOperation.result.code }),
+    },
+    messages,
+  );
+  const memberSummaries = choices.flatMap((choice) =>
+    choice.member?.membership === "selected" ? [summaries.get(choice.environmentId)!] : [],
+  );
+  const status = planStatus(
+    {
+      preview: view.preview,
+      archived: view.archived,
+      cancelled: plan.cancelled === true,
+      complete: view.complete,
+      recoveryNeeded:
+        view.archived &&
+        (view.laptop?.hasRecoveryDuty === true || view.rows.some((row) => row.hasRecoveryDuty)),
+    },
+    messages,
+  );
   const summary = view.archived
     ? plan.cancelled === true
-      ? "Scheduling stopped"
+      ? canceledPlanSummary([laptopSummary, ...memberSummaries], messages)
       : lastUpdateLabel(plan.dismissedAt ?? plan.supersededAt ?? plan.createdAt)
     : view.preview
       ? "Laptop first"
       : (gateIssue?.title ?? view.summary);
+  const laptopRunning = {
+    version: snapshot.native.laptop.activeVersion ?? snapshot.desktop?.currentVersion,
+    source: snapshot.native.laptop.activeSource ?? snapshot.desktop?.jones?.installedSource?.sha,
+  };
+  const laptopDetails: TechnicalDetail[] = [
+    { label: gt("Environment ID"), value: laptopId },
+    ...(laptopOperation === undefined
+      ? []
+      : [{ label: gt("Operation ID"), value: laptopOperation.operationId }]),
+    ...(laptopOperation?.result?.code === undefined
+      ? []
+      : [{ label: gt("Status code"), value: laptopOperation.result.code }]),
+    ...buildDetails(laptopRunning, plan.target, gt),
+    {
+      label: gt("Last heard"),
+      value: formatHeard(Date.parse(snapshot.native.laptop.observedAt), gt),
+      copy: false,
+    },
+  ];
+  const canCancelPlan =
+    !editing && !view.archived && !view.preview && snapshot.native.view.cancelPlan === 1;
+  const cancelPlan = () =>
+    void perform("cancel-plan", async () => {
+      if (binding === undefined) throw new Error("Install status is not connected.");
+      const selection = store.historySelection();
+      await readWritableTarget(binding, planTarget);
+      if (
+        !(await binding.services.confirm(
+          "Stop scheduling this plan? Already-issued work may finish. You can check its outcomes and recovery in Install status.",
+        ))
+      )
+        return;
+      await readWritableTarget(binding, planTarget);
+      const result = await requestInstallPlan(
+        {
+          type: "cancel-plan",
+          planId: plan.planId,
+          expectedRevision: plan.revision,
+        },
+        binding,
+      ).catch(() => undefined);
+      await confirmClosedPlan(
+        binding,
+        plan.planId,
+        (closed) =>
+          closed.cancelled === true &&
+          (closed.cancelledFromRevision === undefined ||
+            closed.cancelledFromRevision === plan.revision),
+        result,
+      );
+      if (store.historySelection() === selection) {
+        store.update({ previewSelection: [], error: null });
+        store.open(true, plan.planId);
+      }
+    });
+  const cancelButton = (
+    <Button
+      size={page ? "sm" : "micro"}
+      variant={page ? "outline" : "ghost-muted"}
+      disabled={pending.has("cancel-plan") || view.deskReadOnly}
+      onClick={cancelPlan}
+    >
+      <T>Stop scheduling this plan</T>
+    </Button>
+  );
+  // Each check is the same read a device's own refresh button performs.
+  const refreshAll = () =>
+    void perform("refresh-all", async () => {
+      await performPanelAction("laptop", "check", targetFor("laptop"), binding);
+      for (const choice of choices)
+        if (choice.device !== undefined)
+          await performPanelAction(
+            choice.environmentId,
+            "check",
+            targetFor(choice.environmentId),
+            binding,
+          );
+    });
+  const startEdit = () =>
+    setDraft({
+      planId: plan.planId,
+      revision: plan.revision,
+      selected: new Set(selected),
+    });
+  const doneButton = (
+    <Button
+      variant={page ? "default" : "ghost"}
+      size={page ? "sm" : "micro"}
+      aria-label={gt("Done with update plan")}
+      disabled={pending.has("dismiss")}
+      onClick={() => void perform("dismiss", () => finishPlan(plan.planId, plan.revision, binding))}
+    >
+      <T>Done</T>
+    </Button>
+  );
   const returnToOverview = () => {
     setDetail(null);
     allDevicesButton.current?.focus();
   };
   return (
     <section
-      aria-label="Install status"
+      aria-label={gt("Install status")}
       data-install-status
+      data-install-layout={layout}
       data-plan-id={plan.planId}
       data-plan-preview={view.preview || undefined}
-      className="flex max-h-[min(26rem,45dvh)] min-h-0 shrink-0 flex-col rounded-xl border border-sidebar-border bg-sidebar text-sidebar-foreground"
+      data-plan-state={status.state}
+      className={
+        page
+          ? "flex min-h-0 flex-col gap-4 text-foreground"
+          : "flex max-h-[min(26rem,45dvh)] min-h-0 shrink-0 flex-col rounded-xl border border-sidebar-border bg-sidebar text-sidebar-foreground"
+      }
       onKeyDown={(event) => {
+        // Escape inside a portaled popup closes only that popup.
+        if (!event.currentTarget.contains(event.target as Node)) return;
         if (event.key === "Escape") {
           setDraft(null);
           if (!overview) returnToOverview();
         }
       }}
     >
-      <header
-        className="grid min-h-9 shrink-0 grid-cols-[auto_minmax(0,1fr)_2.5rem_3rem] items-center gap-1 px-2"
-        data-install-header
-      >
-        <h2 className="whitespace-nowrap text-xs font-medium" data-install-title>
-          Install status
-        </h2>
-        <Tooltip>
-          <TooltipTrigger
-            render={<span tabIndex={0} className="truncate text-2xs text-muted-foreground" />}
-          >
-            {summary}
-          </TooltipTrigger>
-          <TooltipPopup>{summary}</TooltipPopup>
-        </Tooltip>
-        <span
-          data-install-done-slot
-          aria-hidden={!complete}
-          inert={!complete}
-          style={{ visibility: complete ? "visible" : "hidden" }}
-          className="flex w-10 justify-end"
+      {page ? (
+        <PageHeader
+          onBack={onBack}
+          badge={
+            <StatusBadge tone={status.tone} data-plan-badge="">
+              {status.label}
+            </StatusBadge>
+          }
+          controls={
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pending.has("refresh-all")}
+                onClick={refreshAll}
+              >
+                <RefreshCwIcon aria-hidden />
+                {pending.has("refresh-all") ? <T>Refreshing…</T> : <T>Refresh all</T>}
+              </Button>
+              {!view.readOnly && !editing ? (
+                <Button variant="outline" size="sm" onClick={startEdit}>
+                  <T>Edit devices</T>
+                </Button>
+              ) : null}
+              {canCancelPlan ? cancelButton : null}
+              {complete ? doneButton : null}
+            </>
+          }
         >
-          <Button
-            variant="ghost"
-            size="micro"
-            aria-label="Done with update plan"
-            disabled={pending.has("dismiss")}
-            onClick={() =>
-              void perform("dismiss", () => finishPlan(plan.planId, plan.revision, binding))
-            }
+          <div className="space-y-1 text-sm text-muted-foreground">
+            <p data-install-summary>{summary}</p>
+            <p className="flex flex-wrap items-center gap-1">
+              <span>
+                {view.preview ? <T>Available build</T> : <T>Target build</T>} ·{" "}
+                <span className="text-foreground">{plan.target.version}</span>
+              </span>
+              <TechnicalDetails
+                label={gt("Technical details for the target build")}
+                details={buildDetails({}, plan.target, gt)}
+              />
+            </p>
+          </div>
+        </PageHeader>
+      ) : (
+        <header
+          className="grid min-h-9 shrink-0 grid-cols-[auto_minmax(0,1fr)_2.5rem_auto] items-center gap-1 px-2"
+          data-install-header
+        >
+          <h2 className="whitespace-nowrap text-xs font-medium" data-install-title>
+            <T>Install status</T>
+          </h2>
+          <span className="flex min-w-0 items-center gap-1">
+            {status.state === "active" ? null : (
+              <StatusBadge tone={status.tone} data-plan-badge="">
+                {status.label}
+              </StatusBadge>
+            )}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span tabIndex={0} className="min-w-0 truncate text-2xs text-muted-foreground" />
+                }
+              >
+                {summary}
+              </TooltipTrigger>
+              <TooltipPopup>{summary}</TooltipPopup>
+            </Tooltip>
+          </span>
+          <span
+            data-install-done-slot
+            aria-hidden={!complete}
+            inert={!complete}
+            style={{ visibility: complete ? "visible" : "hidden" }}
+            className="flex w-10 justify-end"
           >
-            Done
-          </Button>
-        </span>
-        <span className="flex w-12 items-center justify-end">
-          <Button
-            variant="ghost-muted"
-            size="icon-micro"
-            aria-label={snapshot.collapsed ? "Expand Install status" : "Collapse Install status"}
-            aria-expanded={!snapshot.collapsed}
-            data-install-chevron
-            onClick={collapse}
-          >
-            <ChevronDownIcon className={cn("size-3.5", snapshot.collapsed && "-rotate-90")} />
-          </Button>
-          <Button
-            variant="ghost-muted"
-            size="icon-micro"
-            aria-label="Hide Install status"
-            onClick={() => {
-              setDraft(null);
-              setDetail(null);
-              store.update({ open: false });
-            }}
-          >
-            <XIcon className="size-3.5" />
-          </Button>
-        </span>
-      </header>
-      {!snapshot.collapsed ? (
-        <div className="min-h-0 overflow-y-auto overscroll-contain px-1 pb-1" data-install-body>
+            {doneButton}
+          </span>
+          <span className="flex items-center justify-end">
+            {onExpand === undefined ? null : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost-muted"
+                      size="icon-micro"
+                      aria-label={gt("Open Install status full view")}
+                      data-install-expand
+                      onClick={onExpand}
+                    />
+                  }
+                >
+                  <Maximize2Icon className="size-3" />
+                </TooltipTrigger>
+                <TooltipPopup>
+                  <T>Expand install status</T>
+                </TooltipPopup>
+              </Tooltip>
+            )}
+            <Button
+              variant="ghost-muted"
+              size="icon-micro"
+              aria-label={snapshot.collapsed ? "Expand Install status" : "Collapse Install status"}
+              aria-expanded={!snapshot.collapsed}
+              data-install-chevron
+              onClick={collapse}
+            >
+              <ChevronDownIcon className={cn("size-3.5", snapshot.collapsed && "-rotate-90")} />
+            </Button>
+            <Button
+              variant="ghost-muted"
+              size="icon-micro"
+              aria-label="Hide Install status"
+              onClick={() => {
+                setDraft(null);
+                setDetail(null);
+                store.update({ open: false });
+              }}
+            >
+              <XIcon className="size-3.5" />
+            </Button>
+          </span>
+        </header>
+      )}
+      {page || !snapshot.collapsed ? (
+        <div
+          className={page ? "space-y-3" : "min-h-0 overflow-y-auto overscroll-contain px-1 pb-1"}
+          data-install-body
+        >
+          {page && !editing ? (
+            <HistoryNavigation
+              store={store}
+              snapshot={snapshot}
+              binding={binding}
+              preview={view.preview}
+              displayedPlan={plan.planId}
+              page
+            />
+          ) : null}
           {!editing ? (
-            <nav aria-label="Install status views" className="flex flex-wrap gap-0.5 px-1 pb-1">
+            <nav
+              aria-label="Install status views"
+              className={cn("flex flex-wrap gap-0.5", page ? "pb-1" : "px-1 pb-1")}
+            >
               <DeviceViewButton
                 buttonRef={allDevicesButton}
                 label="All"
                 accessibleLabel="All devices"
                 selected={overview}
+                page={page}
                 onClick={() => setDetail(null)}
               />
               <DeviceViewButton
                 label="Laptop"
                 selected={focusedDevice === "laptop"}
+                page={page}
                 onClick={() => setDetail("laptop")}
               />
-              {choices.map(({ environmentId, label }) => (
+              {choices.map(({ environmentId, label, fullLabel }) => (
                 <DeviceViewButton
                   key={environmentId}
                   label={label}
+                  title={fullLabel}
                   selected={focusedDevice === environmentId}
+                  page={page}
                   onClick={() => setDetail(environmentId)}
                 />
               ))}
@@ -498,7 +921,7 @@ function InstallStatusPlan({
               </Button>
             </div>
           ) : null}
-          {overview && !editing ? (
+          {overview && !editing && !page ? (
             <HistoryNavigation
               store={store}
               snapshot={snapshot}
@@ -511,7 +934,7 @@ function InstallStatusPlan({
             <ManualInstallClosure store={store} plan={plan} readOnly={view.readOnly} />
           ) : null}
           {overview || focusedDevice === "laptop" ? (
-            <>
+            <div className={page ? CARD_CLASS : undefined}>
               <button
                 type="button"
                 className={rowClass}
@@ -520,31 +943,21 @@ function InstallStatusPlan({
                 aria-expanded={focusedDevice === "laptop"}
                 aria-label="Laptop update details"
               >
-                <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span>Laptop</span>
-                <span
-                  className={cn(
-                    "ml-auto min-w-0 text-right text-muted-foreground",
-                    overview && "truncate",
-                  )}
-                >
-                  {view.archived && view.laptop?.phase === "preview"
-                    ? "No update recorded"
-                    : view.laptop?.text}
-                  {view.archived && view.laptop?.hasRecoveryDuty ? " · Recovery pending" : null}
-                  {view.laptop?.progress?.active ? (
-                    <>
-                      {" · "}
-                      <Elapsed
-                        since={view.laptop.progress.stepStartedAt}
-                        skewMs={view.laptop.progress.skewMs}
-                      />
-                    </>
+                <span className="flex w-full min-w-0 items-center gap-2">
+                  <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 truncate font-medium">Laptop</span>
+                  <StatusBadge tone={laptopSummary.tone} className="ml-auto" data-row-status="">
+                    {laptopSummary.headline}
+                  </StatusBadge>
+                  {overview && !editing ? (
+                    <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
                   ) : null}
                 </span>
-                {overview && !editing ? (
-                  <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
-                ) : null}
+                <RowDetail
+                  text={laptopSummary.detail}
+                  headline={laptopSummary.headline}
+                  timer={view.laptop?.progress?.active ? view.laptop.progress : undefined}
+                />
               </button>
               {!view.readOnly &&
               !editing &&
@@ -585,27 +998,26 @@ function InstallStatusPlan({
               {focusedDevice === "laptop" ? (
                 <div
                   aria-label="Laptop update status"
-                  className="space-y-1 px-2 pb-2 text-2xs text-muted-foreground"
+                  className={cn(
+                    "space-y-1 px-2 pb-2 text-muted-foreground",
+                    page ? "text-xs" : "text-2xs",
+                  )}
                 >
+                  <DetailHeading
+                    name="Laptop"
+                    details={laptopDetails}
+                    detailsLabel={gt("Technical details for Laptop")}
+                  />
                   {view.laptop?.progress ? <ProgressSteps progress={view.laptop.progress} /> : null}
-                  {view.laptop?.operationId ? (
-                    <OperationId value={view.laptop.operationId} />
-                  ) : null}
-                  {plan.laptop.operations.at(-1)?.result?.code ? (
-                    <p>Code: {plan.laptop.operations.at(-1)!.result!.code}</p>
-                  ) : null}
-                  {plan.laptop.operations.at(-1)?.result?.message ? (
-                    <p>{plan.laptop.operations.at(-1)!.result!.message}</p>
+                  {/* A verified build supersedes an earlier attempt; its message stays in details. */}
+                  {laptopOperation?.result?.message && laptopPhase !== "verified" ? (
+                    <p>{laptopOperation.result.message}</p>
                   ) : null}
                   {view.archived ? (
                     <RunningBuild
-                      version={
-                        snapshot.native.laptop.activeVersion ?? snapshot.desktop?.currentVersion
-                      }
-                      source={
-                        snapshot.native.laptop.activeSource ??
-                        snapshot.desktop?.jones?.installedSource?.sha
-                      }
+                      version={laptopRunning.version}
+                      source={laptopRunning.source}
+                      targetSource={plan.target.sourceSha}
                       fresh={snapshot.native.readOnly === undefined}
                     />
                   ) : gateIssue !== undefined ? (
@@ -705,15 +1117,18 @@ function InstallStatusPlan({
                   ) : null}
                 </div>
               ) : null}
-            </>
+            </div>
           ) : null}
           {overview ? (
             <div
               data-install-gate
-              className="flex min-h-8 items-center gap-1.5 border-t border-dashed border-sidebar-border px-2 text-2xs text-muted-foreground"
+              className={cn(
+                "flex min-h-8 items-center gap-1.5 border-t border-dashed border-sidebar-border px-2 text-muted-foreground",
+                page ? "text-xs" : "text-2xs",
+              )}
             >
               <Clock3Icon className="size-3 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">
+              <span className={cn("min-w-0 flex-1", !page && "truncate")}>
                 {view.archived
                   ? "Scheduling for this plan is closed"
                   : gatePaused
@@ -781,18 +1196,8 @@ function InstallStatusPlan({
                         Cancel
                       </Button>
                     </>
-                  ) : (
-                    <Button
-                      variant="ghost-muted"
-                      size="micro"
-                      onClick={() =>
-                        setDraft({
-                          planId: plan.planId,
-                          revision: plan.revision,
-                          selected: new Set(selected),
-                        })
-                      }
-                    >
+                  ) : page ? null : (
+                    <Button variant="ghost-muted" size="micro" onClick={startEdit}>
                       Edit
                     </Button>
                   )}
@@ -800,40 +1205,27 @@ function InstallStatusPlan({
               ) : null}
             </div>
           ) : null}
-          <ul className="m-0 list-none p-0">
+          <ul
+            className={cn(
+              "m-0 list-none p-0",
+              page && overview && "grid grid-cols-1 gap-2 lg:grid-cols-2",
+            )}
+          >
             {choices.map((choice) => {
-              const { environmentId, label, row, device, attention } = choice;
+              const { environmentId, label, row, device, silent, lineText } = choice;
               if (!overview && focusedDevice !== environmentId) return null;
               const included = selected.has(environmentId) && !(editing && choice.recoveryHeld);
-              const silent =
-                attention.kind === "unreachable" || attention.kind === "restart-silent";
-              const text = editing
+              const rowSummary: StatusSummary = editing
                 ? included
-                  ? "Included"
-                  : "Not in plan"
-                : view.archived && row?.setupUnconfirmed
-                  ? "Setup unconfirmed"
-                  : row?.phase === "not-started" && gateIssue?.phase === "gateClosed"
-                    ? "Not started · queue closed"
-                    : (row?.text ??
-                      (choice.reason === undefined
-                        ? "Not in plan"
-                        : `Can't join · ${choice.reason}`));
-              const lineText =
-                !editing &&
-                silent &&
-                !row?.launcherOutcomeUnconfirmed &&
-                !(view.archived && row?.hasRecoveryDuty) &&
-                row?.attemptText === undefined &&
-                row?.sourceText === undefined
-                  ? attention.text
-                  : text;
+                  ? { tone: "info", headline: gt("Included") }
+                  : // The reason shows below the row, linked to the checkbox.
+                    { tone: "neutral", headline: gt("Not in plan") }
+                : summaries.get(environmentId)!;
               const timer =
                 !editing && !silent && row?.attemptText === undefined && row?.progress?.active
                   ? row.progress
                   : undefined;
               const open = focusedDevice === environmentId;
-              const updated = row?.phase === "done" || row?.phase === "updated-elsewhere";
               const held =
                 row?.phase === "held" ||
                 row?.phase === "unknown" ||
@@ -959,27 +1351,84 @@ function InstallStatusPlan({
               const recoveryDescription = `${descriptionId}-recovery-${environmentId}`;
               const focusedAttempt =
                 view.archived && open && !rowMatchesAttempt && operation !== undefined;
+              const checkboxDisabled =
+                choice.locked || (!included && choice.selection === undefined);
+              const shownSummary: StatusSummary = focusedAttempt
+                ? { tone: "warning", headline: gt("Needs review"), detail: gt("Recovery pending") }
+                : rowSummary;
+              const deviceDetails: TechnicalDetail[] = [
+                { label: gt("Device"), value: choice.fullLabel },
+                { label: gt("Environment ID"), value: environmentId },
+                ...(operationId === undefined
+                  ? []
+                  : [{ label: gt("Operation ID"), value: operationId }]),
+                ...(receipt?.code === undefined
+                  ? []
+                  : [{ label: gt("Status code"), value: receipt.code }]),
+                {
+                  label: gt("Plan membership"),
+                  value:
+                    member === undefined
+                      ? gt("Not in this plan")
+                      : member.membership === "removed"
+                        ? member.operations.length === 0
+                          ? gt("Removed before starting")
+                          : gt("Removed", { $context: "plan membership" })
+                        : gt("Selected", { $context: "plan membership" }),
+                  copy: false,
+                },
+                ...(row === undefined
+                  ? []
+                  : [{ label: gt("Plan step"), value: row.phase, copy: false }]),
+                ...buildDetails(
+                  {
+                    version: device?.observation.state?.currentVersion,
+                    source: device?.observation.state?.installedSource?.sha,
+                  },
+                  plan.target,
+                  gt,
+                ),
+                ...(choice.heardAt === undefined
+                  ? []
+                  : [
+                      {
+                        label: gt("Last heard"),
+                        value: formatHeard(choice.heardAt, gt),
+                        copy: false,
+                      },
+                    ]),
+              ];
               return (
-                <li key={environmentId}>
+                <li
+                  key={environmentId}
+                  className={page && overview ? CARD_CLASS : undefined}
+                  data-device-row={environmentId}
+                >
                   <div className="flex min-w-0 items-center gap-1">
                     {editing ? (
-                      <Checkbox
-                        aria-label={`Include ${label}`}
-                        checked={included}
-                        disabled={choice.locked || (!included && choice.selection === undefined)}
-                        aria-describedby={
-                          choice.reason === undefined
-                            ? undefined
-                            : `${descriptionId}-${environmentId}`
-                        }
-                        className="ml-2"
-                        onCheckedChange={(checked) => {
-                          const next = new Set(selected);
-                          if (checked) next.add(environmentId);
-                          else next.delete(environmentId);
-                          setDraft({ ...draft!, selected: next });
-                        }}
-                      />
+                      <UnavailableAction
+                        reason={checkboxDisabled ? choice.reason : undefined}
+                        label={gt("Include {label}", { label })}
+                        descriptionId={`${descriptionId}-${environmentId}`}
+                      >
+                        <Checkbox
+                          aria-label={gt("Include {label}", { label })}
+                          checked={included}
+                          disabled={checkboxDisabled}
+                          aria-describedby={
+                            choice.reason === undefined
+                              ? undefined
+                              : `${descriptionId}-${environmentId}`
+                          }
+                          className="ml-2"
+                          onCheckedChange={(checked) => {
+                            const next = new Set(selected);
+                            if (checked) next.add(environmentId);
+                            else next.delete(environmentId);
+                            setDraft({ ...draft!, selected: next });
+                          }}
+                        />
+                      </UnavailableAction>
                     ) : null}
                     <Tooltip>
                       <TooltipTrigger
@@ -992,65 +1441,70 @@ function InstallStatusPlan({
                         }
                         aria-label={`${label} update details`}
                         aria-expanded={open}
+                        data-held={(focusedAttempt ? attemptHeld : held) || undefined}
                         onClick={() => {
                           if (editing) setDraft(null);
                           if (open) returnToOverview();
                           else setDetail(environmentId);
                         }}
                       >
-                        {(focusedAttempt ? attemptHeld : held) ? (
-                          <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-warning" />
-                        ) : updated && !editing ? (
-                          <CheckIcon aria-hidden className="size-3 shrink-0 text-success" />
-                        ) : (
+                        <span className="flex w-full min-w-0 items-center gap-2">
                           <span
-                            aria-hidden
-                            data-liveness={choice.liveness.kind}
-                            data-attention={attention.kind}
                             className={cn(
-                              "size-1.5 shrink-0 rounded-full border border-muted-foreground",
-                              !included && "bg-muted-foreground opacity-50",
-                              !editing &&
-                                row?.activeWork !== undefined &&
-                                !silent &&
-                                "border-foreground bg-foreground opacity-100",
-                              silent && "border-warning bg-warning opacity-100",
+                              "min-w-0 truncate font-medium",
+                              !included && "text-muted-foreground",
                             )}
-                          />
-                        )}
-                        <span
-                          className={cn("min-w-0 truncate", !included && "text-muted-foreground")}
-                        >
-                          {label}
-                        </span>
-                        <span
-                          className={cn(
-                            "ml-auto min-w-0 flex-1 text-right text-2xs text-muted-foreground",
-                            !open && "truncate",
-                            silent && "text-warning",
-                          )}
-                          data-row-text
-                        >
-                          {focusedAttempt ? messages(msg("Recovery pending")) : lineText}
-                          {!focusedAttempt && view.archived && row?.hasRecoveryDuty
-                            ? " · Recovery pending"
-                            : null}
-                          {!focusedAttempt && timer !== undefined ? (
-                            <>
-                              {" · "}
-                              <Elapsed since={timer.stepStartedAt} skewMs={timer.skewMs} />
-                            </>
+                          >
+                            {label}
+                          </span>
+                          <StatusBadge
+                            tone={shownSummary.tone}
+                            className="ml-auto"
+                            data-row-status=""
+                            data-liveness={choice.liveness.kind}
+                            data-attention={choice.attention.kind}
+                          >
+                            {shownSummary.headline}
+                          </StatusBadge>
+                          {!open ? (
+                            <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
                           ) : null}
                         </span>
-                        {!open ? (
-                          <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
-                        ) : null}
+                        <RowDetail
+                          text={shownSummary.detail}
+                          headline={shownSummary.headline}
+                          timer={focusedAttempt ? undefined : timer}
+                        />
                       </TooltipTrigger>
                       <TooltipPopup>
-                        {editing && choice.reason !== undefined ? choice.reason : lineText}
+                        {choice.fullLabel} · {shownSummary.headline}
+                        {shownSummary.detail === undefined ? null : ` · ${shownSummary.detail}`}
                       </TooltipPopup>
                     </Tooltip>
                   </div>
+                  {!editing && choice.recoveryHeld ? (
+                    <div className="px-2 pb-1 text-2xs text-muted-foreground">
+                      {choice.recoveryPlanId === undefined ? (
+                        <p>
+                          <T>Open Recovery history above to review the older update.</T>
+                        </p>
+                      ) : (
+                        <Button
+                          variant="link"
+                          size="micro"
+                          data-recovery-jump
+                          onClick={() => {
+                            store.update({ error: null });
+                            store.open(true, choice.recoveryPlanId, environmentId);
+                          }}
+                        >
+                          <T>
+                            Review <Var>{label}</Var> in Recovery history
+                          </T>
+                        </Button>
+                      )}
+                    </div>
+                  ) : null}
                   {overview && timer !== undefined && timer.steps.length > 0 ? (
                     <div
                       role="progressbar"
@@ -1059,7 +1513,7 @@ function InstallStatusPlan({
                       aria-valuemax={timer.steps.length}
                       aria-valuenow={timer.steps.filter((step) => step.status === "done").length}
                       aria-valuetext={`Step ${timer.stepIndex} of ${timer.stepCount}: ${timer.stepLabel}`}
-                      className="mx-3 mb-1 ml-7 flex h-0.5 gap-0.5"
+                      className="mx-3 mb-1 flex h-0.5 gap-0.5"
                     >
                       {timer.steps.map((step) => (
                         <span
@@ -1067,25 +1521,26 @@ function InstallStatusPlan({
                           className={cn(
                             "flex-1 rounded-full bg-sidebar-border",
                             step.status === "done" && "bg-muted-foreground",
-                            step.status === "current" && "bg-info/80",
+                            step.status === "current" && "bg-warning/80",
                           )}
                         />
                       ))}
                     </div>
                   ) : null}
-                  {!editing && (attention.kind === "quiet" || attention.kind === "stalled") ? (
+                  {!editing &&
+                  (choice.attention.kind === "quiet" || choice.attention.kind === "stalled") ? (
                     <p
                       className="flex items-center gap-1 px-3 pb-1 text-2xs text-muted-foreground"
                       role="status"
-                      data-attention-line={attention.kind}
+                      data-attention-line={choice.attention.kind}
                     >
-                      {attention.kind === "stalled" ? (
+                      {choice.attention.kind === "stalled" ? (
                         <TriangleAlertIcon className="size-3 shrink-0 text-warning/70" />
                       ) : null}
-                      {attention.text}
+                      {choice.attention.text}
                     </p>
                   ) : null}
-                  {!editing && row?.sourceText ? (
+                  {!editing && row?.sourceText && shownSummary.tone !== "success" ? (
                     <p className="px-3 pb-1 text-2xs text-muted-foreground">{row.sourceText}</p>
                   ) : null}
                   {editing && choice.reason !== undefined ? (
@@ -1098,9 +1553,17 @@ function InstallStatusPlan({
                   ) : null}
                   {open ? (
                     <div
-                      className="space-y-1 px-3 pb-2 text-2xs text-muted-foreground"
+                      className={cn(
+                        "space-y-1 px-3 pb-2 text-muted-foreground",
+                        page ? "text-xs" : "text-2xs",
+                      )}
                       aria-label={`${label} update status`}
                     >
+                      <DetailHeading
+                        name={choice.fullLabel}
+                        details={deviceDetails}
+                        detailsLabel={gt("Technical details for {label}", { label })}
+                      />
                       {outstanding.length > 1 && operationId !== undefined ? (
                         <label className="block">
                           <T>Update attempt</T>
@@ -1132,17 +1595,21 @@ function InstallStatusPlan({
                       {rowMatchesAttempt && row?.progress ? (
                         <ProgressSteps progress={row.progress} />
                       ) : null}
-                      {rowMatchesAttempt && row?.attemptText ? <p>{row.attemptText}</p> : null}
+                      {rowMatchesAttempt && row?.attemptText ? (
+                        <p>{withoutStatusCode(row.attemptText, row.code)}</p>
+                      ) : null}
                       {view.archived ? (
                         <RunningBuild
                           version={device?.observation.state?.currentVersion}
                           source={device?.observation.state?.installedSource?.sha}
+                          targetSource={plan.target.sourceSha}
                           fresh={device?.observation.freshness === "fresh"}
                         />
                       ) : null}
                       {rowMatchesAttempt &&
                       row?.queueReason !== undefined &&
-                      row.queueReason !== lineText ? (
+                      row.queueReason !== lineText &&
+                      row.queueReason !== rowSummary.detail ? (
                         <p>{row.queueReason}</p>
                       ) : null}
                       {device?.observation.freshness !== "fresh" ? (
@@ -1150,8 +1617,6 @@ function InstallStatusPlan({
                       ) : null}
                       {choice.checkLine === undefined ? null : <p>{choice.checkLine}</p>}
                       {device === undefined ? null : <HeardAgo at={choice.heardAt} />}
-                      {operationId !== undefined ? <OperationId value={operationId} /> : null}
-                      {receipt?.code ? <p>Code: {receipt.code}</p> : null}
                       {receiptMessage ? <p>{receiptMessage}</p> : null}
                       {routeMessage ? <p>{routeMessage}</p> : null}
                       {operation !== undefined && operationHasUnverifiedUnsupported(operation) ? (
@@ -1212,75 +1677,89 @@ function InstallStatusPlan({
                       {!view.readOnly || view.archived || view.deskReadOnly ? (
                         <div className="flex flex-wrap gap-1">
                           {inspectKey !== null && cleanupTarget !== undefined && canInspect ? (
-                            <Button
-                              variant="outline"
-                              size="micro"
-                              disabled={pending.has(inspectKey) || cleanupReason !== undefined}
-                              aria-describedby={
-                                cleanupReason === undefined
-                                  ? undefined
-                                  : `${recoveryDescription}-cleanup`
-                              }
-                              onClick={() =>
-                                void perform(inspectKey, async () => {
-                                  setCleanupInspection(null);
-                                  const inspection = await inspectPanelCleanup(
-                                    cleanupTarget,
-                                    binding,
-                                  );
-                                  setCleanupInspection({ key: inspectKey, inspection });
-                                })
-                              }
+                            <UnavailableAction
+                              reason={cleanupReason}
+                              label={gt("Inspect cleanup")}
+                              descriptionId={`${recoveryDescription}-cleanup`}
                             >
-                              {pending.has(inspectKey) ? "Inspecting cleanup…" : "Inspect cleanup"}
-                            </Button>
+                              <Button
+                                variant="outline"
+                                size="micro"
+                                disabled={pending.has(inspectKey) || cleanupReason !== undefined}
+                                aria-describedby={
+                                  cleanupReason === undefined
+                                    ? undefined
+                                    : `${recoveryDescription}-cleanup`
+                                }
+                                onClick={() =>
+                                  void perform(inspectKey, async () => {
+                                    setCleanupInspection(null);
+                                    const inspection = await inspectPanelCleanup(
+                                      cleanupTarget,
+                                      binding,
+                                    );
+                                    setCleanupInspection({ key: inspectKey, inspection });
+                                  })
+                                }
+                              >
+                                {pending.has(inspectKey)
+                                  ? "Inspecting cleanup…"
+                                  : "Inspect cleanup"}
+                              </Button>
+                            </UnavailableAction>
                           ) : null}
                           {inspectKey !== null &&
                           attemptCleanup !== undefined &&
                           cleanupTarget !== undefined &&
                           canInspect &&
                           cleanup?.inspection.recoveryToken !== undefined ? (
-                            <Button
-                              variant="outline"
-                              size="micro"
-                              disabled={pending.has(inspectKey) || cleanupReason !== undefined}
-                              aria-describedby={
-                                cleanupReason === undefined
-                                  ? undefined
-                                  : `${recoveryDescription}-cleanup`
-                              }
-                              onClick={() => {
-                                const token = cleanup.inspection.recoveryToken;
-                                if (token === undefined) return;
-                                void perform(inspectKey, async () => {
-                                  const recovery = await recoverPanelCleanup(
-                                    cleanupTarget,
-                                    attemptCleanup.receipt,
-                                    token,
-                                    binding,
-                                  );
-                                  if (recovery !== "cancelled") {
-                                    setCleanupInspection({
-                                      key: inspectKey,
-                                      inspection: { status: "eligible" },
-                                      recovery,
-                                    });
-                                    if (
-                                      recovery !== "unproved" &&
-                                      installPlanServices() === binding
-                                    )
-                                      store.update({
-                                        error:
-                                          recovery === "released"
-                                            ? "The host released the cleanup hold. The exact receipt is saved in this plan."
-                                            : "The host released the cleanup hold. Saving the exact receipt in this plan is unconfirmed.",
-                                      });
-                                  }
-                                });
-                              }}
+                            <UnavailableAction
+                              reason={cleanupReason}
+                              label={gt("Recover cleanup")}
+                              descriptionId={`${recoveryDescription}-cleanup`}
                             >
-                              Recover cleanup
-                            </Button>
+                              <Button
+                                variant="outline"
+                                size="micro"
+                                disabled={pending.has(inspectKey) || cleanupReason !== undefined}
+                                aria-describedby={
+                                  cleanupReason === undefined
+                                    ? undefined
+                                    : `${recoveryDescription}-cleanup`
+                                }
+                                onClick={() => {
+                                  const token = cleanup.inspection.recoveryToken;
+                                  if (token === undefined) return;
+                                  void perform(inspectKey, async () => {
+                                    const recovery = await recoverPanelCleanup(
+                                      cleanupTarget,
+                                      attemptCleanup.receipt,
+                                      token,
+                                      binding,
+                                    );
+                                    if (recovery !== "cancelled") {
+                                      setCleanupInspection({
+                                        key: inspectKey,
+                                        inspection: { status: "eligible" },
+                                        recovery,
+                                      });
+                                      if (
+                                        recovery !== "unproved" &&
+                                        installPlanServices() === binding
+                                      )
+                                        store.update({
+                                          error:
+                                            recovery === "released"
+                                              ? "The host released the cleanup hold. The exact receipt is saved in this plan."
+                                              : "The host released the cleanup hold. Saving the exact receipt in this plan is unconfirmed.",
+                                        });
+                                    }
+                                  });
+                                }}
+                              >
+                                <T>Recover cleanup</T>
+                              </Button>
+                            </UnavailableAction>
                           ) : null}
                           {row?.actions.remove ? (
                             <Button
@@ -1315,72 +1794,96 @@ function InstallStatusPlan({
                             </Button>
                           ) : null}
                           {stopAvailable && operationId !== undefined ? (
-                            <Button
-                              variant="outline"
-                              size="micro"
-                              disabled={
-                                pending.has(`${environmentId}:stop`) || stopReason !== undefined
-                              }
-                              aria-describedby={
-                                stopReason !== undefined ? `${recoveryDescription}-stop` : undefined
-                              }
-                              onClick={() => stop("device", environmentId, operationId)}
+                            <UnavailableAction
+                              reason={stopReason}
+                              label={gt("Stop download on {label}", { label })}
+                              descriptionId={`${recoveryDescription}-stop`}
                             >
-                              {pending.has(`${environmentId}:stop`)
-                                ? "Requesting stop…"
-                                : `Stop download on ${label}`}
-                            </Button>
+                              <Button
+                                variant="outline"
+                                size="micro"
+                                disabled={
+                                  pending.has(`${environmentId}:stop`) || stopReason !== undefined
+                                }
+                                aria-describedby={
+                                  stopReason !== undefined
+                                    ? `${recoveryDescription}-stop`
+                                    : undefined
+                                }
+                                onClick={() => stop("device", environmentId, operationId)}
+                              >
+                                {pending.has(`${environmentId}:stop`)
+                                  ? "Requesting stop…"
+                                  : `Stop download on ${label}`}
+                              </Button>
+                            </UnavailableAction>
                           ) : null}
                           {fenceArchived && operationId !== undefined ? (
-                            <Button
-                              variant="outline"
-                              size="micro"
-                              disabled={
-                                fenceReason !== undefined || pending.has(`${environmentId}:fence`)
+                            <UnavailableAction
+                              reason={fenceReason}
+                              label={
+                                setupUnconfirmed ? "Fence original setup" : "Fence original request"
                               }
-                              aria-describedby={
-                                fenceReason === undefined
-                                  ? undefined
-                                  : `${recoveryDescription}-fence`
-                              }
-                              onClick={() =>
-                                void perform(`${environmentId}:fence`, () =>
-                                  fencePanelOperation(
-                                    { ...planTarget, archived: true, environmentId, operationId },
-                                    binding,
-                                  ),
-                                )
-                              }
+                              descriptionId={`${recoveryDescription}-fence`}
                             >
-                              {setupUnconfirmed ? "Fence original setup" : "Fence original request"}
-                            </Button>
+                              <Button
+                                variant="outline"
+                                size="micro"
+                                disabled={
+                                  fenceReason !== undefined || pending.has(`${environmentId}:fence`)
+                                }
+                                aria-describedby={
+                                  fenceReason === undefined
+                                    ? undefined
+                                    : `${recoveryDescription}-fence`
+                                }
+                                onClick={() =>
+                                  void perform(`${environmentId}:fence`, () =>
+                                    fencePanelOperation(
+                                      { ...planTarget, archived: true, environmentId, operationId },
+                                      binding,
+                                    ),
+                                  )
+                                }
+                              >
+                                {setupUnconfirmed
+                                  ? gt("Fence original setup")
+                                  : gt("Fence original request")}
+                              </Button>
+                            </UnavailableAction>
                           ) : null}
                           {((!view.archived && row?.actions.abandon) || resumeArchived) &&
                           abandonTarget !== undefined ? (
-                            <Button
-                              variant="outline"
-                              size="micro"
-                              disabled={
-                                pending.has(`${environmentId}:abandon`) ||
-                                (view.archived && recoveryReason !== undefined)
-                              }
-                              aria-describedby={
-                                view.archived && recoveryReason !== undefined
-                                  ? recoveryDescription
-                                  : undefined
-                              }
-                              onClick={() =>
-                                void perform(`${environmentId}:abandon`, () =>
-                                  abandonDevice(abandonTarget, binding),
-                                )
-                              }
+                            <UnavailableAction
+                              reason={view.archived ? recoveryReason : undefined}
+                              label={abandonTarget.resume ? "Resume abandonment" : "Abandon update"}
+                              descriptionId={recoveryDescription}
                             >
-                              {pending.has(`${environmentId}:abandon`)
-                                ? "Abandoning update…"
-                                : abandonTarget.resume
-                                  ? "Resume abandonment"
-                                  : "Abandon update"}
-                            </Button>
+                              <Button
+                                variant="outline"
+                                size="micro"
+                                disabled={
+                                  pending.has(`${environmentId}:abandon`) ||
+                                  (view.archived && recoveryReason !== undefined)
+                                }
+                                aria-describedby={
+                                  view.archived && recoveryReason !== undefined
+                                    ? recoveryDescription
+                                    : undefined
+                                }
+                                onClick={() =>
+                                  void perform(`${environmentId}:abandon`, () =>
+                                    abandonDevice(abandonTarget, binding),
+                                  )
+                                }
+                              >
+                                {pending.has(`${environmentId}:abandon`)
+                                  ? "Abandoning update…"
+                                  : abandonTarget.resume
+                                    ? gt("Resume abandonment")
+                                    : gt("Abandon update")}
+                              </Button>
+                            </UnavailableAction>
                           ) : null}
                           {row?.actions.end ? (
                             <Button
@@ -1424,60 +1927,26 @@ function InstallStatusPlan({
                           </Button>
                         </div>
                       ) : null}
+                      <RecoveryHelp
+                        setupCheck={setupUnconfirmed}
+                        outcomeCheck={
+                          !setupUnconfirmed &&
+                          (attemptHeld ||
+                            launcherUnconfirmed ||
+                            (view.archived && operationId !== undefined))
+                        }
+                        fence={fenceArchived && operationId !== undefined}
+                        cleanup={inspectKey !== null && cleanupTarget !== undefined && canInspect}
+                      />
                     </div>
                   ) : null}
                 </li>
               );
             })}
           </ul>
-          {!editing &&
-          !view.archived &&
-          !view.preview &&
-          snapshot.native.view.cancelPlan === 1 &&
-          (overview || focusedDevice === "laptop") ? (
+          {canCancelPlan && !page && (overview || focusedDevice === "laptop") ? (
             <div className="border-t border-dashed border-sidebar-border px-2 py-1">
-              <Button
-                size="micro"
-                variant="ghost-muted"
-                disabled={pending.has("cancel-plan") || view.deskReadOnly}
-                onClick={() =>
-                  void perform("cancel-plan", async () => {
-                    if (binding === undefined) throw new Error("Install status is not connected.");
-                    const selection = store.historySelection();
-                    await readWritableTarget(binding, planTarget);
-                    if (
-                      !(await binding.services.confirm(
-                        "Stop scheduling this plan? Already-issued work may finish. You can check its outcomes and recovery in Install status.",
-                      ))
-                    )
-                      return;
-                    await readWritableTarget(binding, planTarget);
-                    const result = await requestInstallPlan(
-                      {
-                        type: "cancel-plan",
-                        planId: plan.planId,
-                        expectedRevision: plan.revision,
-                      },
-                      binding,
-                    ).catch(() => undefined);
-                    await confirmClosedPlan(
-                      binding,
-                      plan.planId,
-                      (closed) =>
-                        closed.cancelled === true &&
-                        (closed.cancelledFromRevision === undefined ||
-                          closed.cancelledFromRevision === plan.revision),
-                      result,
-                    );
-                    if (store.historySelection() === selection) {
-                      store.update({ previewSelection: [], error: null });
-                      store.open(true, plan.planId);
-                    }
-                  })
-                }
-              >
-                Stop scheduling this plan
-              </Button>
+              {cancelButton}
             </div>
           ) : null}
           {snapshot.error || snapshot.native.readOnly || snapshot.nativeRefusal ? (
@@ -1497,13 +1966,16 @@ function HistoryNavigation({
   binding,
   displayedPlan,
   preview,
+  page = false,
 }: {
   readonly store: InstallStatusStore;
   readonly snapshot: InstallStatusSnapshot;
   readonly binding: InstallPlanBinding | undefined;
   readonly displayedPlan?: string;
   readonly preview: boolean;
+  readonly page?: boolean;
 }) {
+  const gt = useGT();
   const [checking, setChecking] = useState<string | null>(null);
   const { native, desktop, showLast } = snapshot;
   if (native === null) return null;
@@ -1514,6 +1986,7 @@ function HistoryNavigation({
   const otherPlan =
     native.current !== null ? native.current.planId !== displayedPlan : canPreview && !preview;
   if (
+    !page &&
     !otherPlan &&
     (last === null || last.planId === displayedPlan) &&
     history.length === 0 &&
@@ -1524,30 +1997,70 @@ function HistoryNavigation({
     store.update({ error: null });
     store.open(planId !== undefined, planId);
   };
+  const currentLabel = native.current !== null ? "Current update" : "Available update";
+  const hasCurrent = native.current !== null || canPreview;
+  const lastShown = last !== null && last.planId === displayedPlan;
+  const recoveryShown = history.some((entry) => entry.planId === displayedPlan);
   return (
     <div
-      className="space-y-1 px-2 pb-1 text-2xs text-muted-foreground"
+      className={cn("space-y-1 text-muted-foreground", page ? "text-xs" : "px-2 pb-1 text-2xs")}
       aria-label="Update plan history"
     >
-      {showLast && otherPlan ? (
-        <Button variant="ghost-muted" size="micro" onClick={() => select()}>
-          {native.current !== null ? "Back to current update" : "Back to available update"}
-        </Button>
-      ) : null}
-      {last !== null && last.planId !== displayedPlan ? (
-        <Button variant="ghost-muted" size="micro" onClick={() => select(last.planId)}>
-          Last update
-        </Button>
-      ) : null}
+      {page ? (
+        <nav aria-label={gt("Update plans")} className="flex flex-wrap items-center gap-1">
+          {hasCurrent ? (
+            <ViewTab
+              label={currentLabel}
+              selected={!showLast && !lastShown && !recoveryShown}
+              page
+              onClick={() => select()}
+            />
+          ) : null}
+          {last !== null ? (
+            <ViewTab
+              label={gt("Last update")}
+              selected={lastShown && showLast}
+              page
+              badge={last.cancelled === true ? gt("Canceled") : undefined}
+              onClick={() => select(last.planId)}
+            />
+          ) : null}
+        </nav>
+      ) : (
+        <>
+          {showLast && otherPlan ? (
+            <Button variant="ghost-muted" size="micro" onClick={() => select()}>
+              {native.current !== null ? "Back to current update" : "Back to available update"}
+            </Button>
+          ) : null}
+          {last !== null && last.planId !== displayedPlan ? (
+            <Button variant="ghost-muted" size="micro" onClick={() => select(last.planId)}>
+              <T>Last update</T>
+              {last.cancelled === true ? (
+                <StatusBadge tone="warning" className="ml-1">
+                  <T>Canceled</T>
+                </StatusBadge>
+              ) : null}
+            </Button>
+          ) : null}
+        </>
+      )}
       {history.length > 0 ? (
-        <details className="space-y-1">
+        <details className="space-y-1" open={page || recoveryShown || undefined}>
           <summary className="cursor-pointer rounded-sm px-1 focus-visible:outline-2 focus-visible:outline-ring">
             Recovery history
           </summary>
           {history.map((entry) => {
             const pending = [
               ...(entry.pendingLaptop ? ["Laptop"] : []),
-              ...entry.pendingDevices.map((device) => device.label),
+              ...[
+                ...installDeviceNames(
+                  entry.pendingDevices.map((device) => ({
+                    key: device.environmentId,
+                    label: device.label,
+                  })),
+                ).values(),
+              ].map((name) => name.short),
             ];
             return (
               <Button
@@ -1557,10 +2070,14 @@ function HistoryNavigation({
                 className="h-auto w-full justify-start whitespace-normal text-left"
                 aria-label={`Recovery for ${entry.targetVersion}`}
                 aria-pressed={displayedPlan === entry.planId}
+                data-recovery-entry={entry.planId}
                 onClick={() => select(entry.planId)}
               >
                 <span>
-                  {entry.targetVersion} · {pending.join(", ")}
+                  {lastUpdateLabel(entry.closedAt).replace(/^Last update/, "Update")} ·{" "}
+                  {pending.length === 0
+                    ? gt("nothing pending")
+                    : gt("needs review on {devices}", { devices: pending.join(", ") })}
                 </span>
               </Button>
             );
@@ -1568,24 +2085,46 @@ function HistoryNavigation({
         </details>
       ) : null}
       {orphans.length > 0 ? (
-        <details className="space-y-1">
+        <details className="space-y-1" open={page || undefined}>
           <summary className="cursor-pointer rounded-sm px-1 focus-visible:outline-2 focus-visible:outline-ring">
             Recovery for commands from missing plans
           </summary>
           {orphans.map((entry) => {
             const id = entry.command.commandId;
+            const device = snapshot.devices.find(
+              ({ environmentId }) => environmentId === entry.command.environmentId,
+            );
             const label =
-              snapshot.devices.find(
-                ({ environmentId }) => environmentId === entry.command.environmentId,
-              )?.label ?? entry.command.environmentId;
+              device === undefined
+                ? entry.command.environmentId
+                : installDeviceNames([{ key: 0, label: device.label }]).get(0)!.short;
             const checkable =
               native.view.orphanRecovery === 1 && orphanReceiptCheck(entry) !== undefined;
             return (
               <div key={id} className="space-y-1 px-1">
-                <p>
-                  {label} · {entry.command.action} · {entry.command.targetSource.slice(0, 7)}
+                <p className="flex items-center gap-1">
+                  <span>
+                    <T>
+                      <Var>{label}</Var> · <Var>{entry.command.action}</Var> request from a plan
+                      that no longer exists
+                    </T>
+                  </span>
+                  <TechnicalDetails
+                    label={gt("Technical details for the {label} {action} request", {
+                      label,
+                      action: entry.command.action,
+                    })}
+                    details={[
+                      { label: gt("Operation ID"), value: entry.operationId ?? id },
+                      { label: gt("Command ID"), value: id },
+                      { label: gt("Environment ID"), value: entry.command.environmentId },
+                      { label: gt("Target source"), value: entry.command.targetSource },
+                      ...(entry.code === undefined
+                        ? []
+                        : [{ label: gt("Status code"), value: entry.code }]),
+                    ]}
+                  />
                 </p>
-                <OperationId value={entry.operationId ?? id} />
                 {checkable ? (
                   <Button
                     variant="ghost-muted"
@@ -1627,21 +2166,165 @@ function HistoryNavigation({
   );
 }
 
+/** The running build in plain words; exact versions and sources stay in technical details. */
 function RunningBuild({
   version,
   source,
+  targetSource,
   fresh,
 }: {
   readonly version: string | undefined;
   readonly source: string | undefined;
+  readonly targetSource: string;
   readonly fresh: boolean;
 }) {
-  if (version === undefined) return <p>Running build unverified</p>;
+  if (version === undefined)
+    return (
+      <p data-running-build="unverified">
+        <T>Running build unverified</T>
+      </p>
+    );
+  const currency = buildCurrency(source, targetSource);
   return (
-    <p>
-      {fresh ? "Running build" : "Last reported running build"}: {version}
-      {source === undefined ? "" : ` (${source.slice(0, 7)})`}
+    <p data-running-build={currency}>
+      {currency === "current" ? (
+        fresh ? (
+          <T>Running this update's build</T>
+        ) : (
+          <T>Last reported running this update's build</T>
+        )
+      ) : currency === "behind" ? (
+        fresh ? (
+          <T>Running a different build</T>
+        ) : (
+          <T>Last reported running a different build</T>
+        )
+      ) : fresh ? (
+        <T>Running a build that couldn't be compared</T>
+      ) : (
+        <T>Last reported running a build that couldn't be compared</T>
+      )}
     </p>
+  );
+}
+
+const CARD_CLASS = "rounded-lg border border-border bg-card p-1";
+
+/** Exact builds for technical details: what runs now and what the plan targets. */
+function buildDetails(
+  running: { readonly version?: string | undefined; readonly source?: string | undefined },
+  target: JonesInstallPlan["target"],
+  gt: ReturnType<typeof useGT>,
+): TechnicalDetail[] {
+  return [
+    ...(running.version === undefined
+      ? []
+      : [{ label: gt("Running build"), value: running.version }]),
+    ...(running.source === undefined
+      ? []
+      : [{ label: gt("Running source"), value: running.source }]),
+    { label: gt("Target build"), value: target.version },
+    { label: gt("Target source"), value: target.sourceSha },
+  ];
+}
+
+function formatHeard(at: number, gt: ReturnType<typeof useGT>) {
+  return Number.isFinite(at)
+    ? new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit",
+      }).format(new Date(at))
+    : gt("Unknown", { $context: "time last heard" });
+}
+
+/** The second line of a row: plain context and, while a step runs, its timer. */
+function RowDetail({
+  text,
+  headline,
+  timer,
+}: {
+  readonly text: string | undefined;
+  readonly headline: string;
+  readonly timer: { readonly stepStartedAt: number; readonly skewMs: number } | undefined;
+}) {
+  // A detail that only repeats the status word adds nothing next to its badge.
+  const shown =
+    text !== undefined && text.replace(/[….]+$/, "").toLowerCase() !== headline.toLowerCase()
+      ? text
+      : undefined;
+  if (shown === undefined && timer === undefined) return null;
+  return (
+    <span className="block w-full text-2xs text-muted-foreground" data-row-text>
+      {shown}
+      {shown !== undefined && timer !== undefined ? " · " : null}
+      {timer === undefined ? null : <Elapsed since={timer.stepStartedAt} skewMs={timer.skewMs} />}
+    </span>
+  );
+}
+
+/** The device's full name with its technical details beside it. */
+function DetailHeading({
+  name,
+  details,
+  detailsLabel,
+}: {
+  readonly name: string;
+  readonly details: readonly TechnicalDetail[];
+  readonly detailsLabel: string;
+}) {
+  return (
+    <p className="flex items-center gap-1" data-detail-heading>
+      <span className="min-w-0 text-foreground wrap-anywhere">{name}</span>
+      <TechnicalDetails label={detailsLabel} details={details} />
+    </p>
+  );
+}
+
+/** What each recovery check does, in plain words, for the actions shown above it. */
+function RecoveryHelp({
+  setupCheck,
+  outcomeCheck,
+  fence,
+  cleanup,
+}: {
+  readonly setupCheck: boolean;
+  readonly outcomeCheck: boolean;
+  readonly fence: boolean;
+  readonly cleanup: boolean;
+}) {
+  const lines = [
+    ...(setupCheck
+      ? [
+          "Check setup status asks the device whether it received this update setup. It changes nothing.",
+        ]
+      : []),
+    ...(outcomeCheck
+      ? [
+          "Check update outcome reads what the device recorded for this attempt. It changes nothing.",
+        ]
+      : []),
+    ...(fence
+      ? [
+          "Fencing blocks the original request on the device, so a delayed copy can never start this update later.",
+        ]
+      : []),
+    ...(cleanup
+      ? [
+          "Inspect cleanup looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.",
+        ]
+      : []),
+  ];
+  if (lines.length === 0) return null;
+  return (
+    <ul className="m-0 list-none space-y-0.5 p-0 text-muted-foreground/90" data-recovery-help>
+      {lines.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -1649,43 +2332,81 @@ function DeviceViewButton({
   buttonRef,
   label,
   accessibleLabel = label,
+  title = accessibleLabel,
   selected,
+  page,
   onClick,
 }: {
   readonly buttonRef?: Ref<HTMLButtonElement>;
   readonly label: string;
   readonly accessibleLabel?: string;
+  readonly title?: string;
   readonly selected: boolean;
+  readonly page: boolean;
   readonly onClick: () => void;
 }) {
   return (
-    <span className="grid min-w-0 max-w-24 grid-cols-[minmax(0,1fr)]">
-      <Button
-        ref={buttonRef}
-        variant={selected ? "secondary" : "ghost-muted"}
-        size="micro"
-        aria-label={accessibleLabel}
-        aria-pressed={selected}
-        title={accessibleLabel}
-        onClick={onClick}
-      >
-        <span className="min-w-0 truncate">{label}</span>
-      </Button>
-    </span>
+    <ViewTab
+      buttonRef={buttonRef}
+      label={label}
+      accessibleLabel={accessibleLabel}
+      title={title}
+      selected={selected}
+      page={page}
+      onClick={onClick}
+    />
   );
 }
 
-function OperationId({ value }: { readonly value: string }) {
+/**
+ * One view switch. Only the selected tab is filled; others change text color on hover, so two
+ * tabs never look selected at once.
+ */
+function ViewTab({
+  buttonRef,
+  label,
+  accessibleLabel = label,
+  title = accessibleLabel,
+  selected,
+  page,
+  badge,
+  onClick,
+}: {
+  readonly buttonRef?: Ref<HTMLButtonElement> | undefined;
+  readonly label: string;
+  readonly accessibleLabel?: string;
+  readonly title?: string;
+  readonly selected: boolean;
+  readonly page: boolean;
+  readonly badge?: string | undefined;
+  readonly onClick: () => void;
+}) {
+  const tab = (
+    <button
+      ref={buttonRef}
+      type="button"
+      aria-label={accessibleLabel}
+      aria-pressed={selected}
+      data-selected={selected || undefined}
+      onClick={onClick}
+      className={cn(
+        "inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 whitespace-nowrap rounded-sm border font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        page ? "h-7 px-2.5 text-xs" : "h-5 px-1.5 text-2xs",
+        selected
+          ? "border-border bg-background text-foreground shadow-xs/5"
+          : "border-transparent bg-transparent text-muted-foreground hover:text-foreground",
+      )}
+    >
+      <span className="min-w-0 truncate">{label}</span>
+      {badge === undefined ? null : <StatusBadge tone="warning">{badge}</StatusBadge>}
+    </button>
+  );
+  // A tooltip names the full device only when the tab shows a shorter name.
+  if (title === label) return tab;
   return (
-    <label className="block">
-      Operation{" "}
-      <input
-        aria-label="Operation ID"
-        readOnly
-        value={value}
-        className="w-full select-all rounded border border-sidebar-border bg-transparent px-1 font-mono text-3xs"
-        onFocus={(event) => event.currentTarget.select()}
-      />
-    </label>
+    <Tooltip>
+      <TooltipTrigger render={tab} />
+      <TooltipPopup>{title}</TooltipPopup>
+    </Tooltip>
   );
 }

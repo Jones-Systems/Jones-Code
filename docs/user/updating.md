@@ -23,6 +23,15 @@ review and confirmation. A machine that cannot participate shows the reason.
 Enrolled hosts receive this plan's build only through plan selection; enrollment
 alone does not include them.
 
+Each machine shows one status, such as **Up to date**, **Updated**, **Lagging
+behind** or **Needs review**. Operation IDs, codes and exact builds are under the
+info button beside a machine's name, with copy buttons. Choose the expand button
+in the panel header to open Install status as a full page, with tabs for the
+current and last update and Recovery history below them. **Back to thread**
+returns to the thread you were viewing. When an earlier plan still holds a
+machine, its **Review … in Recovery history** link opens that plan with the
+machine's details showing.
+
 Use **Edit** to change your selection. You can leave Edit with **Cancel** or
 open a device to see its recovery actions. A device with work in progress or
 a staged build needs attention before you remove it. **Stop update** ends plan
