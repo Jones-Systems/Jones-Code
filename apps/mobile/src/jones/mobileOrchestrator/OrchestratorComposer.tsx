@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   AuthOrchestrationOperateScope,
@@ -111,6 +112,7 @@ import {
   orchestratorRecoveryDraftKey,
   orchestratorRequest,
   recoverOrchestratorDraft,
+  type AnswerReply,
   UNASSIGNED_ORCHESTRATOR_DRAFT,
 } from "./draft";
 import { editSavedOrchestratorRequest, storeOrchestratorRequest } from "./draftSubmission";
@@ -139,6 +141,11 @@ export function OrchestratorComposer(props: {
   readonly keepStatusMounted: boolean;
   /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
   readonly coveredHeight: number;
+  readonly answerReplyDraftKey?: string | undefined;
+  readonly focusRequest?: { readonly draftKey: string } | null;
+  readonly onOpenReply?: (reply: AnswerReply) => void;
+  readonly onRemoveReply?: () => void;
+  readonly onOpenOrdinaryDraft?: () => void;
   /** Shown above the dispatcher row. */
   readonly leading?: ReactNode;
   /** More status rows, shown between the dispatcher's state and its latest receipt. */
@@ -161,6 +168,7 @@ export function OrchestratorComposer(props: {
   const recoveryDraftKey = dispatcherRef ? orchestratorRecoveryDraftKey(dispatcherRef) : null;
   const recoveryDraft = useComposerDraft(recoveryDraftKey);
   const continuingUnknown =
+    props.answerReplyDraftKey === undefined &&
     recoveryDraftKey !== null &&
     (recoveryDraft.text !== "" ||
       recoveryDraft.attachments.length > 0 ||
@@ -169,13 +177,16 @@ export function OrchestratorComposer(props: {
     dispatcherRef,
     !props.hidden || props.keepStatusMounted,
   );
-  const draftKey = continuingUnknown ? recoveryDraftKey : dispatcherDraftKey;
-  const { orchestratorFailure } = useComposerDraft(dispatcherDraftKey);
+  const draftKey =
+    props.answerReplyDraftKey ?? (continuingUnknown ? recoveryDraftKey : dispatcherDraftKey);
   const {
     text,
     attachments: draftAttachments,
     orchestratorSubmission,
+    orchestratorAnswerReply,
+    orchestratorFailure,
   } = useComposerDraft(draftKey);
+  const answerReply = orchestratorAnswerReply?.binding;
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const draftBlocked = !draftsLoaded || orchestratorSubmission !== undefined;
   const attachments = openOrchestratorAttachments(
@@ -196,6 +207,7 @@ export function OrchestratorComposer(props: {
     paddingBottom: composerKeyboardLift(-keyboardTranslation.value, coveredHeight),
   }));
   const inputRef = useRef<ComposerEditorHandle>(null);
+  const [saving, setSaving] = useState(false);
   const [focusedDraftKey, setFocusedDraftKey] = useState<string | null>(null);
   const keyboardShowing = useSoftKeyboardShowing();
   const editorFocused = focusedDraftKey !== null && focusedDraftKey === draftKey;
@@ -209,6 +221,22 @@ export function OrchestratorComposer(props: {
     return () => dismissComposerKeyboard(editor);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- draftKey also keys the native editor, so a replacement needs a new handle
   }, [props.hidden, draftKey]);
+  const lastFocusRequest = useRef<typeof props.focusRequest>(null);
+  const focusRequest = props.focusRequest;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus the new native editor after the answer sheet's dismissal.
+  useLayoutEffect(() => {
+    if (
+      !props.hidden &&
+      !draftBlocked &&
+      !saving &&
+      focusRequest &&
+      focusRequest.draftKey === draftKey &&
+      focusRequest !== lastFocusRequest.current
+    ) {
+      lastFocusRequest.current = focusRequest;
+      inputRef.current?.focus();
+    }
+  }, [props.hidden, draftBlocked, draftKey, focusRequest, saving]);
   const readResetGeneration = useComposerDraftResetGeneration(draftKey);
   const optionsKey = dispatcherRef ? orchestratorOptionsKey(dispatcherRef) : null;
   const options = useComposerDraftSettings(optionsKey);
@@ -235,7 +263,6 @@ export function OrchestratorComposer(props: {
   });
   const promptTraits = getPromptControlledTraits(descriptors, text);
   const inFlight = useRef(false);
-  const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState<MessageId | null>(null);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<string>>(() => new Set());
@@ -248,10 +275,7 @@ export function OrchestratorComposer(props: {
     [];
   const unknown = pending.filter(isUnknownOrchestratorDelivery);
   const dispatching = useAtomValue(dispatchingQueuedMessageIdsAtom);
-  const deliveryError = useAtomValue(
-    threadComposerErrorsAtom,
-    (errors) => errors[dispatcherDraftKey],
-  );
+  const deliveryError = useAtomValue(threadComposerErrorsAtom, (errors) => errors[draftKey]);
   const editorSelection = useComposerDraftSelection(draftKey, text);
   const rememberSelection = (selection: { start: number; end: number }) =>
     rememberComposerDraftSelection(draftKey, getComposerDraftSnapshot(draftKey).text, selection);
@@ -329,6 +353,12 @@ export function OrchestratorComposer(props: {
         setSaving(false);
       });
   };
+  const afterEditorFlush = (action: () => void) => {
+    void runComposerAction(async () => {
+      await inputRef.current?.flushPendingInput();
+      action();
+    }, gt("Could not save the current editor contents."));
+  };
 
   const queueMessage = async (key: string) => {
     if (!dispatcherRef) return;
@@ -337,7 +367,12 @@ export function OrchestratorComposer(props: {
     if (!draft.trim() && snapshot.attachments.length === 0) return;
 
     const metadata = makeQueuedMessageMetadata();
-    const request = orchestratorRequest(draft, metadata.commandId);
+    const request = orchestratorRequest(
+      draft,
+      metadata.commandId,
+      undefined,
+      snapshot.orchestratorAnswerReply?.binding,
+    );
     if (request.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
       setFeedback(gt("This request is too long to send. Shorten it and try again."));
       return;
@@ -391,7 +426,7 @@ export function OrchestratorComposer(props: {
     <Notice
       message={deliveryError.message}
       tone="danger"
-      onDismiss={() => clearThreadComposerError(dispatcherDraftKey)}
+      onDismiss={() => clearThreadComposerError(draftKey)}
     />
   ) : orchestratorSubmission ? (
     <Notice message={gt("Recovering the saved request…")} />
@@ -420,7 +455,9 @@ export function OrchestratorComposer(props: {
             onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
             <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
-              {props.leading}
+              <OrchestratorDraftSwitchContext value={afterEditorFlush}>
+                {props.leading}
+              </OrchestratorDraftSwitchContext>
               <View className="flex-row items-center gap-2">
                 <View className="min-w-0 flex-1 gap-2">
                   <View className="flex-row flex-wrap items-center gap-2">
@@ -507,7 +544,9 @@ export function OrchestratorComposer(props: {
                   onPress={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
-              {props.children}
+              <OrchestratorDraftSwitchContext value={afterEditorFlush}>
+                {props.children}
+              </OrchestratorDraftSwitchContext>
               <DispatcherFailureRecovery
                 onChangeModel={openModelPicker}
                 onChangeDispatcher={chooseThread}
@@ -616,23 +655,17 @@ export function OrchestratorComposer(props: {
                           onPress: () => {
                             if (inFlight.current) return;
                             dismissOrchestratorFailure(
-                              dispatcherDraftKey,
+                              draftKey,
                               orchestratorFailure.messageId,
                               true,
                             );
-                            clearThreadComposerError(
-                              dispatcherDraftKey,
-                              orchestratorFailure.messageId,
-                            );
+                            clearThreadComposerError(draftKey, orchestratorFailure.messageId);
                           },
                         },
                       ]}
                       onDismiss={() => {
-                        dismissOrchestratorFailure(
-                          dispatcherDraftKey,
-                          orchestratorFailure.messageId,
-                        );
-                        clearThreadComposerError(dispatcherDraftKey, orchestratorFailure.messageId);
+                        dismissOrchestratorFailure(draftKey, orchestratorFailure.messageId);
+                        clearThreadComposerError(draftKey, orchestratorFailure.messageId);
                       }}
                     />
                   ) : null}
@@ -675,8 +708,10 @@ export function OrchestratorComposer(props: {
                               onPress: () =>
                                 void runComposerAction(async () => {
                                   await inputRef.current?.flushPendingInput();
-                                  await editSavedOrchestratorRequest(message);
-                                  inputRef.current?.focus();
+                                  const reply = await editSavedOrchestratorRequest(message);
+                                  if (reply) props.onOpenReply?.(reply);
+                                  else if (answerReply) props.onOpenOrdinaryDraft?.();
+                                  else inputRef.current?.focus();
                                 }, gt("Could not move the request. Check the dispatcher draft and queue.")),
                             },
                           ]
@@ -707,6 +742,27 @@ export function OrchestratorComposer(props: {
         ) : null}
         <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
+          {answerReply ? (
+            <View className="flex-row items-center gap-2 rounded-xl bg-grouped-card px-3 py-2">
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text className="font-t3-medium text-foreground" numberOfLines={1}>
+                  {gt("Replying to {title}", { title: answerReply.originTitle })}
+                </Text>
+                {answerReply.excerpt ? (
+                  <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                    {answerReply.excerpt}
+                  </Text>
+                ) : null}
+              </View>
+              <Button
+                label={gt("Remove reply")}
+                size="compact"
+                tone="text"
+                disabled={recoveryBlocked}
+                onPress={() => afterEditorFlush(() => props.onRemoveReply?.())}
+              />
+            </View>
+          ) : null}
           {continuingUnknown ? (
             <View className="flex-row items-center justify-between gap-2">
               <Text className="flex-1 text-sm text-foreground-muted">

@@ -1,11 +1,20 @@
-import type { OrchestrationV2ThreadProjection, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type OrchestrationV2ThreadProjection,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { Nodes, Root } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { ORCHESTRATOR_ANSWER_HEADER, readOrchestratorRequest } from "./draft";
+import {
+  ANSWER_REPLY_EXCERPT_LIMIT,
+  ORCHESTRATOR_ANSWER_HEADER,
+  readOrchestratorRequest,
+} from "./draft";
 
 const answerIdentity = {
   environmentId: Schema.NonEmptyString,
@@ -26,6 +35,15 @@ const Answer = Schema.Struct({
   preview: Schema.NonEmptyString,
   markdown: Schema.NonEmptyString,
   answeredAt: Schema.Number,
+  excerpt: Schema.optional(Schema.String),
+  dispatcherTitle: Schema.optional(Schema.NonEmptyString),
+  origin: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      title: Schema.NonEmptyString,
+    }),
+  ),
 });
 const Dismissal = Schema.Struct({
   ...answerIdentity,
@@ -124,6 +142,7 @@ function answerSection(markdown: string) {
     markdown: body,
     title: title.slice(0, 100),
     preview: (rest[0] ?? title).slice(0, 220),
+    excerpt: title.slice(0, ANSWER_REPLY_EXCERPT_LIMIT),
   };
 }
 
@@ -142,7 +161,8 @@ type Message = Pick<
   | "notification"
 >;
 type AnswerProjection = {
-  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
+  readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id"> &
+    Partial<Pick<OrchestrationV2ThreadProjection["thread"], "title">>;
   readonly messages: readonly Message[];
   readonly turnItems: OrchestrationV2ThreadProjection["turnItems"];
   readonly runs: ReadonlyArray<
@@ -153,6 +173,55 @@ type AnswerProjection = {
   >;
 };
 
+function completedResultWake(trigger: Message | undefined, requestedAt: number) {
+  const notification = trigger?.notification;
+  if (
+    trigger?.role !== "user" ||
+    trigger.createdBy !== "agent" ||
+    trigger.creationSource !== "server" ||
+    notification?.source.kind !== "background_task" ||
+    notification.outcome !== "completed" ||
+    DateTime.toEpochMillis(trigger.createdAt) < requestedAt
+  )
+    return null;
+  return notification;
+}
+
+/** Result dependencies append the target to the server-authored notification after the result data. */
+function resultOrigin(
+  notification: NonNullable<ReturnType<typeof completedResultWake>>,
+  dispatcherEnvironmentId: EnvironmentId,
+): AnswerNotice["origin"] {
+  const summary = /^Result from (.+): fulfilled$/s.exec(notification.summary);
+  const title = summary?.[1];
+  const detail = notification.detail;
+  const marker = "\n\nCorrelation: dependency ";
+  const offset = detail?.lastIndexOf(marker) ?? -1;
+  if (!title?.trim() || !detail || offset < 0) return undefined;
+  const fields =
+    /^[^;\s]+; request [^;\s]+; message [^;\s]+; target (.*); environment ([^;\s]+)\.$/s.exec(
+      detail.slice(offset + marker.length),
+    );
+  const target = fields?.[1];
+  const environment = fields?.[2];
+  if (!target || !environment) return undefined;
+
+  const local = /^\[Receiving thread\]\(t3-thread:\/\/v1\/([^\s;()]+)\)$/.exec(target);
+  if (environment === "local" && local?.[1]) {
+    return { environmentId: dispatcherEnvironmentId, threadId: ThreadId.make(local[1]), title };
+  }
+  const prefix = `Receiving thread ${title} (`;
+  if (environment === "local" || !target.startsWith(prefix) || !target.endsWith(")"))
+    return undefined;
+  const threadId = target.slice(prefix.length, -1);
+  if (!/^[^\s;()]+$/.test(threadId)) return undefined;
+  return {
+    environmentId: EnvironmentId.make(environment),
+    threadId: ThreadId.make(threadId),
+    title,
+  };
+}
+
 /** Accumulate scoped request identities and first accepted answers across history windows. */
 export function reconcileAnswerRecords(
   records: readonly AnswerRecord[],
@@ -162,6 +231,7 @@ export function reconcileAnswerRecords(
   if (projection?.thread.id !== dispatcher.threadId) return records;
 
   const { environmentId, threadId } = dispatcher;
+  const dispatcherTitle = projection.thread.title?.trim();
   const scoped = new Map(
     records
       .filter((row) => row.environmentId === environmentId && row.threadId === threadId)
@@ -223,29 +293,41 @@ export function reconcileAnswerRecords(
     const section = answerSection(reply.text);
     if (!section) continue;
     const request = changes.get(section.requestId) ?? scoped.get(section.requestId);
-    if (
-      request?.kind !== "request" ||
-      DateTime.toEpochMillis(reply.createdAt) < request.requestedAt
-    )
-      continue;
-
-    const direct = run.userMessageId === request.messageId;
+    if (!request || request.kind === "dismissed") continue;
+    const answeredAt = DateTime.toEpochMillis(reply.updatedAt);
     const trigger = messages.get(run.userMessageId);
-    const resultWake =
-      trigger?.role === "user" &&
-      trigger.createdBy === "agent" &&
-      trigger.creationSource === "server" &&
-      trigger.notification?.source.kind === "background_task" &&
-      trigger.notification.outcome === "completed" &&
-      DateTime.toEpochMillis(trigger.createdAt) >= request.requestedAt;
+    if (request.kind === "answer") {
+      if (request.answeredAt !== answeredAt || request.markdown !== section.markdown) continue;
+      const wake = request.direct ? null : completedResultWake(trigger, 0);
+      const origin = wake ? resultOrigin(wake, environmentId) : undefined;
+      if (
+        (dispatcherTitle && !request.dispatcherTitle) ||
+        (!request.origin && origin) ||
+        request.excerpt === undefined
+      ) {
+        changes.set(section.requestId, {
+          ...request,
+          excerpt: section.excerpt,
+          ...(dispatcherTitle && !request.dispatcherTitle ? { dispatcherTitle } : {}),
+          ...(origin && !request.origin ? { origin } : {}),
+        });
+      }
+      continue;
+    }
+    if (DateTime.toEpochMillis(reply.createdAt) < request.requestedAt) continue;
+    const direct = run.userMessageId === request.messageId;
+    const resultWake = direct ? null : completedResultWake(trigger, request.requestedAt);
     if (!direct && !resultWake) continue;
+    const origin = resultWake ? resultOrigin(resultWake, environmentId) : undefined;
     changes.set(section.requestId, {
       environmentId,
       threadId,
       kind: "answer",
       ...section,
       direct,
-      answeredAt: DateTime.toEpochMillis(reply.updatedAt),
+      answeredAt,
+      ...(dispatcherTitle ? { dispatcherTitle } : {}),
+      ...(origin ? { origin } : {}),
     });
   }
 

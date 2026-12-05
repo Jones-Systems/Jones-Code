@@ -53,9 +53,12 @@ import { workspaceSelectionsIn } from "../../features/layout/workspace/workspace
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { makeRawThreadShell } from "../../test-fixtures";
 import {
+  answerReplyDraftKey,
   orchestratorDraftKey,
   orchestratorRecoveryDraftKey,
   orchestratorRequest,
+  readOrchestratorAnswerReply,
+  readOrchestratorRequest,
   UNASSIGNED_ORCHESTRATOR_DRAFT,
 } from "./draft";
 import type { ComposerDraft } from "../../state/use-composer-drafts";
@@ -83,7 +86,7 @@ const mocks = vi.hoisted(() => ({
   pendingInput: null as ScopedThreadRef | null,
   linkedReader: false,
   flushPendingInput: vi.fn(async () => {}),
-  storeRequest: vi.fn(async () => {}),
+  storeRequest: vi.fn<typeof import("./draftSubmission").storeOrchestratorRequest>(async () => {}),
   create: vi.fn(),
   prepare: vi.fn(),
   dispatchPrepared: vi.fn(),
@@ -105,6 +108,7 @@ const mocks = vi.hoisted(() => ({
   screenFocused: true,
   drag: undefined as (() => void) | undefined,
   swipeEnd: undefined as SwipeEnd | undefined,
+  dismissModal: undefined as (() => void) | undefined,
 }));
 const screenState = createContext({ keyboardShowing: false, screenFocused: true });
 const navigationState = createContext<NavigationState | undefined>(undefined);
@@ -131,7 +135,7 @@ const image: DraftComposerAttachment = {
   previewUri: "file:///fixture/paste-1.png",
 };
 const emptyDraft = { text: "", attachments: [] };
-const drafts: Record<string, ComposerDraft> = {};
+let drafts: Record<string, ComposerDraft> = {};
 const draftListeners = new Set<() => void>();
 function readDraft(key: string | null) {
   return (key && drafts[key]) || emptyDraft;
@@ -203,16 +207,20 @@ vi.mock("react-native", () => ({
     children,
     visible = true,
     presentationStyle,
+    onDismiss,
   }: {
     children: ReactNode;
     visible?: boolean;
     presentationStyle?: string;
-  }) =>
-    visible ? (
+    onDismiss?: () => void;
+  }) => {
+    if (onDismiss) mocks.dismissModal = onDismiss;
+    return visible ? (
       <section role="dialog" data-presentation={presentationStyle}>
         {children}
       </section>
-    ) : null,
+    ) : null;
+  },
   TextInput: () => null,
   Platform: { OS: "ios" },
   Pressable,
@@ -553,6 +561,17 @@ vi.mock("../../state/use-composer-drafts", () => ({
   composerDraftsAtom: () => drafts,
   composerDraftsLoadedAtom: () => true,
   getComposerDraftSnapshot: readDraft,
+  restoreComposerDraftSnapshotState: (
+    current: Record<string, ComposerDraft>,
+    key: string,
+    draft: ComposerDraft,
+  ) => ({ ...current, [key]: draft }),
+  updateComposerDrafts: (
+    update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
+  ) => {
+    drafts = update(drafts);
+    for (const listener of draftListeners) listener();
+  },
   clearComposerDraft: (key: string) => {
     delete drafts[key];
     for (const listener of draftListeners) listener();
@@ -699,6 +718,7 @@ beforeEach(() => {
     );
   mocks.drag = undefined;
   mocks.swipeEnd = undefined;
+  mocks.dismissModal = undefined;
   for (const key of Object.keys(drafts)) delete drafts[key];
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -809,7 +829,7 @@ describe("Orchestrator keyboard dismissal", () => {
     await act(async () => write.resolve());
   });
 
-  it("keeps a queued request accessible after choosing another dispatcher", () => {
+  it("keeps a queued request accessible after choosing another dispatcher", async () => {
     mocks.connected = false;
     mocks.savedTarget = newTarget;
     mocks.outbox = {
@@ -829,7 +849,7 @@ describe("Orchestrator keyboard dismissal", () => {
     using screen = mountScreen();
     expect(screen.container.textContent).toContain("Other dispatcher requests and drafts");
     expect(screen.container.textContent).not.toContain("Use the original dispatcher");
-    act(() => button(screen.container, "Dispatcher")!.click());
+    await act(async () => button(screen.container, "Dispatcher")!.click());
     expect(screen.container.textContent).toContain("Saved on device");
     expect(screen.container.textContent).toContain("Use the original dispatcher");
     expect(button(screen.container, "Move to draft")).toBeDefined();
@@ -1126,7 +1146,7 @@ describe("direct Orchestrator thread navigation", () => {
     expect(button(screen.container, "Open dispatcher")).toBeUndefined();
   });
 
-  it("restores the selected Answer sheet and its scroll after opening a linked read-only thread", () => {
+  it("restores the selected Answer sheet and its scroll after opening a linked read-only thread", async () => {
     mocks.linkedReader = true;
     mocks.answers = [
       {
@@ -1141,7 +1161,7 @@ describe("direct Orchestrator thread navigation", () => {
       },
     ];
     using screen = mountNavigationScreen();
-    screen.click("Open the full answer");
+    await act(async () => button(screen.container, "Open the full answer")!.click());
     const sheetScroll = screen.container.querySelector<HTMLElement>(
       '[role="dialog"] [data-scroll]',
     )!;
@@ -1157,14 +1177,106 @@ describe("direct Orchestrator thread navigation", () => {
       params: { ...routedTarget, viaEnvironmentId: target.environmentId, label: "Laptop" },
     });
     screen.nativeBack();
-    expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain(
-      "A completed answer",
-    );
+    expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain("Dispatcher");
     expect(
       screen.container
         .querySelector('[role="dialog"] [data-scroll]')
         ?.getAttribute("data-content-offset"),
     ).toBe("63");
+  });
+});
+
+describe("Orchestrator answer replies", () => {
+  it("switches to the answer's dispatcher and keeps two reply drafts and the ordinary draft apart", async () => {
+    const a = {
+      ...target,
+      kind: "answer",
+      direct: true,
+      requestId: "original-a",
+      title: "First answer",
+      preview: "First answer",
+      markdown: "**First answer**",
+      answeredAt: 1,
+    } satisfies AnswerNotice;
+    const b = {
+      ...a,
+      ...routedTarget,
+      requestId: "original-b",
+      title: "Second answer",
+      markdown: "**Second answer**",
+    };
+    const aKey = answerReplyDraftKey({ ...a, originTitle: "Dispatcher", excerpt: a.title });
+    const bKey = answerReplyDraftKey({ ...b, originTitle: "Dispatcher", excerpt: b.title });
+    mocks.answers = [a, b];
+    mocks.connected = false;
+    drafts[draftKey] = { text: "Ordinary draft A", attachments: [] };
+    drafts[orchestratorDraftKey(b)] = { text: "Ordinary draft B", attachments: [] };
+    using screen = mountScreen();
+    const open = async (index: number) => {
+      const buttons = screen.container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Open the full answer"]',
+      );
+      await act(async () => buttons[index]!.click());
+    };
+    const click = async (label: string) => {
+      await act(async () => button(screen.container, label)!.click());
+    };
+    const reply = async () => {
+      await click("Reply");
+      await act(async () => mocks.dismissModal?.());
+    };
+
+    await open(0);
+    await reply();
+    expect(mocks.focus).toHaveBeenCalledOnce();
+    expect(screen.editor().value).toBe("");
+    act(() => {
+      drafts[aKey] = { ...drafts[aKey]!, text: "Draft reply A", attachments: [image] };
+      screen.render();
+    });
+    const firstDraft = drafts[aKey];
+
+    await open(1);
+    await click("Close");
+    expect(screen.editor().value).toBe("Draft reply A");
+    expect(drafts[aKey]).toBe(firstDraft);
+    await open(1);
+    await reply();
+    expect(screen.editor().value).toBe("");
+    expect(screen.container.textContent).toContain("Replying to Dispatcher");
+    expect(drafts[bKey]?.orchestratorAnswerReply?.binding).toMatchObject({
+      ...routedTarget,
+      requestId: b.requestId,
+    });
+    expect(drafts[aKey]).toMatchObject({ text: "Draft reply A", attachments: [image] });
+    act(() => {
+      drafts[bKey] = { ...drafts[bKey]!, text: "Draft reply B" };
+      screen.render();
+    });
+
+    await open(0);
+    await reply();
+    expect(screen.editor().value).toBe("Draft reply A");
+    await open(1);
+    await reply();
+    expect(screen.editor().value).toBe("Draft reply B");
+    await act(async () => screen.sends()[0]!.click());
+    const queued = mocks.storeRequest.mock.calls[0]?.[2] as QueuedThreadMessage | undefined;
+    expect(queued).toMatchObject({ ...routedTarget, attachments: [], fromOrchestrator: true });
+    expect(readOrchestratorRequest(queued!.text)).toEqual({
+      id: "fixture-id",
+      text: "Draft reply B",
+    });
+    expect(readOrchestratorAnswerReply(queued!.text)).toMatchObject({
+      ...routedTarget,
+      requestId: "original-b",
+      excerpt: "Second answer",
+    });
+    await click("Remove reply");
+    expect(screen.editor().value).toBe("Ordinary draft B");
+    expect(drafts[draftKey]?.text).toBe("Ordinary draft A");
+    expect(drafts[bKey]?.text).toBe("Draft reply B");
+    expect(drafts[bKey]?.orchestratorAnswerReply?.selected).toBeUndefined();
   });
 });
 
@@ -1755,7 +1867,7 @@ describe("Dispatcher failure and selection", () => {
       ],
     };
     using screen = mountScreen();
-    expect(button(screen.container, "Answer · A completed answer")).toBeDefined();
+    expect(button(screen.container, "Open the full answer")).toBeDefined();
     expect(screen.container.textContent).toContain("Dispatcher failed");
     expect(screen.container.textContent).toContain("Send failed · Draft recovered");
     expect(screen.container.textContent).toContain("Delivery unconfirmed");

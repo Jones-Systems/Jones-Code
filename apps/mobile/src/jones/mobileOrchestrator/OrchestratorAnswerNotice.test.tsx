@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   resolveThreadLink: vi.fn(),
   openWeb: vi.fn(),
   swipeClosed: vi.fn(),
+  reply: vi.fn(),
+  dismissSheet: undefined as (() => void) | undefined,
 }));
 
 function Host({ children }: { children?: ReactNode }) {
@@ -32,11 +34,24 @@ function Host({ children }: { children?: ReactNode }) {
 vi.mock("react-native", () => ({
   Keyboard: { dismiss: vi.fn() },
   Platform: { OS: "ios" },
-  Modal: ({ children, presentationStyle }: { children: ReactNode; presentationStyle: string }) => (
-    <section role="dialog" data-presentation={presentationStyle}>
-      {children}
-    </section>
-  ),
+  Modal: ({
+    children,
+    presentationStyle,
+    visible,
+    onDismiss,
+  }: {
+    children: ReactNode;
+    presentationStyle: string;
+    visible: boolean;
+    onDismiss?: () => void;
+  }) => {
+    mocks.dismissSheet = onDismiss;
+    return visible ? (
+      <section role="dialog" data-presentation={presentationStyle}>
+        {children}
+      </section>
+    ) : null;
+  },
   View: Host,
   Pressable: ({
     children,
@@ -63,7 +78,14 @@ vi.mock("react-native", () => ({
     </button>
   ),
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: Host, SafeAreaView: Host }));
+vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: Host,
+  SafeAreaView: ({ children, style }: { children: ReactNode; style?: React.CSSProperties }) => (
+    <div data-safe-area="" style={style}>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("expo-secure-store", () => ({}));
 vi.mock("expo-sqlite", () => ({}));
 vi.mock("../../lib/runtime", async () => {
@@ -102,8 +124,18 @@ vi.mock("../../lib/runtime", async () => {
   return { layer: layer.pipe(Layer.provide([database, secureStorage])) };
 });
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children, numberOfLines }: { children: ReactNode; numberOfLines?: number }) => (
-    <span data-number-of-lines={numberOfLines}>{children}</span>
+  AppText: ({
+    children,
+    numberOfLines,
+    accessibilityRole,
+  }: {
+    children: ReactNode;
+    numberOfLines?: number;
+    accessibilityRole?: string;
+  }) => (
+    <span data-number-of-lines={numberOfLines} data-role={accessibilityRole}>
+      {children}
+    </span>
   ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -115,11 +147,25 @@ vi.mock("../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({
-  ScreenScrollView: ({ children }: { children: ReactNode }) => (
-    <div data-scroll-sheet="">{children}</div>
+  ScreenScrollView: ({
+    children,
+    style,
+    contentContainerStyle,
+  }: {
+    children: ReactNode;
+    style?: React.CSSProperties;
+    contentContainerStyle?: React.CSSProperties;
+  }) => (
+    <div data-scroll-sheet="" style={style}>
+      <div data-scroll-content="" style={contentContainerStyle}>
+        {children}
+      </div>
+    </div>
   ),
 }));
-vi.mock("../../components/ui/useControlTheme", () => ({ useControlTheme: () => ({ colors: {} }) }));
+vi.mock("../../components/ui/useControlTheme", () => ({
+  useControlTheme: () => ({ colors: { "--color-screen": "#101010" } }),
+}));
 vi.mock("../../features/files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
 }));
@@ -160,7 +206,10 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
   ),
 }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: vi.fn() } }));
-vi.mock("../../state/entities", () => ({ resolveThreadLink: mocks.resolveThreadLink }));
+vi.mock("../../state/entities", () => ({
+  resolveThreadLink: mocks.resolveThreadLink,
+  useThreadShell: () => null,
+}));
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
 vi.mock("../../state/threads", () => ({
   useEnvironmentThread: () => ({ data: Option.some(projection) }),
@@ -222,7 +271,7 @@ const response = {
   text: `## Jones mobile answer v1: request-id\n\n${markdown}`,
 };
 const completed = {
-  thread: { id: dispatcher.threadId },
+  thread: { id: dispatcher.threadId, title: "VPS dispatcher" },
   runs: [
     { id: runId, userMessageId: request.id, threadId: dispatcher.threadId, status: "completed" },
   ],
@@ -241,6 +290,8 @@ function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
         <OrchestratorAnswerNotice
           key={answerNoticeKey(answer)}
           answer={answer}
+          replyEnabled
+          onReply={mocks.reply}
           onDismiss={() => dismiss(answer)}
         />
       ))}
@@ -309,6 +360,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     mocks.resolveThreadLink.mockReset().mockReturnValue(destination);
     mocks.openThread.mockClear();
     mocks.openWeb.mockClear();
+    mocks.reply.mockClear();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     container = document.createElement("div");
     document.body.append(container);
@@ -367,7 +419,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(container.textContent).toContain(unconfirmed);
     projection = completed;
     await renderStatus();
-    expect(container.textContent).toContain("Answer · Build results");
+    expect(container.textContent).toContain("Answer · VPS dispatcher");
     expect(container.textContent).not.toContain(unconfirmed);
   });
 
@@ -383,7 +435,9 @@ describe("Orchestrator answer and dispatcher status", () => {
       notification: {
         source: { kind: "background_task" },
         outcome: "completed",
-        summary: "Result from research: fulfilled",
+        summary: "Result from Research thread: fulfilled",
+        detail:
+          "Result data\n\nCorrelation: dependency dependency-1; request native-request; message sent-message; target Receiving thread Research thread (research); environment laptop.",
       },
     };
     projection = {
@@ -400,9 +454,22 @@ describe("Orchestrator answer and dispatcher status", () => {
       ],
     };
     await renderStatus();
-    expect(container.textContent).toContain("Answer · Build results");
+    expect(container.textContent).toContain("Answer · Research thread");
     expect(container.textContent).toContain(unconfirmed);
     expect(saved()).toContainEqual(expect.objectContaining({ kind: "answer", direct: false }));
+    await click("Open the full answer");
+    expect(container.querySelector('[data-role="header"]')?.textContent).toBe("Research thread");
+    await click("Reply");
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(mocks.reply).not.toHaveBeenCalled();
+    await act(async () => mocks.dismissSheet?.());
+    expect(mocks.reply).toHaveBeenCalledExactlyOnceWith({
+      ...dispatcher,
+      requestId: "request-id",
+      originTitle: "Research thread",
+      origin: destination,
+      excerpt: "Build results",
+    });
   });
 
   it("renders a scrollable Markdown sheet and keeps the notice after opening and following links", async () => {
@@ -423,7 +490,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     );
     expect(mocks.openThread).toHaveBeenCalledWith(destination);
     expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.textContent).toContain("Answer · Build results");
+    expect(container.textContent).toContain("Answer · VPS dispatcher");
     expect(mocks.persisted?.payload).toBe(before);
 
     projection = {
@@ -438,25 +505,76 @@ describe("Orchestrator answer and dispatcher status", () => {
       ],
     };
     await restart();
-    expect(container.textContent).toContain("Answer · Build results");
+    expect(container.textContent).toContain("Answer · VPS dispatcher");
     expect(saved()).toContainEqual(
       expect.objectContaining({ kind: "answer", requestId: "request-id" }),
     );
     expect(saved()).toContainEqual(expect.objectContaining({ kind: "request", requestId: "next" }));
   });
 
+  const suppliedAnswer =
+    "## Jones mobile answer v1: c7abc8eb-b03c-41db-9572-8eeda1c463e7\n\n**No.** As of **11:24 AM EST**, your laptop still had the **December 3** Jones Code build installed and running. The **December 4** build had finished downloading and was staged for installation at **10:46 AM EST**. [Clarify Install Status and Updates](t3-thread://v2/8750edf7-486b-41ac-81ce-cd50dfeb71eb/0231787b-598e-4cea-ae46-8ec24e34565f)";
+  it.each([
+    ["one paragraph", suppliedAnswer, "Clarify Install Status and Updates"],
+    [
+      "multiple Markdown sections",
+      suppliedAnswer +
+        "\n\n### Install log\n\n- Downloaded\n- Staged\n\n```text\nwaiting for install\n```\n\n### Notes\n\n" +
+        "An extended update with a **status** line.\n\n".repeat(25) +
+        "[Local update thread](t3-thread://v1/install-status)",
+      "Local update thread",
+    ],
+  ])("shows the full body for %s and resolves its thread link", async (_, answer, label) => {
+    projection = {
+      ...completed,
+      messages: [
+        {
+          ...request,
+          text: orchestratorRequest(sentMessage, "c7abc8eb-b03c-41db-9572-8eeda1c463e7"),
+        },
+        { ...response, text: answer },
+      ],
+    };
+    await renderStatus();
+    await click("Open the full answer");
+    const sheet = container.querySelector('[role="dialog"]');
+    expect(sheet?.querySelector('[data-role="header"]')?.textContent).toBe("VPS dispatcher");
+    expect(sheet?.querySelector("pre")?.textContent).toBe(
+      answer.split("\n\n").slice(1).join("\n\n"),
+    );
+    expect(sheet?.querySelector<HTMLElement>("[data-safe-area]")?.style.flexGrow).toBe("1");
+    expect(sheet?.querySelector<HTMLElement>("[data-safe-area]")?.style.backgroundColor).toBe(
+      "rgb(16, 16, 16)",
+    );
+    expect(sheet?.querySelector<HTMLElement>("[data-scroll-sheet]")?.style.flexGrow).toBe("1");
+    expect(sheet?.querySelector<HTMLElement>("[data-scroll-content]")?.style.flexGrow).toBe("1");
+    await click(label);
+    expect(mocks.resolveThreadLink).toHaveBeenCalledWith(
+      expect.any(Function),
+      label === "Local update thread"
+        ? expect.objectContaining({ threadId: "install-status" })
+        : expect.objectContaining({
+            environmentId: "8750edf7-486b-41ac-81ce-cd50dfeb71eb",
+            threadId: "0231787b-598e-4cea-ae46-8ec24e34565f",
+          }),
+      dispatcher.environmentId,
+    );
+    expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
+    expect(mocks.reply).not.toHaveBeenCalled();
+  });
+
   it.each(["Dismiss answer", "Simulate full swipe"])(
     "persists dismissal via %s and suppresses the direct fallback on replay",
     async (label) => {
       await renderStatus();
-      expect(container.textContent).toContain("Answer · Build results");
+      expect(container.textContent).toContain("Answer · VPS dispatcher");
       await click(label);
-      expect(container.textContent).not.toContain("Answer · Build results");
+      expect(container.textContent).not.toContain("Answer · VPS dispatcher");
       expect(saved()).toEqual([
         expect.objectContaining({ kind: "dismissed", requestId: "request-id", direct: true }),
       ]);
       await restart();
-      expect(container.textContent).not.toContain("Answer · Build results");
+      expect(container.textContent).not.toContain("Answer · VPS dispatcher");
       expect(container.textContent).not.toContain(unconfirmed);
     },
   );

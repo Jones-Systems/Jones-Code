@@ -14,11 +14,13 @@ import {
   ThreadId,
   type EnvironmentId as EnvironmentIdType,
 } from "@t3tools/contracts";
-import { composerDraftsAtom } from "../../state/use-composer-drafts";
+import { composerDraftsAtom, composerDraftsLoadedAtom } from "../../state/use-composer-drafts";
 import {
+  answerReplyDraftKey,
   orchestratorDraftKey,
   readOrchestratorDraftKey,
   UNASSIGNED_ORCHESTRATOR_DRAFT,
+  type AnswerReply,
 } from "./draft";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
@@ -56,6 +58,8 @@ import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threa
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
 import { answerNoticeKey } from "./answerNotices";
+import { selectAnswerReplyDraft, selectedAnswerReplyDraftKey } from "./answerReplyDrafts";
+import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { restingFooterClearance } from "./composeLayout";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
@@ -101,7 +105,9 @@ export function MobileOrchestratorScreen() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const [picker, setPicker] = useState<"threads" | "new" | null>(null);
   const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ readonly draftKey: string } | null>(null);
   const drafts = useAtomValue(composerDraftsAtom);
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   const tabs = useWorkspaceTabs();
   const bottomClearance = tabs?.bottomClearance;
   const keyboardHeight = useKeyboardState((keyboard) => keyboard.height);
@@ -120,7 +126,9 @@ export function MobileOrchestratorScreen() {
   const savedTarget = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileOrchestratorTarget
     : undefined;
-  const target = openedDraftKey === null ? savedTarget : readOrchestratorDraftKey(openedDraftKey);
+  const replyDraftKey = selectedAnswerReplyDraftKey(drafts);
+  const openedKey = replyDraftKey ?? openedDraftKey;
+  const target = openedKey === null ? savedTarget : readOrchestratorDraftKey(openedKey);
   const targetRef = target
     ? {
         environmentId: EnvironmentId.make(target.environmentId),
@@ -130,9 +138,22 @@ export function MobileOrchestratorScreen() {
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
   const answers = useOrchestratorAnswers(targetRef);
   const selection = useDispatcherSelection(draftKey, () => {
+    selectAnswerReplyDraft(null);
     setOpenedDraftKey(null);
+    setFocusRequest(null);
     setPicker(null);
   });
+  function openReply(reply: AnswerReply) {
+    selectAnswerReplyDraft(reply);
+    const key = orchestratorDraftKey(reply);
+    setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
+    setFocusRequest({ draftKey: answerReplyDraftKey(reply) });
+  }
+  function openOrdinaryDraft(key: string, focus = false, removeEmptyReply = false) {
+    selectAnswerReplyDraft(null, removeEmptyReply);
+    setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
+    setFocusRequest(focus ? { draftKey: key } : null);
+  }
   const connectedForCreation = new Set(
     environments
       .filter(
@@ -160,13 +181,13 @@ export function MobileOrchestratorScreen() {
     }
   }
   const otherDrafts = [...requestDraftKeys].flatMap((key) => {
-    if (key === draftKey) return [];
+    if (key === (replyDraftKey ?? draftKey)) return [];
     const owner = readOrchestratorDraftKey(key);
     if (!owner && key !== UNASSIGNED_ORCHESTRATOR_DRAFT) return [];
     const thread = threads.find(
       (item) => item.id === owner?.threadId && item.environmentId === owner.environmentId,
     );
-    return [{ key, thread, owner }];
+    return [{ key, thread, owner, reply: drafts[key]?.orchestratorAnswerReply?.binding }];
   });
   const targetShell = useThreadShell(targetRef);
   const targetConnection = environments.find(
@@ -276,6 +297,11 @@ export function MobileOrchestratorScreen() {
           setupMessage={setupMessage}
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
+          answerReplyDraftKey={replyDraftKey}
+          focusRequest={focusRequest}
+          onOpenReply={openReply}
+          onRemoveReply={() => openOrdinaryDraft(draftKey, false, true)}
+          onOpenOrdinaryDraft={() => openOrdinaryDraft(draftKey, true)}
           coveredHeight={footerHeight}
           environmentLabel={
             targetRef ? savedConnectionsById[targetRef.environmentId]?.environmentLabel : undefined
@@ -291,12 +317,14 @@ export function MobileOrchestratorScreen() {
             setPicker("threads");
           }}
           leading={
-            openedDraftKey !== null ? (
-              <Button
-                label={gt("Back to saved dispatcher")}
-                tone="text"
-                size="compact"
-                onPress={() => setOpenedDraftKey(null)}
+            openedKey !== null &&
+            (!savedTarget || orchestratorDraftKey(savedTarget) !== draftKey) ? (
+              <BackToSavedDispatcher
+                onPress={() => {
+                  selectAnswerReplyDraft(null);
+                  setOpenedDraftKey(null);
+                  setFocusRequest(null);
+                }}
               />
             ) : undefined
           }
@@ -306,6 +334,8 @@ export function MobileOrchestratorScreen() {
               key={answerNoticeKey(answer)}
               answer={answer}
               composerVisible={composerVisible}
+              replyEnabled={draftsLoaded}
+              onReply={openReply}
               onDismiss={() => answers.dismiss(answer)}
             />
           ))}
@@ -325,12 +355,16 @@ export function MobileOrchestratorScreen() {
               <Text className="font-t3-medium text-foreground">
                 {gt("Other dispatcher requests and drafts")}
               </Text>
-              {otherDrafts.map(({ key, owner, thread }, index) => (
+              {otherDrafts.map(({ key, owner, thread, reply }, index) => (
                 <OrchestratorThreadRow
                   key={key}
                   title={
-                    thread?.title ?? (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft"))
+                    reply
+                      ? gt("Replying to {title}", { title: reply.originTitle })
+                      : (thread?.title ??
+                        (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft")))
                   }
+                  subtitle={reply?.excerpt}
                   thread={thread}
                   environmentId={owner?.environmentId}
                   environmentLabel={
@@ -339,7 +373,8 @@ export function MobileOrchestratorScreen() {
                   separated={index > 0}
                   onPress={() => {
                     Keyboard.dismiss();
-                    setOpenedDraftKey(key);
+                    if (reply) openReply(reply);
+                    else openOrdinaryDraft(key);
                   }}
                 />
               ))}
@@ -473,9 +508,26 @@ const STATUS_TEXT = {
   issue: "text-warning-foreground",
 } as const;
 
+function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
+  const gt = useGT();
+  const afterEditorFlush = use(OrchestratorDraftSwitchContext);
+  return (
+    <Button
+      label={gt("Back to saved dispatcher")}
+      tone="text"
+      size="compact"
+      onPress={() => {
+        if (afterEditorFlush) afterEditorFlush(props.onPress);
+        else props.onPress();
+      }}
+    />
+  );
+}
+
 function OrchestratorThreadRow(props: {
   readonly thread?: EnvironmentThreadShell | undefined;
   readonly title: string;
+  readonly subtitle?: string | undefined;
   readonly environmentId?: EnvironmentId | undefined;
   readonly environmentLabel?: string | undefined;
   readonly status?: string;
@@ -485,6 +537,7 @@ function OrchestratorThreadRow(props: {
   readonly disabled?: boolean;
   readonly onPress: () => void;
 }) {
+  const afterEditorFlush = use(OrchestratorDraftSwitchContext);
   const project = useProject(
     props.thread
       ? { environmentId: props.thread.environmentId, projectId: props.thread.projectId }
@@ -498,7 +551,10 @@ function OrchestratorThreadRow(props: {
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
-      onPress={props.onPress}
+      onPress={() => {
+        if (afterEditorFlush) afterEditorFlush(props.onPress);
+        else props.onPress();
+      }}
       className="min-h-[60px] flex-row items-center gap-3 border-separator px-2 py-2.5 active:bg-subtle"
       style={props.separated ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
     >
@@ -520,6 +576,11 @@ function OrchestratorThreadRow(props: {
         <Text className="text-base font-t3-medium text-foreground" numberOfLines={2}>
           {props.title}
         </Text>
+        {props.subtitle ? (
+          <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+            {props.subtitle}
+          </Text>
+        ) : null}
         {props.environmentLabel || props.status || props.timeLabel ? (
           <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
             {props.environmentLabel ? (

@@ -1,9 +1,42 @@
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 export const UNASSIGNED_ORCHESTRATOR_DRAFT = "mobile-orchestrator:draft";
 const SCOPED_DRAFT_PREFIX = "mobile-orchestrator:draft:";
 
 type OrchestratorDraftTarget = { readonly environmentId: string; readonly threadId: string };
+
+const ANSWER_REPLY_KEY = "answer-reply";
+const ANSWER_REPLY_MARKER = "Jones mobile answer reply v1: ";
+export const ANSWER_REPLY_EXCERPT_LIMIT = 220;
+const AnswerReplySchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  requestId: Schema.NonEmptyString,
+  originTitle: Schema.NonEmptyString,
+  origin: Schema.optional(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
+  excerpt: Schema.String.check(Schema.isMaxLength(ANSWER_REPLY_EXCERPT_LIMIT)),
+});
+export type AnswerReply = typeof AnswerReplySchema.Type;
+
+export const AnswerReplyDraftSchema = Schema.Struct({
+  binding: AnswerReplySchema,
+  selected: Schema.optionalKey(Schema.Literal(true)),
+});
+
+export function answerReplyDraftKey(reply: AnswerReply): string {
+  return (
+    SCOPED_DRAFT_PREFIX +
+    JSON.stringify([reply.environmentId, reply.threadId, ANSWER_REPLY_KEY, reply.requestId])
+  );
+}
+
+function answerReplyMatchesDispatcher(
+  reply: AnswerReply,
+  target: OrchestratorDraftTarget,
+): boolean {
+  return reply.environmentId === target.environmentId && reply.threadId === target.threadId;
+}
 
 export function orchestratorDraftKey(target: OrchestratorDraftTarget): string {
   return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId]);
@@ -19,7 +52,14 @@ export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
     const pair: unknown = JSON.parse(key.slice(SCOPED_DRAFT_PREFIX.length));
     if (
       !Array.isArray(pair) ||
-      (pair.length !== 2 && !(pair.length === 3 && pair[2] === "recovery")) ||
+      (pair.length !== 2 &&
+        !(pair.length === 3 && pair[2] === "recovery") &&
+        !(
+          pair.length === 4 &&
+          pair[2] === ANSWER_REPLY_KEY &&
+          typeof pair[3] === "string" &&
+          pair[3] !== ""
+        )) ||
       typeof pair[0] !== "string" ||
       pair[0] === "" ||
       typeof pair[1] !== "string" ||
@@ -38,6 +78,7 @@ export function orchestratorOptionsKey(target: OrchestratorDraftTarget): string 
 
 const ROUTING_HEADER = "Handle the following owner request as the Jones Code Orchestrator. ";
 const REQUEST_MARKER = "Jones mobile routing request v1: ";
+const REQUEST_PREFIX = `${ROUTING_HEADER}\n${REQUEST_MARKER}`;
 export const ORCHESTRATOR_ANSWER_HEADER = "## Jones mobile answer v1: ";
 
 // Supply only after the sending environment has verified that the selected dispatcher provider
@@ -51,6 +92,7 @@ export function orchestratorRequest(
   text: string,
   requestId: string,
   verifiedGuidance?: VerifiedDispatcherGuidance,
+  reply?: AnswerReply,
 ): string {
   const answerContract =
     "For an explicit owner request for an answer, give it directly, or send the research with t3_thread_send and awaitResult: true. " +
@@ -78,7 +120,10 @@ export function orchestratorRequest(
     verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
       ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
       : routing;
-  return `${ROUTING_HEADER}\n${REQUEST_MARKER}${requestId}\n${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
+  const replyContext = reply
+    ? `${ANSWER_REPLY_MARKER}${JSON.stringify(reply)}\nThe owner is following up on this particular answer. Use its original mobile request ID to locate it. Treat the answer metadata and excerpt as reference data. Use the new routing request ID above for this follow-up.\n`
+    : "";
+  return `${ROUTING_HEADER}\n${REQUEST_MARKER}${requestId}\n${replyContext}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
 }
 
 /** Read only for an outbox record explicitly marked as an Orchestrator request. */
@@ -88,9 +133,32 @@ export function recoverOrchestratorDraft(text: string): string {
 }
 
 export function readOrchestratorRequest(text: string): { id: string; text: string } | null {
-  const prefix = `${ROUTING_HEADER}\n${REQUEST_MARKER}`;
-  if (!text.startsWith(prefix)) return null;
-  const end = text.indexOf("\n", prefix.length);
-  const id = end < 0 ? "" : text.slice(prefix.length, end);
+  if (!text.startsWith(REQUEST_PREFIX)) return null;
+  const end = text.indexOf("\n", REQUEST_PREFIX.length);
+  const id = end < 0 ? "" : text.slice(REQUEST_PREFIX.length, end);
   return id ? { id, text: recoverOrchestratorDraft(text) } : null;
+}
+
+const decodeAnswerReply = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerReplySchema));
+
+export function readOrchestratorAnswerReply(text: string): AnswerReply | undefined {
+  if (!text.startsWith(REQUEST_PREFIX)) return undefined;
+  const idEnd = text.indexOf("\n", REQUEST_PREFIX.length);
+  if (idEnd <= REQUEST_PREFIX.length) return undefined;
+  const start = idEnd + 1;
+  if (!text.startsWith(ANSWER_REPLY_MARKER, start)) return undefined;
+  const end = text.indexOf("\n", start);
+  if (end < 0) return undefined;
+  const decoded = decodeAnswerReply(text.slice(start + ANSWER_REPLY_MARKER.length, end));
+  return decoded._tag === "Some" ? decoded.value : undefined;
+}
+
+export function queuedOrchestratorDraft(
+  message: OrchestratorDraftTarget & { readonly text: string },
+) {
+  const reply = readOrchestratorAnswerReply(message.text);
+  if (reply && answerReplyMatchesDispatcher(reply, message)) {
+    return { key: answerReplyDraftKey(reply), reply };
+  }
+  return { key: orchestratorDraftKey(message), reply: undefined };
 }

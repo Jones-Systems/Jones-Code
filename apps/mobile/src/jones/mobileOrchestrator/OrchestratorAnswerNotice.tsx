@@ -1,8 +1,8 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useGT } from "gt-react-native";
 import { use, useState } from "react";
-import { Keyboard, Modal, Pressable, View } from "react-native";
+import { Keyboard, Modal, Platform, Pressable, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -17,9 +17,11 @@ import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { resolveThreadLink } from "../../state/entities";
+import { resolveThreadLink, useThreadShell } from "../../state/entities";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
+import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { OrchestratorThreadLinkContext } from "./directThreadNavigation";
+import { ANSWER_REPLY_EXCERPT_LIMIT, type AnswerReply } from "./draft";
 import { useSheetScrollReturn } from "./useSheetScrollReturn";
 
 const noop = () => {};
@@ -27,19 +29,58 @@ const noop = () => {};
 export function OrchestratorAnswerNotice(props: {
   readonly answer: AnswerNotice;
   readonly onDismiss: () => void;
+  readonly onReply: (reply: AnswerReply) => void;
+  readonly replyEnabled: boolean;
   readonly composerVisible?: boolean;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
+  const [pendingReply, setPendingReply] = useState<AnswerReply | null>(null);
   const [width, setWidth] = useState(0);
+  const afterEditorFlush = use(OrchestratorDraftSwitchContext);
   const { colors } = useControlTheme();
   const { answer, onDismiss } = props;
+  const dispatcher = {
+    environmentId: EnvironmentId.make(answer.environmentId),
+    threadId: ThreadId.make(answer.threadId),
+  };
+  const origin = answer.direct ? undefined : answer.origin;
+  const dispatcherShell = useThreadShell(dispatcher);
+  const originShell = useThreadShell(origin ?? null);
+  const verifiedTitle =
+    originShell?.title.trim() ||
+    origin?.title.trim() ||
+    dispatcherShell?.title.trim() ||
+    answer.dispatcherTitle;
+  const title = verifiedTitle || gt("Answer");
+  const excerpt = (answer.excerpt ?? answer.title).slice(0, ANSWER_REPLY_EXCERPT_LIMIT);
   const dismissLabel = gt("Dismiss answer");
+  function finishReply(reply: AnswerReply) {
+    setPendingReply(null);
+    setOpen(false);
+    props.onReply(reply);
+  }
+  function replyToAnswer() {
+    const reply: AnswerReply = {
+      ...dispatcher,
+      requestId: answer.requestId,
+      originTitle: title,
+      ...(origin
+        ? { origin: { environmentId: origin.environmentId, threadId: origin.threadId } }
+        : answer.direct
+          ? { origin: dispatcher }
+          : {}),
+      excerpt,
+    };
+    // UIKit releases the next editor's keyboard only once the sheet has dismissed.
+    if (Platform.OS === "ios") setPendingReply(reply);
+    else finishReply(reply);
+  }
   return (
     <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
       <ThreadSwipeable
         threadKey={`orchestrator-answer:${answerNoticeKey(answer)}`}
-        threadTitle={answer.title}
+        threadTitle={title}
         backgroundColor={colors["--color-screen"]}
         fullSwipeWidth={width}
         fullSwipeAction="primary"
@@ -59,9 +100,13 @@ export function OrchestratorAnswerNotice(props: {
               accessibilityHint={gt("Open the full answer")}
               className="min-w-0 flex-1 gap-1"
               onPress={() => {
-                closeSwipe();
-                Keyboard.dismiss();
-                setOpen(true);
+                const openSheet = () => {
+                  closeSwipe();
+                  Keyboard.dismiss();
+                  setOpen(true);
+                };
+                if (afterEditorFlush) afterEditorFlush(openSheet);
+                else openSheet();
               }}
             >
               <Text
@@ -69,11 +114,11 @@ export function OrchestratorAnswerNotice(props: {
                 className="font-t3-medium text-foreground"
                 numberOfLines={1}
               >
-                {gt("Answer · {title}", { title: answer.title })}
+                {verifiedTitle ? gt("Answer · {title}", { title: verifiedTitle }) : title}
               </Text>
-              {answer.preview !== answer.title ? (
+              {excerpt ? (
                 <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                  {answer.preview}
+                  {excerpt}
                 </Text>
               ) : null}
             </Pressable>
@@ -92,8 +137,12 @@ export function OrchestratorAnswerNotice(props: {
       {open ? (
         <AnswerSheet
           answer={answer}
-          visible={props.composerVisible !== false}
+          title={title}
+          visible={props.composerVisible !== false && pendingReply === null}
           onClose={() => setOpen(false)}
+          onReply={replyToAnswer}
+          replyEnabled={props.replyEnabled && pendingReply === null}
+          onDismiss={pendingReply ? () => finishReply(pendingReply) : undefined}
         />
       ) : null}
     </View>
@@ -102,8 +151,12 @@ export function OrchestratorAnswerNotice(props: {
 
 function AnswerSheet(props: {
   readonly answer: AnswerNotice;
+  readonly title: string;
   readonly visible: boolean;
   readonly onClose: () => void;
+  readonly onReply: () => void;
+  readonly replyEnabled: boolean;
+  readonly onDismiss: (() => void) | undefined;
 }) {
   const gt = useGT();
   const { colors } = useControlTheme();
@@ -135,22 +188,23 @@ function AnswerSheet(props: {
       presentationStyle="pageSheet"
       backdropColor={colors["--color-screen"]}
       onRequestClose={props.onClose}
+      onDismiss={props.onDismiss}
     >
       <SafeAreaProvider style={{ flex: 1 }}>
-        <SafeAreaView className="flex-1 bg-screen">
+        <SafeAreaView style={{ flex: 1, backgroundColor: colors["--color-screen"] }}>
           <View className="flex-row items-center justify-between gap-3 px-4 py-3">
             <Text
               accessibilityRole="header"
               numberOfLines={2}
               className="min-w-0 flex-1 text-xl font-t3-semibold text-foreground"
             >
-              {props.answer.title}
+              {props.title}
             </Text>
             <Button label={gt("Close")} size="compact" onPress={props.onClose} />
           </View>
           <ScreenScrollView
-            className="flex-1 bg-screen"
-            contentContainerStyle={{ padding: 16 }}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ flexGrow: 1, padding: 16 }}
             contentOffset={scroll.contentOffset}
             onScroll={scroll.onScroll}
             scrollEventThrottle={16}
@@ -161,6 +215,14 @@ function AnswerSheet(props: {
               onLinkPress={openLink}
             />
           </ScreenScrollView>
+          <View className="items-end px-4 py-3">
+            <Button
+              label={gt("Reply")}
+              tone="primary"
+              onPress={props.onReply}
+              disabled={!props.replyEnabled}
+            />
+          </View>
         </SafeAreaView>
       </SafeAreaProvider>
     </Modal>
