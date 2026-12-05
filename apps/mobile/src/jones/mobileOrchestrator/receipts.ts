@@ -15,8 +15,9 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
+import * as DateTime from "effect/DateTime";
 
-import { readOrchestratorRequest } from "./draft";
+import { ORCHESTRATOR_ANSWER_HEADER, readOrchestratorRequest } from "./draft";
 
 export type RoutingEvidence =
   | { readonly kind: "routed"; readonly target: ScopedThreadRef }
@@ -25,6 +26,7 @@ type ObservedRoutingEvidence = RoutingEvidence & { readonly operationId: string 
 
 type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
 type RoutingToolItem = Pick<DynamicToolItem, "input" | "output" | "status" | "toolName">;
+type SharedSend = { readonly itemId: DynamicToolItem["id"]; readonly requestId: string };
 
 function routingTool(toolName: string | null) {
   const tool = resolveT3McpToolId(toolName);
@@ -80,29 +82,67 @@ export function observedRoutingEvidence(
   return { operationId, kind: "routed", target };
 }
 
+function receiptEvidence(
+  environmentId: EnvironmentId,
+  requestId: string,
+  item: RoutingToolItem,
+  sharedRequestId: string | undefined,
+) {
+  const exact = observedRoutingEvidence(environmentId, requestId, item);
+  if (exact || sharedRequestId === undefined) return exact;
+  const shared = observedRoutingEvidence(environmentId, sharedRequestId, item);
+  return shared?.kind === "routed" ? shared : null;
+}
+
 /** Uses the existing on-demand work-log detail when the stream withholds a tool result. */
 export function routingReceiptEntries(
   environmentId: EnvironmentId,
   requestId: string,
   items: ReadonlyArray<DynamicToolItem>,
+  sharedSend?: SharedSend,
 ) {
   const entries = [];
   for (const item of items) {
     if (!routingTool(item.toolName)) continue;
     const { args } = readT3ToolCall(item.input, undefined);
     const operationId = args?.clientRequestId;
-    const matches = matchesRequest(operationId, requestId);
-    if (!matches && args?.truncated !== true) continue;
-    const key = item.id;
-    const evidence = observedRoutingEvidence(environmentId, requestId, item);
+    const sharedRequestId = sharedSend?.itemId === item.id ? sharedSend.requestId : undefined;
+    const truncated = args?.truncated === true;
+    if (
+      !matchesRequest(operationId, requestId) &&
+      !(sharedRequestId !== undefined && matchesRequest(operationId, sharedRequestId)) &&
+      !truncated
+    )
+      continue;
+    const evidence = receiptEvidence(environmentId, requestId, item, sharedRequestId);
     entries.push({
-      key,
+      key: item.id,
       item,
       evidence,
-      fetch: !evidence && item.outputOmitted === true,
+      sharedRequestId,
+      fetch: !evidence && (item.outputOmitted === true || truncated),
     });
   }
   return entries.sort((a, b) => b.item.ordinal - a.item.ordinal);
+}
+
+export function resolveRoutingReceiptEntry(
+  environmentId: EnvironmentId,
+  requestId: string,
+  entry: ReturnType<typeof routingReceiptEntries>[number],
+  fetched: OrchestrationV2TurnItem | null | undefined,
+) {
+  const { item } = entry;
+  if (
+    entry.evidence ||
+    fetched?.type !== "dynamic_tool" ||
+    fetched.id !== item.id ||
+    fetched.threadId !== item.threadId ||
+    fetched.runId !== item.runId ||
+    routingTool(fetched.toolName) !== routingTool(item.toolName)
+  )
+    return entry.evidence;
+  return receiptEvidence(environmentId, requestId, fetched, entry.sharedRequestId);
 }
 
 export function dispatcherRunBinding(
@@ -134,6 +174,57 @@ export function dispatcherProviderFailure(
   return { item, reason: item?.failure.message.trim() || correlatedError?.trim() || undefined };
 }
 
+function sharedSteeredSend(
+  projection: OrchestrationV2ThreadProjection,
+  message: OrchestrationV2ThreadProjection["messages"][number],
+  requestId: string,
+  binding: ReturnType<typeof dispatcherRunBinding>,
+  calls: ReadonlyArray<DynamicToolItem>,
+): SharedSend | undefined {
+  const { run, superseded } = binding;
+  if (
+    run?.status !== "completed" ||
+    message.runId !== run.id ||
+    superseded?.status !== "cancelled" ||
+    superseded.startedAt !== null
+  )
+    return undefined;
+
+  // An answer for this request leaves the primary request's send ambiguous.
+  const answerHeading = `${ORCHESTRATOR_ANSWER_HEADER}${requestId}`;
+  if (
+    projection.messages.some(
+      (entry) =>
+        entry.role === "assistant" &&
+        entry.threadId === run.threadId &&
+        entry.runId === run.id &&
+        entry.text.split("\n").some((line) => line.trimEnd() === answerHeading),
+    )
+  )
+    return undefined;
+
+  // A send already in flight at the steer cannot carry the newly attached request.
+  const [send, other] = calls.filter((item) => item.runId === run.id);
+  if (
+    !send ||
+    other ||
+    routingTool(send.toolName) !== "t3_thread_send" ||
+    !send.startedAt ||
+    DateTime.toEpochMillis(send.startedAt) < DateTime.toEpochMillis(message.updatedAt)
+  )
+    return undefined;
+
+  const primary = projection.messages.find(
+    (entry) =>
+      entry.id === run.userMessageId &&
+      entry.threadId === run.threadId &&
+      entry.role === "user" &&
+      entry.creationSource === "mobile",
+  );
+  const request = primary && readOrchestratorRequest(primary.text);
+  return request ? { itemId: send.id, requestId: request.id } : undefined;
+}
+
 export function recentOrchestratorReceipt(
   environmentId: EnvironmentId,
   projection: OrchestrationV2ThreadProjection | undefined,
@@ -151,25 +242,29 @@ export function recentOrchestratorReceipt(
       continue;
     const request = readOrchestratorRequest(message.text);
     if (!request) continue;
-    const { run, runId, superseded } = dispatcherRunBinding(
+    const binding = dispatcherRunBinding(
       projection.runs,
       message.threadId,
       message.id,
       message.runId,
     );
+    const { run, runId, superseded } = binding;
+    const calls = projection.turnItems.filter(
+      (item): item is DynamicToolItem =>
+        item.type === "dynamic_tool" &&
+        item.threadId === message.threadId &&
+        routingTool(item.toolName) !== null &&
+        (item.runId === runId ||
+          matchesRequest(readT3ToolCall(item.input, undefined).args?.clientRequestId, request.id)),
+    );
+    const hasExactCall = calls.some((item) =>
+      matchesRequest(readT3ToolCall(item.input, undefined).args?.clientRequestId, request.id),
+    );
     const entries = routingReceiptEntries(
       environmentId,
       request.id,
-      projection.turnItems.filter(
-        (item): item is DynamicToolItem =>
-          item.type === "dynamic_tool" &&
-          item.threadId === message.threadId &&
-          (item.runId === runId ||
-            matchesRequest(
-              readT3ToolCall(item.input, undefined).args?.clientRequestId,
-              request.id,
-            )),
-      ),
+      calls,
+      hasExactCall ? undefined : sharedSteeredSend(projection, message, request.id, binding, calls),
     );
     return {
       messageId: message.id,
