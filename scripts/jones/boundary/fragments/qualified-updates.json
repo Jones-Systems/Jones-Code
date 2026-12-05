@@ -11,6 +11,7 @@
     "apps/web/src/jones/updates/fixtures/client-update-notices.html",
     "apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.ts",
     "apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.test.ts",
+    "apps/server/src/orchestration-v2/ServerUpdateContinuation.test.ts",
     "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
     "apps/desktop/src/jones/updates/JonesDesktopUpdates.ts",
     "apps/desktop/src/jones/updates/jonesActivation.ts",
