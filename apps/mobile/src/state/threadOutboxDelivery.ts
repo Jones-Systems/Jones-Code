@@ -1,11 +1,13 @@
 import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
 import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
 import {
-  orchestratorDraftKey,
+  queuedOrchestratorDraft,
   orchestratorRecoveryDraftKey,
-  recoverOrchestratorDraft,
 } from "../jones/mobileOrchestrator/draft";
-import { reconcileOrchestratorDraftSubmissions } from "../jones/mobileOrchestrator/draftSubmission";
+import {
+  reconcileOrchestratorDraftSubmissions,
+  recoverRejectedOrchestratorRequest,
+} from "../jones/mobileOrchestrator/draftSubmission";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -139,7 +141,6 @@ import {
   type ComposerDraft,
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
-  recoverOrchestratorSubmission,
   replaceComposerDraftAttachments,
   removeDeliveredCloudQueuedMessage,
   undoComposerDraftMerge,
@@ -401,7 +402,7 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
   if (!canComplete()) return "failed" as const;
   clearThreadComposerError(
     queuedMessage.fromOrchestrator
-      ? orchestratorDraftKey(queuedMessage)
+      ? queuedOrchestratorDraft(queuedMessage).key
       : scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
     queuedMessage.messageId,
   );
@@ -576,6 +577,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         return "deferred" as const;
       }
       const originalDraft = getComposerDraftSnapshot(draftKey);
+      if (queuedMessage.fromOrchestrator && originalDraft.orchestratorSubmission) {
+        return "retry" as const;
+      }
       const existingAttachmentIds = new Set(
         originalDraft.attachments.map((attachment) => attachment.id),
       );
@@ -596,13 +600,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         return "blocked" as const;
       }
       if (queuedMessage.fromOrchestrator) {
-        recoverOrchestratorSubmission(
-          draftKey,
-          queuedMessage.messageId,
-          recoverOrchestratorDraft(queuedMessage.text),
-          queuedMessage.attachments,
-          message,
-        );
+        recoverRejectedOrchestratorRequest(queuedMessage, message);
         yield* storage("flush-drafts", queuedMessage.messageId, () => flushComposerDrafts());
         if (!canTransfer()) return "deferred" as const;
         const removed = yield* storage("remove-restored", queuedMessage.messageId, () =>
@@ -757,7 +755,7 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
 
 /** Derive keys from message ids so failed recovery retries reuse the same draft. */
 function recoveryDraftKey(queuedMessage: QueuedThreadMessage): string {
-  if (queuedMessage.fromOrchestrator) return orchestratorDraftKey(queuedMessage);
+  if (queuedMessage.fromOrchestrator) return queuedOrchestratorDraft(queuedMessage).key;
   return queuedThreadRecoveryCreation(queuedMessage)
     ? restoredNewTaskDraftKey(queuedMessage.messageId)
     : scopedThreadKey(
@@ -1672,7 +1670,9 @@ export function createThreadOutboxDelivery(): {
         };
       }
       setThreadComposerError(
-        nextQueuedMessage.fromOrchestrator ? orchestratorDraftKey(nextQueuedMessage) : threadKey,
+        nextQueuedMessage.fromOrchestrator
+          ? queuedOrchestratorDraft(nextQueuedMessage).key
+          : threadKey,
         m(
           msg(
             "This saved message may already have been delivered. Its original request is unavailable, so automatic retry is paused.",
@@ -1930,7 +1930,7 @@ export function createThreadOutboxDelivery(): {
         const run = head?.fromOrchestrator
           ? Effect.gen(function* () {
               if (!(yield* confirmQueued(head))) return;
-              const draftKey = orchestratorDraftKey(head);
+              const draftKey = queuedOrchestratorDraft(head).key;
               // Finish a cold-start handoff before this row can deliver or disappear.
               yield* storage("finalize-orchestrator-draft", head.messageId, async () => {
                 await waitForComposerDraftsLoaded();

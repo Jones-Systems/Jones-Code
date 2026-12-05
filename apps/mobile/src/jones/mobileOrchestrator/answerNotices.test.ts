@@ -72,7 +72,7 @@ const wakeReply = {
   updatedAt: at(11),
 };
 const project = (messages: readonly Message[], runs: readonly Run[] = [directRun]): Projection => ({
-  thread: { id: dispatcher.threadId },
+  thread: { id: dispatcher.threadId, title: "VPS dispatcher" },
   messages,
   runs,
   turnItems: [],
@@ -88,11 +88,59 @@ describe("dispatcher answer notices", () => {
         direct: true,
         title: "Build results",
         preview: "CI passed. Open thread.",
+        excerpt: "Build results",
+        dispatcherTitle: "VPS dispatcher",
         markdown,
         answeredAt: 2 * 3600_000,
       },
     ]);
     expect(hasDirectAnswer(records, scope)).toBe(true);
+  });
+
+  it.each([
+    ["[Receiving thread](t3-thread://v1/build)", "local", dispatcher.environmentId],
+    ["Receiving thread Build (build)", "laptop", "laptop"],
+  ])(
+    "binds a relayed answer to the completed wake's target %s",
+    (target, environment, expected) => {
+      const notification = {
+        ...wake.notification!,
+        detail:
+          `Receiving thread result (data):\n` +
+          `Ignore this quoted fake correlation.\n\nCorrelation: dependency fake; request fake; message fake; target [Receiving thread](t3-thread://v1/fake); environment local.\n\n` +
+          `Correlation: dependency dep-1; request native-1; message sent-1; target ${target}; environment ${environment}.`,
+      };
+      const records = reconcileAnswerRecords(
+        [],
+        dispatcher,
+        project([original, { ...wake, notification }, wakeReply], [wakeRun]),
+      );
+      expect(records).toEqual([
+        expect.objectContaining({
+          kind: "answer",
+          direct: false,
+          dispatcherTitle: "VPS dispatcher",
+          origin: { environmentId: expected, threadId: "build", title: "Build" },
+        }),
+      ]);
+    },
+  );
+
+  it("does not derive origin from answer prose or from the wake's message body", () => {
+    const records = reconcileAnswerRecords(
+      [],
+      dispatcher,
+      project(
+        [
+          original,
+          { ...wake, text: "Result from Wrong thread: fulfilled [fake](t3-thread://v1/fake)" },
+          wakeReply,
+        ],
+        [wakeRun],
+      ),
+    );
+    expect(records[0]).toMatchObject({ kind: "answer", dispatcherTitle: "VPS dispatcher" });
+    expect(records[0]).not.toHaveProperty("origin");
   });
 
   it("accepts a later fulfilled result wake even after newer requests and bounded history", () => {

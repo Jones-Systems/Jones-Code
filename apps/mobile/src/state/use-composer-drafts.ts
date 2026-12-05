@@ -92,6 +92,7 @@ import {
   cloudOutboxArchiveFencesAtom,
   type ArchivedOutboxRow,
 } from "../jones/accountRouting/cloudOutboxFence";
+import { AnswerReplyDraftSchema, type AnswerReply } from "../jones/mobileOrchestrator/draft";
 
 export { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
 
@@ -464,6 +465,7 @@ const isComposerDraftPersistenceError = Schema.is(ComposerDraftPersistenceError)
 
 export interface ComposerDraft {
   readonly importedHistoryCorrelation?: string;
+  readonly orchestratorAnswerReply?: typeof AnswerReplyDraftSchema.Type | undefined;
   readonly orchestratorSubmission?: {
     readonly messageId: MessageId;
     readonly text: string;
@@ -560,6 +562,7 @@ const PersistedComposerContextSchema = Schema.Struct({
 
 const ComposerDraftSchema = Schema.Struct({
   importedHistoryCorrelation: Schema.optional(Schema.String),
+  orchestratorAnswerReply: Schema.optional(AnswerReplyDraftSchema),
   orchestratorSubmission: Schema.optional(
     Schema.Struct({
       messageId: MessageId,
@@ -792,6 +795,7 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.freshContext !== true &&
     draft.workspaceSelection === undefined &&
     draft.importedHistoryCorrelation === undefined &&
+    draft.orchestratorAnswerReply === undefined &&
     draft.orchestratorSubmission === undefined &&
     draft.lastOrchestratorRecoveryId === undefined &&
     draft.orchestratorFailure === undefined
@@ -1690,7 +1694,7 @@ export async function restoreCloudComposerDrafts(accountId: string): Promise<voi
   await flushComposerDrafts();
 }
 
-function updateComposerDrafts(
+export function updateComposerDrafts(
   update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
 ): void {
   const current = appAtomRegistry.get(composerDraftsAtom);
@@ -1793,15 +1797,18 @@ export function finishOrchestratorSubmission(
       : queued
         ? draft.text
         : prependDraftText(submission.text, draft.text);
+    const attachments =
+      released.length === 0
+        ? draft.attachments
+        : draft.attachments.filter((attachment) => !submittedIds.has(attachment.id));
     if (text !== draft.text) markComposerDraftReset(draftKey);
     return withComposerDraft(current, draftKey, {
       ...draft,
       text,
       // Attachments pasted during the handoff belong to the next request.
-      attachments:
-        released.length === 0
-          ? draft.attachments
-          : draft.attachments.filter((attachment) => !submittedIds.has(attachment.id)),
+      attachments,
+      orchestratorAnswerReply:
+        queued && !text && attachments.length === 0 ? undefined : draft.orchestratorAnswerReply,
       orchestratorSubmission: undefined,
     });
   });
@@ -1819,6 +1826,7 @@ export function recoverOrchestratorSubmission(
   text: string,
   attachments: ReadonlyArray<DraftComposerAttachment> = [],
   reason?: string,
+  reply?: AnswerReply,
 ): void {
   updateComposerDrafts((current) => {
     const draft = normalizeDraft(current[draftKey]);
@@ -1829,6 +1837,9 @@ export function recoverOrchestratorSubmission(
     );
     return withComposerDraft(current, draftKey, {
       ...draft,
+      ...(reply && !draft.orchestratorAnswerReply
+        ? { orchestratorAnswerReply: { binding: reply } }
+        : {}),
       text: prependDraftText(text, draft.text),
       attachments: restored.length === 0 ? draft.attachments : [...draft.attachments, ...restored],
       lastOrchestratorRecoveryId: messageId,
@@ -2513,7 +2524,9 @@ export function removeComposerDraftsForEnvironment(
   return Object.fromEntries(
     Object.entries(drafts).filter(
       ([draftKey, draft]) =>
-        !draftKey.startsWith(environmentPrefix) && draft.project?.environmentId !== environmentId,
+        !draftKey.startsWith(environmentPrefix) &&
+        draft.project?.environmentId !== environmentId &&
+        draft.orchestratorAnswerReply?.binding.environmentId !== environmentId,
     ),
   );
 }
