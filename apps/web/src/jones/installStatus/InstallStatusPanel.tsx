@@ -2296,25 +2296,34 @@ function RecoveryHelp({
   readonly fence: boolean;
   readonly cleanup: boolean;
 }) {
+  const gt = useGT();
   const lines = [
     ...(setupCheck
       ? [
-          "Check setup status asks the device whether it received this update setup. It changes nothing.",
+          gt(
+            "Check setup status asks the device whether it received this update setup. It changes nothing.",
+          ),
         ]
       : []),
     ...(outcomeCheck
       ? [
-          "Check update outcome reads what the device recorded for this attempt. It changes nothing.",
+          gt(
+            "Check update outcome reads what the device recorded for this attempt. It changes nothing.",
+          ),
         ]
       : []),
     ...(fence
       ? [
-          "Fencing blocks the original request on the device, so a delayed copy can never start this update later.",
+          gt(
+            "Fencing blocks the original request on the device, so a delayed copy can never start this update later.",
+          ),
         ]
       : []),
     ...(cleanup
       ? [
-          "Inspect cleanup looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.",
+          gt(
+            "Inspect cleanup looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.",
+          ),
         ]
       : []),
   ];
