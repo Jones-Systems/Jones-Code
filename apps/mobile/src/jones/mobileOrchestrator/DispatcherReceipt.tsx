@@ -1,26 +1,68 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import type { EnvironmentId, MessageId, OrchestrationV2RunStatus } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentThread } from "../../state/threads";
-import { useTurnItemDetail } from "../../state/queries";
 import { EMPTY_ANSWER_RECORDS, hasDirectAnswer } from "./answerNotices";
 import {
   dispatcherProviderFailure,
-  observedRoutingEvidence,
   recentOrchestratorReceipt,
-  type routingReceiptEntries,
+  resolveRoutingReceiptEntry,
+  type RoutingEvidence,
 } from "./receipts";
+
+function useRoutingOutcomes(
+  environmentId: EnvironmentId,
+  receipt: ReturnType<typeof recentOrchestratorReceipt>,
+) {
+  const outcomes = useMemo(
+    () =>
+      Atom.make((get) => {
+        if (!receipt) return [];
+        return receipt.entries.map((entry) => {
+          const { item } = entry;
+          const detail = entry.fetch
+            ? AsyncResult.getOrElse(
+                get(
+                  orchestrationEnvironment.turnItem({
+                    environmentId,
+                    input: {
+                      threadId: item.threadId,
+                      itemId: item.id,
+                      revision: turnItemDetailRevision(item),
+                    },
+                  }),
+                ),
+                () => null,
+              )
+            : null;
+          return {
+            key: entry.key,
+            evidence: resolveRoutingReceiptEntry(
+              environmentId,
+              receipt.requestId,
+              entry,
+              detail?.item,
+            ),
+          };
+        });
+      }),
+    [environmentId, receipt],
+  );
+  return useAtomValue(outcomes);
+}
 
 export function DispatcherReceipt(props: {
   readonly thread: EnvironmentThreadShell;
@@ -33,7 +75,12 @@ export function DispatcherReceipt(props: {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const detail = useEnvironmentThread(environmentId, id);
   const projection = Option.getOrUndefined(detail.data);
-  const receipt = recentOrchestratorReceipt(environmentId, projection, props.latestSubmitted);
+  const { latestSubmitted } = props;
+  const receipt = useMemo(
+    () => recentOrchestratorReceipt(environmentId, projection, latestSubmitted),
+    [environmentId, projection, latestSubmitted],
+  );
+  const outcomes = useRoutingOutcomes(environmentId, receipt);
   if (!receipt) return null;
   const records = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileOrchestratorAnswers
@@ -48,24 +95,28 @@ export function DispatcherReceipt(props: {
       )
     : undefined;
   const failed = receipt.status === "failed";
+  const completed = receipt.status === "completed";
+  const recoveryRunId = recovery?.runId;
+  const receiptRunId = receipt.run?.id;
+  const destinations = recovery?.destinations ?? [];
+  const sent =
+    completed &&
+    (outcomes.some(({ evidence }) => evidence?.kind === "routed") ||
+      (recoveryRunId === receiptRunId && destinations.length > 0));
   const showUnconfirmed =
-    (receipt.status === "completed" || failed) &&
+    (failed || (completed && !sent)) &&
     !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, {
       environmentId,
       threadId: id,
       requestId: receipt.requestId,
     });
-  const status =
-    receipt.waitingForInput && !failed
-      ? gt("Dispatcher needs your input")
-      : dispatcherStatus(receipt.status, receipt.beforeStart, gt);
-  const recoveryRunId = recovery?.runId;
-  const receiptRunId = receipt.run?.id;
+  const status = sent
+    ? gt("Dispatcher sent")
+    : dispatcherStatus(receipt.status, receipt.beforeStart, gt, receipt.waitingForInput);
   const failure =
     receipt.failure ??
     dispatcherProviderFailure(receipt.run, [], props.thread.source).reason ??
     (recoveryRunId === receiptRunId ? recovery?.failure?.message : undefined);
-  const destinations = recovery?.destinations ?? [];
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
       <Text
@@ -97,15 +148,12 @@ export function DispatcherReceipt(props: {
           onPress={() => openThread(target)}
         />
       ))}
-      {showUnconfirmed && (failed || receipt.entries.length === 0) ? (
-        <UnconfirmedDestination />
-      ) : null}
-      {receipt.entries.map((entry) => (
+      {showUnconfirmed && (failed || outcomes.length === 0) ? <UnconfirmedDestination /> : null}
+      {outcomes.map(({ key, evidence }) => (
         <RoutingOutcome
-          key={entry.key}
+          key={key}
           environmentId={environmentId}
-          requestId={receipt.requestId}
-          entry={entry}
+          evidence={evidence}
           showUnconfirmed={showUnconfirmed && !failed}
           destinations={destinations}
         />
@@ -187,37 +235,13 @@ function UnconfirmedDestination() {
 
 function RoutingOutcome(props: {
   readonly environmentId: EnvironmentId;
-  readonly requestId: string;
-  readonly entry: ReturnType<typeof routingReceiptEntries>[number];
+  readonly evidence: RoutingEvidence | null;
   readonly showUnconfirmed: boolean;
   readonly destinations: readonly { environmentId: EnvironmentId; threadId: string }[];
 }) {
   const gt = useGT();
   const openThread = useOpenThreadLink(props.environmentId);
-  const { item } = props.entry;
-  const detail = useTurnItemDetail(
-    props.entry.fetch
-      ? {
-          environmentId: props.environmentId,
-          row: {
-            position: item.ordinal,
-            visibility: "local",
-            sourceThreadId: item.threadId,
-            sourceItemId: item.id,
-            item,
-          },
-        }
-      : null,
-  );
-  const fetched = detail.data?.item;
-  const evidence =
-    props.entry.evidence ??
-    (fetched?.type === "dynamic_tool" &&
-    fetched.id === item.id &&
-    fetched.threadId === item.threadId &&
-    fetched.runId === item.runId
-      ? observedRoutingEvidence(props.environmentId, props.requestId, fetched)
-      : null);
+  const { evidence } = props;
   if (!evidence) return props.showUnconfirmed ? <UnconfirmedDestination /> : null;
   if (evidence.kind === "routed") {
     if (
@@ -254,6 +278,7 @@ export function dispatcherStatus(
   status: OrchestrationV2RunStatus | null,
   beforeStart: boolean,
   gt: ReturnType<typeof useGT>,
+  waitingForInput = false,
 ) {
   switch (status) {
     case "completed":
@@ -269,7 +294,7 @@ export function dispatcherStatus(
     case "starting":
     case "running":
     case "waiting":
-      return gt("Dispatcher is working");
+      return waitingForInput ? gt("Dispatcher needs your input") : gt("Dispatcher is working");
     default:
       return gt("Delivered to dispatcher");
   }
