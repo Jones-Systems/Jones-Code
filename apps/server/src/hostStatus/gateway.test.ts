@@ -192,7 +192,7 @@ describe("Netdata host status", () => {
       availableStorageBytes: 1.25 * 1024 ** 3,
       totalStorageBytes: 12.5 * 1024 ** 3,
       storageMountPoint: "/",
-      sampledAt: "2027-01-15T07:59:56.000Z",
+      sampledAt: "2027-01-15T08:00:00.000Z",
     });
     const queries = fetcher.mock.calls
       .map(([input]) => new URL(String(input)))
@@ -211,6 +211,19 @@ describe("Netdata host status", () => {
       format: "json",
       options: "jsonwrap,details",
       group_by: "dimension",
+    });
+  });
+
+  it("retains slow-interval storage samples up to 15 minutes old without aging host sampledAt", async () => {
+    const slowStorage = disk("/", [654.2129, 1278.6233, 81.97106], now / 1000 - 342);
+    const host = (await readHostStatus(config, diskFetch(slowStorage), () => now)).hosts[0];
+    expect(host).toMatchObject({
+      status: "available",
+      cpuUsagePercent: 16,
+      storageMountPoint: "/",
+      availableStorageBytes: Math.round(654.2129 * 1024 ** 3),
+      totalStorageBytes: Math.round((654.2129 + 1278.6233 + 81.97106) * 1024 ** 3),
+      sampledAt: "2027-01-15T08:00:00.000Z",
     });
   });
 
@@ -333,8 +346,8 @@ describe("Netdata host status", () => {
     ["zero total", disk("/", [0, 0, 0])],
     ["unsafe bytes", disk("/", [Number.MAX_SAFE_INTEGER, 1, 0])],
     ["overflow", disk("/", [Number.MAX_VALUE, Number.MAX_VALUE, 0])],
-    ["stale bucket", disk("/", [1, 1, 0], now / 1000 - 31)],
-    ["stale database", { ...disk(), db: { last_entry: now / 1000 - 31 } }],
+    ["stale bucket", disk("/", [1, 1, 0], now / 1000 - 901)],
+    ["stale database", { ...disk(), db: { last_entry: now / 1000 - 901 } }],
     ["future", disk("/", [1, 1, 0], now / 1000 + 6)],
   ])("omits %s storage without losing CPU or aging its timestamp", async (_label, payload) => {
     const host = (await readHostStatus(config, diskFetch(payload), () => now)).hosts[0];
@@ -363,7 +376,7 @@ describe("Netdata host status", () => {
     const stale = disk();
     stale.detailed.nodes[guid]!.contexts["disk.space"].instances[
       "disk_space._"
-    ].dimensions.used!.le -= 31;
+    ].dimensions.used!.le -= 901;
     const unexpected = disk();
     unexpected.detailed.nodes[guid]!.contexts["disk.space"].instances[
       "disk_space._"

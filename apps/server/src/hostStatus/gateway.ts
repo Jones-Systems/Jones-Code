@@ -3,6 +3,10 @@ import type { HostStatus, HostStatusId, HostStatusSnapshot } from "@t3tools/cont
 
 const HOST_IDS = ["vps", "test", "mini", "home"] as const;
 const MAX_AGE_MS = 30_000;
+// Netdata's diskspace slow worker backs off update_every permanently after an I/O stall
+// (e.g., to 340s), so storage readings can legitimately be several minutes old while the
+// collector is healthy. Keep CPU/RAM/swap at 30s without letting storage age HostStatus.sampledAt.
+const STORAGE_MAX_AGE_MS = 15 * 60_000;
 const TIMEOUT_MS = 3_000;
 const MAX_BODY_BYTES = 256 * 1024;
 
@@ -76,7 +80,13 @@ function nodeInfo(payload: unknown, selectedNode?: string) {
   return { guid, logicalCpuCount, totalMemoryBytes };
 }
 
-function metric(payload: unknown, units: string, now: number, signedSwap = false) {
+function metric(
+  payload: unknown,
+  units: string,
+  now: number,
+  signedSwap = false,
+  maxAgeMs = MAX_AGE_MS,
+) {
   const root = record(payload);
   const view = record(root.view);
   const result = record(root.result);
@@ -102,7 +112,7 @@ function metric(payload: unknown, units: string, now: number, signedSwap = false
     lastEntry > now + 5_000
   )
     throw new InvalidResponse();
-  if (now - sampledAt > MAX_AGE_MS || now - lastEntry > MAX_AGE_MS) throw new StaleResponse();
+  if (now - sampledAt > maxAgeMs || now - lastEntry > maxAgeMs) throw new StaleResponse();
   const values = new Map<string, number>();
   for (let index = 1; index < result.labels.length; index++) {
     const label: unknown = result.labels[index];
@@ -155,16 +165,14 @@ function storageCapacity(payload: unknown, guid: string, mountPoint: string, now
   const dimensions = record(instance.dimensions);
   const expected = ["avail", "used", "reserved_for_root"];
   if (Object.keys(dimensions).length !== expected.length) throw new InvalidResponse();
-  let sampledAt = now;
   for (const name of expected) {
     const dimension = record(dimensions[name]);
     if (dimension.qr !== 1) throw new InvalidResponse();
     const lastEntry = finiteNonnegative(dimension.le) * 1000;
     if (!Number.isSafeInteger(lastEntry) || lastEntry > now + 5_000) throw new InvalidResponse();
-    if (now - lastEntry > MAX_AGE_MS) throw new StaleResponse();
-    sampledAt = Math.min(sampledAt, lastEntry);
+    if (now - lastEntry > STORAGE_MAX_AGE_MS) throw new StaleResponse();
   }
-  const storage = metric(payload, "GiB", now);
+  const storage = metric(payload, "GiB", now, false, STORAGE_MAX_AGE_MS);
   const available = storage.values.get("avail");
   const used = storage.values.get("used");
   // Netdata's group_by=dimension uses the display name for reserved_for_root.
@@ -189,7 +197,6 @@ function storageCapacity(payload: unknown, guid: string, mountPoint: string, now
     availableStorageBytes,
     totalStorageBytes,
     storageMountPoint: mountPoint,
-    sampledAt: Math.min(sampledAt, storage.sampledAt),
   };
 }
 
@@ -373,7 +380,6 @@ async function readHost(
       }
     }
     const storage = await storageRequest;
-    if (storage) availableSampledAt = Math.min(availableSampledAt, storage.sampledAt);
     return {
       id,
       status: "available",
