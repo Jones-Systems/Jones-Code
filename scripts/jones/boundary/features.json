@@ -125,6 +125,7 @@
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+        "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/answerReplyDrafts.test.ts",
         "apps/mobile/src/reactCompilerCoverage.test.ts",
