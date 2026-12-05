@@ -28,7 +28,9 @@ behind** or **Needs review**. Operation IDs, codes and exact builds are under th
 info button beside a machine's name, with copy buttons. Choose the expand button
 in the panel header to open Install status as a full page, with tabs for the
 current and last update and Recovery history below them. **Back to thread**
-returns to the thread you were viewing. When an earlier plan still holds a
+returns to the thread you were viewing. Choose a machine to see its details:
+its status, why it needs attention, its actions and what each recovery action
+does. When an earlier plan still holds a
 machine, its **Review … in Recovery history** link opens that plan with the
 machine's details showing.
 
@@ -88,19 +90,21 @@ enrollment and the expected prior setup. If enrollment changed, you can still
 check the original download or install outcome in **Recovery history**.
 Installation still needs your review.
 After closing the queue, use **Check setup status** on the original row for a
-late confirmation. If offered, **Fence original setup** lets the host confirm
-what happened or prevent that exact pending setup from applying. A host that
-supports historical setup recovery can do this after its enrollment changes,
-including when Automatic Updates is turned off. This keeps the current
+late confirmation. It asks the device whether that old setup ever ran and
+changes nothing. If offered, **Void old setup** tells the device to reject that
+old, unconfirmed setup, or confirms it already moved past it, so the attempt no
+longer blocks new updates. A host that supports historical setup recovery can
+do this after its enrollment changes, including when Automatic Updates is
+turned off. This keeps the current
 enrollment and setup in place. If the host remembers only the old setup ID, its
 outcome stays unconfirmed.
 
-For a download or install request with an expired reservation and no receipt, **Fence original
-request** asks the reachable host to prevent it from starting or return its
-existing receipt. You can fence the original request after enrollment changes
-when the same host is reachable and you still have permission. If a device
-has more than one unresolved attempt, select the one you want to check, stop,
-or fence.
+For a download or install request with an expired reservation and no receipt,
+**Void old request** asks the reachable host to make sure it never starts, or
+to return its existing receipt. You can void the old request after enrollment
+changes when the same host is reachable and you still have permission. If a
+device has more than one unresolved attempt, select the one you want to check,
+stop, or void.
 
 If the host reports that enrollment changed before it accepted the download
 or install, check the original attempt in **Recovery history**. Once it is

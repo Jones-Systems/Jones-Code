@@ -194,3 +194,32 @@ export function UnavailableAction({
     </Tooltip>
   );
 }
+
+export type CalloutTone = "warning" | "destructive" | "neutral";
+const CALLOUT_TONE: Record<CalloutTone, string> = {
+  warning: "border-warning/25 bg-warning/8",
+  destructive: "border-destructive/25 bg-destructive/8",
+  neutral: "border-border/60 bg-muted/30",
+};
+
+/** A tinted box for why a device needs attention, kept apart from its status and actions. */
+export function Callout({
+  tone,
+  children,
+  className,
+  ...props
+}: {
+  readonly tone: CalloutTone;
+  readonly children: ReactNode;
+  readonly className?: string;
+} & Record<`data-${string}`, string | undefined>) {
+  return (
+    <div
+      data-callout={tone}
+      className={cn("space-y-1.5 rounded-lg border px-3 py-2.5", CALLOUT_TONE[tone], className)}
+      {...props}
+    >
+      {children}
+    </div>
+  );
+}

@@ -345,15 +345,15 @@ const click = async (screen: Screen, name: string) => {
   await button(screen, name).click();
 };
 const RECEIPT_WAIT_MS = 5_000;
-/** The row's context line, under its status badge. */
+/** The device's context line: under its badge in a row, or the primary status of its card. */
 const rowText = (screen: Screen, label: string) =>
   screen.container
-    .querySelector(`[aria-label="${label} update details"] [data-row-text]`)
+    .querySelector(`[data-device-card="${label}"] [data-row-text]`)
     ?.textContent?.trim();
-/** The row's plain-English status badge. */
+/** The device's plain-English status badge. */
 const rowStatus = (screen: Screen, label: string) =>
   screen.container
-    .querySelector(`[aria-label="${label} update details"] [data-row-status]`)
+    .querySelector(`[data-device-card="${label}"] [data-row-status]`)
     ?.textContent?.trim();
 /** Opens one technical-details popover, reads it and closes it with Escape. */
 async function technicalDetails(screen: Screen, label: string) {
@@ -1821,7 +1821,7 @@ describe("Install status automatic refresh", () => {
       expect(screen.container.textContent).not.toContain("Can't reach");
       expect(
         screen.container
-          .querySelector('[aria-label="Mini update details"] [data-liveness]')
+          .querySelector('[data-device-card="Mini"] [data-liveness]')
           ?.getAttribute("data-liveness"),
       ).toBe("live");
     } finally {
@@ -2107,6 +2107,37 @@ describe("Install status full page", () => {
     await expect
       .element(screen.getByRole("button", { name: "VPS update details" }))
       .toHaveAttribute("aria-expanded", "true");
+
+    // One framed card: the name appears once, with its details button and badge on that line.
+    const card = screen.container.querySelector('[data-device-card="VPS"][data-device-detail]')!;
+    const heading = card.querySelectorAll("[data-detail-heading]");
+    expect(heading).toHaveLength(1);
+    expect(heading[0]!.textContent).toBe("VPSNeeds review");
+    expect(heading[0]!.querySelector('[aria-label="Technical details for VPS"]')).not.toBeNull();
+    // Why it needs review sits in a warning callout; what each action does sits in the help box.
+    const callout = card.querySelector('[data-callout="warning"]')!;
+    expect(callout.textContent).toContain("void it so a delayed copy can never apply later");
+    expect(card.querySelector("[data-detail-actions]")?.textContent).toContain("Void old setup");
+    const help = card.querySelector("[data-recovery-help]")!.textContent;
+    expect(help).toContain("Check setup status asks the device whether that old setup ever ran");
+    expect(help).toContain("Void old setup tells the device to reject that old");
+    expect(card.textContent).not.toMatch(/fenc/i);
+  });
+
+  it("gives the compact summary its own line so the header never clips it", async () => {
+    await using world = await setup({ recoveryHistory: true });
+    const { screen } = world;
+    await stopIntoRecoveryHistory(world);
+    const summary = screen.container.querySelector<HTMLElement>(
+      "[data-install-header] [data-install-summary]",
+    )!;
+    expect(summary.textContent).toBe("Stopped early · 4 need review");
+    const title = screen.container.querySelector("[data-install-title]")!.getBoundingClientRect();
+    expect(summary.getBoundingClientRect().top).toBeGreaterThanOrEqual(title.bottom);
+    expect(summary.scrollWidth).toBeLessThanOrEqual(summary.clientWidth);
+    // Each Recovery history entry carries its own status badge.
+    const entry = screen.container.querySelector("[data-recovery-entry]")!;
+    expect(entry.querySelector("[data-tone]")?.textContent).toBe("Needs review");
   });
 });
 

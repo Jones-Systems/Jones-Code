@@ -1,5 +1,5 @@
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
+import { Children, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,
@@ -14,6 +14,7 @@ import {
   Clock3Icon,
   LaptopIcon,
   Maximize2Icon,
+  MonitorIcon,
   RefreshCwIcon,
   TriangleAlertIcon,
   XIcon,
@@ -94,10 +95,13 @@ import {
   withoutStatusCode,
   type BuildCurrency,
   type StatusSummary,
+  type StatusTone,
 } from "./statusSummary";
 import {
+  Callout,
   StatusBadge,
   TechnicalDetails,
+  type CalloutTone,
   UnavailableAction,
   type TechnicalDetail,
 } from "./StatusParts";
@@ -554,6 +558,20 @@ function InstallStatusPlan({
     "flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left hover:bg-sidebar-row-hover focus-visible:outline-2 focus-visible:outline-ring",
     page ? "text-sm" : "text-xs",
   );
+  // One device's details: a framed card with its name, status, guidance and actions.
+  const detailCardClass = page
+    ? "rounded-xl border border-border/80 bg-card p-5"
+    : "rounded-lg border border-border/70 bg-card/60 p-3";
+  const detailBodyClass = cn(
+    "text-muted-foreground",
+    page ? "mt-3 space-y-3 text-sm" : "mt-2 space-y-2 text-xs",
+  );
+  const detailNameClass = cn(
+    "min-w-0 truncate rounded-sm text-left font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    page ? "text-base" : "text-sm",
+  );
+  const detailIconClass = cn("shrink-0 text-muted-foreground", page ? "size-4" : "size-3.5");
+  const actionSize = page ? "sm" : "xs";
   const availableLaptop = view.laptop?.actions;
   const laptopOperationId = view.laptop?.operationId;
   const gateIssue = view.laptop?.gateIssue;
@@ -623,6 +641,16 @@ function InstallStatusPlan({
     : view.preview
       ? "Laptop first"
       : (gateIssue?.title ?? view.summary);
+  // The page banner names the plan, so a closed plan's date moves from its summary to its title.
+  const bannerTitle = view.preview
+    ? gt("Available update")
+    : view.archived
+      ? lastUpdateLabel(plan.dismissedAt ?? plan.supersededAt ?? plan.createdAt).replace(
+          /^Last update/,
+          gt("Update"),
+        )
+      : gt("Current update");
+  const bannerSummary = view.archived && plan.cancelled !== true ? undefined : summary;
   const laptopRunning = {
     version: snapshot.native.laptop.activeVersion ?? snapshot.desktop?.currentVersion,
     source: snapshot.native.laptop.activeSource ?? snapshot.desktop?.jones?.installedSource?.sha,
@@ -722,6 +750,51 @@ function InstallStatusPlan({
     setDetail(null);
     allDevicesButton.current?.focus();
   };
+  /** Laptop's download, install and stop for the open plan, at the row's or the card's size. */
+  const laptopPlanActions = (size: "micro" | "xs" | "sm") =>
+    view.readOnly || editing
+      ? []
+      : [
+          ...(availableLaptop?.download
+            ? [
+                <Button
+                  key="download"
+                  size={size}
+                  variant="outline"
+                  disabled={pending.has("laptop:download")}
+                  onClick={() => action("laptop", "download")}
+                >
+                  {view.laptop?.downloadLabel}
+                </Button>,
+              ]
+            : []),
+          ...(availableLaptop?.install
+            ? [
+                <Button
+                  key="install"
+                  size={size}
+                  variant="outline"
+                  disabled={pending.has("laptop:install")}
+                  onClick={() => action("laptop", "install")}
+                >
+                  <T>Install on Laptop</T>
+                </Button>,
+              ]
+            : []),
+          ...(availableLaptop?.stop && laptopOperationId !== undefined
+            ? [
+                <Button
+                  key="stop"
+                  size={size}
+                  variant="outline"
+                  disabled={pending.has("laptop:stop")}
+                  onClick={() => stop("laptop", laptopId, laptopOperationId)}
+                >
+                  {pending.has("laptop:stop") ? "Requesting stop…" : "Stop download"}
+                </Button>,
+              ]
+            : []),
+        ];
   return (
     <section
       aria-label={gt("Install status")}
@@ -773,12 +846,27 @@ function InstallStatusPlan({
             </>
           }
         >
-          <div className="space-y-1 text-sm text-muted-foreground">
-            <p data-install-summary>{summary}</p>
-            <p className="flex flex-wrap items-center gap-1">
-              <span>
-                {view.preview ? <T>Available build</T> : <T>Target build</T>} ·{" "}
-                <span className="text-foreground">{plan.target.version}</span>
+          <div
+            data-plan-banner={status.state}
+            className={cn(
+              "flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-xl border px-4 py-3",
+              status.state === "canceled" || status.state === "recovery"
+                ? "border-warning/30 bg-warning/8"
+                : "border-border/80 bg-card",
+            )}
+          >
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-semibold text-foreground">{bannerTitle}</p>
+              {bannerSummary === undefined ? null : (
+                <p className="text-sm text-muted-foreground" data-install-summary>
+                  {bannerSummary}
+                </p>
+              )}
+            </div>
+            <p className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span>{view.preview ? <T>Available build</T> : <T>Target build</T>}</span>
+              <span className="rounded-md bg-muted/60 px-1.5 py-0.5 font-mono text-foreground">
+                {plan.target.version}
               </span>
               <TechnicalDetails
                 label={gt("Technical details for the target build")}
@@ -789,7 +877,7 @@ function InstallStatusPlan({
         </PageHeader>
       ) : (
         <header
-          className="grid min-h-9 shrink-0 grid-cols-[auto_minmax(0,1fr)_2.5rem_auto] items-center gap-1 px-2"
+          className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)_2.5rem_auto] grid-rows-[2.25rem_auto] items-center gap-x-1 px-2"
           data-install-header
         >
           <h2 className="whitespace-nowrap text-xs font-medium" data-install-title>
@@ -801,16 +889,6 @@ function InstallStatusPlan({
                 {status.label}
               </StatusBadge>
             )}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span tabIndex={0} className="min-w-0 truncate text-2xs text-muted-foreground" />
-                }
-              >
-                {summary}
-              </TooltipTrigger>
-              <TooltipPopup>{summary}</TooltipPopup>
-            </Tooltip>
           </span>
           <span
             data-install-done-slot
@@ -865,6 +943,13 @@ function InstallStatusPlan({
               <XIcon className="size-3.5" />
             </Button>
           </span>
+          {/* The summary gets its own line so the header controls never clip it. */}
+          <p
+            className="col-span-full -mt-0.5 pb-1.5 text-2xs leading-4 text-muted-foreground"
+            data-install-summary
+          >
+            {summary}
+          </p>
         </header>
       )}
       {page || !snapshot.collapsed ? (
@@ -933,14 +1018,14 @@ function InstallStatusPlan({
           {!editing && !view.preview ? (
             <ManualInstallClosure store={store} plan={plan} readOnly={view.readOnly} />
           ) : null}
-          {overview || focusedDevice === "laptop" ? (
-            <div className={page ? CARD_CLASS : undefined}>
+          {overview ? (
+            <div className={page ? CARD_CLASS : undefined} data-device-card="Laptop">
               <button
                 type="button"
                 className={rowClass}
                 disabled={editing}
-                onClick={() => (overview ? setDetail("laptop") : returnToOverview())}
-                aria-expanded={focusedDevice === "laptop"}
+                onClick={() => setDetail("laptop")}
+                aria-expanded={false}
                 aria-label="Laptop update details"
               >
                 <span className="flex w-full min-w-0 items-center gap-2">
@@ -949,7 +1034,7 @@ function InstallStatusPlan({
                   <StatusBadge tone={laptopSummary.tone} className="ml-auto" data-row-status="">
                     {laptopSummary.headline}
                   </StatusBadge>
-                  {overview && !editing ? (
+                  {!editing ? (
                     <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
                   ) : null}
                 </span>
@@ -959,60 +1044,40 @@ function InstallStatusPlan({
                   timer={view.laptop?.progress?.active ? view.laptop.progress : undefined}
                 />
               </button>
-              {!view.readOnly &&
-              !editing &&
-              (availableLaptop?.download || availableLaptop?.install || availableLaptop?.stop) ? (
-                <div className="flex flex-wrap gap-1 px-2 pb-2">
-                  {availableLaptop?.download ? (
-                    <Button
-                      size="micro"
-                      variant="outline"
-                      disabled={pending.has("laptop:download")}
-                      onClick={() => action("laptop", "download")}
-                    >
-                      {view.laptop?.downloadLabel}
-                    </Button>
-                  ) : null}
-                  {availableLaptop?.install ? (
-                    <Button
-                      size="micro"
-                      variant="outline"
-                      disabled={pending.has("laptop:install")}
-                      onClick={() => action("laptop", "install")}
-                    >
-                      Install on Laptop
-                    </Button>
-                  ) : null}
-                  {availableLaptop?.stop && laptopOperationId !== undefined ? (
-                    <Button
-                      size="micro"
-                      variant="outline"
-                      disabled={pending.has("laptop:stop")}
-                      onClick={() => stop("laptop", laptopId, laptopOperationId)}
-                    >
-                      {pending.has("laptop:stop") ? "Requesting stop…" : "Stop download"}
-                    </Button>
-                  ) : null}
-                </div>
+              {laptopPlanActions("micro").length > 0 ? (
+                <div className="flex flex-wrap gap-1 px-2 pb-2">{laptopPlanActions("micro")}</div>
               ) : null}
-              {focusedDevice === "laptop" ? (
-                <div
-                  aria-label="Laptop update status"
-                  className={cn(
-                    "space-y-1 px-2 pb-2 text-muted-foreground",
-                    page ? "text-xs" : "text-2xs",
-                  )}
+            </div>
+          ) : focusedDevice === "laptop" ? (
+            <div className={detailCardClass} data-device-card="Laptop" data-device-detail="">
+              <div className="flex min-w-0 items-center gap-2" data-detail-heading>
+                <LaptopIcon aria-hidden className={detailIconClass} />
+                <button
+                  type="button"
+                  className={detailNameClass}
+                  disabled={editing}
+                  onClick={returnToOverview}
+                  aria-expanded
+                  aria-label={gt("Laptop update details")}
                 >
-                  <DetailHeading
-                    name="Laptop"
-                    details={laptopDetails}
-                    detailsLabel={gt("Technical details for Laptop")}
-                  />
-                  {view.laptop?.progress ? <ProgressSteps progress={view.laptop.progress} /> : null}
-                  {/* A verified build supersedes an earlier attempt; its message stays in details. */}
-                  {laptopOperation?.result?.message && laptopPhase !== "verified" ? (
-                    <p>{laptopOperation.result.message}</p>
-                  ) : null}
+                  <T>Laptop</T>
+                </button>
+                <TechnicalDetails
+                  label={gt("Technical details for Laptop")}
+                  details={laptopDetails}
+                />
+                <StatusBadge tone={laptopSummary.tone} className="ml-auto" data-row-status="">
+                  {laptopSummary.headline}
+                </StatusBadge>
+              </div>
+              <div aria-label="Laptop update status" className={detailBodyClass}>
+                <RowDetail
+                  primary
+                  text={laptopSummary.detail}
+                  headline={laptopSummary.headline}
+                  timer={view.laptop?.progress?.active ? view.laptop.progress : undefined}
+                />
+                <DetailMeta page={page}>
                   {view.archived ? (
                     <RunningBuild
                       version={laptopRunning.version}
@@ -1020,9 +1085,19 @@ function InstallStatusPlan({
                       targetSource={plan.target.sourceSha}
                       fresh={snapshot.native.readOnly === undefined}
                     />
-                  ) : gateIssue !== undefined ? (
-                    <p>{gateIssue.reason}</p>
                   ) : null}
+                </DetailMeta>
+                {view.laptop?.progress ? (
+                  <DetailSteps>
+                    <ProgressSteps progress={view.laptop.progress} />
+                  </DetailSteps>
+                ) : null}
+                <DetailCallout tone={calloutTone(laptopSummary.tone)}>
+                  {/* A verified build supersedes an earlier attempt; its message stays in details. */}
+                  {laptopOperation?.result?.message && laptopPhase !== "verified" ? (
+                    <p>{laptopOperation.result.message}</p>
+                  ) : null}
+                  {!view.archived && gateIssue !== undefined ? <p>{gateIssue.reason}</p> : null}
                   {reopenToCheckInstall ? (
                     <p>{LAPTOP_REOPEN_TO_CHECK_INSTALL}</p>
                   ) : view.laptop?.phase === "held" ? (
@@ -1034,10 +1109,13 @@ function InstallStatusPlan({
                           : "Check whether the previous download has finished or stopped."}
                     </p>
                   ) : null}
+                </DetailCallout>
+                <DetailActions>
+                  {laptopPlanActions(actionSize)}
                   {archivedLaptopStop && laptopOperationId !== undefined ? (
                     <Button
                       variant="outline"
-                      size="micro"
+                      size={actionSize}
                       disabled={!canRecoverHistory || pending.has("laptop:stop")}
                       onClick={() => stop("laptop", laptopId, laptopOperationId)}
                     >
@@ -1047,7 +1125,7 @@ function InstallStatusPlan({
                   {availableLaptop?.abandon || archivedLaptopAbandon ? (
                     <Button
                       variant="outline"
-                      size="micro"
+                      size={actionSize}
                       disabled={
                         pending.has("laptop:abandon-stage") || (view.archived && !canRecoverHistory)
                       }
@@ -1091,8 +1169,8 @@ function InstallStatusPlan({
                   availableLaptop?.download !== true &&
                   installPlanServices()?.services.bridge.checkForUpdate !== undefined ? (
                     <Button
-                      variant="ghost-muted"
-                      size="micro"
+                      variant="outline"
+                      size={actionSize}
                       disabled={pending.has("laptop:check-build")}
                       onClick={() => action("laptop", "check-build")}
                     >
@@ -1101,8 +1179,8 @@ function InstallStatusPlan({
                   ) : null}
                   {canCheckLaptop ? (
                     <Button
-                      variant="ghost-muted"
-                      size="micro"
+                      variant="outline"
+                      size={actionSize}
                       disabled={pending.has("laptop:check")}
                       onClick={() => action("laptop", "check")}
                     >
@@ -1115,8 +1193,8 @@ function InstallStatusPlan({
                           : "Refresh now"}
                     </Button>
                   ) : null}
-                </div>
-              ) : null}
+                </DetailActions>
+              </div>
             </div>
           ) : null}
           {overview ? (
@@ -1278,7 +1356,7 @@ function InstallStatusPlan({
                     !supportsSetupFence(environmentId, member?.enrollmentId, device?.fleetStatus)
                   )
                     return messages(
-                      msg("The host and Laptop must support fencing this original setup request."),
+                      msg("Voiding this old setup needs support on both this device and Laptop."),
                     );
                 } else if (
                   attempt.request.input.admission !== undefined &&
@@ -1398,178 +1476,158 @@ function InstallStatusPlan({
                       },
                     ]),
               ];
-              return (
-                <li
-                  key={environmentId}
-                  className={page && overview ? CARD_CLASS : undefined}
-                  data-device-row={environmentId}
+              const includeCheckbox = editing ? (
+                <UnavailableAction
+                  reason={checkboxDisabled ? choice.reason : undefined}
+                  label={gt("Include {label}", { label })}
+                  descriptionId={`${descriptionId}-${environmentId}`}
                 >
-                  <div className="flex min-w-0 items-center gap-1">
-                    {editing ? (
-                      <UnavailableAction
-                        reason={checkboxDisabled ? choice.reason : undefined}
-                        label={gt("Include {label}", { label })}
-                        descriptionId={`${descriptionId}-${environmentId}`}
-                      >
-                        <Checkbox
-                          aria-label={gt("Include {label}", { label })}
-                          checked={included}
-                          disabled={checkboxDisabled}
-                          aria-describedby={
-                            choice.reason === undefined
-                              ? undefined
-                              : `${descriptionId}-${environmentId}`
-                          }
-                          className="ml-2"
-                          onCheckedChange={(checked) => {
-                            const next = new Set(selected);
-                            if (checked) next.add(environmentId);
-                            else next.delete(environmentId);
-                            setDraft({ ...draft!, selected: next });
-                          }}
-                        />
-                      </UnavailableAction>
+                  <Checkbox
+                    aria-label={gt("Include {label}", { label })}
+                    checked={included}
+                    disabled={checkboxDisabled}
+                    aria-describedby={
+                      choice.reason === undefined ? undefined : `${descriptionId}-${environmentId}`
+                    }
+                    className={open ? undefined : "ml-2"}
+                    onCheckedChange={(checked) => {
+                      const next = new Set(selected);
+                      if (checked) next.add(environmentId);
+                      else next.delete(environmentId);
+                      setDraft({ ...draft!, selected: next });
+                    }}
+                  />
+                </UnavailableAction>
+              ) : null;
+              const statusBadge = (
+                <StatusBadge
+                  tone={shownSummary.tone}
+                  className="ml-auto"
+                  data-row-status=""
+                  data-liveness={choice.liveness.kind}
+                  data-attention={choice.attention.kind}
+                >
+                  {shownSummary.headline}
+                </StatusBadge>
+              );
+              const recoveryJump =
+                !editing && choice.recoveryHeld ? (
+                  choice.recoveryPlanId === undefined ? (
+                    <p>
+                      <T>Open Recovery history above to review the older update.</T>
+                    </p>
+                  ) : (
+                    <Button
+                      variant={open ? "outline" : "link"}
+                      size={open ? actionSize : "micro"}
+                      data-recovery-jump
+                      onClick={() => {
+                        store.update({ error: null });
+                        store.open(true, choice.recoveryPlanId, environmentId);
+                      }}
+                    >
+                      <T>
+                        Review <Var>{label}</Var> in Recovery history
+                      </T>
+                    </Button>
+                  )
+                ) : null;
+              const attentionLine =
+                !editing &&
+                (choice.attention.kind === "quiet" || choice.attention.kind === "stalled") ? (
+                  <p
+                    className={cn(
+                      "flex items-center gap-1",
+                      !open && "px-3 pb-1 text-2xs text-muted-foreground",
+                    )}
+                    role="status"
+                    data-attention-line={choice.attention.kind}
+                  >
+                    {choice.attention.kind === "stalled" ? (
+                      <TriangleAlertIcon className="size-3 shrink-0 text-warning/70" />
                     ) : null}
-                    <Tooltip>
-                      <TooltipTrigger
-                        render={
-                          <button
-                            type="button"
-                            className={rowClass}
-                            disabled={pending.has("edit")}
-                          />
-                        }
-                        aria-label={`${label} update details`}
-                        aria-expanded={open}
+                    {choice.attention.text}
+                  </p>
+                ) : null;
+              const editReason =
+                editing && choice.reason !== undefined ? (
+                  <p
+                    id={`${descriptionId}-${environmentId}`}
+                    className={open ? undefined : "px-2 pb-1 text-2xs text-muted-foreground"}
+                  >
+                    {choice.reason}
+                  </p>
+                ) : null;
+              const checkLabel = pending.has(`${environmentId}:check`)
+                ? "Checking…"
+                : setupUnconfirmed
+                  ? "Check setup status"
+                  : attemptHeld ||
+                      launcherUnconfirmed ||
+                      (view.archived && operationId !== undefined)
+                    ? "Check update outcome"
+                    : "Refresh now";
+              const voidLabel = setupUnconfirmed ? gt("Void old setup") : gt("Void old request");
+              if (open)
+                return (
+                  <li
+                    key={environmentId}
+                    className={detailCardClass}
+                    data-device-row={environmentId}
+                    data-device-card={label}
+                    data-device-detail=""
+                  >
+                    <div className="flex min-w-0 items-center gap-2" data-detail-heading>
+                      {includeCheckbox}
+                      <MonitorIcon aria-hidden className={detailIconClass} />
+                      <button
+                        type="button"
+                        className={cn(detailNameClass, !included && "text-muted-foreground")}
+                        disabled={pending.has("edit")}
+                        aria-label={gt("{label} update details", { label })}
+                        aria-expanded
                         data-held={(focusedAttempt ? attemptHeld : held) || undefined}
                         onClick={() => {
                           if (editing) setDraft(null);
-                          if (open) returnToOverview();
-                          else setDetail(environmentId);
+                          returnToOverview();
                         }}
                       >
-                        <span className="flex w-full min-w-0 items-center gap-2">
-                          <span
-                            className={cn(
-                              "min-w-0 truncate font-medium",
-                              !included && "text-muted-foreground",
-                            )}
-                          >
-                            {label}
-                          </span>
-                          <StatusBadge
-                            tone={shownSummary.tone}
-                            className="ml-auto"
-                            data-row-status=""
-                            data-liveness={choice.liveness.kind}
-                            data-attention={choice.attention.kind}
-                          >
-                            {shownSummary.headline}
-                          </StatusBadge>
-                          {!open ? (
-                            <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
-                          ) : null}
-                        </span>
-                        <RowDetail
-                          text={shownSummary.detail}
-                          headline={shownSummary.headline}
-                          timer={focusedAttempt ? undefined : timer}
-                        />
-                      </TooltipTrigger>
-                      <TooltipPopup>
-                        {choice.fullLabel} · {shownSummary.headline}
-                        {shownSummary.detail === undefined ? null : ` · ${shownSummary.detail}`}
-                      </TooltipPopup>
-                    </Tooltip>
-                  </div>
-                  {!editing && choice.recoveryHeld ? (
-                    <div className="px-2 pb-1 text-2xs text-muted-foreground">
-                      {choice.recoveryPlanId === undefined ? (
-                        <p>
-                          <T>Open Recovery history above to review the older update.</T>
-                        </p>
-                      ) : (
-                        <Button
-                          variant="link"
-                          size="micro"
-                          data-recovery-jump
-                          onClick={() => {
-                            store.update({ error: null });
-                            store.open(true, choice.recoveryPlanId, environmentId);
-                          }}
-                        >
-                          <T>
-                            Review <Var>{label}</Var> in Recovery history
-                          </T>
-                        </Button>
-                      )}
-                    </div>
-                  ) : null}
-                  {overview && timer !== undefined && timer.steps.length > 0 ? (
-                    <div
-                      role="progressbar"
-                      aria-label={`${label} update steps`}
-                      aria-valuemin={0}
-                      aria-valuemax={timer.steps.length}
-                      aria-valuenow={timer.steps.filter((step) => step.status === "done").length}
-                      aria-valuetext={`Step ${timer.stepIndex} of ${timer.stepCount}: ${timer.stepLabel}`}
-                      className="mx-3 mb-1 flex h-0.5 gap-0.5"
-                    >
-                      {timer.steps.map((step) => (
-                        <span
-                          key={step.key}
-                          className={cn(
-                            "flex-1 rounded-full bg-sidebar-border",
-                            step.status === "done" && "bg-muted-foreground",
-                            step.status === "current" && "bg-warning/80",
-                          )}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                  {!editing &&
-                  (choice.attention.kind === "quiet" || choice.attention.kind === "stalled") ? (
-                    <p
-                      className="flex items-center gap-1 px-3 pb-1 text-2xs text-muted-foreground"
-                      role="status"
-                      data-attention-line={choice.attention.kind}
-                    >
-                      {choice.attention.kind === "stalled" ? (
-                        <TriangleAlertIcon className="size-3 shrink-0 text-warning/70" />
-                      ) : null}
-                      {choice.attention.text}
-                    </p>
-                  ) : null}
-                  {!editing && row?.sourceText && shownSummary.tone !== "success" ? (
-                    <p className="px-3 pb-1 text-2xs text-muted-foreground">{row.sourceText}</p>
-                  ) : null}
-                  {editing && choice.reason !== undefined ? (
-                    <p
-                      id={`${descriptionId}-${environmentId}`}
-                      className="px-2 pb-1 text-2xs text-muted-foreground"
-                    >
-                      {choice.reason}
-                    </p>
-                  ) : null}
-                  {open ? (
-                    <div
-                      className={cn(
-                        "space-y-1 px-3 pb-2 text-muted-foreground",
-                        page ? "text-xs" : "text-2xs",
-                      )}
-                      aria-label={`${label} update status`}
-                    >
-                      <DetailHeading
-                        name={choice.fullLabel}
+                        {label}
+                      </button>
+                      <TechnicalDetails
+                        label={gt("Technical details for {label}", { label })}
                         details={deviceDetails}
-                        detailsLabel={gt("Technical details for {label}", { label })}
                       />
+                      {statusBadge}
+                    </div>
+                    <div className={detailBodyClass} aria-label={`${label} update status`}>
+                      <RowDetail
+                        primary
+                        text={shownSummary.detail}
+                        headline={shownSummary.headline}
+                        timer={focusedAttempt ? undefined : timer}
+                      />
+                      <DetailMeta page={page}>
+                        {view.archived ? (
+                          <RunningBuild
+                            version={device?.observation.state?.currentVersion}
+                            source={device?.observation.state?.installedSource?.sha}
+                            targetSource={plan.target.sourceSha}
+                            fresh={device?.observation.freshness === "fresh"}
+                          />
+                        ) : null}
+                        {device === undefined ? null : <HeardAgo at={choice.heardAt} />}
+                        {choice.checkLine === undefined ? null : <p>{choice.checkLine}</p>}
+                        {attentionLine}
+                      </DetailMeta>
                       {outstanding.length > 1 && operationId !== undefined ? (
-                        <label className="block">
-                          <T>Update attempt</T>
+                        <label className="block space-y-1">
+                          <span className="font-medium text-foreground">
+                            <T>Update attempt</T>
+                          </span>
                           <select
                             value={operationId}
-                            className="block w-full rounded border border-sidebar-border bg-sidebar px-1 py-0.5 text-sidebar-foreground"
+                            className="block w-full rounded-md border border-border bg-background px-2 py-1 text-foreground"
                             onChange={(event) => {
                               const id = event.currentTarget.value;
                               setAttemptChoices((choices) =>
@@ -1593,89 +1651,96 @@ function InstallStatusPlan({
                         </label>
                       ) : null}
                       {rowMatchesAttempt && row?.progress ? (
-                        <ProgressSteps progress={row.progress} />
+                        <DetailSteps>
+                          <ProgressSteps progress={row.progress} />
+                        </DetailSteps>
                       ) : null}
-                      {rowMatchesAttempt && row?.attemptText ? (
-                        <p>{withoutStatusCode(row.attemptText, row.code)}</p>
-                      ) : null}
-                      {view.archived ? (
-                        <RunningBuild
-                          version={device?.observation.state?.currentVersion}
-                          source={device?.observation.state?.installedSource?.sha}
-                          targetSource={plan.target.sourceSha}
-                          fresh={device?.observation.freshness === "fresh"}
-                        />
-                      ) : null}
-                      {rowMatchesAttempt &&
-                      row?.queueReason !== undefined &&
-                      row.queueReason !== lineText &&
-                      row.queueReason !== rowSummary.detail ? (
-                        <p>{row.queueReason}</p>
-                      ) : null}
-                      {device?.observation.freshness !== "fresh" ? (
-                        <p>{device?.observation.message ?? "Fresh status unavailable."}</p>
-                      ) : null}
-                      {choice.checkLine === undefined ? null : <p>{choice.checkLine}</p>}
-                      {device === undefined ? null : <HeardAgo at={choice.heardAt} />}
-                      {receiptMessage ? <p>{receiptMessage}</p> : null}
-                      {routeMessage ? <p>{routeMessage}</p> : null}
-                      {operation !== undefined && operationHasUnverifiedUnsupported(operation) ? (
-                        <p>
-                          <T>
-                            Check the exact operation receipt to confirm what the host recorded.
-                          </T>
-                        </p>
-                      ) : null}
-                      {operation?.directiveFence === undefined ? null : (
-                        <p>
-                          {operation.directiveFence.outcome === "fenced"
-                            ? "The original setup request is fenced."
-                            : "The host confirmed that later setup replaced the original directive."}
-                        </p>
-                      )}
-                      {receipt?.stop?.result === "too-late" ? (
-                        <p>The download completed before Stop. Review installation separately.</p>
-                      ) : receipt?.stop?.result === "not-stoppable-phase" ? (
-                        <p>This phase cannot be stopped. Read the operation outcome.</p>
-                      ) : null}
-                      {attemptHeld || (view.archived && setupUnconfirmed) ? (
-                        <p>
-                          {setupUnconfirmed
-                            ? view.archived
-                              ? "Check the original setup or fence the request to prevent a delayed send."
-                              : "The host has yet to confirm its update setup. The plan is still at setup for this device."
-                            : receipt?.code === "cleanup-unconfirmed"
-                              ? "Inspect cleanup to check whether the disk image from this attempt is still attached."
-                              : "The host has yet to confirm the outcome of this attempt. Check the operation receipt. If the hold remains, open Connections for this host."}
-                        </p>
-                      ) : null}
-                      {cleanup !== null ? (
-                        <p role="status">
-                          {cleanup.recovery === "unproved"
-                            ? "Cleanup release is unconfirmed. Check the update outcome before trying again."
-                            : cleanup.recovery === "released"
-                              ? "The host released the cleanup hold. The exact receipt is saved in this plan."
-                              : cleanup.recovery === "released-plan-unconfirmed"
-                                ? "The host released the cleanup hold. Check the update outcome to refresh this plan."
-                                : cleanup.inspection.status === "eligible"
-                                  ? "Inspection confirmed the prior disk image is absent. The update remains on hold."
-                                  : "Inspection could not confirm cleanup. The update remains on hold."}
-                        </p>
-                      ) : null}
-                      {recoveryReason !== undefined && resumeArchived ? (
-                        <p id={recoveryDescription}>{recoveryReason}</p>
-                      ) : null}
-                      {cleanupTarget !== undefined && canInspect && cleanupReason !== undefined ? (
-                        <p id={`${recoveryDescription}-cleanup`}>{cleanupReason}</p>
-                      ) : null}
-                      {stopAvailable && stopReason !== undefined ? (
-                        <p id={`${recoveryDescription}-stop`}>{stopReason}</p>
-                      ) : null}
-                      {fenceArchived && fenceReason !== undefined ? (
-                        <p id={`${recoveryDescription}-fence`}>{fenceReason}</p>
-                      ) : null}
+                      <DetailNotes>
+                        {rowMatchesAttempt && row?.attemptText ? (
+                          <p>{withoutStatusCode(row.attemptText, row.code)}</p>
+                        ) : null}
+                        {rowMatchesAttempt &&
+                        row?.queueReason !== undefined &&
+                        row.queueReason !== lineText &&
+                        row.queueReason !== rowSummary.detail ? (
+                          <p>{row.queueReason}</p>
+                        ) : null}
+                        {device?.observation.freshness !== "fresh" ? (
+                          <p>{device?.observation.message ?? "Fresh status unavailable."}</p>
+                        ) : null}
+                        {!editing && row?.sourceText && shownSummary.tone !== "success" ? (
+                          <p>{row.sourceText}</p>
+                        ) : null}
+                      </DetailNotes>
+                      <DetailCallout tone={calloutTone(shownSummary.tone)}>
+                        {attemptHeld || (view.archived && setupUnconfirmed) ? (
+                          <p className="text-foreground">
+                            {setupUnconfirmed
+                              ? view.archived
+                                ? gt(
+                                    "Check whether this old setup ever ran, or void it so a delayed copy can never apply later.",
+                                  )
+                                : "The host has yet to confirm its update setup. The plan is still at setup for this device."
+                              : receipt?.code === "cleanup-unconfirmed"
+                                ? "Inspect cleanup to check whether the disk image from this attempt is still attached."
+                                : "The host has yet to confirm the outcome of this attempt. Check the operation receipt. If the hold remains, open Connections for this host."}
+                          </p>
+                        ) : null}
+                        {receiptMessage ? <p>{receiptMessage}</p> : null}
+                        {routeMessage ? <p>{routeMessage}</p> : null}
+                        {operation !== undefined && operationHasUnverifiedUnsupported(operation) ? (
+                          <p>
+                            <T>
+                              Check the exact operation receipt to confirm what the host recorded.
+                            </T>
+                          </p>
+                        ) : null}
+                        {receipt?.stop?.result === "too-late" ? (
+                          <p>The download completed before Stop. Review installation separately.</p>
+                        ) : receipt?.stop?.result === "not-stoppable-phase" ? (
+                          <p>This phase cannot be stopped. Read the operation outcome.</p>
+                        ) : null}
+                        {recoveryJump === null ? null : <p>{recoveryJump}</p>}
+                        {editReason}
+                        {recoveryReason !== undefined && resumeArchived ? (
+                          <p id={recoveryDescription}>{recoveryReason}</p>
+                        ) : null}
+                        {cleanupTarget !== undefined &&
+                        canInspect &&
+                        cleanupReason !== undefined ? (
+                          <p id={`${recoveryDescription}-cleanup`}>{cleanupReason}</p>
+                        ) : null}
+                        {stopAvailable && stopReason !== undefined ? (
+                          <p id={`${recoveryDescription}-stop`}>{stopReason}</p>
+                        ) : null}
+                        {fenceArchived && fenceReason !== undefined ? (
+                          <p id={`${recoveryDescription}-fence`}>{fenceReason}</p>
+                        ) : null}
+                      </DetailCallout>
+                      <DetailCallout tone="neutral">
+                        {operation?.directiveFence === undefined ? null : (
+                          <p>
+                            {operation.directiveFence.outcome === "fenced"
+                              ? gt("The old setup is void. The device will never apply it.")
+                              : gt("The host confirmed that a later setup replaced the old one.")}
+                          </p>
+                        )}
+                        {cleanup !== null ? (
+                          <p role="status">
+                            {cleanup.recovery === "unproved"
+                              ? "Cleanup release is unconfirmed. Check the update outcome before trying again."
+                              : cleanup.recovery === "released"
+                                ? "The host released the cleanup hold. The exact receipt is saved in this plan."
+                                : cleanup.recovery === "released-plan-unconfirmed"
+                                  ? "The host released the cleanup hold. Check the update outcome to refresh this plan."
+                                  : cleanup.inspection.status === "eligible"
+                                    ? "Inspection confirmed the prior disk image is absent. The update remains on hold."
+                                    : "Inspection could not confirm cleanup. The update remains on hold."}
+                          </p>
+                        ) : null}
+                      </DetailCallout>
                       {!view.readOnly || view.archived || view.deskReadOnly ? (
-                        <div className="flex flex-wrap gap-1">
+                        <DetailActions>
                           {inspectKey !== null && cleanupTarget !== undefined && canInspect ? (
                             <UnavailableAction
                               reason={cleanupReason}
@@ -1684,7 +1749,7 @@ function InstallStatusPlan({
                             >
                               <Button
                                 variant="outline"
-                                size="micro"
+                                size={actionSize}
                                 disabled={pending.has(inspectKey) || cleanupReason !== undefined}
                                 aria-describedby={
                                   cleanupReason === undefined
@@ -1720,7 +1785,7 @@ function InstallStatusPlan({
                             >
                               <Button
                                 variant="outline"
-                                size="micro"
+                                size={actionSize}
                                 disabled={pending.has(inspectKey) || cleanupReason !== undefined}
                                 aria-describedby={
                                   cleanupReason === undefined
@@ -1764,7 +1829,7 @@ function InstallStatusPlan({
                           {row?.actions.remove ? (
                             <Button
                               variant="outline"
-                              size="micro"
+                              size={actionSize}
                               disabled={pending.has(`${environmentId}:remove`)}
                               onClick={() => action(environmentId, "remove")}
                             >
@@ -1776,7 +1841,7 @@ function InstallStatusPlan({
                           {row?.actions.download ? (
                             <Button
                               variant="outline"
-                              size="micro"
+                              size={actionSize}
                               disabled={pending.has(`${environmentId}:download`)}
                               onClick={() => action(environmentId, "download")}
                             >
@@ -1786,7 +1851,7 @@ function InstallStatusPlan({
                           {row?.actions.install ? (
                             <Button
                               variant="outline"
-                              size="micro"
+                              size={actionSize}
                               disabled={pending.has(`${environmentId}:install`)}
                               onClick={() => action(environmentId, "install")}
                             >
@@ -1801,7 +1866,7 @@ function InstallStatusPlan({
                             >
                               <Button
                                 variant="outline"
-                                size="micro"
+                                size={actionSize}
                                 disabled={
                                   pending.has(`${environmentId}:stop`) || stopReason !== undefined
                                 }
@@ -1821,14 +1886,12 @@ function InstallStatusPlan({
                           {fenceArchived && operationId !== undefined ? (
                             <UnavailableAction
                               reason={fenceReason}
-                              label={
-                                setupUnconfirmed ? "Fence original setup" : "Fence original request"
-                              }
+                              label={voidLabel}
                               descriptionId={`${recoveryDescription}-fence`}
                             >
                               <Button
                                 variant="outline"
-                                size="micro"
+                                size={actionSize}
                                 disabled={
                                   fenceReason !== undefined || pending.has(`${environmentId}:fence`)
                                 }
@@ -1846,9 +1909,7 @@ function InstallStatusPlan({
                                   )
                                 }
                               >
-                                {setupUnconfirmed
-                                  ? gt("Fence original setup")
-                                  : gt("Fence original request")}
+                                {voidLabel}
                               </Button>
                             </UnavailableAction>
                           ) : null}
@@ -1861,7 +1922,7 @@ function InstallStatusPlan({
                             >
                               <Button
                                 variant="outline"
-                                size="micro"
+                                size={actionSize}
                                 disabled={
                                   pending.has(`${environmentId}:abandon`) ||
                                   (view.archived && recoveryReason !== undefined)
@@ -1887,8 +1948,8 @@ function InstallStatusPlan({
                           ) : null}
                           {row?.actions.end ? (
                             <Button
-                              variant="ghost-muted"
-                              size="micro"
+                              variant="outline"
+                              size={actionSize}
                               disabled={pending.has(`${environmentId}:end`)}
                               onClick={() => action(environmentId, "end")}
                             >
@@ -1898,8 +1959,8 @@ function InstallStatusPlan({
                             </Button>
                           ) : null}
                           <Button
-                            variant="ghost-muted"
-                            size="micro"
+                            variant="outline"
+                            size={actionSize}
                             disabled={pending.has(`${environmentId}:check`)}
                             onClick={() =>
                               void perform(`${environmentId}:check`, () =>
@@ -1915,19 +1976,12 @@ function InstallStatusPlan({
                               )
                             }
                           >
-                            {pending.has(`${environmentId}:check`)
-                              ? "Checking…"
-                              : setupUnconfirmed
-                                ? "Check setup status"
-                                : attemptHeld ||
-                                    launcherUnconfirmed ||
-                                    (view.archived && operationId !== undefined)
-                                  ? "Check update outcome"
-                                  : "Refresh now"}
+                            {checkLabel}
                           </Button>
-                        </div>
+                        </DetailActions>
                       ) : null}
                       <RecoveryHelp
+                        page={page}
                         setupCheck={setupUnconfirmed}
                         outcomeCheck={
                           !setupUnconfirmed &&
@@ -1935,11 +1989,98 @@ function InstallStatusPlan({
                             launcherUnconfirmed ||
                             (view.archived && operationId !== undefined))
                         }
-                        fence={fenceArchived && operationId !== undefined}
+                        voidAction={
+                          fenceArchived && operationId !== undefined
+                            ? setupUnconfirmed
+                              ? "setup"
+                              : "request"
+                            : undefined
+                        }
                         cleanup={inspectKey !== null && cleanupTarget !== undefined && canInspect}
                       />
                     </div>
+                  </li>
+                );
+              return (
+                <li
+                  key={environmentId}
+                  className={page && overview ? CARD_CLASS : undefined}
+                  data-device-row={environmentId}
+                  data-device-card={label}
+                >
+                  <div className="flex min-w-0 items-center gap-1">
+                    {includeCheckbox}
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <button
+                            type="button"
+                            className={rowClass}
+                            disabled={pending.has("edit")}
+                          />
+                        }
+                        aria-label={gt("{label} update details", { label })}
+                        aria-expanded={false}
+                        data-held={(focusedAttempt ? attemptHeld : held) || undefined}
+                        onClick={() => {
+                          if (editing) setDraft(null);
+                          setDetail(environmentId);
+                        }}
+                      >
+                        <span className="flex w-full min-w-0 items-center gap-2">
+                          <span
+                            className={cn(
+                              "min-w-0 truncate font-medium",
+                              !included && "text-muted-foreground",
+                            )}
+                          >
+                            {label}
+                          </span>
+                          {statusBadge}
+                          <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
+                        </span>
+                        <RowDetail
+                          text={shownSummary.detail}
+                          headline={shownSummary.headline}
+                          timer={focusedAttempt ? undefined : timer}
+                        />
+                      </TooltipTrigger>
+                      <TooltipPopup>
+                        {choice.fullLabel} · {shownSummary.headline}
+                        {shownSummary.detail === undefined ? null : ` · ${shownSummary.detail}`}
+                      </TooltipPopup>
+                    </Tooltip>
+                  </div>
+                  {recoveryJump === null ? null : (
+                    <div className="px-2 pb-1 text-2xs text-muted-foreground">{recoveryJump}</div>
+                  )}
+                  {overview && timer !== undefined && timer.steps.length > 0 ? (
+                    <div
+                      role="progressbar"
+                      aria-label={`${label} update steps`}
+                      aria-valuemin={0}
+                      aria-valuemax={timer.steps.length}
+                      aria-valuenow={timer.steps.filter((step) => step.status === "done").length}
+                      aria-valuetext={`Step ${timer.stepIndex} of ${timer.stepCount}: ${timer.stepLabel}`}
+                      className="mx-3 mb-1 flex h-0.5 gap-0.5"
+                    >
+                      {timer.steps.map((step) => (
+                        <span
+                          key={step.key}
+                          className={cn(
+                            "flex-1 rounded-full bg-sidebar-border",
+                            step.status === "done" && "bg-muted-foreground",
+                            step.status === "current" && "bg-warning/80",
+                          )}
+                        />
+                      ))}
+                    </div>
                   ) : null}
+                  {attentionLine}
+                  {!editing && row?.sourceText && shownSummary.tone !== "success" ? (
+                    <p className="px-3 pb-1 text-2xs text-muted-foreground">{row.sourceText}</p>
+                  ) : null}
+                  {editReason}
                 </li>
               );
             })}
@@ -2046,8 +2187,8 @@ function HistoryNavigation({
         </>
       )}
       {history.length > 0 ? (
-        <details className="space-y-1" open={page || recoveryShown || undefined}>
-          <summary className="cursor-pointer rounded-sm px-1 focus-visible:outline-2 focus-visible:outline-ring">
+        <details className="space-y-1.5" open={page || recoveryShown || undefined}>
+          <summary className="cursor-pointer rounded-sm px-1 font-medium focus-visible:outline-2 focus-visible:outline-ring">
             Recovery history
           </summary>
           {history.map((entry) => {
@@ -2062,24 +2203,37 @@ function HistoryNavigation({
                 ).values(),
               ].map((name) => name.short),
             ];
+            const shown = displayedPlan === entry.planId;
             return (
-              <Button
+              <button
                 key={entry.planId}
-                variant={displayedPlan === entry.planId ? "secondary" : "ghost-muted"}
-                size="micro"
-                className="h-auto w-full justify-start whitespace-normal text-left"
+                type="button"
+                className={cn(
+                  "flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg border text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  page ? "px-3 py-2" : "px-2.5 py-1.5",
+                  shown
+                    ? "border-border bg-accent/60 text-foreground"
+                    : "border-border/70 bg-card/50 hover:bg-accent/40",
+                )}
                 aria-label={`Recovery for ${entry.targetVersion}`}
-                aria-pressed={displayedPlan === entry.planId}
+                aria-pressed={shown}
                 data-recovery-entry={entry.planId}
                 onClick={() => select(entry.planId)}
               >
-                <span>
-                  {lastUpdateLabel(entry.closedAt).replace(/^Last update/, "Update")} ·{" "}
-                  {pending.length === 0
-                    ? gt("nothing pending")
-                    : gt("needs review on {devices}", { devices: pending.join(", ") })}
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium text-foreground">
+                    {lastUpdateLabel(entry.closedAt).replace(/^Last update/, "Update")}
+                  </span>
+                  <span className="block">
+                    {pending.length === 0
+                      ? gt("nothing pending")
+                      : gt("needs review on {devices}", { devices: pending.join(", ") })}
+                  </span>
                 </span>
-              </Button>
+                <StatusBadge tone={pending.length === 0 ? "success" : "warning"}>
+                  {pending.length === 0 ? gt("Settled") : gt("Needs review")}
+                </StatusBadge>
+              </button>
             );
           })}
         </details>
@@ -2241,15 +2395,18 @@ function formatHeard(at: number, gt: ReturnType<typeof useGT>) {
     : gt("Unknown", { $context: "time last heard" });
 }
 
-/** The second line of a row: plain context and, while a step runs, its timer. */
+/** The second line of a row, or a detail card's primary status: plain context and its timer. */
 function RowDetail({
   text,
   headline,
   timer,
+  primary = false,
 }: {
   readonly text: string | undefined;
   readonly headline: string;
   readonly timer: { readonly stepStartedAt: number; readonly skewMs: number } | undefined;
+  /** The detail card's main status line, larger and brighter than a row's. */
+  readonly primary?: boolean;
 }) {
   // A detail that only repeats the status word adds nothing next to its badge.
   const shown =
@@ -2258,7 +2415,13 @@ function RowDetail({
       : undefined;
   if (shown === undefined && timer === undefined) return null;
   return (
-    <span className="block w-full text-2xs text-muted-foreground" data-row-text>
+    <span
+      className={cn(
+        "block w-full",
+        primary ? "font-medium text-foreground" : "text-2xs text-muted-foreground",
+      )}
+      data-row-text
+    >
       {shown}
       {shown !== undefined && timer !== undefined ? " · " : null}
       {timer === undefined ? null : <Elapsed since={timer.stepStartedAt} skewMs={timer.skewMs} />}
@@ -2266,74 +2429,150 @@ function RowDetail({
   );
 }
 
-/** The device's full name with its technical details beside it. */
-function DetailHeading({
-  name,
-  details,
-  detailsLabel,
-}: {
-  readonly name: string;
-  readonly details: readonly TechnicalDetail[];
-  readonly detailsLabel: string;
-}) {
+/** Small facts under a detail card's status, such as the running build and when it was heard. */
+function DetailMeta({ page, children }: { readonly page: boolean; readonly children: ReactNode }) {
+  const items = Children.toArray(children);
+  if (items.length === 0) return null;
   return (
-    <p className="flex items-center gap-1" data-detail-heading>
-      <span className="min-w-0 text-foreground wrap-anywhere">{name}</span>
-      <TechnicalDetails label={detailsLabel} details={details} />
-    </p>
+    <div
+      data-detail-meta
+      className={cn(
+        "flex flex-wrap items-center gap-1.5 text-muted-foreground [&>*]:m-0 [&>*]:max-w-full [&>*]:rounded-full [&>*]:border [&>*]:border-border/60 [&>*]:bg-muted/40 [&>*]:px-2 [&>*]:py-0.5",
+        page ? "text-xs" : "text-2xs",
+      )}
+    >
+      {items}
+    </div>
   );
 }
 
-/** What each recovery check does, in plain words, for the actions shown above it. */
+/** Supporting lines for a detail card, such as the attempt's own result. */
+function DetailNotes({ children }: { readonly children: ReactNode }) {
+  const items = Children.toArray(children);
+  if (items.length === 0) return null;
+  return <div className="space-y-1">{items}</div>;
+}
+
+/** The host's step list, framed apart from the card's status. */
+function DetailSteps({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      className="rounded-lg border border-border/60 bg-background/40 px-3 py-2.5"
+      data-detail-steps
+    >
+      {children}
+    </div>
+  );
+}
+
+/** Why a device needs attention, in a tinted box; renders nothing when there is nothing to say. */
+function DetailCallout({
+  tone,
+  children,
+}: {
+  readonly tone: CalloutTone;
+  readonly children: ReactNode;
+}) {
+  const items = Children.toArray(children);
+  if (items.length === 0) return null;
+  return <Callout tone={tone}>{items}</Callout>;
+}
+
+function calloutTone(tone: StatusTone): CalloutTone {
+  return tone === "destructive" || tone === "warning" ? tone : "neutral";
+}
+
+/** A detail card's buttons, in one wrapping row. */
+function DetailActions({ children }: { readonly children: ReactNode }) {
+  const items = Children.toArray(children);
+  if (items.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-detail-actions>
+      {items}
+    </div>
+  );
+}
+
+/** What each recovery action does, in plain words, for the buttons shown above it. */
 function RecoveryHelp({
+  page,
   setupCheck,
   outcomeCheck,
-  fence,
+  voidAction,
   cleanup,
 }: {
+  readonly page: boolean;
   readonly setupCheck: boolean;
   readonly outcomeCheck: boolean;
-  readonly fence: boolean;
+  /** Which original attempt Void old setup or Void old request would settle. */
+  readonly voidAction: "setup" | "request" | undefined;
   readonly cleanup: boolean;
 }) {
   const gt = useGT();
-  const lines = [
+  const items = [
     ...(setupCheck
       ? [
-          gt(
-            "Check setup status asks the device whether it received this update setup. It changes nothing.",
-          ),
+          {
+            title: gt("Check setup status"),
+            text: gt("asks the device whether that old setup ever ran. It changes nothing."),
+          },
         ]
       : []),
     ...(outcomeCheck
       ? [
-          gt(
-            "Check update outcome reads what the device recorded for this attempt. It changes nothing.",
-          ),
+          {
+            title: gt("Check update outcome"),
+            text: gt("reads what the device recorded for this attempt. It changes nothing."),
+          },
         ]
       : []),
-    ...(fence
+    ...(voidAction === "setup"
       ? [
-          gt(
-            "Fencing blocks the original request on the device, so a delayed copy can never start this update later.",
-          ),
+          {
+            title: gt("Void old setup"),
+            text: gt(
+              "tells the device to reject that old, unconfirmed setup, or confirms it already moved past it. That settles this attempt so it no longer blocks new updates.",
+            ),
+          },
         ]
-      : []),
+      : voidAction === "request"
+        ? [
+            {
+              title: gt("Void old request"),
+              text: gt(
+                "tells the device never to start that old request, or returns what it already recorded. That settles this attempt so it no longer blocks new updates.",
+              ),
+            },
+          ]
+        : []),
     ...(cleanup
       ? [
-          gt(
-            "Inspect cleanup looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.",
-          ),
+          {
+            title: gt("Inspect cleanup"),
+            text: gt(
+              "looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.",
+            ),
+          },
         ]
       : []),
   ];
-  if (lines.length === 0) return null;
+  if (items.length === 0) return null;
   return (
-    <ul className="m-0 list-none space-y-0.5 p-0 text-muted-foreground/90" data-recovery-help>
-      {lines.map((line) => (
-        <li key={line}>{line}</li>
-      ))}
-    </ul>
+    <div
+      className={cn(
+        "rounded-lg border border-border/60 bg-muted/30 text-muted-foreground",
+        page ? "px-3.5 py-2.5 text-xs" : "px-3 py-2 text-2xs",
+      )}
+      data-recovery-help
+    >
+      <ul className="m-0 list-none space-y-1 p-0">
+        {items.map((item) => (
+          <li key={item.title}>
+            <span className="font-semibold text-foreground">{item.title}</span> {item.text}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 
