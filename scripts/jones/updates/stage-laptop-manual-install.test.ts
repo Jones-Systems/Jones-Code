@@ -9,10 +9,13 @@ import {
   REPOSITORY,
   buildManualPlan,
   helperCommands,
+  helperSupportsDiscovery,
   materializeHelper,
   parseInstalledManifest,
+  parseProcessDiscovery,
   parseProcessProof,
   readCandidateIdentity,
+  selectPlanProcesses,
   shellQuote,
   verifyArtifactDescriptor,
   type StateRecovery,
@@ -139,6 +142,10 @@ scope = {'__name__': 'jones_native_helper_definitions'}
 exec(compile(text.split('\nparser = argparse.ArgumentParser()\n', 1)[0], helper, 'exec'), scope)
 scope['manifest_path'] = pathlib.Path(manifest)
 scope['alive'] = lambda proof, deadline=None: True
+# The captured process is the live Desktop main role; the real kernel probe is replaced.
+captured = json.loads(pathlib.Path(plan).read_text())['processes']
+scope['discover_installed_processes'] = lambda active: {'status': 'running',
+    'processes': [dict(proof, role='main', ppid=1) for proof in captured]}
 scope['launch_services_available'] = lambda: True
 scope['darwin_clonefile'] = lambda: None
 print(json.dumps(scope['manual_install'](plan, plan_sha, clone_required=recovery == 'clone-required')))
@@ -244,6 +251,7 @@ describe("stage-laptop-manual-install", () => {
         protocol: 1,
         operation: "manual-install",
         status: "ready",
+        pendingSettlements: [],
         automaticContinuationRequested: false,
         sourceSha: source,
         stateRecovery: stateRecovery === "clone-required" ? "clone-required" : "clone-or-copy",
@@ -336,6 +344,82 @@ describe("stage-laptop-manual-install", () => {
         processes: [],
       }),
     ).toThrow(/at least one/);
+  });
+
+  it("selects the live Desktop main and backend from discovery and refuses incomplete states", async () => {
+    const executable = "/Applications/Jones Code.app/Contents/MacOS/Jones Code";
+    const helperExecutable =
+      "/Applications/Jones Code.app/Contents/Frameworks/Jones Code Helper.app/Contents/MacOS/Jones Code Helper";
+    const entry = (pid: number, role: string, ppid: number, path = executable) => ({
+      pid,
+      startSec: 100 + pid,
+      startUsec: 5,
+      executable: path,
+      role,
+      ppid,
+    });
+    const reply = (status: string, processes: unknown[], reason?: string) =>
+      JSON.stringify({
+        protocol: 1,
+        operation: "discover-processes",
+        executable,
+        status,
+        processes,
+        ...(reason === undefined ? {} : { reason }),
+      });
+    const running = parseProcessDiscovery(
+      reply("running", [
+        entry(43753, "main", 1),
+        entry(43760, "backend", 43753),
+        entry(43761, "helper", 43753, helperExecutable),
+        entry(50000, "external", 812),
+      ]),
+      executable,
+    );
+    const strip = (pid: number) => ({ pid, startSec: 100 + pid, startUsec: 5, executable });
+    expect(selectPlanProcesses(running, [])).toEqual([strip(43753), strip(43760)]);
+    // Explicit PIDs are cross-checks: a named backend still yields the full writer set.
+    expect(selectPlanProcesses(running, [43760])).toEqual([strip(43753), strip(43760)]);
+    expect(() => selectPlanProcesses(running, [43761])).toThrow(
+      /not the running Desktop main or backend/,
+    );
+    expect(() => selectPlanProcesses(running, [50000])).toThrow(
+      /not the running Desktop main or backend/,
+    );
+    expect(() =>
+      selectPlanProcesses(parseProcessDiscovery(reply("desktop-down", []), executable), []),
+    ).toThrow(/not running: no process runs the installed app/);
+    expect(() =>
+      selectPlanProcesses(
+        parseProcessDiscovery(reply("failed", [], "process-inspection-failed"), executable),
+        [],
+      ),
+    ).toThrow(/discovery failed \(process-inspection-failed\)/);
+    expect(() =>
+      selectPlanProcesses(
+        parseProcessDiscovery(
+          reply("incomplete", [entry(43760, "external", 812)], "desktop-main-missing"),
+          executable,
+        ),
+        [],
+      ),
+    ).toThrow(/without a live Desktop main process/);
+    // A writer role must run the installed executable.
+    expect(() =>
+      parseProcessDiscovery(reply("running", [entry(7, "main", 1, "/bin/zsh")]), executable),
+    ).toThrow(/not the installed/);
+    expect(() =>
+      parseProcessDiscovery(reply("running", [entry(7, "leader", 1)]), executable),
+    ).toThrow(/unknown process role/);
+    expect(() =>
+      parseProcessDiscovery(JSON.stringify({ protocol: 1, operation: "other" }), executable),
+    ).toThrow(/unknown process discovery/);
+    const current = await NodeFSP.readFile(
+      NodePath.join(helperSources, "jonesNativeHelperSource.ts"),
+      "utf8",
+    );
+    expect(helperSupportsDiscovery(current)).toBe(true);
+    expect(helperSupportsDiscovery("parser.add_argument('--manifest')")).toBe(false);
   });
 
   it("prints exact inspect and apply commands with matching recovery flags", () => {

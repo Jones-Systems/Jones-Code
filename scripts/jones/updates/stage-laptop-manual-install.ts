@@ -120,6 +120,109 @@ export function parseProcessProof(output: string, installedExecutable: string): 
   return value as unknown as ProcessProof;
 }
 
+export type ProcessRole = "main" | "backend" | "helper" | "external";
+
+export interface DiscoveredProcess extends ProcessProof {
+  readonly role: ProcessRole;
+  readonly ppid: number;
+}
+
+export type ProcessDiscovery =
+  | { readonly status: "running"; readonly processes: readonly DiscoveredProcess[] }
+  | { readonly status: "desktop-down"; readonly processes: readonly DiscoveredProcess[] }
+  | {
+      readonly status: "incomplete" | "failed";
+      readonly reason: string;
+      readonly processes: readonly DiscoveredProcess[];
+    };
+
+const PROCESS_ROLES = new Set<unknown>(["main", "backend", "helper", "external"]);
+
+/** Parses the helper's `--discover-processes` reply for the installed executable. */
+export function parseProcessDiscovery(
+  output: string,
+  installedExecutable: string,
+): ProcessDiscovery {
+  const value: unknown = JSON.parse(output);
+  if (
+    !isRecord(value) ||
+    value.protocol !== 1 ||
+    value.operation !== "discover-processes" ||
+    value.executable !== installedExecutable ||
+    !Array.isArray(value.processes)
+  )
+    fail("The helper returned an unknown process discovery.");
+  const processes = value.processes.map((entry: unknown) => {
+    if (!isRecord(entry) || !PROCESS_ROLES.has(entry.role) || !Number.isSafeInteger(entry.ppid))
+      fail("The helper returned an unknown process role.");
+    const { role, ppid, ...identity } = entry;
+    // Writers must run the installed executable; helpers run other bundle executables.
+    const writer = role === "main" || role === "backend";
+    const proof = parseProcessProof(
+      JSON.stringify(identity),
+      writer || typeof identity.executable !== "string" ? installedExecutable : identity.executable,
+    );
+    return { ...proof, role: role as ProcessRole, ppid: ppid as number };
+  });
+  switch (value.status) {
+    case "running":
+    case "desktop-down":
+      return { status: value.status, processes };
+    case "incomplete":
+    case "failed":
+      return {
+        status: value.status,
+        reason: typeof value.reason === "string" ? value.reason : "unknown",
+        processes,
+      };
+    default:
+      return fail("The helper returned an unknown process discovery status.");
+  }
+}
+
+/**
+ * Selects the plan's writers from discovery: the live Desktop main process and
+ * its backend. Explicit PIDs are cross-checks; each must be one of them.
+ */
+export function selectPlanProcesses(
+  discovery: ProcessDiscovery,
+  explicitPids: readonly number[],
+): readonly ProcessProof[] {
+  if (discovery.status === "failed")
+    fail(
+      `Jones Code process discovery failed (${discovery.reason}); nothing was staged. Retry, or check the helper's access to this user's processes.`,
+    );
+  if (discovery.status === "desktop-down")
+    fail(
+      "Jones Code is not running: no process runs the installed app. Start Jones Code normally, then stage again.",
+    );
+  if (discovery.status === "incomplete")
+    fail(
+      `Jones Code processes run without a live Desktop main process (${discovery.reason}). Quit and reopen Jones Code normally, then stage again.`,
+    );
+  const writers = discovery.processes.filter(
+    (entry) => entry.role === "main" || entry.role === "backend",
+  );
+  if (writers.filter((entry) => entry.role === "main").length !== 1)
+    fail("Discovery did not find exactly one Desktop main process.");
+  for (const pid of explicitPids)
+    if (!writers.some((entry) => entry.pid === pid))
+      fail(
+        `--pid ${String(pid)} is not the running Desktop main or backend process of the installed app.`,
+      );
+  return writers.map(({ pid, startSec, startUsec, executable }) => ({
+    pid,
+    startSec,
+    startUsec,
+    executable,
+  }));
+}
+
+/** Older helper revisions have no discovery; their plans still need explicit PIDs. */
+export function helperSupportsDiscovery(helperSource: string): boolean {
+  return helperSource.includes("action.add_argument('--discover-processes', action='store_true')");
+}
+
 export function parseInstalledManifest(raw: Buffer): InstalledManifest {
   const value: unknown = JSON.parse(raw.toString("utf8"));
   if (!isRecord(value) || value.owner !== "desktop" || value.protocol !== 1)
@@ -326,15 +429,18 @@ async function locateArtifactDirectory(directory: string): Promise<string> {
 }
 
 const USAGE = `Usage: node scripts/jones/updates/stage-laptop-manual-install.ts \\
-  (--run-id RUN_ID | --artifact-dir DIR) --pid PID [--pid PID ...] \\
+  (--run-id RUN_ID | --artifact-dir DIR) [--pid PID ...] \\
   [--expect-source SHA] [--state-recovery clone-required|clone-or-copy] \\
   [--stage-dir DIR] [--manifest PATH] [--repo PATH]
 
 Stages a manual Laptop install of a Mac Desktop Artifact build and prints the
 native helper's inspect and apply commands. It does not stop, install or launch
-anything. --pid names each running Jones Code process to stop at apply time
-(the desktop main process and its backend); each must run the installed
-executable. --run-id downloads desktop-mac-arm64-RUN_ID-* with gh.
+anything. The helper discovers the running Desktop main process and its backend
+from this user's processes that run the installed app; staging refuses when
+Jones Code is not running or discovery fails. Each optional --pid must be one
+of those processes. Helpers from revisions without discovery need --pid for
+the Desktop main process and its backend. --run-id downloads
+desktop-mac-arm64-RUN_ID-* with gh.
 `;
 
 export async function main(argv: readonly string[]): Promise<void> {
@@ -370,7 +476,6 @@ export async function main(argv: readonly string[]): Promise<void> {
   const pids = (values.pid ?? []).map((pid) =>
     /^[1-9][0-9]{0,9}$/.test(pid) ? pid : fail(`--pid ${pid} is not a process ID.`),
   );
-  if (pids.length === 0) fail(`Pass --pid for each running Jones Code process.\n\n${USAGE}`);
   if (values["expect-source"] !== undefined && !SHA1.test(values["expect-source"]))
     fail("--expect-source must be a 40-character commit.");
 
@@ -426,6 +531,8 @@ async function stageInstall(input: {
   readonly stateRecovery: StateRecovery;
   readonly log: (line: string) => void;
 }): Promise<void> {
+  // Each process is also re-proved live, and the Desktop roles complete, by the
+  // helper's inspect; staging only selects them.
   const { runId, artifactDir, expectSource, stage, repo, manifest, pids, stateRecovery, log } =
     input;
 
@@ -499,13 +606,34 @@ async function stageInstall(input: {
 
   const manifestRaw = await NodeFSP.readFile(manifest);
   const installed = parseInstalledManifest(manifestRaw);
-  const processes = pids.map((pid) =>
-    parseProcessProof(
-      run(SYSTEM_PYTHON, ["-I", "-B", helper.path, "--process-identity", pid], { quiet: true })
-        .stdout,
+  const helperSource = await NodeFSP.readFile(helper.path, "utf8");
+  let processes: readonly ProcessProof[];
+  if (helperSupportsDiscovery(helperSource)) {
+    const discovery = parseProcessDiscovery(
+      run(
+        SYSTEM_PYTHON,
+        ["-I", "-B", helper.path, "--manifest", manifest, "--discover-processes"],
+        {
+          quiet: true,
+        },
+      ).stdout,
       installed.executablePath,
-    ),
-  );
+    );
+    processes = selectPlanProcesses(discovery, pids.map(Number));
+    log(`Discovered Desktop processes: ${processes.map((proof) => proof.pid).join(", ")}.`);
+  } else {
+    if (pids.length === 0)
+      fail(
+        `The helper at ${artifact.source} cannot discover processes; pass --pid for the Desktop main process and its backend.`,
+      );
+    processes = pids.map((pid) =>
+      parseProcessProof(
+        run(SYSTEM_PYTHON, ["-I", "-B", helper.path, "--process-identity", pid], { quiet: true })
+          .stdout,
+        installed.executablePath,
+      ),
+    );
+  }
   const candidate = readCandidateIdentity({
     python: SYSTEM_PYTHON,
     helper: helper.path,
