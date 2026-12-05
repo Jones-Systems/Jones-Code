@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BanIcon } from "lucide-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { observeResize } from "../../lib/observeResize";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
 import { formatPersonalThreadCount, type PersonalThreadSummary } from "./personalPresentation";
@@ -76,7 +77,10 @@ export function PersonalSidebarGroupHeader({
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
+  const headerRef = useRef<HTMLDivElement>(null);
   const titleLaneRef = useRef<HTMLDivElement>(null);
+  const titleBoxRef = useRef<HTMLDivElement>(null);
+  const wrapProbeRef = useRef<HTMLSpanElement>(null);
   const titleProbeRef = useRef<HTMLSpanElement>(null);
   const titleProbeTextRef = useRef<HTMLSpanElement>(null);
   const titleProbeIconRef = useRef<HTMLSpanElement>(null);
@@ -84,6 +88,33 @@ export function PersonalSidebarGroupHeader({
   const undoTitleClickRef = useRef<(() => void) | null>(null);
   const description = `${formatPersonalThreadCount(total)}, ${summary.running} working, ${summary.attention} need attention, ${summary.done} done, ${summary.failed} failed.`;
   const hasNameIcon = Boolean(nameIcon);
+  // Measure whether the title would wrap at its base unwrapped font size so
+  // applying a smaller wrapped font size never oscillates back to one line.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize DOM wrapped attribute from layout measurement without React re-renders.
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    if (showFilterButtons || nameEditor) {
+      delete header.dataset.personalGroupWrapped;
+      return;
+    }
+    const box = titleBoxRef.current;
+    const probe = wrapProbeRef.current;
+    if (!box || !probe) return;
+    const measure = () => {
+      const boxWidth = box.getBoundingClientRect().width;
+      probe.textContent = name;
+      const probeWidth = probe.getBoundingClientRect().width;
+      probe.textContent = "Mw0123456789";
+      if (boxWidth > 0 && probeWidth > boxWidth + 0.5) {
+        header.dataset.personalGroupWrapped = "true";
+      } else {
+        delete header.dataset.personalGroupWrapped;
+      }
+    };
+    measure();
+    return observeResize([box, probe], measure);
+  }, [name, nameEditor, showFilterButtons]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the DOM counter pill to measured title lines and keep resize/font subscriptions mounted.
   useLayoutEffect(() => {
     if (!showFilterButtons) return;
@@ -141,7 +172,12 @@ export function PersonalSidebarGroupHeader({
   }, [name, nameEditor, hasNameIcon, showFilterButtons]);
   return (
     <div
+      ref={headerRef}
       data-personal-group-header
+      data-personal-group-layout={showFilterButtons ? "filters" : "compact"}
+      data-personal-group-has-icon={
+        !showFilterButtons && hasNameIcon && !nameEditor ? "" : undefined
+      }
       className={`group/ws-header relative flex-1 rounded-md px-2 py-1 text-left hover:bg-sidebar-row-hover ${
         showFilterButtons
           ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-x-0.75"
@@ -195,7 +231,28 @@ export function PersonalSidebarGroupHeader({
             </span>
           </span>
         ) : null}
-        <div className="relative min-w-0 flex-auto [&_input]:pointer-events-auto">
+        {!showFilterButtons && hasNameIcon && !nameEditor ? (
+          <span
+            aria-hidden="true"
+            data-personal-group-icon
+            className="inline-flex shrink-0 items-center justify-center overflow-hidden [&>*]:size-full"
+          >
+            {nameIcon}
+          </span>
+        ) : null}
+        <div
+          ref={titleBoxRef}
+          data-personal-group-title-body
+          className="relative min-w-0 flex-auto [&_input]:pointer-events-auto"
+        >
+          {!showFilterButtons && !nameEditor ? (
+            <span
+              aria-hidden="true"
+              data-personal-group-wrap-probe
+              ref={wrapProbeRef}
+              className="pointer-events-none invisible absolute top-0 left-0 whitespace-nowrap text-sm font-semibold leading-5"
+            />
+          ) : null}
           {nameEditor ?? (
             <span
               data-personal-group-title
@@ -224,7 +281,7 @@ export function PersonalSidebarGroupHeader({
                 showFilterButtons ? "line-clamp-2 break-words" : "block truncate"
               }`}
             >
-              {hasNameIcon ? (
+              {showFilterButtons && hasNameIcon ? (
                 <span aria-hidden="true" className={nameIconClassName}>
                   {nameIcon}
                 </span>
@@ -246,7 +303,10 @@ export function PersonalSidebarGroupHeader({
         ) : null}
       </div>
       {!showFilterButtons ? (
-        <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5">
+        <div
+          data-personal-group-trailing
+          className="pointer-events-none relative flex shrink-0 items-center gap-1.5"
+        >
           {activeFilter ? (
             <span
               role="img"
