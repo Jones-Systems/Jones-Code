@@ -36,6 +36,14 @@
     "apps/web/src/jones/installStatus/InstallPlanController.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPanel.browser.test.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPanel.tsx",
+    "apps/web/src/jones/installStatus/InstallStatusPage.tsx",
+    "apps/web/src/jones/installStatus/InstallStatusSidebar.tsx",
+    "apps/web/src/jones/installStatus/StatusParts.tsx",
+    "apps/web/src/jones/installStatus/deviceNames.test.ts",
+    "apps/web/src/jones/installStatus/deviceNames.ts",
+    "apps/web/src/jones/installStatus/statusSummary.test.ts",
+    "apps/web/src/jones/installStatus/statusSummary.ts",
+    "apps/web/src/routes/install-status.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPoller.ts",
     "apps/web/src/jones/installStatus/ManualInstallClosure.tsx",
     "apps/web/src/jones/installStatus/ProgressSteps.tsx",
@@ -133,7 +141,11 @@
     },
     {
       "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
-      "to": "apps/web/src/jones/installStatus/InstallStatusPanel.tsx"
+      "to": "apps/web/src/jones/installStatus/InstallStatusSidebar.tsx"
+    },
+    {
+      "from": "apps/web/src/routeTree.gen.ts",
+      "to": "apps/web/src/routes/install-status.tsx"
     },
     {
       "from": "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",

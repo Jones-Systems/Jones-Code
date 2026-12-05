@@ -593,6 +593,32 @@ export function retainedRecoveryIssue(
     : undefined;
 }
 
+/**
+ * The saved plan holding a device's outstanding recovery, for a direct jump from a held row.
+ * Commands from missing plans have no plan to open, so they return undefined.
+ */
+export function retainedRecoveryPlan(
+  state: JonesInstallPlanState,
+  environmentId: EnvironmentId,
+): string | undefined {
+  const laptop = state.laptop.environmentId === environmentId;
+  const entry = state.recoveryHistory?.find((item) =>
+    laptop
+      ? item.pendingLaptop
+      : item.pendingDevices.some((d) => d.environmentId === environmentId),
+  );
+  if (entry !== undefined) return entry.planId;
+  const older = state.last;
+  if (older === null) return undefined;
+  return (
+    laptop
+      ? older.laptop.environmentId === environmentId && planHasLaptopRecoveryDuty(older)
+      : older.devices.some((d) => d.environmentId === environmentId && deviceHasRecoveryDuty(d))
+  )
+    ? older.planId
+    : undefined;
+}
+
 /** Legacy desktop hosts stay in Connections; the native gate read supplies their prerequisite. */
 export type LegacyConnectionsAuthority =
   | { readonly kind: "without-native-plan" }

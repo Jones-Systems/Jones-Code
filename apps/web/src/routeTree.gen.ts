@@ -14,6 +14,7 @@ import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as VoiceReviewRouteImport } from './routes/voice-review'
 import { Route as RequestsRouteImport } from './routes/requests'
 import { Route as PairRouteImport } from './routes/pair'
+import { Route as InstallStatusRouteImport } from './routes/install-status'
 import { Route as GuestRouteImport } from './routes/guest'
 import { Route as DesignRequestsRouteImport } from './routes/design-requests'
 import { Route as ConnectAgentRouteImport } from './routes/connect-agent'
@@ -86,6 +87,11 @@ const RequestsRoute = RequestsRouteImport.update({
 const PairRoute = PairRouteImport.update({
   id: '/pair',
   path: '/pair',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallStatusRoute = InstallStatusRouteImport.update({
+  id: '/install-status',
+  path: '/install-status',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuestRoute = GuestRouteImport.update({
@@ -345,6 +351,7 @@ export interface FileRoutesByFullPath {
   '/connect-agent': typeof ConnectAgentRoute
   '/design-requests': typeof DesignRequestsRoute
   '/guest': typeof GuestRoute
+  '/install-status': typeof InstallStatusRoute
   '/pair': typeof PairRoute
   '/requests': typeof RequestsRoute
   '/voice-review': typeof VoiceReviewRoute
@@ -398,6 +405,7 @@ export interface FileRoutesByTo {
   '/connect-agent': typeof ConnectAgentRoute
   '/design-requests': typeof DesignRequestsRoute
   '/guest': typeof GuestRoute
+  '/install-status': typeof InstallStatusRoute
   '/pair': typeof PairRoute
   '/requests': typeof RequestsRoute
   '/voice-review': typeof VoiceReviewRoute
@@ -454,6 +462,7 @@ export interface FileRoutesById {
   '/connect-agent': typeof ConnectAgentRoute
   '/design-requests': typeof DesignRequestsRoute
   '/guest': typeof GuestRoute
+  '/install-status': typeof InstallStatusRoute
   '/pair': typeof PairRoute
   '/requests': typeof RequestsRoute
   '/voice-review': typeof VoiceReviewRoute
@@ -511,6 +520,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/design-requests'
     | '/guest'
+    | '/install-status'
     | '/pair'
     | '/requests'
     | '/voice-review'
@@ -564,6 +574,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/design-requests'
     | '/guest'
+    | '/install-status'
     | '/pair'
     | '/requests'
     | '/voice-review'
@@ -619,6 +630,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/design-requests'
     | '/guest'
+    | '/install-status'
     | '/pair'
     | '/requests'
     | '/voice-review'
@@ -675,6 +687,7 @@ export interface RootRouteChildren {
   ConnectAgentRoute: typeof ConnectAgentRoute
   DesignRequestsRoute: typeof DesignRequestsRoute
   GuestRoute: typeof GuestRoute
+  InstallStatusRoute: typeof InstallStatusRoute
   PairRoute: typeof PairRoute
   RequestsRoute: typeof RequestsRoute
   VoiceReviewRoute: typeof VoiceReviewRoute
@@ -719,6 +732,13 @@ declare module '@tanstack/react-router' {
       path: '/pair'
       fullPath: '/pair'
       preLoaderRoute: typeof PairRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install-status': {
+      id: '/install-status'
+      path: '/install-status'
+      fullPath: '/install-status'
+      preLoaderRoute: typeof InstallStatusRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guest': {
@@ -1166,6 +1186,7 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectAgentRoute: ConnectAgentRoute,
   DesignRequestsRoute: DesignRequestsRoute,
   GuestRoute: GuestRoute,
+  InstallStatusRoute: InstallStatusRoute,
   PairRoute: PairRoute,
   RequestsRoute: RequestsRoute,
   VoiceReviewRoute: VoiceReviewRoute,
