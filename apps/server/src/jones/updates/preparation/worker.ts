@@ -138,8 +138,9 @@ async function runJob(
     scratchParent: jobDir,
     ...(job.storage === "private" ? { privateStageHandle: request.jobId } : {}),
     signal,
-    onNativeEffects: (phase) =>
-      preparationLifecycle(request.baseDir, request.jobId).effects(process.pid, phase),
+    reclaimOrphanedAttachment: true,
+    onNativeEffects: (phase, device) =>
+      preparationLifecycle(request.baseDir, request.jobId).effects(process.pid, phase, device),
   });
   const { migrationPlan, ...staged } = value;
   return {

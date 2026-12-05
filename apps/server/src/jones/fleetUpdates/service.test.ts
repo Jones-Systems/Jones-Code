@@ -2401,6 +2401,86 @@ describe("plan-managed follower targets", () => {
     }),
   );
 
+  describe("stale directive expiry", () => {
+    const relating =
+      (relations: Record<string, "ahead" | "behind" | "unknown">, seen: string[] = []) =>
+      (pair: { readonly base: string; readonly head: string }) =>
+        Effect.sync(() => {
+          seen.push(pair.base);
+          return {
+            repository: "Jones-Systems/Jones-Code" as const,
+            ...pair,
+            relation: relations[pair.base] ?? ("unknown" as const),
+            observedAt: isoAt(0),
+          };
+        });
+
+    it.effect("expires a hold older than the verified running build and denies its replay", () =>
+      Effect.gen(function* () {
+        const f = yield* fixture({ relation: relating({ [directive.targetSource]: "ahead" }) });
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.planDirective(directive);
+        f.refreshPolicy.mockClear();
+        yield* f.service.follow;
+        expect(f.follower()?.directive).toBeUndefined();
+        expect(f.follower()?.releasedDirectives).toEqual([directive.directiveId]);
+        expect(f.refreshPolicy).toHaveBeenCalled();
+        expect((yield* f.service.status()).follower).toMatchObject({
+          state: "waiting-for-leader",
+          reason: expect.stringContaining("hold expired"),
+        });
+        expect((yield* f.service.planDirective(directive).pipe(Effect.flip)).reason).toBe(
+          "conflict",
+        );
+        // The Laptop's own later release of the same directive is an idempotent replay.
+        expect((yield* f.service.releaseDirective(directive)).releasedDirectiveId).toBe(
+          directive.directiveId,
+        );
+        expect(f.install).not.toHaveBeenCalled();
+      }),
+    );
+
+    it.effect.each([
+      ["an unproved relation", {}, undefined],
+      ["a directive target that is not older", { [input.targetSource]: "behind" }, undefined],
+      [
+        "a newer laptop report the follower would install",
+        { [input.targetSource]: "ahead", ["f".repeat(40)]: "behind" },
+        "f".repeat(40),
+      ],
+    ] as const)("keeps the hold for %s", ([, relations, leaderSource]) =>
+      Effect.gen(function* () {
+        const f = yield* fixture({ relation: relating(relations) });
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        if (leaderSource !== undefined)
+          yield* f.service.leader({
+            enrollmentId: enrollment.enrollmentId,
+            environmentId,
+            repository: "Jones-Systems/Jones-Code",
+            committedSource: leaderSource,
+            committedTree: "c".repeat(40),
+          });
+        yield* f.service.planDirective(directive);
+        yield* f.service.follow;
+        expect(f.follower()?.directive?.directiveId).toBe(directive.directiveId);
+        expect((yield* f.service.status()).follower?.reason).toContain(
+          "Managed by the Laptop's update plan",
+        );
+      }),
+    );
+
+    it.effect("keeps the hold while host install work is active", () =>
+      Effect.gen(function* () {
+        const f = yield* fixture({ relation: relating({ [directive.targetSource]: "ahead" }) });
+        yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+        yield* f.service.planDirective(directive);
+        f.setUpdate({ ...f.snapshot(), phase: "installing" });
+        yield* f.service.follow;
+        expect(f.follower()?.directive?.directiveId).toBe(directive.directiveId);
+      }),
+    );
+  });
+
   it.effect("restores the exact prior directive and prevents a late replay", () =>
     Effect.gen(function* () {
       const f = yield* fixture();

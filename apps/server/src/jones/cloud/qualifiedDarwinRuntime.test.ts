@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -667,3 +667,115 @@ it.each(["preexisting image", "invalid baseline"] as const)(
     });
   },
 );
+
+describe("orphaned attachment reclamation and device journaling", () => {
+  async function reclaimFixture(
+    root: string,
+    orphan: { readonly mounted?: boolean; readonly survivesDetach?: boolean },
+  ) {
+    const baseDir = NodePath.join(root, "home");
+    const destination = NodePath.join(root, "payload");
+    await NodeFSP.mkdir(NodePath.join(baseDir, "runtime"), { recursive: true });
+    await NodeFSP.mkdir(destination);
+    const payload = await NodeFSP.realpath(NodePath.join(root, "candidate.dmg"));
+    const calls: DarwinStageCommand[] = [];
+    const journaled: string[] = [];
+    let orphanAttached = true;
+    let mount: string | undefined;
+    const copyFailure = new Error("Synthetic copy failure after attach.");
+    const failure = await extractQualifiedDarwinRuntime({
+      artifact: stagedArtifact(root),
+      baseDir,
+      destination,
+      reclaimOrphanedAttachment: true,
+      onAttached: async (device) => {
+        journaled.push(device);
+      },
+      run: async (command) => {
+        calls.push(command);
+        if (command.command === "/usr/bin/plutil" && command.args[0] === "-convert")
+          return { code: 0, stdout: command.stdin ?? "" };
+        if (command.command === "/usr/bin/hdiutil" && command.args[0] === "info")
+          return {
+            code: 0,
+            stdout: JSON.stringify({
+              images: [
+                ...(orphanAttached
+                  ? [
+                      {
+                        "image-path": payload,
+                        "system-entities": [
+                          { "dev-entry": "/dev/disk77" },
+                          {
+                            "dev-entry": "/dev/disk77s1",
+                            ...(orphan.mounted === true ? { "mount-point": "/Volumes/Jones" } : {}),
+                          },
+                        ],
+                      },
+                    ]
+                  : []),
+                ...(mount === undefined
+                  ? []
+                  : [
+                      {
+                        "image-path": payload,
+                        "system-entities": [
+                          { "dev-entry": "/dev/disk123" },
+                          { "dev-entry": "/dev/disk123s1", "mount-point": mount },
+                        ],
+                      },
+                    ]),
+              ],
+            }),
+          };
+        if (command.args[0] === "detach") {
+          if (command.args[1] === "/dev/disk77" && orphan.survivesDetach !== true)
+            orphanAttached = false;
+          if (command.args[1] === "/dev/disk123") mount = undefined;
+          return { code: 0, stdout: "" };
+        }
+        if (command.args[0] === "attach") {
+          mount = command.args[command.args.indexOf("-mountpoint") + 1]!;
+          await NodeFSP.mkdir(NodePath.join(mount, "Fixture.app"));
+          return { code: 0, stdout: "" };
+        }
+        if (command.command === "/usr/bin/ditto") throw copyFailure;
+        throw new Error(`Unexpected ${command.command} ${command.args.join(" ")}`);
+      },
+    }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    const effects = calls
+      .filter(({ args }) => args[0] === "attach" || args[0] === "detach")
+      .map(({ args }) => (args[0] === "attach" ? "attach" : args.join(" ")));
+    return { failure, copyFailure, effects, journaled };
+  }
+
+  it("detaches an unmounted orphan of the exact payload without force before attaching", async () => {
+    await fixture(async (root) => {
+      const result = await reclaimFixture(root, {});
+      assert.equal(result.failure, result.copyFailure);
+      assert.deepEqual(result.effects, ["detach /dev/disk77", "attach", "detach /dev/disk123"]);
+      assert.deepEqual(result.journaled, ["/dev/disk123"]);
+    });
+  });
+
+  it("refuses a mounted orphan without detaching it", async () => {
+    await fixture(async (root) => {
+      const result = await reclaimFixture(root, { mounted: true });
+      assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
+      assert.match(String((result.failure as Error).message), /already has an attachment/);
+      assert.deepEqual(result.effects, []);
+    });
+  });
+
+  it("refuses when the orphan survives an ordinary detach and never forces it", async () => {
+    await fixture(async (root) => {
+      const result = await reclaimFixture(root, { survivesDetach: true });
+      assert.instanceOf(result.failure, QualifiedRuntimeBlockedError);
+      assert.match(String((result.failure as Error).message), /remains after an ordinary detach/);
+      assert.deepEqual(result.effects, ["detach /dev/disk77"]);
+    });
+  });
+});

@@ -309,7 +309,6 @@
     "apps/desktop/src/jones/installPlan/journal.ts": "jones-owned",
     "apps/desktop/src/jones/installPlan/store.test.ts": "jones-owned",
     "apps/desktop/src/jones/installPlan/store.ts": "jones-owned",
-    "apps/desktop/src/jones/storage/privateJsonStore.ts": "jones-owned",
     "apps/desktop/src/jones/updates/JonesDesktopUpdates.ts": "jones-owned",
     "apps/desktop/src/jones/updates/asarScratchRemoval.test.ts": "jones-owned",
     "apps/desktop/src/jones/updates/jonesColdDarwinLayout.test.ts": "jones-owned",
@@ -4102,7 +4101,12 @@
     "apps/web/src/components/chat/timelineMinimapItems.ts": "hook",
     "apps/web/src/jones/timelineMinimap/filter.ts": "jones-owned",
     "apps/web/src/jones/timelineMinimap/filter.test.ts": "jones-owned",
-    "scripts/jones/boundary/fragments/timeline-minimap-filter.json": "jones-owned"
+    "scripts/jones/boundary/fragments/timeline-minimap-filter.json": "jones-owned",
+    "packages/shared/src/jones/installPlanCloseout.ts": "jones-owned",
+    "packages/shared/src/jones/installPlanStore.ts": "jones-owned",
+    "packages/shared/src/jones/privateJournal.ts": "jones-owned",
+    "apps/server/src/jones/updates/installCloseoutCli.ts": "jones-owned",
+    "apps/server/src/jones/updates/installCloseoutCli.test.ts": "jones-owned"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

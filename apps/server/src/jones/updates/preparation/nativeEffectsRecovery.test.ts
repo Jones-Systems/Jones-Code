@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { jonesCandidateHandle, type JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
@@ -836,3 +836,118 @@ it.each(["proof", "release temporary"] as const)(
       expect(events).toEqual(["retained-file-synced", "release-prepared", "release-durable"]);
     }),
 );
+
+describe("orphaned unmounted DMG attachment of the held payload", () => {
+  async function withOrphan(
+    f: Awaited<ReturnType<typeof setup>>,
+    options: {
+      readonly journal?: string;
+      readonly entities?: ReadonlyArray<Record<string, string>>;
+      readonly survivesDetach?: boolean;
+    } = {},
+  ) {
+    if (options.journal !== undefined)
+      (f.input.expected as { effects: string }).effects = await f.write(f.effects, {
+        schema: 1,
+        jobId,
+        pid: worker.pid,
+        phase: "native-effects",
+        device: options.journal,
+      });
+    let attached = true;
+    const detached: string[] = [];
+    const plist = f.dependencies.plist!;
+    f.dependencies.plist = async (command, args) => {
+      const value = await plist(command, args);
+      if (!command.endsWith("hdiutil") || args[0] !== "info" || !attached) return value;
+      const listed = value as { images: unknown[] };
+      return {
+        images: [
+          ...listed.images,
+          {
+            "image-path": f.payload,
+            "system-entities": options.entities ?? [
+              { "dev-entry": "/dev/disk12" },
+              { "dev-entry": "/dev/disk12s1" },
+            ],
+          },
+        ],
+      };
+    };
+    f.dependencies.detach = async (device) => {
+      detached.push(device);
+      if (options.survivesDetach !== true) attached = false;
+    };
+    return { detached, isAttached: () => attached };
+  }
+
+  it("detaches only the journaled device without force, proves absence and releases", async () =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f, { journal: "/dev/disk12" });
+      const inspected = await f.inspect();
+      expect(inspected).toMatchObject({
+        state: "eligible",
+        evidence: {
+          orphanedAttachment: { device: "/dev/disk12", entities: ["/dev/disk12", "/dev/disk12s1"] },
+        },
+      });
+      // Inspection never detaches.
+      expect(orphan.detached).toEqual([]);
+      expect((await f.apply(String(inspected.proofSha256))).state).toBe("released");
+      expect(orphan.detached).toEqual(["/dev/disk12"]);
+      expect(orphan.isAttached()).toBe(false);
+      // The verified, already-downloaded payload is retained for reuse by the next download.
+      expect(await NodeFSP.readFile(f.payload, "utf8")).toBe("payload");
+      expect(
+        JSON.parse(
+          await NodeFSP.readFile(NodePath.join(f.cache, "completed", `${f.handle}.json`), "utf8"),
+        ).handle,
+      ).toBe(f.handle);
+    }));
+
+  it("identifies an unjournaled orphan by its exact payload and single whole device", async () =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f);
+      const inspected = await f.inspect();
+      expect((await f.apply(String(inspected.proofSha256))).state).toBe("released");
+      expect(orphan.detached).toEqual(["/dev/disk12"]);
+    }));
+
+  it.each([
+    [
+      "a mounted volume",
+      {
+        entities: [
+          { "dev-entry": "/dev/disk12" },
+          { "dev-entry": "/dev/disk12s1", "mount-point": "/Volumes/Jones" },
+        ],
+      },
+    ],
+    ["a different journaled device", { journal: "/dev/disk13" }],
+    [
+      "two whole devices",
+      { entities: [{ "dev-entry": "/dev/disk12" }, { "dev-entry": "/dev/disk14" }] },
+    ],
+    [
+      "a foreign slice",
+      { entities: [{ "dev-entry": "/dev/disk12" }, { "dev-entry": "/dev/disk15s1" }] },
+    ],
+  ] as const)("stays held for %s", async (_name, options) =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f, options);
+      await expect(f.inspect()).rejects.toThrow();
+      expect(orphan.detached).toEqual([]);
+      expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+    }),
+  );
+
+  it("stays held when the device survives an ordinary detach", async () =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f, { survivesDetach: true });
+      const inspected = await f.inspect();
+      await expect(f.apply(String(inspected.proofSha256))).rejects.toThrow();
+      expect(orphan.detached).toEqual(["/dev/disk12"]);
+      expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+      await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({ code: "ENOENT" });
+    }));
+});
