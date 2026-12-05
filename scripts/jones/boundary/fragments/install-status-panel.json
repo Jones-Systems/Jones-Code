@@ -18,6 +18,8 @@
     "apps/mobile/src/jones/updates/JonesUpdateControls.test.tsx",
     "apps/mobile/src/jones/updates/actionJournal.test.ts",
     "apps/mobile/src/jones/updates/actionJournal.ts",
+    "apps/server/src/jones/updates/installDoctorCli.test.ts",
+    "apps/server/src/jones/updates/installDoctorCli.ts",
     "apps/server/src/jones/updates/installRecoveryCli.test.ts",
     "apps/server/src/jones/updates/installRecoveryCli.ts",
     "apps/server/src/jones/updates/installRecoveryClient.ts",
