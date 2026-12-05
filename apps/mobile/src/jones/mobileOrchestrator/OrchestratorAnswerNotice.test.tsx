@@ -1,15 +1,24 @@
 import { RegistryContext } from "@effect/atom-react";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import type { StoredPreferencesJson } from "../../persistence/mobile-database";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { makeRawThreadShell } from "../../test-fixtures";
 import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
 import { DispatcherReceipt } from "./DispatcherReceipt";
@@ -210,7 +219,7 @@ vi.mock("../../state/entities", () => ({
   resolveThreadLink: mocks.resolveThreadLink,
   useThreadShell: () => null,
 }));
-vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
+vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
 vi.mock("../../state/threads", () => ({
   useEnvironmentThread: () => ({ data: Option.some(projection) }),
 }));
@@ -244,12 +253,22 @@ const request = {
   text: orchestratorRequest(sentMessage, "request-id"),
 };
 const threadHref = "t3-thread://v2/laptop/research";
+type RoutingItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
 const routedItem = {
   id: TurnItemId.make("routing-item"),
   threadId: dispatcher.threadId,
   runId,
   type: "dynamic_tool",
   ordinal: 1,
+  nodeId: null,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  title: null,
+  startedAt: DateTime.add(at, { seconds: 2 }),
+  completedAt: DateTime.add(at, { seconds: 3 }),
+  updatedAt: DateTime.add(at, { seconds: 3 }),
   toolName: "t3-code.t3_thread_send",
   status: "completed",
   input: { ...destination, clientRequestId: "request-id:send" },
@@ -259,7 +278,7 @@ const routedItem = {
     delivery: "queued",
     link: threadHref,
   },
-};
+} satisfies RoutingItem;
 const webHref = "https://example.com/results";
 const markdown = `### Build results\n\n**Tests passed.** [Research](${threadHref}) and [Web results](${webHref}).`;
 const response = {
@@ -273,14 +292,40 @@ const response = {
 const completed = {
   thread: { id: dispatcher.threadId, title: "VPS dispatcher" },
   runs: [
-    { id: runId, userMessageId: request.id, threadId: dispatcher.threadId, status: "completed" },
+    {
+      id: runId,
+      userMessageId: request.id,
+      threadId: dispatcher.threadId,
+      status: "completed",
+      startedAt: at as typeof at | null,
+    },
   ],
   messages: [request, response],
-  turnItems: [] as ReadonlyArray<typeof routedItem>,
+  turnItems: [] as ReadonlyArray<RoutingItem>,
   runtimeRequests: [],
   nodes: [],
 };
 let projection = completed;
+
+const steered = {
+  ...request,
+  id: MessageId.make("steered-message"),
+  updatedAt: DateTime.add(at, { seconds: 1 }),
+  text: orchestratorRequest("Include failed runs from the preview branch too.", "steered-id"),
+};
+const cancelledQueueRun = {
+  ...completed.runs[0]!,
+  id: RunId.make("cancelled-queue-run"),
+  userMessageId: steered.id,
+  status: "cancelled",
+  startedAt: null,
+};
+const steeredProjection = {
+  ...completed,
+  runs: [...completed.runs, cancelledQueueRun],
+  messages: [request, steered],
+  turnItems: [routedItem],
+};
 
 function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
   const { notices, dismiss } = useOrchestratorAnswers(dispatcher);
@@ -371,6 +416,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     await act(async () => root.unmount());
     registry.dispose();
     container.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -395,7 +441,7 @@ describe("Orchestrator answer and dispatcher status", () => {
 
     projection = { ...completed, turnItems: [routedItem] };
     await renderStatus();
-    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).toContain("Dispatcher sent");
     expectSentMessage(true);
     expect(mocks.openThread).not.toHaveBeenCalled();
     await click("Open routed thread");
@@ -413,13 +459,90 @@ describe("Orchestrator answer and dispatcher status", () => {
     expectSentMessage(false);
   });
 
+  it("shows the single confirmed send for both requests after a queued request steers the run", async () => {
+    projection = steeredProjection;
+    for (const messageId of [steered.id, request.id]) {
+      await renderStatus(messageId);
+      expect(container.textContent).toContain("Dispatcher sent");
+      expect(container.textContent).not.toContain(unconfirmed);
+      expect(container.textContent).not.toContain("Cancelled before start");
+      await click("Open routed thread");
+      expect(mocks.openThread).toHaveBeenLastCalledWith(destination);
+    }
+    expect(mocks.openThread).toHaveBeenCalledTimes(2);
+  });
+
+  it("promotes a steered receipt to sent when full work-log detail confirms the destination", async () => {
+    const detail = Atom.make<AsyncResult.AsyncResult<{ item: RoutingItem }>>(AsyncResult.initial());
+    const turnItem = vi.spyOn(orchestrationEnvironment, "turnItem").mockReturnValue(detail);
+    projection = {
+      ...steeredProjection,
+      turnItems: [
+        {
+          ...routedItem,
+          input: { truncated: true, summary: "Long message" },
+          output: compactDynamicToolOutput(routedItem.output),
+          outputOmitted: true,
+        },
+      ],
+    };
+    await renderStatus(steered.id);
+    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).toContain(unconfirmed);
+    expect(turnItem).toHaveBeenCalledWith({
+      environmentId: dispatcher.environmentId,
+      input: expect.objectContaining({ threadId: dispatcher.threadId, itemId: routedItem.id }),
+    });
+    await act(async () => registry.set(detail, AsyncResult.success({ item: routedItem })));
+    expect(container.textContent).toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain(unconfirmed);
+    await click("Open routed thread");
+    expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
+  });
+
+  it.each([
+    ["the send predates the steer", [{ ...routedItem, startedAt: at }]],
+    [
+      "the run has another send",
+      [routedItem, { ...routedItem, id: TurnItemId.make("another-send") }],
+    ],
+    ["the send was held", [{ ...routedItem, output: { code: "remote_admission_pending" } }]],
+  ])("leaves the steered destination unconfirmed when %s", async (_reason, turnItems) => {
+    projection = { ...steeredProjection, turnItems };
+    await renderStatus(steered.id);
+    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).not.toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain("Open routed thread");
+  });
+
+  it("keeps the first request's send separate from an answer for the steered request", async () => {
+    projection = {
+      ...steeredProjection,
+      messages: [
+        request,
+        steered,
+        {
+          ...response,
+          text: "## Jones mobile answer v1: steered-id\n\nPreview results are ready.",
+        },
+      ],
+    };
+    await renderStatus(steered.id);
+    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).not.toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain("Open routed thread");
+  });
+
   it("shows the fallback for an unanswered request and removes it after a direct answer", async () => {
     projection = { ...completed, messages: [request] };
     await renderStatus();
     expect(container.textContent).toContain(unconfirmed);
+    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).not.toContain("Dispatcher sent");
     projection = completed;
     await renderStatus();
     expect(container.textContent).toContain("Answer · VPS dispatcher");
+    expect(container.textContent).toContain("Dispatcher finished");
     expect(container.textContent).not.toContain(unconfirmed);
   });
 
@@ -450,6 +573,7 @@ describe("Orchestrator answer and dispatcher status", () => {
           userMessageId: wake.id,
           threadId: dispatcher.threadId,
           status: "completed",
+          startedAt: at,
         },
       ],
     };

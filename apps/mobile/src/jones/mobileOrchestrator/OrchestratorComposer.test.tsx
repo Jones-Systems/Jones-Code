@@ -24,7 +24,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, type Atom } from "effect/reactivity";
 import {
   act,
   createContext,
@@ -280,11 +280,19 @@ vi.mock("@react-navigation/native", async () => {
   };
 });
 vi.mock("expo-glass-effect", () => ({ isGlassEffectAPIAvailable: () => false }));
-vi.mock("@effect/atom-react", () => ({
-  useAtom: () => useState("compose"),
-  useAtomValue: (read: () => unknown, select?: (value: unknown) => unknown) =>
-    select ? select(read()) : read(),
-}));
+vi.mock("@effect/atom-react", async (importOriginal) => {
+  const { useAtomValue: readAtom } = await importOriginal<typeof import("@effect/atom-react")>();
+  return {
+    useAtom: () => useState("compose"),
+    useAtomValue: (
+      source: (() => unknown) | Atom.Atom<unknown>,
+      select?: (value: unknown) => unknown,
+    ) => {
+      const value = typeof source === "function" ? source() : readAtom(source);
+      return select ? select(value) : value;
+    },
+  };
+});
 vi.mock("@legendapp/list/react-native", () => ({ LegendList: Host }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: Host, SafeAreaView: Host }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
@@ -628,6 +636,7 @@ vi.mock("./dispatcherRecoveryStore", () => ({
   },
 }));
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
+vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
 vi.mock("../../features/threads/useOpenLinkedThread", () => ({
   useOpenLinkedThread: () => vi.fn(),
   useOpenLinkedThreadRead: () => vi.fn(),
@@ -1550,7 +1559,7 @@ describe("Dispatcher failure and selection", () => {
   }
 
   it.each([
-    ["completed", false, "Dispatcher finished"],
+    ["completed", false, "Dispatcher sent"],
     ["cancelled", true, "Cancelled before start"],
     ["cancelled", false, "Dispatcher cancelled"],
     ["interrupted", false, "Dispatcher interrupted"],
@@ -1564,6 +1573,8 @@ describe("Dispatcher failure and selection", () => {
     };
     using screen = mountScreen();
     expect(screen.container.textContent).toContain(title);
+    if (status !== "completed")
+      expect(screen.container.textContent).not.toContain("Dispatcher sent");
     expect(button(screen.container, "Open dispatcher")).toBeDefined();
   });
 
@@ -1634,6 +1645,7 @@ describe("Dispatcher failure and selection", () => {
         reasonAvailable ? "Provider connection closed." : "Failure details unavailable.",
       ]);
       expect(screen.container.textContent).toContain("Destination unconfirmed.");
+      expect(screen.container.textContent).not.toContain("Dispatcher sent");
       expect(screen.container.textContent).not.toContain("Unrelated queued error");
       expect(button(screen.container, "Open routed thread")).toBeDefined();
       act(() => button(screen.container, "Sent message: Route a request")!.click());
