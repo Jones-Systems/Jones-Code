@@ -1,0 +1,186 @@
+import { createHash } from "node:crypto";
+import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+
+import { inspectRecordingFolder, readRegularFileSafe } from "./metaParser.ts";
+import { readSuperwhisperModeHints } from "./rootResolver.ts";
+
+const withFolder = (run: (folder: string) => Promise<void>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-meta-" });
+    const folder = path.join(root, "recordings", "sample");
+    yield* Effect.promise(async () => {
+      await mkdir(folder, { recursive: true });
+      await run(folder);
+    });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+const inspect = (
+  folder: string,
+  modeProfile: "auto" | "formatted" | "raw" = "auto",
+  modeHints = new Map<string, boolean>(),
+) => inspectRecordingFolder(folder, { modeProfile, modeHints });
+
+describe("Superwhisper recording metadata", () => {
+  it.effect("rejects links, nonregular paths and metadata beyond one MiB", () =>
+    withFolder(async (folder) => {
+      const meta = path.join(folder, "meta.json");
+      const target = path.join(folder, "external.json");
+      const max = 1_048_576;
+      assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "missing" });
+      await writeFile(target, JSON.stringify({ rawResult: "private", modeName: "Voice" }));
+      await symlink(target, meta);
+      assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "invalid" });
+      assert.deepEqual(await readRegularFileSafe(folder, max), { kind: "invalid" });
+      await writeFile(target, Buffer.alloc(max + 1));
+      assert.deepEqual(await readRegularFileSafe(target, max), { kind: "invalid" });
+      await writeFile(target, Buffer.alloc(max));
+      const exact = await readRegularFileSafe(target, max);
+      if (exact.kind !== "ready") throw new Error("Expected a valid file at the size limit");
+      assert.equal(exact.bytes.length, max);
+    }),
+  );
+
+  it.effect("retries partial JSON and reopens atomic replacements with an exact byte digest", () =>
+    withFolder(async (folder) => {
+      const file = path.join(folder, "meta.json");
+      const replacement = path.join(folder, "replacement.json");
+      const partial = '{"rawResult": ';
+      await writeFile(file, partial);
+      const incomplete = await inspect(folder, "raw");
+      assert.equal(incomplete.kind, "transient");
+      assert.equal(incomplete.metaSha256, createHash("sha256").update(partial).digest("hex"));
+      await symlink(file, path.join(folder, "output.wav"));
+
+      const finalBytes = Buffer.from(' { "rawResult": " first ", "result": " second " }\n', "utf8");
+      await writeFile(replacement, finalBytes);
+      await rename(replacement, file);
+      const complete = await inspect(folder, "raw");
+      if (complete.kind !== "ready") throw new Error("Expected replacement metadata");
+      assert.deepEqual(complete.completion, {
+        rawText: "first",
+        text: "second",
+        usedLlmResult: false,
+      });
+      assert.equal(complete.metaSha256, createHash("sha256").update(finalBytes).digest("hex"));
+      assert.isNull(complete.wavStats);
+    }),
+  );
+
+  it.effect(
+    "requires both raw and LLM results in formatted mode, and treats blank fields as absent",
+    () =>
+      withFolder(async (folder) => {
+        const meta = path.join(folder, "meta.json");
+        for (const [rawResult, llmResult] of [
+          ["raw", " "],
+          ["", "edited"],
+          [" ", undefined],
+        ]) {
+          await writeFile(
+            meta,
+            JSON.stringify({ rawResult, llmResult, result: "fallback", modeName: "Voice" }),
+          );
+          const result = await inspect(folder, "formatted");
+          if (result.kind !== "ready") throw new Error("Expected readable metadata");
+          assert.isTrue(result.expectsLlmPostProcessing);
+          assert.isNull(result.completion);
+        }
+        await writeFile(
+          meta,
+          '{"rawResult":" raw ", "llmResult":" edited ", "result":" ignored "}',
+        );
+        const complete = await inspect(folder, "formatted");
+        if (complete.kind !== "ready") throw new Error("Expected formatted metadata");
+        assert.deepEqual(complete.completion, {
+          rawText: "raw",
+          text: "edited",
+          usedLlmResult: true,
+        });
+      }),
+  );
+
+  it.effect("accepts raw and Voice output and trims descriptive metadata", () =>
+    withFolder(async (folder) => {
+      await writeFile(
+        path.join(folder, "meta.json"),
+        JSON.stringify({
+          rawResult: " speech ",
+          result: " ",
+          modeName: " VOICE ",
+          modelName: " Speech ",
+          datetime: " 2026-01-01 ",
+          duration: 1.25,
+          processingTime: 0.5,
+        }),
+      );
+      for (const profile of ["auto", "raw"] as const) {
+        const result = await inspect(folder, profile);
+        if (result.kind !== "ready") throw new Error("Expected voice metadata");
+        assert.deepEqual(result.completion, {
+          text: "speech",
+          rawText: "speech",
+          usedLlmResult: false,
+        });
+        assert.include(result.metadata, {
+          modeName: "VOICE",
+          modelName: "Speech",
+          datetime: "2026-01-01",
+          duration: 1.25,
+          processingTime: 0.5,
+        });
+      }
+    }),
+  );
+
+  it.effect("prefers mode hints, then LLM evidence, and requires evidence to infer raw mode", () =>
+    withFolder(async (folder) => {
+      const modes = path.resolve(folder, "..", "..", "modes");
+      await mkdir(modes);
+      await writeFile(path.join(modes, "format.json"), '{"key":"format","languageModelID":"id"}');
+      await writeFile(path.join(modes, "raw.json"), '{"name":"Custom Raw","languageModelID":" "}');
+      const hints = await readSuperwhisperModeHints(path.dirname(folder));
+      const cases = [
+        {
+          metadata: { modeName: "FORMAT", result: "speech", processingTime: 0 },
+          formatted: true,
+          text: null,
+        },
+        {
+          metadata: { modeName: "Custom Raw", languageModelName: "format", llmResult: "edited" },
+          formatted: false,
+          text: "speech",
+        },
+        {
+          metadata: { modeName: "Voice", languageModelName: " language model " },
+          formatted: true,
+          text: null,
+        },
+        { metadata: { modeName: "Voice", llmResult: "edited" }, formatted: true, text: "edited" },
+        {
+          metadata: { result: "raw final", processingTime: 0 },
+          formatted: false,
+          text: "raw final",
+        },
+        { metadata: { result: "raw final", processingTime: "0" }, formatted: true, text: null },
+        { metadata: {}, formatted: true, text: null },
+      ];
+      for (const { metadata, formatted, text } of cases) {
+        await writeFile(
+          path.join(folder, "meta.json"),
+          JSON.stringify({ rawResult: "speech", ...metadata }),
+        );
+        const result = await inspect(folder, "auto", hints);
+        if (result.kind !== "ready") throw new Error("Expected readable metadata");
+        assert.equal(result.expectsLlmPostProcessing, formatted);
+        assert.equal(result.completion?.text ?? null, text);
+      }
+    }),
+  );
+});

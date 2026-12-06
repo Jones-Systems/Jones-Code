@@ -147,3 +147,4 @@ export * from "./jones/threadResultDependency.ts";
 export * from "./jones/workspaceRetirement.ts";
 export * from "./jones/storageCleanupReport.ts";
 export * from "./jones/accountRouting.ts";
+export * from "./jones/superwhisper.ts";

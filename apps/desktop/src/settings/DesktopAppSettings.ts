@@ -33,6 +33,7 @@ export interface DesktopSettings {
   readonly mainWindowBounds: DesktopWindowBounds | null;
   readonly mainWindowMaximized: boolean;
   readonly serverExposureMode: DesktopServerExposureMode;
+  readonly superwhisperRecordingsDir?: string | null;
   readonly tailscaleServeEnabled: boolean;
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
@@ -101,6 +102,7 @@ const DesktopSettingsDocument = Schema.Struct({
   mainWindowBounds: optionalReadableKey(Schema.NullOr(DesktopWindowBoundsDocument)),
   mainWindowMaximized: optionalReadableKey(Schema.Boolean),
   serverExposureMode: optionalReadableKey(DesktopServerExposureModeSchema),
+  superwhisperRecordingsDir: optionalReadableKey(Schema.NullOr(Schema.String)),
   tailscaleServeEnabled: optionalReadableKey(Schema.Boolean),
   tailscaleServePort: optionalReadableKey(Schema.Number),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
@@ -162,6 +164,9 @@ export class DesktopAppSettings extends Context.Service<
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setServerExposureMode: (
       mode: DesktopServerExposureMode,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setSuperwhisperRecordingsDir: (
+      recordingsDir: string | null,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
     readonly setTailscaleServe: (input: {
       readonly enabled: boolean;
@@ -231,6 +236,9 @@ function normalizeDesktopSettingsDocument(
     mainWindowMaximized: mainWindowBounds !== null && parsed.mainWindowMaximized === true,
     serverExposureMode:
       parsed.serverExposureMode === "network-accessible" ? "network-accessible" : "local-only",
+    ...(parsed.superwhisperRecordingsDir?.trim()
+      ? { superwhisperRecordingsDir: parsed.superwhisperRecordingsDir.trim() }
+      : {}),
     tailscaleServeEnabled: parsed.tailscaleServeEnabled === true,
     tailscaleServePort: normalizeTailscaleServePort(parsed.tailscaleServePort),
     updateChannel: updateChannelConfiguredByUser
@@ -264,6 +272,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.serverExposureMode !== defaults.serverExposureMode) {
     document.serverExposureMode = settings.serverExposureMode;
+  }
+  if (settings.superwhisperRecordingsDir != null) {
+    document.superwhisperRecordingsDir = settings.superwhisperRecordingsDir;
   }
   if (settings.tailscaleServeEnabled !== defaults.tailscaleServeEnabled) {
     document.tailscaleServeEnabled = settings.tailscaleServeEnabled;
@@ -316,6 +327,16 @@ function setMainWindowBounds(
         mainWindowBounds: bounds,
         mainWindowMaximized: isMaximized,
       };
+}
+
+function setSuperwhisperRecordingsDir(
+  settings: DesktopSettings,
+  requestedDirectory: string | null,
+): DesktopSettings {
+  const recordingsDir = requestedDirectory?.trim() || null;
+  return (settings.superwhisperRecordingsDir ?? null) === recordingsDir
+    ? settings
+    : { ...settings, superwhisperRecordingsDir: recordingsDir };
 }
 
 function setTailscaleServe(
@@ -567,6 +588,11 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setServerExposureMode(settings, mode));
     }),
+    setSuperwhisperRecordingsDir: Effect.fn("desktop.settings.setSuperwhisperRecordingsDir")(
+      function (recordingsDir) {
+        return persist((settings) => setSuperwhisperRecordingsDir(settings, recordingsDir));
+      },
+    ),
     setTailscaleServe: Effect.fn("desktop.settings.setTailscaleServe")(function* (input) {
       yield* Effect.annotateCurrentSpan(input);
 
@@ -640,6 +666,8 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
             return update((settings) => setServerExposureMode(settings, mode));
           },
         ),
+        setSuperwhisperRecordingsDir: (recordingsDir) =>
+          update((settings) => setSuperwhisperRecordingsDir(settings, recordingsDir)),
         setTailscaleServe: Effect.fn("DesktopAppSettings.setTailscaleServe")(function (input) {
           return update((settings) => setTailscaleServe(settings, input));
         }),

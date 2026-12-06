@@ -1,4 +1,6 @@
 import { usePendingSends } from "../../jones/pendingSends/hooks";
+import { superwhisperArmLabel } from "../../jones/superwhisper/superwhisperPresentation";
+import { useSuperwhisperArmForDraft } from "../../jones/superwhisper/superwhisperStore";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import type { ContextMenuSource } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "../../contextMenuSource";
@@ -99,6 +101,7 @@ export function draftTerminalLabel(
 const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   draftId: DraftId;
   composer: ComposerThreadDraftState | null;
+  retained: boolean;
   pendingAutoLaunch: boolean;
   terminalLabel: string | null;
   project: ProjectFaviconProject | null;
@@ -118,6 +121,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   const composer = props.composer ?? EMPTY_COMPOSER_PARTS;
   const gt = useGT();
   const resolve = useMessages();
+  const arm = useSuperwhisperArmForDraft(draftId);
+  const superwhisperLabel = superwhisperArmLabel(arm, resolve);
   const terminalLabels = terminalContextDisplayLabels(composer.terminalContexts, resolve);
   const promptPreview =
     assistantCitationsToPlainText(
@@ -147,12 +152,16 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
       ? promptPreview
       : attachmentCount === 0 && props.terminalLabel !== null
         ? props.terminalLabel
-        : gt("{count, plural, one {{count} attachment} other {{count} attachments}}", {
-            count: attachmentCount,
-          });
+        : attachmentCount === 0 && props.retained
+          ? arm?.state === "armed"
+            ? gt("Waiting for Superwhisper")
+            : gt("New draft")
+          : gt("{count, plural, one {{count} attachment} other {{count} attachments}}", {
+              count: attachmentCount,
+            });
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
-    statusLabel: props.pendingAutoLaunch ? null : gt("Unsent draft"),
+    statusLabel: superwhisperLabel ?? (props.pendingAutoLaunch ? null : gt("Unsent draft")),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -212,6 +221,19 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-secondary-label">
               {props.projectDisplayName}
             </span>
+            {superwhisperLabel ? (
+              <span
+                className={cn(
+                  "flex min-w-0 shrink-0 items-center gap-1 text-[0.625rem] font-medium",
+                  arm?.state === "armed"
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-sky-600 dark:text-sky-400",
+                )}
+              >
+                <span aria-hidden className="size-1.5 rounded-full bg-current" />
+                <span className="truncate">{superwhisperLabel}</span>
+              </span>
+            ) : null}
             <span
               className={cn(
                 "ml-auto flex h-5 min-w-5 shrink-0 items-center justify-end",
@@ -300,9 +322,10 @@ export function useSidebarDrafts(
         ) {
           continue;
         }
-        // Composer edits stay frozen while open; terminals come and go live.
+        // Composer edits stay frozen while open. Terminals and retention update live.
         const isListed =
           session.pendingAutoLaunch !== undefined ||
+          session.retained === true ||
           draftTerminalLabel(session, terminalLabels) !== null ||
           (draftKey === routeDraftId
             ? routeDraftComposer !== null
@@ -361,6 +384,7 @@ export const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             key={draftId}
             draftId={draftId}
             composer={composer}
+            retained={session.retained === true}
             pendingAutoLaunch={session.pendingAutoLaunch !== undefined}
             terminalLabel={draftTerminalLabel(session, props.terminalLabels)}
             project={props.projectByKey.get(projectKey) ?? null}

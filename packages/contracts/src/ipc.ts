@@ -1,4 +1,5 @@
 import type { DesktopThreadMonitorMainBridge } from "./jones/desktopThreadMonitor.ts";
+import type { DesktopSuperwhisperBridge } from "./jones/superwhisper.ts";
 import type { FleetDesktopRequest, FleetDesktopState } from "./jones/fleetUpdates/campaign.ts";
 import type {
   JonesInstallPlanRequest,
@@ -1212,6 +1213,7 @@ export interface DesktopBridge {
 
   threadMonitor?: DesktopThreadMonitorMainBridge;
   previewCompanion?: DesktopCompanionBridge;
+  superwhisper?: DesktopSuperwhisperBridge;
   getAppBranding: () => DesktopAppBranding | null;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */

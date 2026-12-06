@@ -1,7 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import { DesktopSnapShotId } from "@t3tools/contracts";
+import {
+  DESKTOP_SUPERWHISPER_CHANNELS,
+  DesktopSnapShotId,
+  type SuperwhisperEvent,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -170,6 +174,7 @@ function makeFakeBrowserWindow() {
     reloadIgnoringCache: webContents.reloadIgnoringCache,
     toggleDevTools: webContents.toggleDevTools,
     navigationHistory: webContents.navigationHistory,
+    isLoadingMainFrame: webContents.isLoadingMainFrame,
     setIgnoreMenuShortcuts: webContents.setIgnoreMenuShortcuts,
     send: webContents.send,
     setZoomLevel: webContents.setZoomLevel,
@@ -308,6 +313,7 @@ function layerTest(input: {
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
     setWslOnly: () => Effect.die("unexpected WSL-only toggle"),
     setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
+    setSuperwhisperRecordingsDir: () => Effect.die("unexpected Superwhisper root change"),
     applyWslWindowsFallback: Effect.die("unexpected WSL Windows fallback"),
     applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
@@ -1878,6 +1884,53 @@ describe("DesktopWindow", () => {
           [SNAP_SHOT_EVENT_CHANNEL, { type: "ready", id: captureOne }],
           [SNAP_SHOT_EVENT_CHANNEL, { type: "failed", id: captureTwo }],
         ]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("dispatches a Superwhisper delivery without revealing or opening a window", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(
+        Option.some(fakeWindow.window),
+      );
+      const onReveal = vi.fn();
+      const layer = layerTest({ window: fakeWindow.window, createCount, mainWindow, onReveal });
+      const event = {
+        type: "delivery-ready",
+        delivery: {
+          armId: "arm",
+          deliveryId: "delivery",
+          target: { kind: "draft", draftId: "draft" },
+          folderId: "folder",
+          text: "spoken text",
+          rawText: "spoken text",
+          usedLlmResult: false,
+          modeName: null,
+          languageModelName: null,
+          durationMs: null,
+        },
+      } satisfies SuperwhisperEvent;
+
+      yield* Effect.gen(function* () {
+        const window = yield* DesktopWindow.DesktopWindow;
+        yield* window.dispatchSuperwhisperEvent(event);
+        assert.deepEqual(fakeWindow.send.mock.calls, [
+          [DESKTOP_SUPERWHISPER_CHANNELS.event, event],
+        ]);
+        assert.equal(onReveal.mock.calls.length, 0);
+
+        fakeWindow.isLoadingMainFrame.mockReturnValue(true);
+        yield* window.dispatchSuperwhisperEvent(event);
+        assert.equal(fakeWindow.send.mock.calls.length, 1);
+        assert.isFalse(fakeWindow.webContentsListeners.has("did-finish-load"));
+
+        yield* Ref.set(mainWindow, Option.none());
+        yield* window.dispatchSuperwhisperEvent(event);
+        assert.equal(fakeWindow.send.mock.calls.length, 1);
+        assert.equal(onReveal.mock.calls.length, 0);
+        assert.equal(yield* Ref.get(createCount), 0);
       }).pipe(Effect.provide(layer));
     }),
   );
