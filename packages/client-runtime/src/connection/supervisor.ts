@@ -522,7 +522,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   const makeRouteLearner = Effect.fnUntraced(function* (
     learn: NonNullable<EnvironmentSupervisorOptions["learnRoutes"]>,
-    lease: ConnectedLease,
+    // The lease this learner reports through. It is read at use because the learner's own
+    // `applyNow` is part of the lease the supervisor publishes, and better-route recovery
+    // accepts a check only for that exact published lease.
+    leaseNow: () => ConnectedLease,
     activeRoute: ConnectionRoute,
   ) {
     const scope = yield* Scope.Scope;
@@ -547,10 +550,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       handled = updated === undefined ? undefined : fingerprint;
       if (updated === undefined) return false;
       if (Option.isSome(updated)) {
-        if (!(yield* isLiveLease(lease))) return true;
+        if (!(yield* isLiveLease(leaseNow()))) return true;
         yield* Ref.set(currentEntry, updated.value);
         if (requestUpgrade) {
-          yield* requestBetterRouteCheck(lease);
+          yield* requestBetterRouteCheck(leaseNow());
         }
       }
       return true;
@@ -572,19 +575,19 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         yield* Fiber.await(pendingRetry.fiber);
         pendingRetry = undefined;
       }
-      if (!(yield* isLiveLease(lease))) return;
+      if (!(yield* isLiveLease(leaseNow()))) return;
       const fingerprint = reported
         .map((endpoint) => `${endpoint.kind ?? ""}\0${endpoint.httpBaseUrl}`)
         .join("\n");
       if (fingerprint === handled) {
         if (pendingHttpOriginCheck && !options.requestHttpOriginCheck) {
-          yield* retryHttpOriginCheck(lease);
+          yield* retryHttpOriginCheck(leaseNow());
         }
         return;
       }
       if (yield* save(reported, fingerprint, retryRequestUpgrade)) {
         if (pendingHttpOriginCheck && !options.requestHttpOriginCheck) {
-          yield* retryHttpOriginCheck(lease);
+          yield* retryHttpOriginCheck(leaseNow());
         }
         return;
       }
@@ -597,7 +600,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           if (Option.isSome(canceled)) return;
           if (yield* save(reported, fingerprint, retryRequestUpgrade)) {
             if (retryRequestHttpOriginCheck) {
-              yield* retryHttpOriginCheck(lease);
+              yield* retryHttpOriginCheck(leaseNow());
             }
             return;
           }
@@ -612,7 +615,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       };
     }, lock.withPermits(1));
 
-    const subscribe = lease.session.subscribeServerConfig().pipe(
+    const subscribe = leaseNow().session.subscribeServerConfig().pipe(
       Stream.filter((event) => event.type === "snapshot"),
       Stream.map((event) => event.config.directEndpoints),
       Stream.filter((reported) => reported !== undefined),
@@ -1537,14 +1540,16 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       activeRoute,
       generation: nextGeneration,
     };
+    let publishedLease = baseLease;
     const learner =
       options?.learnRoutes !== undefined && activeRoute !== undefined
-        ? yield* makeRouteLearner(options.learnRoutes, baseLease, activeRoute)
+        ? yield* makeRouteLearner(options.learnRoutes, () => publishedLease, activeRoute)
         : undefined;
     const connectedLease: ConnectedLease =
       learner === undefined
         ? baseLease
         : { ...baseLease, applyReportedEndpoints: learner.applyNow };
+    publishedLease = connectedLease;
     const refusedRouteIds = yield* Ref.updateAndGet(refusedRoutes, (known) =>
       mergeRefusedRoutes(
         known,

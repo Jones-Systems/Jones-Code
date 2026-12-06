@@ -213,16 +213,22 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Resolved {count} unknown thread launch} other {Resolved {count} unknown thread launches}}",
+            msg`${plural(
               { count },
-            ),
+              {
+                one: part`Resolved ${{ count }} unknown thread launch`,
+                other: part`Resolved ${{ count }} unknown thread launches`,
+              },
+            )}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to resolve {count} unknown thread launch} other {Tried to resolve {count} unknown thread launches}}",
+            msg`${plural(
               { count },
-            ),
+              {
+                one: part`Tried to resolve ${{ count }} unknown thread launch`,
+                other: part`Tried to resolve ${{ count }} unknown thread launches`,
+              },
+            )}`,
           );
       break;
     }
@@ -253,16 +259,22 @@ export function summarizeT3ToolCalls(
       const count = countEntities(threadIds);
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Requested settlement for {count} thread} other {Requested settlement for {count} threads}}",
+            msg`${plural(
               { count },
-            ),
+              {
+                one: part`Requested settlement for ${{ count }} thread`,
+                other: part`Requested settlement for ${{ count }} threads`,
+              },
+            )}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to request settlement for {count} thread} other {Tried to request settlement for {count} threads}}",
+            msg`${plural(
               { count },
-            ),
+              {
+                one: part`Tried to request settlement for ${{ count }} thread`,
+                other: part`Tried to request settlement for ${{ count }} threads`,
+              },
+            )}`,
           );
       break;
     }
@@ -1334,16 +1346,22 @@ export function summarizeT3ToolCalls(
       const count = selected.length;
       label = done
         ? resolve(
-            msg(
-              "{count, plural, one {Saved thread defaults for future runs {count} time} other {Saved thread defaults for future runs {count} times}}",
+            msg`${plural(
               { count },
-            ),
+              {
+                one: part`Saved thread defaults for future runs ${{ count }} time`,
+                other: part`Saved thread defaults for future runs ${{ count }} times`,
+              },
+            )}`,
           )
         : resolve(
-            msg(
-              "{count, plural, one {Tried to save thread defaults for future runs {count} time} other {Tried to save thread defaults for future runs {count} times}}",
+            msg`${plural(
               { count },
-            ),
+              {
+                one: part`Tried to save thread defaults for future runs ${{ count }} time`,
+                other: part`Tried to save thread defaults for future runs ${{ count }} times`,
+              },
+            )}`,
           );
       break;
     }
