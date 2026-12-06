@@ -145,6 +145,7 @@ const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
       Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
       Layer.mock(GitManager.GitManager)({}),
+      Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
       ServerSettings.layerTest(),
       NodeServices.layer,
       NodeCrypto.layer,
@@ -686,7 +687,9 @@ it.effect(
       expect(linkTool?.tool.annotations?.idempotentHint).toBe(true);
       expect(linkTool?.tool.annotations?.openWorldHint).toBe(false);
       expect(linkTool?.tool.description).toContain("Link a PR to this thread");
-      expect(linkTool?.tool.description).toContain("settles the thread on merge");
+      // It no longer promises settle-on-merge, which does not hold while auto-settle is off.
+      expect(linkTool?.tool.description).toContain("T3 shows its status");
+      expect(linkTool?.tool.description).not.toContain("settles the thread on merge");
 
       const denied = yield* server
         .callTool({ name: "list_thread_pull_requests", arguments: {} })

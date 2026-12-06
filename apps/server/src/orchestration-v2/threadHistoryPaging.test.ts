@@ -11,7 +11,22 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { buildBoundedThreadProjection, deferWorkHistoryRows, boundedTimelineEncodedBytes, computeLatestLocalTurnOrdinal, createThreadHistoryPageBudget, decodeThreadHistoryCursor, OLDER_THREAD_HISTORY_PAGE_POLICY, projectedRowBoundedSnapshotEncodedBytes, projectedRowEncodedBytes, selectHistoryPageFromCursor, selectRecentTimelineWindow, THREAD_HISTORY_PAGE_POLICY, encodeThreadHistoryCursor, selectDeferredWorkPage } from "./threadHistoryPaging.ts";
+import {
+  buildBoundedThreadProjection,
+  deferWorkHistoryRows,
+  boundedTimelineEncodedBytes,
+  computeLatestLocalTurnOrdinal,
+  createThreadHistoryPageBudget,
+  decodeThreadHistoryCursor,
+  OLDER_THREAD_HISTORY_PAGE_POLICY,
+  projectedRowBoundedSnapshotEncodedBytes,
+  projectedRowEncodedBytes,
+  selectHistoryPageFromCursor,
+  selectRecentTimelineWindow,
+  THREAD_HISTORY_PAGE_POLICY,
+  encodeThreadHistoryCursor,
+  selectDeferredWorkPage,
+} from "./threadHistoryPaging.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -433,14 +448,17 @@ describe("threadHistoryPaging", () => {
     expect(plain.accept(row(1))).toBe(false);
     expect(plain.keep()).toBe(3);
 
-    // With a user turn, `maxTurnItems` bounds the scan; a window that has not
-    // reached the turn start keeps only `maxItems` rows.
-    const turn = createThreadHistoryPageBudget(policy, true);
+    // With a user turn, `maxTurnItems` bounds the scan. A cold-open window that has not
+    // reached the turn start keeps only `maxItems` rows, and an older page keeps them all.
+    const turn = createThreadHistoryPageBudget({ ...policy, trimUnmatchedTurn: true }, true);
     for (let index = 0; index < 4; index += 1) expect(turn.accept(row(1))).toBe(true);
     expect(turn.keep()).toBe(3);
     expect(turn.accept(row(1, true))).toBe(true);
     expect(turn.canAccept()).toBe(false);
     expect(turn.keep()).toBe(5);
+    const older = createThreadHistoryPageBudget(policy, true);
+    for (let index = 0; index < 4; index += 1) expect(older.accept(row(1))).toBe(true);
+    expect(older.keep()).toBe(4);
 
     // `maxUserTurns` stops the scan once that many user turns are selected.
     const turns = createThreadHistoryPageBudget(policy, true);
