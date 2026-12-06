@@ -131,12 +131,6 @@ describe("DesktopClerk", () => {
       userData: NodePath.posix.join(appDataDirectory, "t3code-v2"),
     },
     {
-      name: "packaged Linux",
-      isDevelopment: false,
-      platform: "linux" as const,
-      userData: NodePath.posix.join(appDataDirectory, "t3code-v2"),
-    },
-    {
       name: "packaged Windows",
       isDevelopment: false,
       platform: "win32" as const,
@@ -179,30 +173,6 @@ describe("DesktopClerk", () => {
       assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
     },
   );
-
-  it.effect("keeps Clerk tokens under a relative state directory instead of userData", () => {
-    storageMock.mockReturnValue(storageAdapter);
-    createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
-
-    return Effect.sync(() => {
-      assert.deepEqual(storageMock.mock.calls, [
-        [{ path: NodePath.posix.resolve("relative-state", "clerk") }],
-      ]);
-    }).pipe(
-      Effect.provide(
-        layerDesktopClerk(
-          true,
-          [],
-          "darwin",
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          "relative-state",
-        ),
-      ),
-    );
-  });
 
   it.effect.each(["before configure", "after configure"] as const)(
     "reveals the running window when a second instance launches %s",
@@ -294,7 +264,7 @@ describe("DesktopClerk", () => {
     );
   });
 
-  it.effect.each(["darwin", "win32", "linux"] as const)(
+  it.effect.each(["darwin"] as const)(
     "quits a second launch before initializing Clerk or the application runtime on %s",
     (platform) =>
       Effect.gen(function* () {

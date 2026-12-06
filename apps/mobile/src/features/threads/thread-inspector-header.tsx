@@ -20,7 +20,7 @@ export function ThreadInspectorHeader(
         subtitle={props.subtitle}
         actions={[
           {
-            accessibilityLabel: gt("Maximize thread"),
+            accessibilityLabel: gt`Maximize thread`,
             icon: "arrow.up.left.and.arrow.down.right",
             onPress: props.onMaximize,
           },
@@ -33,8 +33,7 @@ export function ThreadInspectorHeader(
       title={props.title}
       subtitle={props.subtitle}
       onClose={props.onClose}
-      actions={props.actions}
-      accessibilityLabel={gt("Close thread")}
+      accessibilityLabel={gt`Close thread`}
     />
   );
 }

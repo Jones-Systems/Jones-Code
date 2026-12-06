@@ -1,4 +1,8 @@
-import { type UserInputAttachmentAnswerPayload } from "@t3tools/contracts";
+import {
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
+  type UserInputAttachmentAnswerPayload,
+} from "@t3tools/contracts";
 import { composerContextProviderTextForDisplay } from "@t3tools/shared/composerContextReferences";
 
 export interface QuestionOptionLabelSource {
@@ -17,31 +21,32 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function labelForOptionValue(
-  value: string,
-  options?: ReadonlyArray<QuestionOptionLabelSource>,
-): string | undefined {
-  if (!options) return undefined;
-  const match = options.find((option) => option.value === value);
-  return match?.label || undefined;
+type AnsweredQuestion = Pick<OrchestrationV2UserInputQuestion, "id" | "options">;
+
+export function userInputRequestQuestions(
+  item: OrchestrationV2TurnItem | undefined,
+): ReadonlyArray<AnsweredQuestion> | undefined {
+  return item?.type === "user_input_request" ? item.questions : undefined;
 }
 
 export function getQuestionAnswerText(
   value: unknown,
-  options?: ReadonlyArray<QuestionOptionLabelSource>,
+  question?: Pick<AnsweredQuestion, "options">,
 ): string {
-  // Answers holding context chips are stored in provider form.
   if (typeof value === "string") {
-    return labelForOptionValue(value, options) ?? composerContextProviderTextForDisplay(value);
+    // Options with an explicit value were submitted as that value, not their label.
+    const option = question?.options.find((candidate) => candidate.value === value);
+    // Answers holding context chips are stored in provider form.
+    return option ? option.label : composerContextProviderTextForDisplay(value);
   }
   if (Array.isArray(value)) {
     return value
-      .map((entry) => getQuestionAnswerText(entry, options))
+      .map((entry) => getQuestionAnswerText(entry, question))
       .filter(Boolean)
       .join(", ");
   }
   const nested = record(value);
-  return nested ? getQuestionAnswerText(nested.answers, options) : "";
+  return nested ? getQuestionAnswerText(nested.answers, question) : "";
 }
 
 export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload): string {
@@ -53,14 +58,14 @@ export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload)
 
 export function getQuestionAnswerPreview(
   answer: UserInputAttachmentAnswerPayload,
-  questions?: ReadonlyArray<QuestionLabelSource>,
+  questions?: ReadonlyArray<AnsweredQuestion>,
 ): string {
-  const optionsByQuestionId = questions
-    ? new Map(questions.map((question) => [question.id, question.options]))
-    : undefined;
   const answers = Object.entries(answer.answers)
     .map(([questionId, value]) =>
-      getQuestionAnswerText(value, optionsByQuestionId?.get(questionId)),
+      getQuestionAnswerText(
+        value,
+        questions?.find((question) => question.id === questionId),
+      ),
     )
     .filter(Boolean);
   const attachments = Object.values(answer.attachmentsByQuestionId)

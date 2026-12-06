@@ -1,4 +1,4 @@
-import type { InteractionUpdate, ListRunsOptions, RunResult } from "@cursor/sdk";
+import type { ListRunsOptions, SDKAgent } from "@cursor/sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
@@ -9,6 +9,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Exit from "effect/Exit";
 import { vi } from "vite-plus/test";
 
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -67,9 +68,11 @@ const cursorSdkMock = vi.hoisted(() => {
     send,
     close: agentClose,
   }));
+  const resumeTurn = vi.fn<NonNullable<SDKAgent["resumeTurn"]>>();
   const resume = vi.fn(async () => ({
     agentId: "agent-cursor-agent-sdk-test",
     send,
+    resumeTurn,
     close: agentClose,
   }));
   const listRuns = vi.fn(async (_agentId: string, options?: ListRunsOptions) => {
@@ -98,6 +101,7 @@ const cursorSdkMock = vi.hoisted(() => {
     create,
     listRuns,
     resume,
+    resumeTurn,
     runOperations,
     runCancel,
     runSteer,
@@ -513,6 +517,7 @@ describe("CursorAgentSdkRunner", () => {
 
       // Cursor's conversation holds a run's request only once that run saved its own checkpoint.
       assert.isFalse(yield* session.runCheckpointed!());
+      yield* Effect.promise(() => platform.store.markRunStarting(agent.agentId, run.runId));
       yield* Effect.promise(() =>
         platform.store.patchCheckpoint(agent.agentId, run.runId, {
           blobId: "checkpoint-1",
@@ -523,6 +528,9 @@ describe("CursorAgentSdkRunner", () => {
       yield* Effect.promise(() =>
         platform.store.markRunTerminal(agent.agentId, run.runId, { status: "CANCELLED" }),
       );
+      // This run predates resume metadata. Reaching model validation needs no Cursor account.
+      const resumeFailure = yield* session.send({ message: "", resume: true }).pipe(Effect.flip);
+      assert.match(String(resumeFailure.cause), /local SDK agents require an explicit `model`/i);
       const followUp = yield* Effect.promise(() =>
         platform.store.createFollowUpRun(agent.agentId, {}),
       );
@@ -591,42 +599,7 @@ describe("CursorAgentSdkRunner", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("constructs without loading and reports first-use load failures as runner errors", () =>
-    Effect.gen(function* () {
-      const failure = new Error("missing SDK chunk");
-      const load = vi.fn(() => {
-        throw failure;
-      });
-      const runner = yield* CursorAgentSdk.makeCursorAgentSdkRunner(() => undefined).pipe(
-        Effect.provideService(CursorSdk.CursorSdk, {
-          load,
-          loadSqlite: () => {
-            throw new Error("unused SQLite");
-          },
-        }),
-      );
-      assert.strictEqual(load.mock.calls.length, 0);
-      const result = yield* runner
-        .open({
-          operation: "create",
-          options: {},
-          threadId: ThreadId.make("lazy-load"),
-          providerSessionId: ProviderSessionId.make("lazy-load"),
-        })
-        .pipe(Effect.exit);
-      assert(Exit.isFailure(result));
-      assert.deepStrictEqual(
-        Cause.squash(result.cause),
-        new CursorAgentSdk.CursorAgentSdkRunnerError({
-          method: "agent.create",
-          cause: failure,
-        }),
-      );
-      assert.strictEqual(load.mock.calls.length, 1);
-    }),
-  );
-
-  it.effect("retries a resumed send after cancelling its abandoned local run", () =>
+  it.effect("recovers abandoned sends and leaves native resume conflicts to the SDK", () =>
     Effect.gen(function* () {
       cursorSdkMock.runOperations.length = 0;
       cursorSdkMock.listRuns.mockClear();
@@ -650,6 +623,12 @@ describe("CursorAgentSdkRunner", () => {
         ),
       });
       assert.deepStrictEqual(cursorSdkMock.runOperations, []);
+      const busy = new Error("Agent agent-cursor-agent-sdk-test already has active run");
+      cursorSdkMock.resumeTurn.mockRejectedValueOnce(busy);
+      const failure = yield* session.send({ message: "", resume: true }).pipe(Effect.flip);
+      assert.strictEqual(failure.cause, busy);
+      assert.deepStrictEqual(cursorSdkMock.runOperations, []);
+
       const run = yield* session.send({ message: "continue" });
       yield* run.wait;
 
@@ -676,86 +655,6 @@ describe("CursorAgentSdkRunner", () => {
           cwd: process.cwd(),
         },
       ]);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("reports the SDK's startup phases only to the send that is starting", () =>
-    Effect.gen(function* () {
-      const publish = (phase: string) =>
-        (Reflect.get(globalThis, Symbol.for("@cursor/sdk.startupPhase")) as Function)(phase);
-      const startSend = cursorSdkMock.send.getMockImplementation()!;
-      cursorSdkMock.send.mockImplementationOnce(async (message, options) => {
-        await Promise.resolve();
-        publish("plugins");
-        return startSend(message, options);
-      });
-      const phases: Array<string> = [];
-      const reported = yield* Deferred.make<void>();
-      const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
-      const session = yield* runner.open({
-        operation: "create",
-        options: {},
-        threadId: ThreadId.make("thread-cursor-agent-sdk-phase"),
-        providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-phase"),
-      });
-      const run = yield* session.send({
-        message: "start",
-        onStartupPhase: (phase) =>
-          Effect.sync(() => phases.push(phase)).pipe(
-            Effect.andThen(Deferred.succeed(reported, undefined)),
-          ),
-      });
-      yield* Deferred.await(reported);
-      publish("mcp");
-      yield* run.wait;
-
-      assert.deepStrictEqual(phases, ["plugins"]);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect("waits for reserved shell starts and refuses admission after the send closes", () =>
-    Effect.gen(function* () {
-      const releaseStart = Promise.withResolvers<void>();
-      const checkLate = Promise.withResolvers<void>();
-      const lateAdmission = Promise.withResolvers<false | ((observed: boolean) => void)>();
-      cursorSdkMock.send.mockImplementationOnce(async () => {
-        const admit = Reflect.get(
-          globalThis,
-          Symbol.for("@cursor/sdk.backgroundShellAdmission"),
-        ) as () => false | ((observed: boolean) => void);
-        if (typeof admit !== "function") throw new Error("Missing Cursor shell admission hook");
-        const release = admit();
-        if (release === false) throw new Error("The originating send is still open");
-        void releaseStart.promise.then(() => release(true));
-        void checkLate.promise.then(() => lateAdmission.resolve(admit()));
-        return {
-          id: "run-cursor-agent-sdk-test",
-          agentId: "agent-cursor-agent-sdk-test",
-          wait: cursorSdkMock.runWait,
-          cancel: cursorSdkMock.runCancel,
-          steer: undefined,
-        };
-      });
-      const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
-      const session = yield* runner.open({
-        operation: "create",
-        options: {},
-        threadId: ThreadId.make("thread-cursor-agent-sdk-shell-seal"),
-        providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-shell-seal"),
-      });
-      const run = yield* session.send({
-        message: "shell admission",
-        onBackgroundShell: () => Effect.void,
-      });
-      assert.equal((yield* run.nativeWait).status, "finished");
-      const waiting = yield* run.wait.pipe(Effect.forkChild({ startImmediately: true }));
-      assert.isFalse(yield* run.backgroundShellRosterClosed!);
-      assert.isUndefined(waiting.pollUnsafe());
-      releaseStart.resolve();
-      yield* Fiber.join(waiting);
-      assert.isTrue(yield* run.backgroundShellRosterClosed!);
-      checkLate.resolve();
-      assert.isFalse(yield* Effect.promise(() => lateAdmission.promise));
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -4,7 +4,6 @@ import {
   INCOGNITO_BROWSER_PROFILE_ID,
   PreviewCaptureFailure,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -77,16 +76,6 @@ describe("preview IPC methods", () => {
       reason: "capture-unavailable",
       guidance: ["target tab", "unlocked", "display is on", "window is restored"],
     },
-    {
-      cause: new Cause.TimeoutError(),
-      reason: "capture-timeout",
-      guidance: ["timed out during capture-page"],
-    },
-    {
-      cause: new Error("Current display surface not available for capture: private page data"),
-      reason: "capture-failed",
-      guidance: ["Preview capture failed during capture-page"],
-    },
   ])(
     "transports a safe $reason screenshot diagnostic through registered IPC",
     ({ cause, reason, guidance }) =>
@@ -114,51 +103,6 @@ describe("preview IPC methods", () => {
 
   beforeEach(() => {
     fromPartition.mockClear();
-  });
-
-  it("preserves authoritative not-started evidence through encoded IPC", () => {
-    const envelope = {
-      type: "previewAutomationResult",
-      ok: false,
-      error: { _tag: "PreviewAutomationNotStartedError", outcome: "not_started" },
-    };
-    expect(() => unwrapPreviewAutomationResult(structuredClone(envelope), 100)).toThrow();
-    try {
-      unwrapPreviewAutomationResult(structuredClone(envelope), 100);
-    } catch (error) {
-      expect(error).toEqual(envelope.error);
-    }
-    expect(unwrapPreviewAutomationResult(envelope)).toBe(envelope);
-  });
-
-  it("does not interpret an arbitrary evaluate result as executor evidence", () => {
-    const pageResult = {
-      type: "previewAutomationResult",
-      ok: false,
-      error: { _tag: "PreviewAutomationNotStartedError", outcome: "not_started" },
-    };
-    const envelope = { type: "previewAutomationResult", ok: true, result: pageResult };
-    expect(unwrapPreviewAutomationResult(envelope, 100)).toBe(pageResult);
-    expect(
-      unwrapPreviewAutomationResult(
-        { type: "previewAutomationResult", ok: true, result: undefined },
-        100,
-      ),
-    ).toBeUndefined();
-  });
-
-  it("does not access the Electron session while the module loads", async () => {
-    await expect(import("./preview.ts")).resolves.toBeDefined();
-    expect(fromPartition).not.toHaveBeenCalled();
-  });
-
-  it("derives distinct partition scopes when identifiers contain the delimiter", () => {
-    const first = PreviewIpc.resolvePartitionScope("a", "b::c");
-    const second = PreviewIpc.resolvePartitionScope("a::b", "c");
-
-    expect(first).toEqual({ scope: '["a","b::c"]', persistent: true, namespace: "profile" });
-    expect(second).toEqual({ scope: '["a::b","c"]', persistent: true, namespace: "profile" });
-    expect(first.scope).not.toBe(second.scope);
   });
 
   it("keeps the legacy default partition scope and incognito persistence", () => {

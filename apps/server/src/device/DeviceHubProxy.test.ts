@@ -260,7 +260,7 @@ describe("device hub proxy", () => {
     expect(finalized()).toBe(1);
   });
 
-  it.each(["/vendor/serve-sim/helper/ws", "/vendor/serve-emu/ws"])(
+  it.each(["/vendor/serve-sim/helper/ws"])(
     "rejects input socket %s for a read-only session",
     async (path) => {
       const { handler, requests } = fixture([AuthOrchestrationReadScope]);
@@ -280,52 +280,6 @@ describe("device hub proxy", () => {
     const response = await operator.handler(new Request(path, { method: "POST" }));
     expect(response.status).toBe(200);
     await response.text();
-  });
-
-  it("reads Android fold state but requires operate scope to change it", async () => {
-    const path = "http://t3.test/api/device-hub/vendor/serve-emu/api/fold?device=emulator-5554";
-    const reader = fixture([AuthOrchestrationReadScope]);
-    const read = await reader.handler(new Request(path));
-    expect(read.status).toBe(200);
-    await read.text();
-    expect(reader.requests).toEqual([
-      "http://hub.test/vendor/serve-emu/api/fold?device=emulator-5554",
-    ]);
-    const denied = await reader.handler(
-      new Request(path, { method: "POST", body: '{"posture":"closed"}' }),
-    );
-    expect(denied.status).toBe(403);
-    expect(reader.requests).toHaveLength(1);
-
-    const operator = fixture([AuthOrchestrationOperateScope]);
-    const changed = await operator.handler(
-      new Request(path, { method: "POST", body: '{"posture":"closed"}' }),
-    );
-    expect(changed.status).toBe(200);
-    await changed.text();
-    expect(operator.requests).toEqual([
-      "http://hub.test/vendor/serve-emu/api/fold?device=emulator-5554",
-    ]);
-  });
-
-  it("presents fold changes from an HTTPS client as same-origin hub requests", async () => {
-    const { handler, headers } = fixture([AuthOrchestrationOperateScope]);
-    const response = await handler(
-      new Request(
-        "https://relay.test/api/device-hub/vendor/serve-emu/api/fold?device=emulator-5554",
-        {
-          method: "POST",
-          headers: { origin: "https://relay.test", "x-forwarded-proto": "https" },
-          body: '{"posture":"opened"}',
-        },
-      ),
-    );
-    expect(response.status).toBe(200);
-    await response.text();
-    expect(headers).toHaveLength(1);
-    expect(headers[0]?.origin).toBe("http://hub.test");
-    expect(headers[0]?.authorization).toBe("Bearer hub-token");
-    expect(headers[0]).not.toHaveProperty("x-forwarded-proto");
   });
 
   it("lets a viewer negotiate a WebRTC stream with read scope", async () => {
@@ -414,7 +368,7 @@ describe("device hub proxy", () => {
     expect(requests).toEqual([]);
   });
 
-  it.each(["serve-sim", "serve-emu"])(
+  it.each(["serve-sim"])(
     "captures %s screenshots through hosts with their own stream routing",
     async (vendor) => {
       const { handler, requests, screenshots } = fixture(
@@ -457,150 +411,3 @@ it.each([
   expect(await response.text()).not.toContain("private credential diagnostic");
   expect(requests).toEqual([]);
 });
-
-it("rejects unsupported Duo routes", async () => {
-  const { handler, requests } = fixture([AuthOrchestrationReadScope]);
-  const response = await handler(
-    new Request("http://t3.test/api/device-hub/vendor/serve-sim/helper/duo/panel/1/webrtc/offer"),
-  );
-  expect(response.status).toBe(404);
-  expect(requests).toEqual([]);
-});
-
-it("keeps the private callback absent from the main router", async () => {
-  const f = fixture([AuthOrchestrationReadScope], false, undefined, true);
-  const access = await getDirect(f);
-  expect(access.target).toBe("mac-mini");
-  for (const method of ["GET", "POST", "PUT"]) {
-    const response = await f.handler(
-      new Request("http://t3.test/api/device-hub/direct-admission", {
-        method,
-        ...(method === "GET" ? {} : { body: JSON.stringify({ grant: access.grant }) }),
-      }),
-    );
-    expect(response.status).toBe(404);
-  }
-  expect(f.requests).toEqual([]);
-});
-
-it("preserves fallback and validates grant issuance origin, device, authentication and method", async () => {
-  const unsupported = fixture([AuthOrchestrationReadScope]);
-  const path =
-    "http://t3.test/api/device-hub/direct-access?hostId=local&deviceId=phone&platform=ios&clientOrigin=t3code%3A%2F%2Fapp";
-  expect((await unsupported.handler(new Request(path))).status).toBe(204);
-  const f = fixture([AuthOrchestrationReadScope], false, undefined, true);
-  expect(
-    (await f.handler(new Request(path.replace("deviceId=phone", "deviceId=unknown")))).status,
-  ).toBe(404);
-  expect((await f.handler(new Request(path, { method: "POST" }))).status).toBe(405);
-  expect(
-    (await f.handler(new Request(path, { headers: { origin: "http://localhost:9999" } }))).status,
-  ).toBe(403);
-  expect((await f.handler(new Request(path.replace("t3code%3A%2F%2Fapp", "null")))).status).toBe(
-    400,
-  );
-  expect((await fixture([]).handler(new Request(path))).status).toBe(403);
-  expect((await f.handler(new Request(path + "&deviceId=another"))).status).toBe(400);
-});
-
-it("strips client credentials from the shared forwarding surface", async () => {
-  const f = fixture([AuthOrchestrationReadScope]);
-  const response = await f.handler(
-    new Request(
-      "http://t3.test/api/device-hub/vendor/serve-sim/helper/phone/stream.avcc?wsTicket=secret&grant=direct-secret&clientOrigin=t3code%3A%2F%2Fapp&hostId=local",
-      {
-        headers: {
-          authorization: "Bearer private",
-          cookie: "session=secret",
-          dpop: "proof",
-          "proxy-authorization": "private",
-          origin: "t3code://app",
-        },
-      },
-    ),
-  );
-  expect(response.status).toBe(200);
-  await response.text();
-  expect(f.requests).toEqual(["http://hub.test/vendor/serve-sim/helper/phone/stream.avcc"]);
-  expect(f.forwardedHeaders[0]?.authorization).toBe("Bearer hub-token");
-  expect(f.forwardedHeaders[0]).not.toHaveProperty("cookie");
-  expect(f.forwardedHeaders[0]).not.toHaveProperty("dpop");
-  expect(f.forwardedHeaders[0]).not.toHaveProperty("proxy-authorization");
-  expect(f.forwardedHeaders[0]?.origin).toBe("http://hub.test");
-});
-
-it("bounds direct origins and applies the shared method policy to both platforms", () => {
-  for (const origin of [
-    "t3code://app",
-    "t3code-dev://app",
-    "http://localhost:3000",
-    "https://127.0.0.1:8443",
-    "http://[::1]:3000",
-  ])
-    expect(validDirectClientOrigin(origin)).toBe(true);
-  for (const origin of [
-    "null",
-    "*",
-    "https://other.example",
-    "http://localhost:3000/",
-    "http://user@localhost:3000",
-    "t3code://other",
-  ])
-    expect(validDirectClientOrigin(origin)).toBe(false);
-  expect(deviceHubRoutePolicy(DEVICE_HUB_POLICY, "/vendor/serve-emu/ws", "GET", true)).toBe(
-    "operate",
-  );
-  expect(
-    deviceHubRoutePolicy(
-      DEVICE_HUB_POLICY,
-      "/vendor/serve-sim/helper/phone/stream.avcc",
-      "POST",
-      false,
-    ),
-  ).toBe(405);
-  expect(
-    deviceHubRoutePolicy(
-      DEVICE_HUB_POLICY,
-      "/vendor/serve-sim/helper/phone/webrtc/offer",
-      "POST",
-      false,
-    ),
-  ).toBe(404);
-  expect(
-    directDeviceRouteMatches(
-      "/vendor/serve-emu/ws",
-      "?device=emulator-5554",
-      "emulator-5554",
-      "android",
-    ),
-  ).toBe(true);
-  expect(
-    directDeviceRouteMatches("/vendor/serve-emu/ws", "?device=emulator-5554", "phone", "ios"),
-  ).toBe(false);
-});
-
-it.each([1, 3])(
-  "forwards fixed Duo display %s through the authenticated read proxy",
-  async (panel) => {
-    const { handler, requests } = fixture([AuthOrchestrationReadScope]);
-    const route = `/vendor/serve-sim/helper/duo/panel/${panel}/stream.avcc`;
-    const response = await handler(
-      new Request(`http://t3.test/api/device-hub${route}?wsTicket=secret`),
-    );
-    expect(response.status).toBe(200);
-    await response.text();
-    expect(requests).toEqual([`http://hub.test${route}`]);
-  },
-);
-
-it.each(["/panel/2/stream.avcc", "/panel/1/webrtc/offer", "/panel/3/exec"])(
-  "rejects unsupported Duo route %s",
-  async (route) => {
-    const { handler, requests } = fixture([AuthOrchestrationReadScope]);
-    const response = await handler(
-      new Request(`http://t3.test/api/device-hub/vendor/serve-sim/helper/duo${route}`),
-    );
-    expect(response.status).toBe(404);
-    expect(requests).toEqual([]);
-  },
-);

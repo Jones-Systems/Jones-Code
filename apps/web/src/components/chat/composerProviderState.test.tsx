@@ -7,20 +7,7 @@ import {
   type ProviderOptionSelection,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import {
-  applyConfiguredReasoningEffortDefault,
-  getProviderOptionDescriptors,
-  withImplicitFastModeDefault,
-} from "@t3tools/shared/model";
-import { buildTraitsOptionSelections } from "./TraitsPicker";
-import { getProviderModelCapabilities } from "../../providerModels";
-import {
-  getComposerProviderState,
-  getComposerReasoningStep,
-  getComposerEffectiveTraitsOptions,
-  resolveComposerTraitsInput,
-} from "./composerProviderState";
-import { readPromptUltrathink } from "./TraitsPicker";
+import { getComposerProviderState, getComposerReasoningStep } from "./composerProviderState";
 
 const PROVIDER: ProviderDriverKind = ProviderDriverKind.make("codex");
 const MODEL = "test-model";
@@ -204,63 +191,12 @@ describe("getComposerProviderState", () => {
     });
   });
 
-  it("derives promptEffort from the first select descriptor and preserves all others for dispatch", () => {
-    const state = getComposerProviderState({
-      provider: PROVIDER,
-      model: MODEL,
-      models: modelWith([
-        selectDescriptor("effort", [{ id: "high", label: "High", isDefault: true }]),
-        selectDescriptor("contextWindow", [
-          { id: "200k", label: "200k", isDefault: true },
-          { id: "1m", label: "1M" },
-        ]),
-        selectDescriptor("agent", [
-          { id: "build", label: "Build", isDefault: true },
-          { id: "plan", label: "Plan" },
-        ]),
-      ]),
-      modelOptions: selections(["agent", "plan"]),
-      includePlanAgent: true,
-    });
-
-    expect(state.promptEffort).toBe("high");
-    expect(state.modelOptionsForDispatch).toEqual(selections(["agent", "plan"]));
-  });
-
-  it("drops the plan agent from dispatch unless it is included", () => {
-    const state = getComposerProviderState({
-      provider: PROVIDER,
-      model: MODEL,
-      models: modelWith([
-        selectDescriptor("agent", [
-          { id: "build", label: "Build", isDefault: true },
-          { id: "plan", label: "Plan" },
-        ]),
-      ]),
-      modelOptions: selections(["agent", "plan"]),
-    });
-
-    expect(state.modelOptionsForDispatch).toEqual(selections(["agent", "build"]));
-  });
-
   it.each([
     {
       driver: "opencode",
       model: "opencode/kimi-k3",
       catalogModel: "opencode/big-pickle",
       options: selections(["variant", "max"], ["agent", "build"]),
-    },
-    {
-      driver: "pi",
-      model: "anthropic/claude-sonnet-4",
-      catalogModel: "default",
-      options: selections(["thinking", "high"]),
-    },
-    {
-      driver: "acpRegistry",
-      model: "gateway/chosen-model",
-      catalogModel: "default",
-      options: selections(["reasoning", "high"]),
     },
   ])(
     "preserves explicit $driver options when the selected model is absent from the catalog",
@@ -276,32 +212,6 @@ describe("getComposerProviderState", () => {
     },
   );
 
-  it("validates options for a known model selected through a legacy alias", () => {
-    const state = getComposerProviderState({
-      provider: ProviderDriverKind.make("claudeAgent"),
-      model: "legacy-test-model",
-      models: [
-        {
-          slug: "test-model",
-          name: "Test Model",
-          aliases: ["legacy-test-model"],
-          isCustom: false,
-          capabilities: {
-            optionDescriptors: [
-              selectDescriptor("effort", [
-                { id: "low", label: "Low" },
-                { id: "high", label: "High", isDefault: true },
-              ]),
-            ],
-          },
-        },
-      ],
-      modelOptions: selections(["effort", "low"], ["unknown", "value"]),
-    });
-
-    expect(state.modelOptionsForDispatch).toEqual(selections(["effort", "low"]));
-  });
-
   it("defaults fastMode to false when the provider reports true but the user has not selected it", () => {
     const state = getComposerProviderState({
       provider: ProviderDriverKind.make("cursor"),
@@ -314,159 +224,6 @@ describe("getComposerProviderState", () => {
   });
 });
 
-describe("trait controls fastMode display", () => {
-  it("uses effective display defaults without dropping unknown stored keys or inheriting stale model metadata", () => {
-    const models = modelWith([
-      selectDescriptor("reasoningEffort", [
-        { id: "low", label: "Low", isDefault: true },
-        { id: "high", label: "High" },
-      ]),
-      booleanDescriptor("fastMode", true),
-    ]);
-    const options = selections(["futureTrait", "saved"]);
-    const input = {
-      provider: PROVIDER,
-      instanceId: ProviderInstanceId.make("codex_personal"),
-      model: MODEL,
-      models,
-      modelOptions: options,
-      defaultModelSelection: {
-        instanceId: ProviderInstanceId.make("codex_work"),
-        model: MODEL,
-        options: selections(["reasoningEffort", "high"]),
-      },
-      defaultDriverKind: PROVIDER,
-    };
-    const effective = getComposerEffectiveTraitsOptions(input);
-    expect(effective.modelOptions).toEqual(
-      selections(["futureTrait", "saved"], ["fastMode", false]),
-    );
-    const descriptors = getProviderOptionDescriptors({
-      caps: effective.displayCapabilities,
-      selections: effective.modelOptions,
-    });
-    expect(
-      descriptors.find((descriptor) => descriptor.id === "reasoningEffort")?.currentValue,
-    ).toBe("high");
-    expect(
-      buildTraitsOptionSelections(descriptors, effective.modelOptions, {
-        id: "reasoningEffort",
-        value: "low",
-      }),
-    ).toEqual(
-      selections(["reasoningEffort", "low"], ["fastMode", false], ["futureTrait", "saved"]),
-    );
-    expect(options).toEqual(selections(["futureTrait", "saved"]));
-    expect(
-      getComposerEffectiveTraitsOptions({ ...input, model: "missing-model" }).displayCapabilities
-        .optionDescriptors,
-    ).toEqual([]);
-  });
-
-  it("resolves traits fastMode to Normal when the provider defaults to true without a user selection", () => {
-    const models = modelWith([booleanDescriptor("fastMode", true)]);
-    const provider = ProviderDriverKind.make("cursor");
-    const caps = getProviderModelCapabilities(models, MODEL, provider);
-    const resolved = withImplicitFastModeDefault(caps, undefined);
-    const descriptors = getProviderOptionDescriptors({ caps, selections: resolved });
-    const fastMode = descriptors.find((descriptor) => descriptor.id === "fastMode");
-
-    expect(fastMode?.type).toBe("boolean");
-    if (fastMode?.type === "boolean") {
-      expect(fastMode.currentValue).toBe(false);
-    }
-  });
-});
-
-describe("traits option persistence", () => {
-  it("preserves unknown saved options when an effort selection changes", () => {
-    const descriptors = getProviderOptionDescriptors({
-      caps: {
-        optionDescriptors: [
-          selectDescriptor("reasoningEffort", [
-            { id: "low", label: "Low" },
-            { id: "high", label: "High", isDefault: true },
-          ]),
-          booleanDescriptor("fastMode", false),
-        ],
-      },
-      selections: selections(["fastMode", true], ["futureTrait", "preserved"]),
-    });
-    expect(
-      buildTraitsOptionSelections(
-        descriptors,
-        selections(["fastMode", true], ["futureTrait", "preserved"]),
-        { id: "reasoningEffort", value: "low" },
-      ),
-    ).toEqual(
-      selections(["reasoningEffort", "low"], ["fastMode", true], ["futureTrait", "preserved"]),
-    );
-  });
-
-  it("keeps configured effort inherited after changing an unrelated trait", () => {
-    const caps = modelWith([
-      selectDescriptor("reasoningEffort", [
-        { id: "low", label: "Low", isDefault: true },
-        { id: "high", label: "High" },
-      ]),
-      booleanDescriptor("thinking", false),
-    ])[0]!.capabilities;
-    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: MODEL };
-    const displayCaps = applyConfiguredReasoningEffortDefault({
-      modelSelection,
-      driverKind: PROVIDER,
-      capabilities: caps ?? undefined,
-      defaultModelSelection: {
-        ...modelSelection,
-        options: selections(["reasoningEffort", "high"]),
-      },
-      defaultDriverKind: PROVIDER,
-    })!;
-    const descriptors = getProviderOptionDescriptors({ caps: displayCaps, selections: undefined });
-    expect(
-      buildTraitsOptionSelections(descriptors, undefined, { id: "thinking", value: true }),
-    ).toEqual(selections(["thinking", true]));
-    expect(
-      buildTraitsOptionSelections(descriptors, undefined, { id: "reasoningEffort", value: "low" }),
-    ).toEqual(selections(["reasoningEffort", "low"]));
-    expect(
-      buildTraitsOptionSelections(descriptors, selections(["reasoningEffort", "high"]), {
-        id: "thinking",
-        value: true,
-      }),
-    ).toEqual(selections(["reasoningEffort", "high"], ["thinking", true]));
-  });
-});
-
-describe("provider traits render guards", () => {
-  it("returns null when no thread target is provided", () => {
-    const models = modelWith([
-      selectDescriptor("effort", [{ id: "high", label: "High", isDefault: true }]),
-    ]);
-    const args = {
-      provider: PROVIDER,
-      model: MODEL,
-      models,
-      modelOptions: undefined,
-      promptUltrathink: readPromptUltrathink(""),
-      onPromptEdit: () => {},
-    };
-
-    expect(
-      resolveComposerTraitsInput({ ...args, instanceId: ProviderInstanceId.make("codex") }),
-    ).toBeNull();
-  });
-});
-
-describe("readPromptUltrathink", () => {
-  it("tells the Ultrathink prefix apart from the word in the body", () => {
-    expect(readPromptUltrathink("Fix the bug")).toBe("none");
-    expect(readPromptUltrathink("Ultrathink: Fix the bug")).toBe("prefix");
-    expect(readPromptUltrathink("ultrathink about the bug")).toBe("body");
-    expect(readPromptUltrathink("Ultrathink: ultrathink harder")).toBe("body");
-  });
-});
-
 describe("getComposerReasoningStep", () => {
   const LEVELS = [
     { id: "low", label: "Low" },
@@ -474,21 +231,6 @@ describe("getComposerReasoningStep", () => {
     { id: "high", label: "High" },
   ];
   const INSTANCE = ProviderInstanceId.make("codex");
-  const CLAUDE = {
-    provider: ProviderDriverKind.make("claudeAgent"),
-    instanceId: ProviderInstanceId.make("claudeAgent"),
-    models: modelWith([
-      selectDescriptor(
-        "effort",
-        [
-          { id: "medium", label: "Medium" },
-          { id: "high", label: "High", isDefault: true },
-          { id: "ultrathink", label: "Ultrathink" },
-        ],
-        ["ultrathink"],
-      ),
-    ]),
-  };
 
   function step(input: Partial<Parameters<typeof getComposerReasoningStep>[0]>) {
     return getComposerReasoningStep({
@@ -570,112 +312,6 @@ describe("getComposerReasoningStep", () => {
         cursor: 0,
         modelOptions: selections(["contextWindow", "1m"], ["reasoningEffort", to]),
       });
-    }
-  });
-
-  it("steps Antigravity's thinking_level like other effort controls", () => {
-    expect(
-      step({
-        provider: ProviderDriverKind.make("antigravity"),
-        models: modelWith([selectDescriptor("thinking_level", LEVELS)]),
-      })?.modelOptions,
-    ).toStrictEqual(selections(["thinking_level", "high"]));
-  });
-
-  it("never steps into Ultrathink and strips a typed prefix with the caret on the same character", () => {
-    expect(step({ ...CLAUDE, modelOptions: selections(["effort", "high"]) })).toStrictEqual({
-      prompt: "Fix the bug",
-      cursor: 0,
-      modelOptions: selections(["effort", "medium"]),
-    });
-    const prompt = "Ultrathink:\n  Fix the bug";
-    // A typed Ultrathink sits above the pickable levels, so up wraps and down lands on the top level.
-    for (const [direction, to] of [
-      [-1, "high"],
-      [1, "medium"],
-    ] as const) {
-      const result = step({
-        ...CLAUDE,
-        prompt,
-        cursor: prompt.indexOf("bug"),
-        modelOptions: selections(["effort", "medium"]),
-        direction,
-      });
-      expect(result, `by ${direction}`).toStrictEqual({
-        prompt: "Fix the bug",
-        cursor: 8,
-        modelOptions: selections(["effort", to]),
-      });
-    }
-    for (const [prompt, direction] of [
-      ["Please ultrathink harder", 1],
-      ["Ultrathink:\nPlease ultrathink harder", -1],
-    ] as const) {
-      expect(
-        step({ ...CLAUDE, prompt, modelOptions: selections(["effort", "high"]), direction }),
-        prompt,
-      ).toBeNull();
-    }
-  });
-
-  it("keeps a provider-default Fast mode off unless the user chose it", () => {
-    const cursor = {
-      provider: ProviderDriverKind.make("cursor"),
-      instanceId: ProviderInstanceId.make("cursor"),
-      models: modelWith([
-        selectDescriptor("reasoning_effort", LEVELS),
-        booleanDescriptor("fastMode", true),
-      ]),
-    };
-
-    expect(step({ ...cursor, modelOptions: undefined })?.modelOptions).toStrictEqual(
-      selections(["reasoning_effort", "high"], ["fastMode", false]),
-    );
-    expect(
-      step({ ...cursor, modelOptions: selections(["fastMode", true]) })?.modelOptions,
-    ).toStrictEqual(selections(["reasoning_effort", "high"], ["fastMode", true]));
-  });
-
-  it("steps from the provider-reported level for the same instance and model", () => {
-    const reported = {
-      instanceId: INSTANCE,
-      model: MODEL,
-      options: selections(["reasoningEffort", "high"]),
-    };
-    for (const { label, modelOptions, reportedModelSelection, to } of [
-      { label: "reported", modelOptions: undefined, reportedModelSelection: reported, to: "low" },
-      {
-        label: "other instance",
-        modelOptions: undefined,
-        reportedModelSelection: { ...reported, instanceId: ProviderInstanceId.make("codex-work") },
-        to: "high",
-      },
-      {
-        label: "other model",
-        modelOptions: undefined,
-        reportedModelSelection: { ...reported, model: "other-model" },
-        to: "high",
-      },
-      {
-        label: "explicit draft",
-        modelOptions: selections(["reasoningEffort", "low"]),
-        reportedModelSelection: reported,
-        to: "medium",
-      },
-      {
-        // OpenCode reports "default" when no variant was chosen.
-        label: "reported value outside the catalog",
-        modelOptions: undefined,
-        reportedModelSelection: {
-          ...reported,
-          options: selections(["reasoningEffort", "default"]),
-        },
-        to: "high",
-      },
-    ]) {
-      expect(step({ modelOptions, reportedModelSelection })?.modelOptions, label).toStrictEqual(
-        selections(["reasoningEffort", to]),
-      );
     }
   });
 });

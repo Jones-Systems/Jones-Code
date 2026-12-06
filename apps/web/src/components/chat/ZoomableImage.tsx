@@ -105,8 +105,18 @@ export function ZoomableImage({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const [dragging, setDragging] = useState(false);
-  const maxHeight = Math.max(1, Math.min(viewerSize.height * 0.86, viewerSize.height - 160));
-  const fit = imageFit({ naturalSize, viewerSize, panelSize, layout, mimeType, maxHeight });
+  // In short windows, move the image down to make room for the toolbar without shrinking it as much.
+  const toolbarSpace = overlay && viewerSize.width < 768 ? 128 : 0;
+  const availableHeight = viewerSize.height - 160 - toolbarSpace;
+  const toolbarOffset = Math.min(toolbarSpace, Math.max(0, 100 - availableHeight));
+  const fittedHeight = Math.min(viewerSize.height * 0.86, availableHeight + toolbarOffset);
+  const maxHeight = Math.max(1, fittedHeight);
+  // A vector scales without loss, and an SVG without width and height reports a tiny default size.
+  const fit = Math.min(
+    mimeType === "image/svg+xml" ? Infinity : 1,
+    (viewerSize.width * 0.92 - (viewerSize.width >= 640 ? 96 : 0)) / (naturalSize.width || 1),
+    maxHeight / (naturalSize.height || 1),
+  );
   const width = naturalSize.width * fit * zoom;
   const height = naturalSize.height * fit * zoom;
   const panelFitPending =
@@ -221,73 +231,85 @@ export function ZoomableImage({
     };
   };
 
-  const content = (
-    <div
-      className={
-        layout === "panel"
-          ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-          : "min-w-0 max-w-[var(--media-width)]"
-      }
-    >
-      {layout === "panel" && controls && (
-        <div
-          role="toolbar"
-          aria-label="Image zoom"
-          className="mb-2 flex shrink-0 justify-end gap-1 text-sm"
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <Button
-            type="button"
-            aria-label="Zoom out"
-            variant="outline"
-            size="compact"
-            onClick={() => stepZoom(-1)}
-          >
-            −
-          </Button>
-          <label className="flex items-center gap-1">
-            <Input
-              size="compact"
-              font="mono"
-              nativeInput
-              aria-label="Zoom percentage"
-              inputMode="decimal"
-              className="w-16"
-              value={percentInput}
-              onChange={(event) => setPercentInput(event.target.value)}
-              onBlur={commitPercent}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitPercent();
-                }
-              }}
-            />
-            <span aria-hidden="true">%</span>
-          </label>
-          <Button
-            type="button"
-            aria-label="Zoom in"
-            variant="outline"
-            size="compact"
-            onClick={() => stepZoom(1)}
-          >
-            +
-          </Button>
-          <Button
-            type="button"
-            aria-label="Reset zoom to 100%"
-            variant="outline"
-            size="compact"
-            onClick={() => changeZoom(1)}
-          >
-            100%
-          </Button>
-        </div>
-      )}
+  return (
+    <div className={cn("min-w-0", overlay && "relative")} style={{ marginTop: toolbarOffset }}>
       <div
-        ref={attachSizing}
-        className={layout === "panel" ? "relative min-h-0 min-w-0 flex-1" : undefined}
+        ref={attachViewport}
+        role="region"
+        aria-label={gt`${{ name }}, zoomable image`}
+        aria-description={gt`Click to zoom in or return to fit. Pinch or Ctrl+scroll to zoom, scroll or drag to pan. Use Enter to toggle zoom, plus or minus to zoom, and 0 to fit.`}
+        tabIndex={0}
+        className="max-w-[var(--media-width)] overflow-auto overscroll-contain rounded-lg bg-background shadow-2xl ring-1 ring-border/70 outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        style={{
+          width: width || undefined,
+          height: height || undefined,
+          maxHeight,
+          cursor: zoom > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in",
+        }}
+        onClick={(event) => {
+          // Pointer capture emits a click after dragging; preserve zoom.
+          if (suppressClickRef.current || event.detail > 1) return;
+          changeZoom(zoom > 1 ? 1 : 2, { x: event.clientX, y: event.clientY });
+        }}
+        onKeyDown={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            if (!event.repeat) changeZoom(zoom > 1 ? 1 : 2);
+          } else if (event.key === "+" || event.key === "=") {
+            event.preventDefault();
+            changeZoom(zoom * 1.5);
+          } else if (event.key === "-") {
+            event.preventDefault();
+            changeZoom(zoom / 1.5);
+          } else if (event.key === "0") {
+            event.preventDefault();
+            changeZoom(1);
+          }
+        }}
+        onPointerDown={(event) => {
+          if (dragRef.current) return;
+          suppressClickRef.current = false;
+          if (event.pointerType !== "mouse" || event.button !== 0 || zoom <= 1) return;
+          const viewport = event.currentTarget;
+          const bounds = viewport.getBoundingClientRect();
+          if (
+            event.clientX - bounds.left >= viewport.clientWidth ||
+            event.clientY - bounds.top >= viewport.clientHeight
+          )
+            return;
+          dragRef.current = {
+            pointerId: event.pointerId,
+            x: event.clientX,
+            y: event.clientY,
+            left: viewport.scrollLeft,
+            top: viewport.scrollTop,
+          };
+          viewport.setPointerCapture(event.pointerId);
+          setDragging(true);
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag || drag.pointerId !== event.pointerId) return;
+          if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) {
+            suppressClickRef.current = true;
+          }
+          event.currentTarget.scrollLeft = drag.left - (event.clientX - drag.x);
+          event.currentTarget.scrollTop = drag.top - (event.clientY - drag.y);
+        }}
+        onPointerUp={(event) => {
+          if (dragRef.current?.pointerId !== event.pointerId) return;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId);
+          }
+          dragRef.current = null;
+          setDragging(false);
+        }}
+        onLostPointerCapture={(event) => {
+          if (dragRef.current?.pointerId !== event.pointerId) return;
+          dragRef.current = null;
+          setDragging(false);
+        }}
       >
         <div
           ref={attachViewport}
@@ -401,7 +423,7 @@ export function ZoomableImage({
         </div>
       </div>
       <span className="sr-only" aria-live="polite">
-        {gt("{percent}% zoom", { percent: Math.round(zoom * 100) })}
+        {gt`${{ percent: Math.round(zoom * 100) }}% zoom`}
       </span>
       {overlay && naturalSize.width ? (
         <ZoomableImageNaturalSize value={naturalSize}>{overlay}</ZoomableImageNaturalSize>

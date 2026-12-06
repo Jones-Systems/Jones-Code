@@ -623,8 +623,10 @@ const ONLINE_BACKUP_WAL_HEADROOM_BYTES = 2 * 128 * 1024 ** 2;
 
 async function statDatabaseFiles(dbPath: string): Promise<ReadonlyArray<NodeFS.Stats>> {
   const stats: Array<NodeFS.Stats> = [];
+  // SQLite keeps -wal and -shm beside the resolved file, not beside a symlink to it.
+  const resolved = await NodeFSP.realpath(dbPath);
   for (const suffix of DB_FILE_SUFFIXES) {
-    const stat = await NodeFSP.stat(`${dbPath}${suffix}`).catch((cause: unknown) => {
+    const stat = await NodeFSP.stat(`${resolved}${suffix}`).catch((cause: unknown) => {
       if (suffix !== "" && (cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw cause;
     });
@@ -656,8 +658,9 @@ async function backupCanClone(dbPath: string, backupRoot: string): Promise<boole
   if (platform !== "linux") return false;
   const probe = NodePath.join(backupRoot, `.clone-probe-${NodeCrypto.randomUUID()}`);
   try {
+    const resolved = await NodeFSP.realpath(dbPath);
     for (const suffix of DB_FILE_SUFFIXES) {
-      const source = `${dbPath}${suffix}`;
+      const source = `${resolved}${suffix}`;
       if (suffix !== "" && !(await pathExists(source))) continue;
       if (!(await runCp(["--reflink=always", source, `${probe}${suffix}`]))) return false;
     }
@@ -831,63 +834,11 @@ async function backupDatabaseOnce(
     await NodeFSP.rm(stagingDir, { recursive: true, force: true });
   await NodeFSP.mkdir(stagingDir, { recursive: true, mode: 0o700 });
   try {
-    const startedAt = new Date().toISOString();
-    const started = performance.now();
-    let method: "clone" | "copy" = "clone";
-    let bytes = 0;
-    let copyMs = 0;
-    let syncMs = 0;
-    if (pending.qualified !== undefined) {
-      for (const suffix of DB_FILE_SUFFIXES) {
-        signal?.throwIfAborted();
-        const source = `${pending.dbPath}${suffix}`;
-        if (suffix !== "" && !(await pathExists(source))) continue;
-        const destination = databaseBackupFile(stagingDir, suffix);
-        const copyStarted = performance.now();
-        const copied = await copyQualifiedBackupFile(source, destination, adapter, {
-          cloneRequired: pending.stateRecovery === "clone-required",
-        });
-        copyMs += performance.now() - copyStarted;
-        bytes += copied.bytes;
-        if (copied.method === "copy") method = "copy";
-        const syncStarted = performance.now();
-        await syncFile(destination);
-        syncMs += performance.now() - syncStarted;
-      }
-      const settingsTiming = await backupPairedSettings(
-        baseDir,
-        stagingDir,
-        adapter,
-        pending.stateRecovery === "clone-required",
-      );
-      bytes += settingsTiming.bytes;
-      if (settingsTiming.method === "copy") method = "copy";
-      copyMs += settingsTiming.copyMs;
-      syncMs += settingsTiming.syncMs;
-      const bindingPath = NodePath.join(stagingDir, "paired-binding.json");
-      await NodeFSP.writeFile(
-        bindingPath,
-        JSON.stringify({ transactionId: pending.id, qualified: pending.qualified }),
-        { flag: "wx", mode: 0o600 },
-      );
-      const bindingSyncStarted = performance.now();
-      await syncFile(bindingPath);
-      syncMs += performance.now() - bindingSyncStarted;
-      await writeQualifiedBackupReceipt(stagingDir, {
-        protocol: 1,
-        updateId: pending.id,
-        method,
-        bytes,
-        startedAt,
-        completedAt: new Date().toISOString(),
-        durationMs: performance.now() - started,
-        copyMs,
-        syncMs,
-      });
-    }
-    for (const suffix of pending.qualified === undefined ? DB_FILE_SUFFIXES : []) {
-      signal?.throwIfAborted();
-      const source = `${pending.dbPath}${suffix}`;
+    // SQLite keeps -wal and -shm beside the resolved file, not beside a symlink to it.
+    const dbPath = await NodeFSP.realpath(pending.dbPath);
+    for (const suffix of DB_FILE_SUFFIXES) {
+      signal.throwIfAborted();
+      const source = `${dbPath}${suffix}`;
       if (suffix !== "" && !(await pathExists(source))) continue;
       const destination = databaseBackupFile(stagingDir, suffix);
       await copyDatabaseFile(source, destination, signal);

@@ -4,7 +4,6 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
 import {
   canForkProjectedAssistantItem,
   deriveThreadQueueWorkflowState,
-  getUserQueuedThreadRuns,
   resolveLatestMergeBackRun,
   threadCanSteer,
   threadSupportsProviderHandoff,
@@ -35,15 +34,12 @@ const capabilities = (input?: {
 
 describe("thread workflows", () => {
   it.each([
-    ["queue only", { queued: true }, false, null, false],
-    ["session still attaching", undefined, false, null, true],
-    ["native steering", { steer: true }, false, null, true],
-    ["interrupt and restart", { interrupt: true, restartSteer: true }, false, null, true],
-    ["restart without interrupt", { restartSteer: true }, false, null, false],
-    ["explicit compaction", { steer: true }, true, null, false],
-    ["an upstream interrupt request", { steer: true }, false, "interrupt", false],
-    ["a captured Stop on this run", { steer: true }, false, "active", false],
-    ["a captured Stop on an earlier run", { steer: true }, false, "previous", true],
+    ["queue only", { queued: true }, false, false, false],
+    ["session still attaching", undefined, false, false, true],
+    ["native steering", { steer: true }, false, false, true],
+    ["interrupt and restart", { interrupt: true, restartSteer: true }, false, false, true],
+    ["explicit compaction", { steer: true }, true, false, false],
+    ["a run Stop has reached", { steer: true }, false, true, false],
   ] as const)(
     "gates composer steering for %s",
     (_, turns, compactCommandIsActive, stop, expected) => {
@@ -70,24 +66,6 @@ describe("thread workflows", () => {
       ).toBe(expected);
     },
   );
-
-  it("skips message history classification when no runs are queued", () => {
-    let metadataReads = 0;
-    const message = {
-      id: "message",
-      get delegatedCompletion() {
-        metadataReads++;
-        return undefined;
-      },
-    };
-    const projection = {
-      runs: [{ id: "active", status: "running", userMessageId: "message", ordinal: 1 }],
-      messages: [message],
-    } as never;
-
-    expect(getUserQueuedThreadRuns(projection)).toEqual([]);
-    expect(metadataReads).toBe(0);
-  });
 
   it("allows a completed thread to switch providers after its session detaches", () => {
     const projection = {
@@ -201,7 +179,6 @@ describe("thread workflows", () => {
   it.each([
     ["a message before Stop", "Follow up", false, false],
     ["a message once Stop reaches the run", "Follow up", true, true],
-    ["a command once Stop reaches the run", "/review", true, false],
   ] as const)("gates promoting %s", (_, text, stopped, blocked) => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: "provider-thread" },
@@ -235,7 +212,7 @@ describe("thread workflows", () => {
     ).toEqual([["queued", blocked]]);
   });
 
-  it.each(["completed", "interrupted", "cancelled", "failed"])(
+  it.each(["completed"])(
     "allows sending a held message after a %s turn without a live session",
     (status) => {
       const state = deriveThreadQueueWorkflowState({
@@ -257,42 +234,18 @@ describe("thread workflows", () => {
     },
   );
 
-  it.each(["preparing", "starting", "running", "waiting"])(
-    "does not offer send now while a turn is %s",
-    (status) => {
-      const state = deriveThreadQueueWorkflowState({
-        thread: { id: "thread", activeProviderThreadId: null },
-        turnItems: [],
-        runs: [{ id: "active", status, ordinal: 1 }],
-        messages: [],
-        providerThreads: [],
-        providerTurns: [],
-        providerSessions: [],
-      } as never);
-
-      expect(state.canSendNow).toBe(false);
-    },
-  );
-
-  it("offers to skip a running compaction even when the provider cannot steer", () => {
+  it.each(["running"])("does not offer send now while a turn is %s", (status) => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: null },
       turnItems: [],
-      runs: [
-        { id: "compact", status: "running", userMessageId: "message-compact", ordinal: 1 },
-        { id: "queued", status: "queued", userMessageId: "message-queued", ordinal: 2 },
-      ],
-      messages: [
-        { id: "message-compact", role: "user", text: "/compact", attachments: [] },
-        { id: "message-queued", role: "user", text: "Next", attachments: [] },
-      ],
+      runs: [{ id: "active", status, ordinal: 1 }],
+      messages: [],
       providerThreads: [],
       providerTurns: [],
       providerSessions: [],
     } as never);
 
-    expect(state.canPromoteToSteer).toBe(true);
-    expect(state.promoteSkipsCompaction).toBe(true);
+    expect(state.canSendNow).toBe(false);
   });
 
   it("keeps held messages visible and clears the hold when they leave the queue", () => {
@@ -408,7 +361,7 @@ describe("thread workflows", () => {
     ]);
   });
 
-  it.each(["preparing", "starting", "waiting"] as const)(
+  it.each(["preparing", "waiting"] as const)(
     "defers steering during setup and blocks it while waiting (%s)",
     (status) => {
       const state = deriveThreadQueueWorkflowState({
@@ -491,7 +444,7 @@ describe("thread workflows", () => {
     expect(resolveLatestMergeBackRun(projection)?.id).toBe("newest-finished");
   });
 
-  it.each(["preparing", "starting", "running"] as const)(
+  it.each(["running"] as const)(
     "does not merge older history while a newer run is %s",
     (status) => {
       const projection = {

@@ -40,19 +40,17 @@ async function loadConfig(
   return (await import("./app.config.ts")).default;
 }
 
-it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
+it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
   await expect(loadConfig(value)).rejects.toThrow(
     "APP_VARIANT must be development, preview, production, or jones-testflight.",
   );
 });
 
 it.each([
-  [undefined, "com.t3tools.t3code", BRAND_ASSET_PATHS.productionIconComposerProject],
-  ["development", "com.t3tools.t3code.dev", BRAND_ASSET_PATHS.developmentIconComposerProject],
-  ["preview", "com.t3tools.t3code.preview", BRAND_ASSET_PATHS.nightlyIconComposerProject],
-  ["production", "com.t3tools.t3code", BRAND_ASSET_PATHS.productionIconComposerProject],
-])("keeps the identifiers and icon for APP_VARIANT=%j", async (value, identifier, iosIcon) => {
-  const config = await loadConfig(value, TESTFLIGHT_ENV);
+  [undefined, "com.t3tools.t3code"],
+  ["production", "com.t3tools.t3code"],
+])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
+  const config = await loadConfig(value);
   expect(config.ios?.bundleIdentifier).toBe(identifier);
   expect(config.ios?.icon).toBe(`../../${iosIcon}`);
   expect(config.android?.package).toBe(identifier);

@@ -353,6 +353,20 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
   }
 }
 
+export class ThreadLaunchRepositoryUnusableError extends Schema.TaggedError<ThreadLaunchRepositoryUnusableError>()(
+  "ThreadLaunchRepositoryUnusableError",
+  {
+    projectId: ProjectId,
+    projectTitle: Schema.String,
+    workspaceRoot: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Git cannot use the repository of project "${this.projectTitle}" (${this.workspaceRoot}), so it cannot get a worktree. Check the repository's Git configuration, such as a core.worktree that points outside the project folder.`;
+  }
+}
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
@@ -399,10 +413,23 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchBranchExistsError
       | ThreadLaunchBranchConflictError
       | ThreadLaunchNotRepositoryError
+      | ThreadLaunchRepositoryUnusableError
       | TaskFolderError
     >;
     /** True only when the project's folder is known not to be a Git repository. */
     readonly isNonGitProject: (projectId: ProjectId) => Effect.Effect<boolean>;
+    /**
+     * The repositories a worktree child gets in a project with several: those of the task folder
+     * at `parentWorktreePath`, else the default choice. Fails when that leaves none of them.
+     */
+    readonly childWorktreeRepositories: (input: {
+      readonly projectId: ProjectId;
+      readonly parentWorktreePath: string | null;
+    }) => Effect.Effect<ReadonlyArray<{ readonly path: string }> | undefined, TaskFolderError>;
+    /**
+     * A person's worktree request runs in the folder when the project is a plain folder with no
+     * repository to check out; agents keep the not-a-repository error from `checkWorktreeBase`.
+     */
     readonly resolveClientWorkspaceStrategy: (
       input: Pick<ThreadLaunchInput, "projectId" | "workspaceStrategy">,
     ) => Effect.Effect<ThreadLaunchWorkspaceStrategy>;
@@ -751,12 +778,14 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null)
-      return yield* new ThreadLaunchNotRepositoryError({
-        projectId: project.id,
-        projectTitle: project.title,
-        workspaceRoot: cwd,
-      });
+    if (repositoryRoot === null) {
+      // The registry reports a repository Git cannot read as none; ask Git whether it is one.
+      const unusable = yield* checkpointStore.isGitRepository(cwd).pipe(Effect.flip, Effect.option);
+      const attributes = { projectId: project.id, projectTitle: project.title, workspaceRoot: cwd };
+      return yield* Option.isSome(unusable)
+        ? new ThreadLaunchRepositoryUnusableError({ ...attributes, cause: unusable.value })
+        : new ThreadLaunchNotRepositoryError(attributes);
+    }
     const baseResolves =
       hasBaseCommit ||
       strategy.baseFreshness !== undefined ||
@@ -1629,45 +1658,33 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         }).pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
-      const runSetup =
-        operation !== undefined && Option.isSome(launchPreparation)
-          ? (setupInput: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput) =>
-              launchPreparation.value.runSetup(operation, setupInput)
-          : setupScripts.runForThread;
-      // Jones hook: a root launch runs the project's setup in the project root, an
-      // explicit opt-out skips setup, and an `auto` placement never runs it here.
-      const setupCwd = worktreePath ?? accountWorkspace?.physicalRoot ?? project.workspaceRoot;
-      const runsSetup =
-        input.runSetupScript !== false &&
-        strategy.type !== "auto" &&
-        (yield* projectCommandsNow) === "permitted";
-      if (idle !== undefined && runsSetup)
-        yield* idle.store
-          .issueSetup(idle.identity)
-          .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
-      const setup = !runsSetup
-        ? ({ status: "no-script" } as const)
-        : yield* runSetup({
-            threadId,
-            projectId: input.projectId,
-            projectCwd: project.workspaceRoot,
-            worktreePath: setupCwd,
-            ...(tracked
-              ? {
-                  observeCompletion: {
-                    onOutputLine: (line: string) =>
-                      setupTracker.appendTail(threadId, "setup-script", line),
-                  },
-                }
-              : observeExistingSetup
-                ? { observeCompletion: {} }
-                : {}),
-            project: {
-              id: project.id,
-              workspaceRoot: project.workspaceRoot,
-              scripts: project.scripts,
-            },
-          }).pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+      const setup =
+        worktreePath === null || (yield* projectCommandsNow) !== "permitted"
+          ? ({ status: "no-script" } as const)
+          : yield* setupScripts
+              .runForThread({
+                threadId,
+                projectId: input.projectId,
+                projectCwd: project.workspaceRoot,
+                worktreePath,
+                canWriteCommand: projectCommandsNow.pipe(
+                  Effect.map((policy) => policy === "permitted"),
+                ),
+                ...(tracked
+                  ? {
+                      observeCompletion: {
+                        onOutputLine: (line: string) =>
+                          setupTracker.appendTail(threadId, "setup-script", line),
+                      },
+                    }
+                  : {}),
+                project: {
+                  id: project.id,
+                  workspaceRoot: project.workspaceRoot,
+                  scripts: project.scripts,
+                },
+              })
+              .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {
@@ -1694,6 +1711,10 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
         if (setup.completion) {
           const awaitCompletion = Effect.gen(function* () {
             const completion = yield* setup.completion!;
+            if (completion.skipped) {
+              yield* setupTracker.stageStatus(threadId, "setup-script", "skipped");
+              return;
+            }
             yield* setupTracker.stageStatus(
               threadId,
               "setup-script",
@@ -3131,6 +3152,32 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     );
   });
 
+  const resolveClientWorkspaceStrategy: ThreadLaunchService["Service"]["resolveClientWorkspaceStrategy"] =
+    Effect.fn("ThreadLaunchService.resolveClientWorkspaceStrategy")(function* (input) {
+      const strategy = input.workspaceStrategy;
+      if (strategy.type !== "worktree" || (strategy.repositories ?? []).length > 0) return strategy;
+      if (!(yield* isNonGitProject(input.projectId))) return strategy;
+      const taskPlan = yield* taskFolders
+        .plan({ projectId: input.projectId })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      return taskPlan === null ? { type: "root" } : strategy;
+    });
+
+  const childWorktreeRepositories: ThreadLaunchService["Service"]["childWorktreeRepositories"] =
+    Effect.fn("ThreadLaunchService.childWorktreeRepositories")(function* (input) {
+      const parentFolder =
+        input.parentWorktreePath === null
+          ? null
+          : yield* taskFolders.find(input.parentWorktreePath);
+      const repositories = parentFolder?.repositories.map((repository) => ({
+        path: repository.repositoryPath,
+      }));
+      yield* TaskFolders.requireSomeRepository(
+        yield* taskFolders.plan({ projectId: input.projectId, repositories }),
+      );
+      return repositories;
+    });
+
   return ThreadLaunchService.of({
     dispatchNativeBootstrap: Effect.fn("ThreadLaunchService.dispatchNativeBootstrap")(
       (submission) =>
@@ -3248,6 +3295,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     ),
     checkWorktreeBase,
     isNonGitProject,
+    childWorktreeRepositories,
     resolveClientWorkspaceStrategy,
     retryPreparation,
     preparationActive: Effect.fn("ThreadLaunchService.preparationActive")((commandId) =>

@@ -328,6 +328,7 @@ export const make = Effect.gen(function* () {
       queuedToolBoundaryDelivery: true,
       queuedRunStart: true,
       threadStop: true,
+      threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       deviceDisplayName: true,
       environmentIcon: true,

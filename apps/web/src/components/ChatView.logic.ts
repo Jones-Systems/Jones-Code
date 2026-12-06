@@ -1,7 +1,7 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { type OrchestrationV2ProviderTurn, type RunAttemptId } from "@t3tools/contracts";
 import {
@@ -21,7 +21,11 @@ import type { SetStateAction } from "react";
 import { applyClaudePromptEffortPrefix, resolvePromptInjectedEffort } from "@t3tools/shared/model";
 import { getProviderModelCapabilities } from "../providerModels";
 import { sanitizeThreadErrorMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { EnvironmentThread, ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentThread,
+  EnvironmentThreadShell,
+  ThreadStructure,
+} from "@t3tools/client-runtime/state/shell";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -144,10 +148,13 @@ export function agentControlledBrowserCloseConfirmation(
   }
   return [
     resolve(
-      msg(
-        "{count, plural, one {Close {count} browsers while the agent is using them?} other {Close {count} browsers while the agent is using them?}}",
+      msg`${plural(
         { count: activeBrowserCount },
-      ),
+        {
+          one: part`Close ${{ count: activeBrowserCount }} browsers while the agent is using them?`,
+          other: part`Close ${{ count: activeBrowserCount }} browsers while the agent is using them?`,
+        },
+      )}`,
     ),
     resolve(
       msg(
@@ -307,7 +314,11 @@ export function shouldReleaseTimelineAnchorForToolActivity(input: {
   });
 }
 
-export { resolveVisibleWorktreeSetup } from "@t3tools/client-runtime/worktree-setup";
+export {
+  holdWorktreeSetupSnapshot,
+  resolveVisibleWorktreeSetup,
+  type HeldWorktreeSetup,
+} from "@t3tools/client-runtime/worktree-setup";
 
 export function resolveWorktreeSetupProgress(input: {
   threadId: ThreadId;
@@ -681,7 +692,7 @@ export async function prepareRevertedMessageAttachments(input: {
         throw new Error(m(msg("The environment returned an invalid attachment URL.")));
       const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!response.ok)
-        throw new Error(m(msg("Could not restore attachment: {name}", { name: attachment.name })));
+        throw new Error(m(msg`Could not restore attachment: ${{ name: attachment.name }}`));
       const file = new File([await response.blob()], attachment.name, {
         type: attachment.mimeType,
       });
@@ -792,31 +803,43 @@ export function buildExpiredTerminalContextToastCopy(
   if (variant === "empty") {
     return {
       title: resolve(
-        msg(
-          "{count, plural, =1 {Expired terminal context won't be sent} other {Expired terminal contexts won't be sent}}",
+        msg`${plural(
           { count },
-        ),
+          {
+            "=1": "Expired terminal context won't be sent",
+            other: "Expired terminal contexts won't be sent",
+          },
+        )}`,
       ),
       description: resolve(
-        msg(
-          "{count, plural, =1 {Remove it or re-add it to include terminal output.} other {Remove them or re-add them to include terminal output.}}",
+        msg`${plural(
           { count },
-        ),
+          {
+            "=1": "Remove it or re-add it to include terminal output.",
+            other: "Remove them or re-add them to include terminal output.",
+          },
+        )}`,
       ),
     };
   }
   return {
     title: resolve(
-      msg(
-        "{count, plural, =1 {Expired terminal context omitted from message} other {Expired terminal contexts omitted from message}}",
+      msg`${plural(
         { count },
-      ),
+        {
+          "=1": "Expired terminal context omitted from message",
+          other: "Expired terminal contexts omitted from message",
+        },
+      )}`,
     ),
     description: resolve(
-      msg(
-        "{count, plural, =1 {Re-add it if you want that terminal output included.} other {Re-add them if you want that terminal output included.}}",
+      msg`${plural(
         { count },
-      ),
+        {
+          "=1": "Re-add it if you want that terminal output included.",
+          other: "Re-add them if you want that terminal output included.",
+        },
+      )}`,
     ),
   };
 }
@@ -1395,9 +1418,7 @@ export function makeModelDisabledReason(
       resolve,
     );
     return reason
-      ? resolve(
-          msg("{reason} Start a new thread to use this model.", { reason: reason.description }),
-        )
+      ? resolve(msg`${{ reason: reason.description }} Start a new thread to use this model.`)
       : null;
   };
 }
@@ -1604,10 +1625,9 @@ export function deriveComposerSendTitle(
     terminalLabels.values().next().value,
     reviewComment
       ? resolve(
-          msg("Review: {label}", {
-            label: reviewCommentContextLabel(reviewComment, resolve),
-            $context: "title seed for a new thread started from a review comment",
-          }),
+          msg({
+            context: "title seed for a new thread started from a review comment",
+          })`Review: ${{ label: reviewCommentContextLabel(reviewComment, resolve) }}`,
         )
       : undefined,
     previewAnnotation ? previewAnnotationContextLabel(previewAnnotation, resolve) : undefined,
@@ -1682,12 +1702,12 @@ const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]
  */
 export function deriveThreadPendingBackgroundTasks(
   projection: ThreadStructure | null,
-  shell?: Parameters<typeof deriveDependencyBannerTasks>[0]["shell"],
-  freshness?: Pick<
-    Parameters<typeof deriveDependencyBannerTasks>[0],
-    "detailAppliedSequence" | "shellSnapshotSequence"
-  >,
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
 ) {
+  // The shell tracks work outside the history window but suppresses the roster during a live run.
+  if (shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued") {
+    return shell.pendingBackgroundTasks;
+  }
   if (projection === null) return [];
   const sessionError =
     projection.providerSessions.findLast(
@@ -1704,7 +1724,7 @@ export function deriveThreadPendingBackgroundTasks(
   const latestRun =
     usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
     latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
-  const tasks = derivePendingBackgroundWork({
+  return derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads.map((thread) => ({
       ...thread,
@@ -1720,19 +1740,6 @@ export function deriveThreadPendingBackgroundTasks(
     runs: projection.runs,
     pullRequests: projection.thread.pullRequests,
   });
-  const taskIds = new Set(tasks.map((task) => task.taskId));
-  return [
-    ...tasks,
-    ...deriveDependencyBannerTasks({
-      threadId: projection.thread.id,
-      shell,
-      ...freshness,
-      latestRun: null,
-      hasActiveRun: latestRun === null && liveRunIds.size > 0,
-      providerThreads: [],
-      turnItems: projection.turnItems,
-    }).filter((task) => !taskIds.has(task.taskId)),
-  ];
 }
 
 /**

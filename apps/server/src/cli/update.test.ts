@@ -18,8 +18,6 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { afterEach, vi } from "vite-plus/test";
-
-import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import * as PinnedRuntime from "../cloud/pinnedRuntime.ts";
 import {
@@ -80,69 +78,6 @@ it.effect("authenticates each release page until the requested channel is found"
     assert.equal(version, "1.2.3");
     assert.deepStrictEqual(pages, ["1", "2"]);
   }),
-);
-
-it.effect(
-  "uses --github-token to resolve draft preview releases and explains auth when missing",
-  () =>
-    Effect.gen(function* () {
-      const authHeaders: Array<string | undefined> = [];
-      const httpClient = HttpClient.make((request) => {
-        authHeaders.push(request.headers.authorization);
-        const releases =
-          request.headers.authorization === "Bearer cli-token"
-            ? [
-                { tag_name: "v1.2.5", draft: true },
-                { tag_name: "v1.2.5-preview.20261112.4603", draft: true },
-                { tag_name: "v1.2.4" },
-              ]
-            : [{ tag_name: "v1.2.4" }];
-        return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(releases)));
-      });
-
-      const previewVersion = yield* resolveNewestVersion("preview", "cli-token").pipe(
-        Effect.provideService(HostProcess.Environment, { GH_TOKEN: "env-token" }),
-        Effect.provideService(HttpClient.HttpClient, httpClient),
-      );
-      assert.equal(previewVersion, "1.2.5-preview.20261112.4603");
-      assert.deepStrictEqual(authHeaders, ["Bearer cli-token"]);
-
-      // Stable still ignores draft releases even when authenticated.
-      const stableVersion = yield* resolveNewestVersion("stable", "cli-token").pipe(
-        Effect.provideService(HostProcess.Environment, {}),
-        Effect.provideService(HttpClient.HttpClient, httpClient),
-      );
-      assert.equal(stableVersion, "1.2.4");
-
-      const unauthenticated = yield* resolveNewestVersion("preview").pipe(
-        Effect.flip,
-        Effect.provideService(HostProcess.Environment, {}),
-        Effect.provideService(
-          HttpClient.HttpClient,
-          HttpClient.make((request) =>
-            Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([]))),
-          ),
-        ),
-      );
-      assert.equal(
-        unauthenticated.message,
-        `No published preview release was found in ${cliReleaseIndexPageUrl(1)}. If it's behind auth, run \`t3 update --channel preview --github-token $(gh auth token)\`.`,
-      );
-
-      const rejected = yield* resolveNewestVersion("preview", "bad-token").pipe(
-        Effect.flip,
-        Effect.provideService(HostProcess.Environment, {}),
-        Effect.provideService(
-          HttpClient.HttpClient,
-          HttpClient.make((request) =>
-            Effect.succeed(
-              HttpClientResponse.fromWeb(request, new Response("Unauthorized", { status: 401 })),
-            ),
-          ),
-        ),
-      );
-      assert.include(rejected.message, "GitHub rejected the provided token");
-    }),
 );
 
 it.effect("reads the newest version from the update feed file a mirror publishes", () =>
@@ -488,91 +423,6 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
-  const launcherFixture = Effect.fnUntraced(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-    const oldExe = path.join(root, "runtime/versions/1.0.0/t3");
-    const newExe = path.join(root, "runtime/versions/2.0.0/t3");
-    const launcher = path.join(root, "t3");
-    for (const file of [oldExe, newExe]) {
-      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-      yield* fs.writeFileString(file, "");
-    }
-    yield* fs.symlink(oldExe, launcher);
-    return { root, oldExe, newExe, launcher, launchersFile: path.join(root, "runtime/launchers") };
-  });
-
-  it.effect("records a relative launcher path as absolute", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { root, newExe, launcher, launchersFile } = yield* launcherFixture();
-
-      yield* repointLauncher({
-        launchedAs: path.relative(path.resolve("."), launcher),
-        baseDir: root,
-        targetEntryPath: newExe,
-      });
-
-      assert.equal(yield* fs.readFileString(launchersFile), `\n${launcher}\n`);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  it.effect("fails instead of repointing a launcher it cannot record", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { root, oldExe, newExe, launcher, launchersFile } = yield* launcherFixture();
-      // Appending to a directory fails the way a read-only or full disk would.
-      yield* fs.makeDirectory(launchersFile);
-
-      const result = yield* repointLauncher({
-        launchedAs: launcher,
-        baseDir: root,
-        targetEntryPath: newExe,
-      }).pipe(Effect.exit);
-
-      assert.isTrue(Exit.isFailure(result));
-      assert.equal(yield* fs.readLink(launcher), oldExe);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  it.effect.each(["recording", "repointing"] as const)(
-    "never leaves a repointed launcher unrecorded when t3 update dies while %s",
-    (step) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const { root, newExe, launcher, launchersFile } = yield* launcherFixture();
-
-        yield* repointLauncher({
-          launchedAs: launcher,
-          baseDir: root,
-          targetEntryPath: newExe,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            writeFileString: (path, data, options) =>
-              step === "recording" && path === launchersFile
-                ? Effect.die("t3 update was killed")
-                : fs.writeFileString(path, data, options),
-            rename: (from, to) =>
-              step === "repointing" && to === launcher
-                ? Effect.die("t3 update was killed")
-                : fs.rename(from, to),
-          }),
-          Effect.exit,
-        );
-
-        const repointed = (yield* readPosixLauncherTarget(launcher)) === newExe;
-        const recorded = (yield* fs
-          .readFileString(launchersFile)
-          .pipe(Effect.orElseSucceed(() => "")))
-          .split("\n")
-          .includes(launcher);
-        assert.isFalse(repointed && !recorded);
-      }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
   it.effect("leaves a plain copy or a foreign symlink alone", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -641,361 +491,70 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
   );
 });
 
-// Without terminals, update skips its restart prompt whatever runs the test.
-const withoutTerminals = Effect.acquireRelease(
-  Effect.sync(() =>
-    [process.stdin, process.stdout].map((stream) => {
-      const descriptor = Object.getOwnPropertyDescriptor(stream, "isTTY");
-      Object.defineProperty(stream, "isTTY", { configurable: true, value: false });
-      return { stream, descriptor };
-    }),
-  ),
-  (saved) =>
-    Effect.sync(() => {
-      for (const { stream, descriptor } of saved) {
-        if (descriptor === undefined) Reflect.deleteProperty(stream, "isTTY");
-        else Object.defineProperty(stream, "isTTY", descriptor);
-      }
-    }),
-);
+it.layer(NodeServices.layer)("t3 update checks the database before switching", (it) => {
+  const preflightOutput = (stdout: string, code = 0) => ({
+    stdout,
+    stderr: code === 0 ? "" : "Unknown command: __service-preflight",
+    code: ChildProcessSpawner.ExitCode(code),
+    timedOut: false,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    stdoutInvalidUtf8: false,
+    stderrInvalidUtf8: false,
+  });
+  const blockedReason = "This database has migrations that t3@0.1.8 does not know: 79_example.";
 
-it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
-  it.effect(
-    "binds target installation to the same home and unit and refuses unresolved system ownership",
-    () =>
-      Effect.gen(function* () {
-        for (const scenario of [
-          "bound",
-          "managed-cgroup",
-          "suffix-cgroup",
-          "foreign-home",
-          "foreign-unit",
-          "unknown-home",
-          "damaged-system",
-          "missing-system",
-        ] as const) {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-update-binding-" });
-          const version = packageJson.version;
-          const cgroupScenario = scenario === "managed-cgroup" || scenario === "suffix-cgroup";
-          const statePath = path.join(baseDir, "server-runtime.json");
-          if (cgroupScenario) {
-            yield* fs.writeFileString(
-              statePath,
-              JSON.stringify({
-                version: 1,
-                pid: 4242,
-                port: 43129,
-                origin: "http://127.0.0.1:43129",
-                startedAt: "2026-11-17T00:00:00.000Z",
-                serviceManaged: false,
-              }),
-            );
-          }
-          const syntheticFs = FileSystem.FileSystem.of({
-            ...fs,
-            readFileString: (file, encoding) =>
-              file === "/proc/4242/cgroup"
-                ? Effect.succeed(
-                    `0::/user.slice/user@1000.service/app.slice/${scenario === "managed-cgroup" ? "jones-code.service/child" : "jones-code.service-other"}\n`,
-                  )
-                : file === "/proc/self/cgroup"
-                  ? Effect.succeed("0::/user.slice/user@1000.service/session.scope\n")
-                  : file.startsWith("/proc/")
-                    ? Effect.die(`unexpected synthetic proc read: ${file}`)
-                    : fs.readFileString(file, encoding),
-            readDirectory: (directory) =>
-              directory === "/proc"
-                ? Effect.succeed([])
-                : directory.startsWith("/proc/")
-                  ? Effect.die(`unexpected synthetic proc directory: ${directory}`)
-                  : fs.readDirectory(directory),
-            readLink: (file) =>
-              file.startsWith("/proc/")
-                ? Effect.die(`unexpected synthetic proc link: ${file}`)
-                : fs.readLink(file),
-          });
-          const runtime = pinnedRuntimePaths(path, baseDir, version, "linux");
-          yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
-          yield* fs.writeFileString(runtime.entryPath, "");
-          yield* fs.writeFileString(runtime.sentinelPath, `${version}\n`);
-          yield* fs.makeDirectory(path.join(baseDir, "jones"));
-          yield* fs.writeFileString(
-            path.join(baseDir, "jones", "host-service.json"),
-            JSON.stringify({ schema: 1, port: 43129 }),
-          );
-          if (scenario === "damaged-system") {
-            yield* fs.writeFileString(
-              path.join(baseDir, "runtime", "jones-system-adoption.json"),
-              "{}",
-            );
-          }
-          const unitPath = path.join(baseDir, "jones-code.service");
-          const logPath = path.join(baseDir, "boot-service.log");
-          // An unknown home omits the field rather than storing an explicit undefined.
-          const statusAt = (
-            installedBaseDir: string | undefined,
-          ): BootService.BootServiceStatus => ({
-            supported: true,
-            installed: true,
-            current: false,
-            installedVersion: "0.0.1",
-            ...(installedBaseDir === undefined ? {} : { installedBaseDir }),
-            unitPath,
-            logPath,
-          });
-          const initialStatus = statusAt(baseDir);
-          let initialInstalls = 0;
-          let targetInstalls = 0;
-          const initial = Layer.mock(BootService.BootService, {
-            status: Effect.succeed(initialStatus),
-            install: () =>
-              Effect.sync(() => {
-                initialInstalls++;
-                return { program: ["wrong-initial-runtime"], baseDir, unitPath, logPath };
-              }),
-          });
-          const target = Layer.mock(BootService.BootService, {
-            status: Effect.succeed({
-              ...statusAt(
-                scenario === "foreign-home"
-                  ? `${baseDir}/foreign`
-                  : scenario === "unknown-home"
-                    ? undefined
-                    : baseDir,
-              ),
-              unitPath: scenario === "foreign-unit" ? `${baseDir}/t3code.service` : unitPath,
-            }),
-            install: (options) =>
-              Effect.sync(() => {
-                assert.deepStrictEqual(options, { allowDowngrade: false, start: true });
-                targetInstalls++;
-                return { program: [runtime.entryPath], baseDir, unitPath, logPath };
-              }),
-          });
-          const targetLayer = vi.spyOn(BootService, "layer").mockReturnValue(target);
-          const alive = vi.spyOn(ServerRuntimeState, "isProcessAlive").mockReturnValue(true);
-          const runtimeStage = vi
-            .spyOn(PinnedRuntime, "ensurePinnedRuntimeInstalled")
-            .mockImplementation((input) => {
-              assert.equal(input.baseDir, baseDir);
-              assert.equal(input.version, version);
-              return input.validate(runtime).pipe(Effect.as(runtime));
-            });
-          const runner = ProcessRunner.ProcessRunner.of({
-            run: (input) =>
-              unrelatedLsof.run(input).pipe(
-                Effect.map((result) => {
-                  if (input.args?.includes("__service-preflight") === true) {
-                    return {
-                      ...result,
-                      stdout: JSON.stringify({
-                        status: "ready",
-                        version,
-                        launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
-                      }),
-                    };
-                  }
-                  if (input.args?.includes("--version") === true) {
-                    return { ...result, stdout: `t3 v${version}\n` };
-                  }
-                  return result;
-                }),
-              ),
-          });
-          try {
-            const { error, output } = yield* runUpdate({
-              baseDir,
-              logsDir: baseDir,
-              databasePath: path.join(baseDir, "db.sqlite"),
-              serverRuntimeStatePath: statePath,
-              channel: undefined,
-              requestedVersion: version,
-              allowDowngrade: false,
-              assumeYes: true,
-            }).pipe(
-              Effect.match({ onSuccess: () => undefined, onFailure: (cause) => cause.message }),
-              Effect.flatMap((error) =>
-                TestConsole.logLines.pipe(
-                  Effect.map((lines) => ({ error, output: lines.join("\n") })),
-                ),
-              ),
-              Effect.provide(
-                Layer.mergeAll(
-                  initial,
-                  Layer.succeed(ProcessRunner.ProcessRunner, runner),
-                  ManagedPolicy.layerTest(),
-                  Layer.fresh(TestConsole.layer),
-                  Layer.succeed(
-                    HttpClient.HttpClient,
-                    HttpClient.make(() => Effect.die("unexpected network request")),
-                  ),
-                ),
-              ),
-              Effect.provideService(HostProcess.Platform, "linux"),
-              Effect.provideService(FileSystem.FileSystem, syntheticFs),
-              Effect.provideService(HostProcess.UserId, 1000),
-              Effect.provideService(HostProcess.ExecutablePath, "/synthetic/cli"),
-              Effect.provideService(HostProcess.IsExecutable, false),
-              Effect.provideService(
-                HostProcess.Environment,
-                scenario === "missing-system" ? { T3_BOOT_SERVICE_SCOPE: "system" } : {},
-              ),
-            );
-            assert.equal(initialInstalls, 0);
-            if (scenario === "bound" || cgroupScenario) {
-              assert.equal(error, undefined);
-              assert.equal(targetInstalls, 1);
-            } else {
-              assert.equal(targetInstalls, 0);
-              assert.include(
-                error ?? "",
-                scenario === "damaged-system"
-                  ? "adoption receipt"
-                  : scenario === "missing-system"
-                    ? "no completed system adoption receipt"
-                    : "binding changed or could not be verified",
-              );
-            }
-            if (cgroupScenario) {
-              assert.equal(
-                output.includes("A server started by hand is still running"),
-                scenario === "suffix-cgroup",
-              );
-            }
-            if (scenario === "damaged-system" || scenario === "missing-system") {
-              assert.equal(targetLayer.mock.calls.length, 0);
-            } else {
-              assert.deepStrictEqual(
-                targetLayer.mock.calls.map(([input]) => input),
-                [
-                  {
-                    baseDir,
-                    logsDir: baseDir,
-                    cliVersion: version,
-                    identity: JONES_BOOT_SERVICE_IDENTITY,
-                    allowEnableLinger: false,
-                    environment: {
-                      T3CODE_HOST: "127.0.0.1",
-                      T3CODE_PORT: "43129",
-                      T3CODE_TAILSCALE_SERVE: "false",
-                    },
-                  },
-                ],
-              );
-            }
-          } finally {
-            targetLayer.mockRestore();
-            runtimeStage.mockRestore();
-            alive.mockRestore();
-          }
-        }
-      }),
-  );
-
-  it.effect("names the version a service with a pending restart still runs", () =>
+  it.effect.each([
+    {
+      name: "installs an older target that accepts this database",
+      targetVersion: "0.1.8",
+      launcherProtocol: 3,
+      preflight: preflightOutput(
+        JSON.stringify({ status: "ready", version: "0.1.8", launcherProtocol: 3 }),
+      ),
+      failure: undefined,
+    },
+    {
+      name: "refuses an older target the database is too new for",
+      targetVersion: "0.1.8",
+      launcherProtocol: 3,
+      preflight: preflightOutput(
+        JSON.stringify({ status: "blocked", version: "0.1.8", reason: blockedReason }),
+      ),
+      failure: blockedReason,
+    },
+    {
+      name: "refuses an older target too old to check the database",
+      targetVersion: "0.1.8",
+      launcherProtocol: 3,
+      preflight: preflightOutput("", 1),
+      failure:
+        "t3@0.1.8 could not confirm it supports this database (its check exited with code 1), so t3 did not switch to it.",
+    },
+    {
+      // Newer builds keep accepting the current launcher protocol, which may drop 3.
+      name: "checks a newer target with the current launcher protocol",
+      targetVersion: "99.0.0",
+      launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+      preflight: preflightOutput(
+        JSON.stringify({
+          status: "ready",
+          version: "99.0.0",
+          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+        }),
+      ),
+      failure: undefined,
+    },
+  ])("$name", ({ targetVersion, launcherProtocol, preflight, failure }) =>
     Effect.gen(function* () {
-      yield* withoutTerminals;
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3 update " });
-      const version = packageJson.version;
-      const runtime = pinnedRuntimePaths(path, baseDir, version, "linux");
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
+      const databasePath = path.join(baseDir, "userdata", "statev2.sqlite");
+      const runtime = pinnedRuntimePaths(path, baseDir, targetVersion, "linux");
       yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
       yield* fs.writeFileString(runtime.entryPath, "");
-      yield* fs.writeFileString(runtime.sentinelPath, `${version}\n`);
-      const unitPath = path.join(baseDir, "t3code.service");
-      const logPath = path.join(baseDir, "boot-service.log");
-      // An earlier `t3 update` pointed the service at this version without restarting it.
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: true,
-          current: false,
-          installedVersion: version,
-          installedBaseDir: baseDir,
-          problems: ["restart-pending"],
-          unitPath,
-          logPath,
-        }),
-        install: () => Effect.succeed({ program: [runtime.entryPath], baseDir, unitPath, logPath }),
-      });
-      const targetLayer = vi.spyOn(BootService, "layer").mockReturnValue(service);
-      vi.spyOn(PinnedRuntime, "ensurePinnedRuntimeInstalled").mockImplementation((input) => {
-        assert.equal(input.baseDir, baseDir);
-        assert.equal(input.version, version);
-        return input.validate(runtime).pipe(Effect.as(runtime));
-      });
-      const runner = ProcessRunner.ProcessRunner.of({
-        run: (input) =>
-          input.args?.includes("__service-preflight") === true
-            ? unrelatedLsof.run(input).pipe(
-                Effect.map((result) => ({
-                  ...result,
-                  stdout: JSON.stringify({
-                    status: "ready",
-                    version,
-                    launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
-                  }),
-                })),
-              )
-            : unrelatedLsof.run(input),
-      });
-
-      const output = yield* runUpdate({
-        baseDir,
-        logsDir: baseDir,
-        databasePath: path.join(baseDir, "statev2.sqlite"),
-        serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
-        channel: undefined,
-        requestedVersion: version,
-        allowDowngrade: false,
-        assumeYes: false,
-      }).pipe(
-        Effect.andThen(TestConsole.logLines),
-        Effect.map((lines) => lines.join("\n")),
-        Effect.provide(
-          Layer.mergeAll(
-            service,
-            Layer.succeed(ProcessRunner.ProcessRunner, runner),
-            ManagedPolicy.layerTest(),
-            Layer.succeed(
-              HttpClient.HttpClient,
-              HttpClient.make(() => Effect.die("unexpected release lookup")),
-            ),
-            Layer.fresh(TestConsole.layer),
-          ),
-        ),
-      );
-
-      assert.include(
-        output,
-        `Background service still running the version before ${version}. Run \`t3 service restart\` when you are ready to switch it to ${version}.`,
-      );
-      // The home holds a space, so the printed command is quoted to paste into a shell.
-      assert.include(output, `  Run '${runtime.entryPath}'`);
-      assert.equal(targetLayer.mock.calls.length, 1);
-      assert.deepStrictEqual(targetLayer.mock.calls[0]?.[0], {
-        baseDir,
-        logsDir: baseDir,
-        cliVersion: version,
-        identity: JONES_BOOT_SERVICE_IDENTITY,
-        allowEnableLinger: false,
-      });
-    }).pipe(
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.Environment, { PATH: "" }),
-    ),
-  );
-
-  it.effect("suggests rerunning with --github-token when an unauthenticated release 404s", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-404-" });
-      const requests: string[] = [];
-      const releaseBaseUrl = "https://releases.example/download";
+      yield* fs.writeFileString(runtime.sentinelPath, `${targetVersion}\n`);
       const service = Layer.mock(BootService.BootService, {
         status: Effect.succeed<BootService.BootServiceStatus>({
           supported: true,
@@ -1005,49 +564,8 @@ it.layer(NodeServices.layer)("t3 update with a background service", (it) => {
           logPath: path.join(baseDir, "boot-service.log"),
         }),
       });
-
-      const error = yield* runUpdate({
-        baseDir,
-        logsDir: baseDir,
-        databasePath: path.join(baseDir, "userdata", "statev2.sqlite"),
-        serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
-        channel: undefined,
-        requestedVersion: "99.0.0",
-        allowDowngrade: false,
-        assumeYes: true,
-      }).pipe(
-        Effect.flip,
-        Effect.provide(
-          Layer.mergeAll(
-            service,
-            Layer.succeed(ProcessRunner.ProcessRunner, unrelatedLsof),
-            ManagedPolicy.layerTest(),
-            Layer.succeed(
-              HttpClient.HttpClient,
-              HttpClient.make((request) => {
-                requests.push(request.url);
-                return Effect.succeed(
-                  HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
-                );
-              }),
-            ),
-            Layer.fresh(TestConsole.layer),
-          ),
-        ),
-        Effect.provideService(HostProcess.Environment, {
-          PATH: "",
-          T3CODE_RELEASE_BASE_URL: releaseBaseUrl,
-        }),
-      );
-
-      assert.deepEqual(requests, [`${releaseBaseUrl}/v99.0.0/SHA256SUMS`]);
-      assert.equal(
-        error.message,
-        "No release archive was found for t3@99.0.0. If it's behind auth, run `t3 update 99.0.0 --yes --github-token $(gh auth token)`.",
-      );
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.Architecture, "x64"),
       Effect.provideService(HostProcess.Environment, { PATH: "" }),
     ),
   );

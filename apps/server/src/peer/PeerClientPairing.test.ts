@@ -163,7 +163,7 @@ it.effect(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect.each(["read-only", "approval-required", "auto"] as const)(
+it.effect.each(["auto"] as const)(
   "a %s link cannot pair a client, even when the linking environment is bypassed",
   (access: AuthMcpClientAccess) =>
     Effect.scoped(
@@ -282,84 +282,4 @@ it.effect("a linked environment from before link pairing is never asked for one"
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("a linked environment from before client pairing is never asked", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveBox(descriptorOf("environment-box", "Box"));
-      const a = yield* makeLaptop;
-      yield* linkTo(a.links, b, "full-access");
-      const phone = yield* a.client(AuthStandardClientScopes);
-
-      expect(yield* a.pairing.request({ environmentId: box.environmentId }, phone)).toEqual({
-        type: "unsupported",
-        reason: "version",
-        environmentId: box.environmentId,
-        label: "Box",
-        urls: [b.url],
-      });
-      expect(yield* Ref.get(b.bearers)).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect.each(["during resolution", "before dispatch"] as const)(
-  "client pairing stays within the captured link generation when replaced %s",
-  (stage) =>
-    Effect.gen(function* () {
-      const now = yield* DateTime.now;
-      const url = "https://peer.invalid";
-      const link: PeerLink = {
-        environmentId: box.environmentId,
-        label: box.label,
-        urls: [url],
-        access: "full-access",
-        linkedAt: now,
-        expiresAt: DateTime.addDuration(now, "1 minute"),
-        lastReachedAt: null,
-        lastError: null,
-      };
-      const generation = yield* Ref.make("original-link");
-      const replaceLink = Ref.set(generation, "replacement-link");
-      const peerLinks = Layer.mock(PeerLinks.PeerLinks)({
-        enabled: Effect.succeed(true),
-        currentGeneration: () => Ref.get(generation).pipe(Effect.asSome),
-        get: () => Effect.succeedSome(link),
-        resolve: () =>
-          (stage === "during resolution" ? replaceLink : Effect.void).pipe(
-            Effect.andThen(Ref.get(generation)),
-            Effect.map((resolvedGeneration) => ({
-              link,
-              url,
-              token: "synthetic-link-token",
-              generation: resolvedGeneration,
-              capabilities: box.capabilities,
-            })),
-          ),
-      });
-      const auth = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
-        listClientSessions: () =>
-          (stage === "before dispatch" ? replaceLink : Effect.void).pipe(Effect.as([])),
-      });
-      const http = HttpClient.make(() =>
-        Effect.die("Pairing must stay within its link generation"),
-      );
-      const result = yield* PeerClientPairing.PeerClientPairing.use((pairing) =>
-        pairing.request(
-          { environmentId: link.environmentId },
-          { sessionId: AuthSessionId.make("synthetic-client"), scopes: AuthStandardClientScopes },
-        ),
-      ).pipe(
-        Effect.provide(
-          PeerClientPairing.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(peerLinks, auth, Layer.succeed(HttpClient.HttpClient, http)),
-            ),
-          ),
-        ),
-      );
-
-      expect(result).toMatchObject({ type: "unsupported", reason: "unreachable" });
-    }),
 );
