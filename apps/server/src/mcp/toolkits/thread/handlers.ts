@@ -142,7 +142,8 @@ const required = <A>(value: A | undefined, name: string) =>
     : Effect.succeed(value);
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
-) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+  options?: { readonly allowUnattachedConversation?: true },
+) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, options);
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
@@ -510,60 +511,62 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       }),
     ),
   ),
-  t3_thread_organize: writesThread((input) =>
-    Effect.gen(function* () {
-      const { threads, projection, caller } = yield* readThread(input.threadId);
-      if (input.placement !== undefined) {
-        return yield* JonesPinPlacement.pinWithPlacement({
-          threads,
-          action: input.action,
-          placement: input.placement,
-          target: projection.thread,
-        });
-      }
-      const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-      if (input.action === "settle") {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const selfSettlementCaller = SelfSettlementCaller.capture(scope, projection.thread.id);
-        return yield* threads
-          .settleThread({
-            ...common,
-            byOwnAgent: caller?.id === projection.thread.id,
-            ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-      }
-      let command: OrchestrationV2Command;
-      switch (input.action) {
-        case "snooze":
-          if (input.snoozedUntil === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "snooze requires snoozedUntil.",
-            });
-          }
-          command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
-          break;
-        case "unsnooze":
-        case "unsettle":
-          command = { ...common, type: `thread.${input.action}`, reason: "user" };
-          break;
-        case "mark_unread":
-          command = { ...common, type: "thread.mark-unread" };
-          break;
-        case "pin": {
-          // Always send a key, as the client does: the reducer ignores it for a
-          // thread that is already pinned, and a projection read before this
-          // command can be stale if an unpin commits in between.
-          const orderKey = yield* topOfPinnedRunKey(threads);
-          command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
-          break;
+  t3_thread_organize: writesThread(
+    (input) =>
+      Effect.gen(function* () {
+        const { threads, projection, caller } = yield* readThread(input.threadId);
+        if (input.placement !== undefined) {
+          return yield* JonesPinPlacement.pinWithPlacement({
+            threads,
+            action: input.action,
+            placement: input.placement,
+            target: projection.thread,
+          });
         }
-        default:
-          command = { ...common, type: `thread.${input.action}` };
-      }
-      const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence };
-    }),
+        const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
+        if (input.action === "settle") {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const selfSettlementCaller = SelfSettlementCaller.capture(scope, projection.thread.id);
+          return yield* threads
+            .settleThread({
+              ...common,
+              byOwnAgent: caller?.id === projection.thread.id,
+              ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+        }
+        let command: OrchestrationV2Command;
+        switch (input.action) {
+          case "snooze":
+            if (input.snoozedUntil === undefined) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "snooze requires snoozedUntil.",
+              });
+            }
+            command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
+            break;
+          case "unsnooze":
+          case "unsettle":
+            command = { ...common, type: `thread.${input.action}`, reason: "user" };
+            break;
+          case "mark_unread":
+            command = { ...common, type: "thread.mark-unread" };
+            break;
+          case "pin": {
+            // Always send a key, as the client does: the reducer ignores it for a
+            // thread that is already pinned, and a projection read before this
+            // command can be stale if an unpin commits in between.
+            const orderKey = yield* topOfPinnedRunKey(threads);
+            command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
+            break;
+          }
+          default:
+            command = { ...common, type: `thread.${input.action}` };
+        }
+        const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+        return { sequence: result.sequence };
+      }),
+    { allowUnattachedConversation: true },
   ),
 });

@@ -7,14 +7,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EventId,
   MessageId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -32,12 +36,17 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Legacy from "../../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
+import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Remote from "../../peer/RemoteDelegation.ts";
+import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -45,9 +54,13 @@ import * as Secrets from "../../secrets/SecretRequests.ts";
 import * as Settings from "../../serverSettings.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
 import * as Conversation from "../conversationWorkspace/ConversationPolicy.ts";
+import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Personal from "../workstreams/personal/service.ts";
+import * as SettlementRestore from "../settlementRestore/SettlementRestore.ts";
+import { SettlementRestoreHandlersLive } from "./settlementRestore/handlers.ts";
+import { SettlementRestoreToolkit } from "./settlementRestore/tools.ts";
 import { fixture } from "../taskContinuation/testkit.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -116,11 +129,25 @@ type Services =
   | Mcp.OrchestratorMcpService
   | Orchestrator.OrchestratorV2
   | Threads.ThreadManagementService
+  | ProjectionStore.ProjectionStoreV2
   | Personal.PersonalWorkstreams
   | Conversation.ConversationPolicy
   | Sink.EventSinkV2
   | SqlClient.SqlClient
-  | Settings.ServerSettingsService;
+  | Settings.ServerSettingsService
+  | Config.ServerConfig
+  | Receipts.CommandReceiptStoreV2
+  | Providers.ProviderRegistry
+  | Registry.ProviderAdapterRegistryV2
+  | Launch.ThreadLaunchService
+  | Git.GitVcsDriver
+  | Projects.ProjectService
+  | Scheduled.ScheduledTaskService
+  | Secrets.SecretRequests
+  | Remote.RemoteDelegation
+  | ServerEnvironment.ServerEnvironment
+  | ServerEnvironment.ServerEnvironmentIdentity
+  | Layer.Success<typeof NodeCrypto.layer>;
 
 // Real receipts, admission, projections and policy share a database. Only provider discovery and
 // unrelated, uncalled boundaries are substituted; opening a provider process is an error.
@@ -129,6 +156,13 @@ const scenario = <E>(
     cwd: string;
     catalog: Ref.Ref<ReadonlyArray<ServerProvider>>;
   }) => Effect.Effect<void, E, Services>,
+  options?: {
+    readonly isMcpCallerAttached?: Parameters<typeof Harness.layerWithRegistry>[2] extends infer O
+      ? O extends { readonly isMcpCallerAttached?: infer F }
+        ? F
+        : never
+      : never;
+  },
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -184,31 +218,47 @@ const scenario = <E>(
       const database = Database.layerMemory;
       const settings = Settings.layerTest();
       const configLayer = Layer.succeed(Config.ServerConfig, config);
+      const receiptsLayer = Receipts.layer.pipe(Layer.provide(database));
+      const projectionsLayer = ProjectionStore.layer.pipe(Layer.provide(database));
+      const environmentIdentityLayer = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(scope.environmentId),
+      });
+      const environmentLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(scope.environmentId),
+      });
       const runtime = Harness.layerWithRegistry(
         { name: "mcp-delegation-composition", runtimePolicyOverride: { cwd } },
         registry,
-        { databaseLayer: database, serverConfigLayer: configLayer, runEffectWorker: false },
+        {
+          databaseLayer: database,
+          serverConfigLayer: configLayer,
+          runEffectWorker: false,
+          ...(options?.isMcpCallerAttached === undefined
+            ? {}
+            : { isMcpCallerAttached: options.isMcpCallerAttached }),
+        },
       );
       const threads = Threads.layer.pipe(
         Layer.provideMerge(runtime),
         Layer.provide(settings),
-        Layer.provide(Receipts.layer.pipe(Layer.provide(database))),
+        Layer.provide(receiptsLayer),
         Layer.provide(Legacy.layer.pipe(Layer.provide(runtime), Layer.provide(database))),
       );
       const policy = Conversation.layer.pipe(Layer.provide(database), Layer.provide(configLayer));
       const personal = Personal.layer.pipe(
         Layer.provide(database),
         Layer.provide(configLayer),
-        Layer.provide(
-          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-            getEnvironmentId: Effect.succeed(scope.environmentId),
-          }),
-        ),
+        Layer.provide(environmentIdentityLayer),
       );
       const dependencies = Layer.mergeAll(
         threads,
         database,
+        projectionsLayer,
         settings,
+        configLayer,
+        receiptsLayer,
+        environmentIdentityLayer,
+        environmentLayer,
         policy,
         registry,
         personal,
@@ -453,4 +503,483 @@ it.effect("linked workstream assignment carries the source definition after call
       }).pipe(Effect.provide(server));
     }),
   ),
+);
+
+it.effect(
+  "allowUnattachedConversation permits actsAsCaller and writesThreads for unattached conversations while keeping other guards",
+  () =>
+    scenario(({ cwd }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const policy = yield* Conversation.ConversationPolicy;
+        const supervisedId = ThreadId.make("composition:conversation-supervised");
+        const endedId = ThreadId.make("composition:conversation-ended");
+        const targetId = ThreadId.make("composition:target-full-access");
+
+        const createThread = (input: {
+          readonly threadId: ThreadId;
+          readonly title: string;
+          readonly runtimeMode: "approval-required" | "full-access";
+          readonly worktreePath: string | null;
+          readonly startRun: boolean;
+        }) =>
+          Effect.gen(function* () {
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${input.threadId}`),
+              createdBy: "user",
+              creationSource: "web",
+              threadId: input.threadId,
+              projectId: f.parent.thread.projectId,
+              title: input.title,
+              modelSelection: f.parent.thread.modelSelection,
+              runtimeMode: input.runtimeMode,
+              interactionMode: "default",
+              branch: null,
+              worktreePath: input.worktreePath,
+            });
+            if (input.startRun) {
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`start:${input.threadId}`),
+                createdBy: "user",
+                creationSource: "web",
+                threadId: input.threadId,
+                messageId: MessageId.make(`message:${input.threadId}`),
+                text: "Start run.",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+              });
+            }
+          });
+
+        yield* createThread({
+          threadId: scope.thread!.threadId,
+          title: "Conversation full-access",
+          runtimeMode: "full-access",
+          worktreePath: null,
+          startRun: true,
+        });
+        yield* createThread({
+          threadId: supervisedId,
+          title: "Conversation supervised",
+          runtimeMode: "approval-required",
+          worktreePath: null,
+          startRun: true,
+        });
+        yield* createThread({
+          threadId: endedId,
+          title: "Conversation ended",
+          runtimeMode: "full-access",
+          worktreePath: null,
+          startRun: false,
+        });
+        yield* createThread({
+          threadId: targetId,
+          title: "Target full-access",
+          runtimeMode: "full-access",
+          worktreePath: cwd,
+          startRun: false,
+        });
+
+        for (const threadId of [scope.thread!.threadId, supervisedId, endedId]) {
+          yield* policy.allocate({
+            threadId,
+            projectId: f.parent.thread.projectId,
+            projectRoot: cwd,
+          });
+        }
+
+        const forwarded = yield* Ref.make<ReadonlyArray<string>>([]);
+        const unattachedProbe = Toolkit.make(
+          Tool.make("act_default", probe).annotate(hidden, Invocation.hiddenFromOutsideClients),
+          Tool.make("act_unattached", probe).annotate(hidden, Invocation.hiddenFromOutsideClients),
+          Tool.make("write_thread_default", {
+            ...probe,
+            parameters: Schema.Struct({
+              environmentId: OrchestratorMcpEnvironmentTarget,
+              threadId: Schema.optional(ThreadId),
+            }),
+          }),
+          Tool.make("write_thread_unattached", {
+            ...probe,
+            parameters: Schema.Struct({
+              environmentId: OrchestratorMcpEnvironmentTarget,
+              threadId: Schema.optional(ThreadId),
+            }),
+          }),
+        );
+        const handlers = Access.toLayer(unattachedProbe, {
+          act_default: Access.actsAsCaller(answer),
+          act_unattached: Access.actsAsCaller(answer, { allowUnattachedConversation: true }),
+          write_thread_default: Access.writesThreads((input) => [input.threadId], answer),
+          write_thread_unattached: Access.writesThreads((input) => [input.threadId], answer, {
+            allowUnattachedConversation: true,
+          }),
+        });
+        const server = Http.toolkitRegistration(unattachedProbe, handlers).pipe(
+          Layer.provideMerge(Http.layerInProcessMcpServer),
+          Layer.provide(
+            Layer.mock(PeerForwarding.PeerForwarding)({
+              call: (_scope, tool, environmentId) =>
+                Ref.update(forwarded, (calls) => [...calls, `${tool.name}@${environmentId}`]).pipe(
+                  Effect.as(true as never),
+                ),
+            }),
+          ),
+        );
+
+        const threadScope = (threadId: ThreadId): Invocation.McpInvocationScope => ({
+          ...scope,
+          requestNamespace: `provider:${threadId}`,
+          thread: {
+            threadId,
+            providerSessionId: `credential:${threadId}`,
+            providerInstanceId: scope.thread!.providerInstanceId,
+          },
+        });
+        const readOnlyScope: Invocation.McpInvocationScope = {
+          environmentId: scope.environmentId,
+          requestNamespace: "client:read-only",
+          thread: undefined,
+          client: { sessionId: "client-ro", label: "Read-only", access: "read-only" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+
+        const callWithScope = (
+          name: string,
+          callerScope: Invocation.McpInvocationScope,
+          args: Record<string, unknown> = {},
+        ) =>
+          McpServer.McpServer.pipe(
+            Effect.flatMap((mcp) => mcp.callTool({ name, arguments: args })),
+            Effect.flatMap(({ content }) =>
+              decodeToolResult(
+                content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+              ),
+            ),
+            Effect.provideService(Invocation.McpInvocationContext, callerScope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+
+        yield* Effect.gen(function* () {
+          // Default wrappers still require checkout attachment.
+          assert.deepEqual(yield* callWithScope("act_default", scope), { code: "attach_required" });
+          assert.deepEqual(yield* callWithScope("write_thread_default", scope), {
+            code: "attach_required",
+          });
+          assert.deepEqual(
+            yield* callWithScope("write_thread_default", scope, {
+              environmentId: "linked-synthetic",
+            }),
+            { code: "attach_required" },
+          );
+          assert.isEmpty(yield* Ref.get(forwarded));
+
+          // Opt-in wrappers allow unattached conversation callers locally and on remote forwarding.
+          assert.equal(yield* callWithScope("act_unattached", scope), true);
+          assert.equal(yield* callWithScope("write_thread_unattached", scope), true);
+          assert.equal(
+            yield* callWithScope("write_thread_unattached", scope, {
+              environmentId: "linked-synthetic",
+            }),
+            true,
+          );
+          assert.deepEqual(yield* Ref.get(forwarded), ["write_thread_unattached@linked-synthetic"]);
+
+          // Read-only client, non-live caller, and mode-limit guards remain enforced.
+          assert.deepEqual(yield* callWithScope("write_thread_unattached", readOnlyScope), {
+            code: "capability_denied",
+          });
+          assert.deepEqual(
+            yield* callWithScope("write_thread_unattached", readOnlyScope, {
+              environmentId: "linked-synthetic",
+            }),
+            { code: "capability_denied" },
+          );
+          assert.deepEqual(yield* callWithScope("act_unattached", threadScope(endedId)), {
+            code: "parent_not_active",
+          });
+          assert.deepEqual(yield* callWithScope("write_thread_unattached", threadScope(endedId)), {
+            code: "parent_not_active",
+          });
+          assert.deepEqual(
+            yield* callWithScope("write_thread_unattached", threadScope(endedId), {
+              environmentId: "linked-synthetic",
+            }),
+            { code: "parent_not_active" },
+          );
+          assert.deepEqual(
+            yield* callWithScope("write_thread_unattached", threadScope(supervisedId), {
+              threadId: targetId,
+            }),
+            { code: "runtime_mode_escalation_denied" },
+          );
+          assert.deepEqual(yield* Ref.get(forwarded), ["write_thread_unattached@linked-synthetic"]);
+        }).pipe(Effect.provide(server));
+      }),
+    ),
+);
+
+it.effect(
+  "registered t3_thread_organize, t3_thread_settle, and t3_thread_settlement_restore succeed for unattached conversation workspaces",
+  () =>
+    scenario(
+      ({ cwd }) =>
+        Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const sink = yield* Sink.EventSinkV2;
+          const threads = yield* Threads.ThreadManagementService;
+          const policy = yield* Conversation.ConversationPolicy;
+
+          const organizeCallerId = ThreadId.make("composition:unattached-organize");
+          const settleCallerId = ThreadId.make("composition:unattached-settle");
+          const peerId = ThreadId.make("composition:unattached-peer");
+          const now = DateTime.makeUnsafe("2026-10-25T20:00:00.000Z");
+
+          const seedActiveConversationThread = (threadId: ThreadId, credentialId: string) =>
+            Effect.gen(function* () {
+              yield* orchestrator.dispatch({
+                type: "thread.create",
+                commandId: CommandId.make(`create:${threadId}`),
+                createdBy: "user",
+                creationSource: "web",
+                threadId,
+                projectId: f.parent.thread.projectId,
+                title: `Thread ${threadId}`,
+                modelSelection: f.parent.thread.modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+              });
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`start:${threadId}`),
+                createdBy: "user",
+                creationSource: "web",
+                threadId,
+                messageId: MessageId.make(`user:${threadId}`),
+                text: "Finish and settle.",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+              });
+              const binding = yield* policy.allocate({
+                threadId,
+                projectId: f.parent.thread.projectId,
+                projectRoot: cwd,
+              });
+              const initial = yield* threads.getThreadProjection(threadId);
+              const run = initial.runs[0]!;
+              const provider = initial.providerThreads[0]!;
+              const providerSessionId =
+                provider.providerSessionId ?? ProviderSessionId.make(`native-session:${threadId}`);
+              yield* sink.write({
+                events: [
+                  {
+                    id: EventId.make(`provider-thread:${threadId}`),
+                    type: "provider-thread.updated",
+                    threadId,
+                    occurredAt: now,
+                    payload: {
+                      ...provider,
+                      providerSessionId,
+                      updatedAt: now,
+                    },
+                  },
+                  {
+                    id: EventId.make(`provider-session:${threadId}`),
+                    type: "provider-session.attached",
+                    threadId,
+                    occurredAt: now,
+                    payload: {
+                      id: providerSessionId,
+                      driver: provider.driver,
+                      providerInstanceId: provider.providerInstanceId,
+                      status: "running",
+                      cwd: binding.path,
+                      model: f.parent.thread.modelSelection.model,
+                      capabilities: CodexProviderCapabilitiesV2,
+                      createdAt: now,
+                      updatedAt: now,
+                      lastError: null,
+                    },
+                  },
+                ],
+              });
+              const callerScope: Invocation.McpInvocationScope = {
+                environmentId: scope.environmentId,
+                requestNamespace: `provider:${threadId}`,
+                thread: {
+                  threadId,
+                  providerSessionId: credentialId,
+                  providerInstanceId: provider.providerInstanceId,
+                },
+                client: undefined,
+                capabilities: new Set(["orchestration"]),
+                issuedAt: 0,
+              };
+              return { callerScope, runId: run.id };
+            });
+
+          const organizeCaller = yield* seedActiveConversationThread(
+            organizeCallerId,
+            "credential:organize",
+          );
+          const settleCaller = yield* seedActiveConversationThread(
+            settleCallerId,
+            "credential:settle",
+          );
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${peerId}`),
+            createdBy: "user",
+            creationSource: "web",
+            threadId: peerId,
+            projectId: f.parent.thread.projectId,
+            title: "Peer conversation thread",
+            modelSelection: f.parent.thread.modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* policy.allocate({
+            threadId: peerId,
+            projectId: f.parent.thread.projectId,
+            projectRoot: cwd,
+          });
+
+          const settlementRestoreLayer = Http.toolkitRegistration(
+            SettlementRestoreToolkit,
+            SettlementRestoreHandlersLive,
+          ).pipe(Layer.provide(SettlementRestore.layer));
+          const server = Layer.mergeAll(
+            Http.layerThreadToolkit,
+            Http.layerOrchestratorToolkit,
+            settlementRestoreLayer,
+          ).pipe(
+            Layer.provideMerge(Http.layerInProcessMcpServer),
+            Layer.provide(ContinuityRuntime.layer),
+            Layer.provide(HandoffTestkit.layerUnused),
+            Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+            Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+            Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+          );
+
+          const callJson = (
+            name: string,
+            callerScope: Invocation.McpInvocationScope,
+            args: Record<string, unknown>,
+          ) =>
+            McpServer.McpServer.pipe(
+              Effect.flatMap((mcp) => mcp.callTool({ name, arguments: args })),
+              Effect.map(
+                ({ content }) =>
+                  JSON.parse(
+                    content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+                  ) as Record<string, unknown>,
+              ),
+              Effect.provideService(Invocation.McpInvocationContext, callerScope),
+              Effect.provideService(McpSchema.McpServerClient, client),
+            );
+
+          yield* Effect.gen(function* () {
+            // Other MCP writes still refuse the unattached conversation caller.
+            assert.equal(
+              (yield* callJson("t3_thread_update", organizeCaller.callerScope, {
+                action: "rename",
+                threadId: peerId,
+                title: "Blocked without handoff",
+              })).code,
+              "attach_required",
+            );
+
+            // 1. Settle another thread via t3_thread_organize without t3_worktree_handoff.
+            const peerSettled = yield* callJson("t3_thread_organize", organizeCaller.callerScope, {
+              threadId: peerId,
+              action: "settle",
+            });
+            assert.isNumber(peerSettled.sequence);
+            assert.isNotNull((yield* threads.getThreadProjection(peerId)).thread.settledAt);
+
+            // 2. Inspect and restore that settlement via t3_thread_settlement_restore.
+            const inspected = yield* callJson(
+              "t3_thread_settlement_restore",
+              organizeCaller.callerScope,
+              { action: "inspect", threadId: peerId },
+            );
+            assert.equal(inspected.action, "inspect");
+            assert.equal(inspected.status, "restorable");
+            const record = inspected.record as { readonly settleCommandId: string };
+            assert.isString(record.settleCommandId);
+
+            const restored = yield* callJson(
+              "t3_thread_settlement_restore",
+              organizeCaller.callerScope,
+              {
+                action: "restore",
+                threadId: peerId,
+                settleCommandId: record.settleCommandId,
+                clientRequestId: "restore-unattached-peer",
+              },
+            );
+            assert.equal(restored.action, "restore");
+            assert.equal(restored.outcome, "restored");
+            assert.isNull((yield* threads.getThreadProjection(peerId)).thread.settledAt);
+
+            // 3. Re-settle and unsettle the peer thread via t3_thread_organize.
+            assert.isNumber(
+              (yield* callJson("t3_thread_organize", organizeCaller.callerScope, {
+                threadId: peerId,
+                action: "settle",
+              })).sequence,
+            );
+            assert.isNotNull((yield* threads.getThreadProjection(peerId)).thread.settledAt);
+            assert.isNumber(
+              (yield* callJson("t3_thread_organize", organizeCaller.callerScope, {
+                threadId: peerId,
+                action: "unsettle",
+              })).sequence,
+            );
+            assert.isNull((yield* threads.getThreadProjection(peerId)).thread.settledAt);
+
+            // 4. Self-settle an unattached conversation thread via t3_thread_organize.
+            const organizeSelf = yield* callJson("t3_thread_organize", organizeCaller.callerScope, {
+              action: "settle",
+            });
+            assert.deepEqual(organizeSelf, { settlesWhenTurnEnds: true });
+            assert.equal(
+              (yield* threads.getThreadProjection(organizeCallerId)).thread.selfSettlement?.runId,
+              organizeCaller.runId,
+            );
+
+            // 5. Self-settle an unattached conversation thread via t3_thread_settle.
+            const directSelf = yield* callJson("t3_thread_settle", settleCaller.callerScope, {
+              clientRequestId: "unattached-self-settle",
+            });
+            assert.deepEqual(directSelf, {
+              status: "accepted",
+              threadId: settleCallerId,
+              runId: settleCaller.runId,
+              clientRequestId: "unattached-self-settle",
+            });
+            assert.equal(
+              (yield* threads.getThreadProjection(settleCallerId)).thread.selfSettlement?.runId,
+              settleCaller.runId,
+            );
+
+            // Both callers remained unattached conversation workspaces throughout.
+            assert.equal((yield* policy.lookup(organizeCallerId))?.state, "conversation");
+            assert.equal((yield* policy.lookup(settleCallerId))?.state, "conversation");
+            assert.isNull(
+              (yield* threads.getThreadProjection(organizeCallerId)).thread.worktreePath,
+            );
+            assert.isNull((yield* threads.getThreadProjection(settleCallerId)).thread.worktreePath);
+          }).pipe(Effect.provide(server));
+        }),
+      { isMcpCallerAttached: () => Effect.succeed(true) },
+    ),
 );
