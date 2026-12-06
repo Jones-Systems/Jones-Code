@@ -389,7 +389,7 @@ it.each(["same", "other-environment"] as const)(
           composerContextRecords: new Map([[first.contextId, { kind: "thread", record: first }]]),
           composerImages: [],
 
-          addComposerFilesToDraft: () => [],
+          addComposerFilesToDraft: () => ({ addedIds: [], committedIds: [] }),
         }}
         ready={(value) => {
           importer = value;

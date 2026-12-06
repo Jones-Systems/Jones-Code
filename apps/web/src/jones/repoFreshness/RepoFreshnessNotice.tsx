@@ -65,7 +65,7 @@ const blockerText = {
   fetch_or_auth_failed: msg("The remote check failed. The count is from the last verified check."),
   checkout_policy: msg("The checkout’s Git configuration requires a manual update."),
   checkout_unverified: msg("The checkout could not be verified for a safe update."),
-} satisfies Record<RepoFreshnessBlocker, ReturnType<typeof msg>>;
+} satisfies Record<RepoFreshnessBlocker, string>;
 
 function HealthRow({
   row,

@@ -941,7 +941,7 @@ type SidebarThreadStatusInput = Pick<
   pendingGuestMessageCount?: number | undefined;
   connectionPhase?: SidebarThreadSummary["connectionPhase"];
   remoteWorking?: boolean | undefined;
-  readonly pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"];
+  readonly pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
 };
 
 export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarThreadStatus {
