@@ -23,6 +23,52 @@ export function personalThreadContextRefs(thread: EnvironmentThreadShell) {
   });
 }
 
+export function resolvePersonalThreadDragSlot({
+  ghostTop,
+  listContentTop,
+  rows,
+  rowGap,
+  sameGroup,
+  sourceIndex,
+  sameSlotBeforeKey,
+}: {
+  ghostTop: number;
+  listContentTop: number;
+  rows: readonly { key: string; height: number; positionable: boolean }[];
+  rowGap: number;
+  sameGroup: boolean;
+  sourceIndex: number;
+  sameSlotBeforeKey?: string | undefined;
+}): { neighborKey: string; after: boolean } | null {
+  // Pack without the source or preview gap so neither can shift the thresholds.
+  let cursor = listContentTop;
+  let slot = 0;
+  for (const row of rows) {
+    if (ghostTop <= cursor + row.height / 2) break;
+    slot += 1;
+    cursor += row.height + rowGap;
+  }
+
+  const prev = rows[slot - 1];
+  const next = rows[slot];
+  if (sameGroup && slot === sourceIndex) {
+    return next?.positionable && next.key === sameSlotBeforeKey
+      ? { neighborKey: next.key, after: false }
+      : null;
+  }
+  if (sameGroup && sourceIndex >= 0 && slot < sourceIndex && next?.positionable)
+    return { neighborKey: next.key, after: false };
+  if (prev?.positionable) return { neighborKey: prev.key, after: true };
+  if (next?.positionable) return { neighborKey: next.key, after: false };
+  return null;
+}
+
+export interface PersonalThreadDragRect {
+  top: number;
+  bottom: number;
+  height: number;
+}
+
 export function liftPersonalThreadCard(
   source: HTMLElement,
   origin: { x: number; y: number },
@@ -53,14 +99,18 @@ export function liftPersonalThreadCard(
     source.style.opacity = "0.3";
     source.dataset.personalThreadDragSource = "";
   }
+  const rectAt = (point: { x: number; y: number }): PersonalThreadDragRect => {
+    const top = followPointer ? point.y + 12 : rect.top + point.y - origin.y;
+    return { top, bottom: top + rect.height, height: rect.height };
+  };
   const move = (point: { x: number; y: number }) => {
     const x = followPointer ? point.x + 12 : rect.left;
-    const y = followPointer ? point.y + 12 : rect.top + point.y - origin.y;
-    view.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    view.style.transform = `translate3d(${x}px, ${rectAt(point).top}px, 0)`;
   };
   move(origin);
   return {
     move,
+    rectAt,
     setVisible: (visible: boolean) => {
       view.hidden = !visible;
     },
