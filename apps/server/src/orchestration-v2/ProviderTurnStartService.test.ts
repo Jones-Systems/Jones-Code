@@ -35,7 +35,33 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
-import { CheckpointScopeId, CommandId, ContextHandoffId, ContextTransferId, EventId, GitCommandError, MessageId, NodeId, ProviderSessionId, ProviderThreadId, ProviderTurnId, ProviderDriverKind, ProviderInstanceId, ProviderSetupError, type Project, RunAttemptId, RunId, RuntimeRequestId, ThreadId, ProjectId, WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage, type OrchestrationV2Checkpoint, type OrchestrationV2ThreadProjection, type OrchestrationV2TurnItem, OrchestrationV2DomainEvent, TurnItemId } from "@t3tools/contracts";
+import {
+  CheckpointScopeId,
+  CommandId,
+  ContextHandoffId,
+  ContextTransferId,
+  EventId,
+  GitCommandError,
+  MessageId,
+  NodeId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSetupError,
+  type Project,
+  RunAttemptId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  ProjectId,
+  type OrchestrationV2Checkpoint,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2TurnItem,
+  OrchestrationV2DomainEvent,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -212,13 +238,13 @@ function startWithMissingWorktree(
     [managedWorktreesDir]: managedWorktreesDir,
     [`${managedWorktreesDir}/project`]: `${managedWorktreesDir}/project`,
   },
-  createWorktreeFailure?: GitCommandError,
   native?: RecreationFixtureBinding & { readonly fileSystem: FileSystem.FileSystem },
   recovery?: {
     readonly branch: string | null;
     readonly failedRestore?: boolean;
     readonly replay?: boolean;
   },
+  createWorktreeFailure?: GitCommandError,
 ) {
   const threadId = ThreadId.make("thread_provider_turn_start_projection_failure");
   const runId = RunId.make("run_provider_turn_start_projection_failure");
@@ -322,11 +348,13 @@ function startWithMissingWorktree(
   const pruneWorktrees = vi.fn(() => Effect.void);
   const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(
     (input) =>
-      recovery?.replay === true
-        ? Effect.promise(() =>
-            nativeGit(input.cwd, ["worktree", "add", "--", input.path!, input.refName]),
-          ).pipe(Effect.as({} as never))
-        : Effect.succeed({} as never),
+      createWorktreeFailure !== undefined
+        ? Effect.fail(createWorktreeFailure)
+        : recovery?.replay === true
+          ? Effect.promise(() =>
+              nativeGit(input.cwd, ["worktree", "add", "--", input.path!, input.refName]),
+            ).pipe(Effect.as({} as never))
+          : Effect.succeed({} as never),
   );
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
   const recreateCheckout = vi.fn<RecreateCheckout>();
@@ -498,13 +526,9 @@ function startWithMissingWorktree(
       willRetry: recovery === undefined || recovery.replay === true,
     });
   }).pipe(Effect.provide(layer));
-  const startOnce = Effect.gen(function* () {
-    return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
-  }).pipe(Effect.provide(layer), Effect.runPromiseExit);
   return {
     start: run.pipe(Effect.flip),
     run,
-    startOnce,
     pruneWorktrees,
     createWorktree,
     recreateCheckout,
@@ -3650,8 +3674,7 @@ effectIt.effect(
         {
           type: "error",
           failure: {
-            code: WORKSPACE_MISSING_ERROR_CODE,
-            message: missingWorkspaceMessage(worktreePath),
+            message: `Could not recreate the worktree for branch 'feature/restore' at ${worktreePath}.`,
           },
         },
       ]);

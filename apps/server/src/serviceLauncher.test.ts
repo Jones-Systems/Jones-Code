@@ -37,7 +37,21 @@ import {
   serviceLauncherLockPath,
   writeServiceState,
 } from "./serviceLauncher.ts";
-import { compareExactServiceVersions, decodeServiceLauncherContext, decodeServiceLauncherChildMessage, decodeServiceLauncherParentMessage, LEGACY_SERVICE_LAUNCHER_PROTOCOL, decodeServiceState, isExactServiceVersion, decodeServiceUnit, disabledServiceTask, SERVICE_ENV_FILE, SERVICE_LAUNCHER_PROTOCOL, SERVICE_STOP_MARKER_FILE, SERVICE_RESTART_PENDING_FILE } from "./cloud/serviceProtocol.ts";
+import {
+  compareExactServiceVersions,
+  decodeServiceLauncherContext,
+  decodeServiceLauncherChildMessage,
+  decodeServiceLauncherParentMessage,
+  LEGACY_SERVICE_LAUNCHER_PROTOCOL,
+  decodeServiceState,
+  isExactServiceVersion,
+  decodeServiceUnit,
+  disabledServiceTask,
+  SERVICE_ENV_FILE,
+  SERVICE_LAUNCHER_PROTOCOL,
+  SERVICE_STOP_MARKER_FILE,
+  SERVICE_RESTART_PENDING_FILE,
+} from "./cloud/serviceProtocol.ts";
 import {
   initializeNativeStoreAuthority,
   readNativeStoreAuthorityState,
@@ -786,6 +800,7 @@ process.exit(0);
         path,
         versionDir,
         `
+import { writeFileSync } from "node:fs";
 writeFileSync(new URL("./started", import.meta.url), "");
 process.exit(0);
 `,
@@ -816,6 +831,7 @@ process.exit(0);
         path,
         versionDir,
         `
+import { writeFileSync } from "node:fs";
 writeFileSync(new URL("./started", import.meta.url), "");
 process.exit(0);
 `,
@@ -2212,6 +2228,7 @@ if (context.update?.status === "pending") {
       yield* fs.writeFileString(databasePath, "database");
       const encoded = JSON.stringify({ databasePath, replyPath, trialMarker });
       const childSource = `
+import { writeFileSync } from "node:fs";
 const paths = ${encoded};
 const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 if (context.update?.status === "pending") {
