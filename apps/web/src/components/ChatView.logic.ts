@@ -34,7 +34,6 @@ import {
   ProjectId,
   type MessageId,
   type ModelSelection,
-  type OrchestrationMessageContext,
   type PreviewAnnotationPayload,
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -1566,15 +1565,6 @@ export function boundAttachmentIds(
   return turnAttachments.map((attachment, index) =>
     "id" in attachment && attachment.id !== undefined ? attachment.id : attachments[index]!.id,
   );
-}
-
-export function withMessageContext(input: {
-  readonly text: string;
-  readonly context: OrchestrationMessageContext | undefined;
-}): { readonly text: string; readonly context?: OrchestrationMessageContext } {
-  const { text, context } = input;
-  if (context === undefined) return { text };
-  return { text, context };
 }
 
 /** The attachments the optimistic user row shows before the server echoes the message. */
