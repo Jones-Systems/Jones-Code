@@ -4401,6 +4401,17 @@
         "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
         "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
       ]
+    },
+    {
+      "id": "owner-ui-choices",
+      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime.",
+      "tests": [
+        "apps/web/src/jones/navigation/navigationEntries.test.ts",
+        "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
+        "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
+        "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
+        "apps/desktop/src/jones/sshRunner.test.ts"
+      ]
     }
   ]
 }
