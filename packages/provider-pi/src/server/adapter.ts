@@ -85,6 +85,11 @@ import {
 } from "./mcpInjection.ts";
 import { PI_FILE_CHANGE_TOOLS, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
+import {
+  makePiPromptAcknowledgments,
+  PI_PROMPT_ACK_SETTLEMENT_GRACE,
+  type PiPromptSend,
+} from "./jones/promptAcknowledgments.ts";
 
 export const PI_PROVIDER = ProviderDriverKind.make("pi");
 const PI_DRIVER_KIND = PI_PROVIDER;
@@ -453,14 +458,6 @@ function piApprovalRequestKind(title: string): "command" | "file-change" {
 /** Pi 1.4.0 rejects prompts with this when they race a compaction it already started. */
 const PI_COMPACTING_PROMPT_REJECTION = "Cannot submit a prompt while compaction is in progress";
 
-interface PiPromptSend {
-  readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
-  readonly kind: "turn_start" | "steer";
-  readonly record: PiRpcRecord;
-  readonly messageId?: MessageId;
-  readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
-}
-
 interface PiThreadState {
   providerThread: OrchestrationV2ProviderThread;
   activeTurn: ActivePiTurn | null;
@@ -746,19 +743,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         void,
         ProviderAdapter.ProviderAdapterProtocolError
       > | null = null;
-      let pendingPromptResponsesDrained: Deferred.Deferred<
-        void,
-        ProviderAdapter.ProviderAdapterProtocolError
-      > | null = null;
+      const promptAcknowledgments = makePiPromptAcknowledgments();
       let closed = false;
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
           closed = true;
           sessionEntity = { ...sessionEntity, extensionStatuses: [] };
           pendingWake = null;
-          if (pendingPromptResponsesDrained !== null)
+          if (promptAcknowledgments.drainBarrier !== null)
             yield* Deferred.fail(
-              pendingPromptResponsesDrained,
+              promptAcknowledgments.drainBarrier,
               protocolError("Pi session closed while awaiting prompt acknowledgment"),
             );
           if (extensionStatusReset !== null)
@@ -790,7 +784,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       const modelContextWindows = new Map<string, number>();
       let discoveredModels: ReadonlyArray<unknown> | null = null;
       let nextPromptId = 0;
-      const pendingPromptResponses: Array<PiPromptSend & { readonly id: string }> = [];
       const pendingCompactResponses: Array<{
         readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
         readonly kind: "turn_start" | "steer";
@@ -810,14 +803,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         }
         const id = `t3-prompt-${nextPromptId++}`;
         yield* connection.send({ ...prompt.record, id });
-        pendingPromptResponsesDrained ??= yield* Deferred.make<
-          void,
-          ProviderAdapter.ProviderAdapterProtocolError
-        >();
-        pendingPromptResponses.push({ ...prompt, id });
+        yield* promptAcknowledgments.track({ ...prompt, id });
       });
-      // A just-released prompt has not started its run yet, so a settle probe
-      // racing it would see Pi idle. Its ack re-arms the probe instead.
+      // A just-released prompt has not started yet. Probe only if settlement
+      // was already pending, in which case a missing ACK requires confirmation.
       let releasedPromptTurnId: OrchestrationV2ProviderTurn["id"] | null = null;
 
       const compactRpcRecord = (command: PiCompactCommand): PiRpcRecord =>
@@ -2327,39 +2316,68 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         lastNativeThreadId = sessionFile;
       };
 
-      const scheduleSettleProbe = (
+      const scheduleSettleProbe = Effect.fnUntraced(function* (
         turn: ActivePiTurn,
         settleAfterAgentActivity = false,
         attempt = 1,
-      ) => {
+        confirmPromptAcknowledgments = false,
+      ) {
         const providerTurnId = turn.providerTurn.id;
         const settleProbeGeneration = turn.settleProbeGeneration;
-        return request({ type: "get_state" }, 2_000).pipe(
-          Effect.matchEffect({
-            onSuccess: (data) =>
-              Queue.offer(connection.events, {
-                type: "t3.settle_probe",
+        const awaitingPromptAck = promptAcknowledgments.hasPending(providerTurnId);
+        if (awaitingPromptAck) turn.settleWhenIdle = true;
+        // A joined wake can settle while the user's separately offered prompt is still starting.
+        const awaitingJoinedPrompt =
+          turn.adoptedWake && promptAcknowledgments.hasPending(providerTurnId, "turn_start");
+        const delayProbe = attempt === 1 && (confirmPromptAcknowledgments || awaitingJoinedPrompt);
+        const probeEvent = {
+          type: "t3.settle_probe",
+          providerTurnId,
+          settleAfterAgentActivity,
+          settleProbeGeneration,
+          awaitingPromptAck,
+          confirmPromptAcknowledgments,
+          attempt,
+        };
+        const probe = Effect.suspend(() => {
+          if (
+            delayProbe &&
+            (threadState?.activeTurn !== turn ||
+              turn.settleProbeGeneration !== settleProbeGeneration ||
+              turn.interrupted ||
+              stopRequested ||
+              !promptAcknowledgments.hasPending(
                 providerTurnId,
-                settleAfterAgentActivity,
-                settleProbeGeneration,
-                attempt,
-                data,
-              }),
-            // Failed probes must reach the pump; command-only turns emit no agent events to settle them.
-            onFailure: () =>
-              Queue.offer(connection.events, {
-                type: "t3.settle_probe",
-                providerTurnId,
-                settleAfterAgentActivity,
-                settleProbeGeneration,
-                attempt,
-                probeFailed: true,
-              }),
-          }),
-          Effect.ignore,
+                awaitingJoinedPrompt ? "turn_start" : undefined,
+              ))
+          )
+            return Effect.void;
+          return request({ type: "get_state" }, 2_000).pipe(
+            Effect.matchEffect({
+              onSuccess: (data) => Queue.offer(connection.events, { ...probeEvent, data }),
+              // Failed probes must reach the pump; command-only turns emit no agent events to settle them.
+              onFailure: () => Queue.offer(connection.events, { ...probeEvent, probeFailed: true }),
+            }),
+            Effect.ignore,
+          );
+        });
+        const delay =
+          attempt > 1
+            ? SETTLE_PROBE_RETRY_DELAY
+            : delayProbe
+              ? PI_PROMPT_ACK_SETTLEMENT_GRACE
+              : null;
+        yield* (delay === null ? probe : probe.pipe(Effect.delay(delay))).pipe(
           Effect.forkIn(scope),
         );
-      };
+      });
+
+      // Called after the last blocking dialog is released while settlement is pending.
+      const resumeIdleSettlement = Effect.fnUntraced(function* (turn: ActivePiTurn | null) {
+        if (turn?.settleWhenIdle !== true || pendingPrompts.size !== 0 || nativeCompacting) return;
+        turn.settleProbeGeneration += 1;
+        yield* scheduleSettleProbe(turn, true);
+      });
 
       const stopPendingWake = Effect.fnUntraced(function* (wake: PiWake) {
         if (pendingWake !== wake || threadState !== wake.state || closed) return;
@@ -2572,14 +2590,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             };
             turn.activeCompaction = null;
             turn.compactionCancelled = event["aborted"] === true;
+            const probeAfterCompaction =
+              (turn.settleWhenIdle || !turn.sawAgentActivity) &&
+              (releasedPromptTurnId !== turn.providerTurn.id || turn.settleWhenIdle);
             const result = event["result"];
             if (result === null || result === undefined) {
               if (event["aborted"] === true) {
                 yield* emitCompaction(turn, compaction, "cancelled");
-                if (
-                  (turn.settleWhenIdle || !turn.sawAgentActivity) &&
-                  releasedPromptTurnId !== turn.providerTurn.id
-                ) {
+                if (probeAfterCompaction) {
                   yield* scheduleSettleProbe(turn, turn.settleWhenIdle);
                 }
                 return;
@@ -2589,10 +2607,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               yield* emitCompaction(turn, compaction, "failed", {
                 summary: errorMessage.slice(0, 1_000),
               });
-              if (
-                (turn.settleWhenIdle || !turn.sawAgentActivity) &&
-                releasedPromptTurnId !== turn.providerTurn.id
-              ) {
+              if (probeAfterCompaction) {
                 yield* scheduleSettleProbe(turn, turn.settleWhenIdle);
               }
               return;
@@ -2609,10 +2624,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
               ...(afterTokenCount === undefined ? {} : { afterTokenCount }),
             });
-            if (
-              (turn.settleWhenIdle || !turn.sawAgentActivity) &&
-              releasedPromptTurnId !== turn.providerTurn.id
-            ) {
+            if (probeAfterCompaction) {
               yield* scheduleSettleProbe(turn, turn.settleWhenIdle);
             }
             return;
@@ -2711,15 +2723,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.nativeAborted = event["aborted"] === true;
               turn.settleWhenIdle = true;
               turn.settleProbeGeneration += 1;
-              if (
-                turn.adoptedWake &&
-                pendingPromptResponses.some(
-                  (pending) =>
-                    pending.providerTurnId === turn.providerTurn.id &&
-                    pending.kind === "turn_start",
-                )
-              )
-                return;
               yield* scheduleSettleProbe(turn, true);
             }
             return;
@@ -2770,22 +2773,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return;
             }
             const responseId = recordString(event, "id");
-            const promptIndex =
-              command !== "prompt"
-                ? -1
-                : responseId === undefined
-                  ? 0
-                  : pendingPromptResponses.findIndex((pending) => pending.id === responseId);
             const pendingPrompt =
-              promptIndex < 0 ? undefined : pendingPromptResponses.splice(promptIndex, 1)[0];
-            if (
-              pendingPrompt !== undefined &&
-              pendingPromptResponses.length === 0 &&
-              pendingPromptResponsesDrained !== null
-            ) {
-              yield* Deferred.succeed(pendingPromptResponsesDrained, undefined);
-              pendingPromptResponsesDrained = null;
-            }
+              command === "prompt" ? yield* promptAcknowledgments.take(responseId) : undefined;
             const responseTurn =
               pendingPrompt?.providerTurnId === turn?.providerTurn.id ? turn : null;
             if (
@@ -2810,9 +2799,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               responseTurn !== null &&
               (responseTurn.settleWhenIdle ||
                 (responseTurn.promptMayBeCommandOnly && !responseTurn.sawAgentActivity)) &&
-              !pendingPromptResponses.some(
-                (pending) => pending.providerTurnId === responseTurn.providerTurn.id,
-              );
+              !promptAcknowledgments.hasPending(responseTurn.providerTurn.id);
             if (event["success"] === true) {
               const disposition = recordString(event["data"], "disposition");
               if (
@@ -2899,6 +2886,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (pending === undefined || pending !== event["pending"]) return;
             pendingPrompts.delete(requestId);
             yield* cancelPrompt(pending, yield* DateTime.now);
+            yield* resumeIdleSettlement(turn);
             return;
           }
           case "t3.flush_extension_errors": {
@@ -2916,42 +2904,51 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const data = event["data"];
             const probeFailed = event["probeFailed"] === true;
             const settleAfterAgentActivity = event["settleAfterAgentActivity"] === true;
+            const confirmPromptAcknowledgments = event["confirmPromptAcknowledgments"] === true;
             const attempt = Math.max(1, Math.trunc(recordNumber(event, "attempt") ?? 1));
             if (
               turn === null ||
               turn.providerTurn.id !== event["providerTurnId"] ||
               turn.settleProbeGeneration !== event["settleProbeGeneration"] ||
               (!settleAfterAgentActivity && turn.sawAgentActivity) ||
-              turn.activeCompaction !== null
+              turn.interrupted ||
+              stopRequested ||
+              turn.activeCompaction !== null ||
+              nativeCompacting
             ) {
               return;
             }
+            const pendingPromptAck = promptAcknowledgments.hasPending(turn.providerTurn.id);
             if (
+              (pendingPromptAck && pendingPrompts.size !== 0) ||
               turn.manualCompactInFlight ||
               pendingCompactResponses.some(
-                (pending) => pending.providerTurnId === turn.providerTurn.id,
-              ) ||
-              pendingPromptResponses.some(
                 (pending) => pending.providerTurnId === turn.providerTurn.id,
               )
             ) {
               turn.settleWhenIdle = true;
               return;
             }
+            // The last ACK has its own probe. An older read can precede that input's native work.
+            if (event["awaitingPromptAck"] === true && !pendingPromptAck) return;
             if (probeFailed) {
-              if (!settleAfterAgentActivity) {
+              if (!settleAfterAgentActivity && !pendingPromptAck) {
                 if (state !== null) yield* finalizeTurn(state, true, "local_failure");
                 return;
               }
               if (attempt < SETTLE_PROBE_MAX_ATTEMPTS) {
-                yield* Effect.sleep(SETTLE_PROBE_RETRY_DELAY).pipe(
-                  Effect.andThen(scheduleSettleProbe(turn, true, attempt + 1)),
-                  Effect.forkIn(scope),
+                yield* scheduleSettleProbe(
+                  turn,
+                  settleAfterAgentActivity,
+                  attempt + 1,
+                  confirmPromptAcknowledgments,
                 );
                 return;
               }
-              stopRequested = true;
-              yield* connection.terminate;
+              if (settleAfterAgentActivity) {
+                stopRequested = true;
+                yield* connection.terminate;
+              }
               return;
             }
             if (
@@ -2959,6 +2956,17 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordField(data, "isCompacting") !== true &&
               (recordNumber(data, "pendingMessageCount") ?? 0) === 0
             ) {
+              if (pendingPromptAck && recordField(data, "isStreaming") !== false) return;
+              const action = yield* promptAcknowledgments.reconcileIdle(
+                turn.providerTurn.id,
+                confirmPromptAcknowledgments,
+              );
+              if (action === "confirm_after_grace") {
+                turn.settleWhenIdle = true;
+                turn.settleProbeGeneration += 1;
+                yield* scheduleSettleProbe(turn, true, 1, true);
+                return;
+              }
               turn.settleWhenIdle = false;
               if (state === null) return;
               adoptLiveSessionFile(state, data);
@@ -3031,11 +3039,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 !registrationInProgress &&
                 rollbackBarrier === null &&
                 extensionStatusReset === null &&
-                pendingPromptResponsesDrained === null;
+                promptAcknowledgments.drainBarrier === null;
               closed = true;
-              if (pendingPromptResponsesDrained !== null)
+              if (promptAcknowledgments.drainBarrier !== null)
                 yield* Deferred.fail(
-                  pendingPromptResponsesDrained,
+                  promptAcknowledgments.drainBarrier,
                   protocolError("Pi transport closed while awaiting prompt acknowledgment"),
                 );
               if (extensionStatusReset !== null)
@@ -3769,8 +3777,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               }
               if (closed || stopRequested)
                 return yield* protocolError("Cannot start a Pi turn after session closure");
-              if (pendingPromptResponsesDrained === null) break;
-              yield* Deferred.await(pendingPromptResponsesDrained);
+              if (promptAcknowledgments.drainBarrier === null) break;
+              yield* Deferred.await(promptAcknowledgments.drainBarrier);
             }
             if (!isLiveSessionOf(state, turnInput.providerThread.nativeThreadRef?.nativeId)) {
               return yield* protocolError("Pi turn requested for a different native session");
@@ -3863,7 +3871,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 ) {
                   return yield* protocolError("Pi turn ownership changed before it could start");
                 }
-                if (pendingPromptResponsesDrained !== null) return pendingPromptResponsesDrained;
+                if (promptAcknowledgments.drainBarrier !== null)
+                  return promptAcknowledgments.drainBarrier;
                 const wake = pendingWake?.state === state ? pendingWake : null;
                 if (wake !== null && wake.state.providerThread.appThreadId !== turnInput.threadId) {
                   return yield* protocolError("Pi native wake belongs to a different app thread");
@@ -3914,6 +3923,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                       continue;
                     }
                     yield* handleSessionEvent(event);
+                  }
+                  if (
+                    activeTurn.settleWhenIdle &&
+                    promptAcknowledgments.hasPending(providerTurn.id)
+                  ) {
+                    yield* scheduleSettleProbe(activeTurn, true);
                   }
                 } else if (continuation) {
                   yield* finalizeTurn(state);
@@ -4005,6 +4020,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   });
                 }
                 turn.settleProbeGeneration += 1;
+                if (payload !== null && turn.settleWhenIdle && !nativeCompacting) {
+                  yield* scheduleSettleProbe(turn, true);
+                }
               }),
             );
             if (steerInput.onNativeSteerOutcome !== undefined)
@@ -4102,6 +4120,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             ) {
               pendingPrompts.delete(String(requestInput.requestId));
               yield* cancelPrompt(pending, answeredAt);
+              yield* resumeIdleSettlement(threadState?.activeTurn ?? null);
               return yield* protocolError(
                 `Pi extension request ${requestInput.requestId} has expired`,
               );
@@ -4157,6 +4176,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 updatedAt: resolvedAt,
               },
             });
+            yield* resumeIdleSettlement(threadState?.activeTurn ?? null);
           },
           (effect, requestInput) =>
             effect.pipe(

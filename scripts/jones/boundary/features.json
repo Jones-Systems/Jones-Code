@@ -1323,6 +1323,11 @@
       "scope": "Captured current-runtime Stop owns durable observation, adapter execution, queued-start fences and saved client correlation. Its acceptance settles exact first starts with zero claims or a writer-ordered predispatch witness. Warm prepared releases require the accepted release, original producer generation and persisted root scope. Exact fenced queued runs settle or retain a queue hold. Queue actions revalidate their affected inputs and Stop fences before committing events and effects. Delegated follow-up finalization reads the run and nested work together. The worker keeps the existing retirement and cancellation barriers after executor entry. Completed stopped-binding proof selects a fresh logical session for a subsequent send. Background coverage remains partial."
     },
     {
+      "id": "pi-prompt-acknowledgments",
+      "tests": ["packages/provider-pi/src/server/adapter.test.ts"],
+      "scope": "Pi's shared adapter carries idle evidence and dispatches a bounded acknowledgment confirmation probe. The Jones tracker retires missing offers and releases the start barrier without resending. The existing adapter suite registers the Jones regression cases against its fake Pi process."
+    },
+    {
       "id": "provider-recovery-delivery",
       "tests": [
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",

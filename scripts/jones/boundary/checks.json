@@ -2240,6 +2240,15 @@
       ]
     },
     {
+      "id": "jones-pi-prompt-acknowledgments",
+      "tests": ["packages/provider-pi/src/server/adapter.test.ts"],
+      "commands": [
+        "vp test run packages/provider-pi/src/server/adapter.test.ts --maxWorkers=1 --no-file-parallelism",
+        "./node_modules/.bin/tsc --noEmit --incremental false -p packages/provider-pi/tsconfig.json",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-provider-recovery-delivery",
       "tests": [
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
