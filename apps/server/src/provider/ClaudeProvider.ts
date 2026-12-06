@@ -46,6 +46,7 @@ import {
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
 import type { ClaudeAuthReadiness } from "../jones/provider/claudeAuthReadiness.ts";
+import { claudeUsesApiKey } from "../jones/provider/claudeUsageProbe.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
@@ -59,11 +60,7 @@ import {
 } from "./Drivers/ClaudeSkills.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
-import {
-  type ClaudeScopedLimitNames,
-  claudeUsageResponseToLimits,
-  recordClaudeUsageResponse,
-} from "./claudeUsageLimits.ts";
+import { type ClaudeScopedLimitNames, claudeUsageResponseToLimits } from "./claudeUsageLimits.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   CLAUDE_EFFORT_LEVELS,
@@ -147,19 +144,6 @@ function claudeSubscriptionLabel(subscriptionType: string | undefined): string |
   }
 }
 
-function normalizeClaudeAuthMethod(authMethod: string | undefined): string | undefined {
-  const normalized = authMethod?.toLowerCase().replace(/[\s_-]+/g, "");
-  if (!normalized) return undefined;
-  if (
-    normalized === "apikey" ||
-    normalized === "anthropicapikey" ||
-    normalized === "anthropicauthtoken"
-  ) {
-    return "apiKey";
-  }
-  return undefined;
-}
-
 function formatClaudeSubscriptionAuthLabel(subscriptionType: string): string {
   const subscriptionLabel =
     claudeSubscriptionLabel(subscriptionType) ?? toTitleCaseWords(subscriptionType);
@@ -177,16 +161,12 @@ function formatClaudeSubscriptionAuthLabel(subscriptionType: string): string {
   return `Claude ${subscriptionLabel} Subscription`;
 }
 
-function hasApiKey(apiKeySource: string | undefined): boolean {
-  return Boolean(apiKeySource) && apiKeySource !== "none";
-}
-
 function claudeAuthMetadata(input: {
   readonly subscriptionType: string | undefined;
-  readonly authMethod: string | undefined;
+  readonly tokenSource: string | undefined;
   readonly apiKeySource: string | undefined;
 }): { readonly type: string; readonly label: string } | undefined {
-  if (normalizeClaudeAuthMethod(input.authMethod) === "apiKey" || hasApiKey(input.apiKeySource)) {
+  if (claudeUsesApiKey(input)) {
     return {
       type: "apiKey",
       label: "Claude API Key",
@@ -221,7 +201,7 @@ function claudeAuthStatus(
   }
   if (capabilities.tokenSource !== "none") return "authenticated";
   // API keys can authenticate with tokenSource: none; also check key and account fields.
-  return hasApiKey(capabilities.apiKeySource) || capabilities.email || capabilities.subscriptionType
+  return claudeUsesApiKey(capabilities) || capabilities.email || capabilities.subscriptionType
     ? "authenticated"
     : "unauthenticated";
 }
@@ -681,7 +661,9 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   };
 });
 
-export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(function* (
+export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(function* <
+  E = never,
+>(
   claudeSettings: ClaudeSettings,
   resolveCapabilities?: (
     claudeSettings: ClaudeSettings,
@@ -691,12 +673,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
   /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
   scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
-  resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
+  resolveResetCredits?: (
+    version: string,
+  ) => Effect.Effect<ServerProviderResetCredits | undefined, E>,
   /** Jones: a turn's definitive authentication failure outranks credentials the probe can only see exist. */
   resolveAuthFailure?: ClaudeAuthReadiness["activeFailure"],
 ): Effect.fn.Return<
   ServerProviderDraft,
-  never,
+  E,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
   const resolvedEnvironment = environment ?? process.env;
@@ -906,30 +890,18 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     (customApiEndpoint
       ? { type: "customEndpoint", label: "Custom API endpoint", ...(endpoint ? { endpoint } : {}) }
       : undefined) ??
-    claudeAuthMetadata({
-      subscriptionType: capabilities.subscriptionType,
-      authMethod: capabilities.tokenSource,
-      apiKeySource: capabilities.apiKeySource,
-    });
+    claudeAuthMetadata(capabilities);
   const usageCheckedAt = capabilities.usageCheckedAt ?? checkedAt;
-  const usageLimits = !capabilities.usage
-    ? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" })
-    : scopedLimitNames
-      ? yield* recordClaudeUsageResponse(scopedLimitNames, {
-          response: capabilities.usage,
-          checkedAt: usageCheckedAt,
-        })
-      : claudeUsageResponseToLimits({
-          response: capabilities.usage,
-          checkedAt: usageCheckedAt,
-        }).limits;
+  const usage = capabilities.usage
+    ? claudeUsageResponseToLimits({ response: capabilities.usage, checkedAt: usageCheckedAt })
+    : undefined;
+  const usageLimits =
+    usage?.limits ?? makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
   const resetCredits =
-    resolveResetCredits &&
-    capabilities.subscriptionType &&
-    !usageLimits.unavailable &&
-    parsedVersion
+    resolveResetCredits && !usageLimits.unavailable && parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
+  if (scopedLimitNames && usage) yield* Ref.set(scopedLimitNames, usage.names);
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,

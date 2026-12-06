@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import * as ProviderHost from "../ProviderHost.ts";
@@ -210,5 +211,59 @@ describe("usage identity fence", () => {
       assert.strictEqual(final.auth.email, "a@example.com");
       assert.deepStrictEqual(final.usageLimits, freshLimits);
     }),
+  );
+
+  it.effect("keeps the account and limits a usage refresh published during a full check", () =>
+    Effect.gen(function* () {
+      const a = { ...verifiedAs("a@example.com", "ws-a"), usageLimits: staleLimits };
+      const b = verifiedAs("b@example.com", "ws-b");
+      const checkStarted = yield* Deferred.make<void>();
+      const finishCheck = yield* Deferred.make<void>();
+      const provider = yield* makeManagedServerProvider({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.void,
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(a),
+        checkProvider: Deferred.succeed(checkStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(finishCheck)),
+          Effect.as(a),
+        ),
+        checkUsageLimits: Effect.succeed({ auth: b.auth, usageLimits: freshLimits }),
+        refreshOnInterval: false,
+      });
+
+      const fullCheck = yield* provider.refresh.pipe(Effect.forkChild);
+      yield* Deferred.await(checkStarted);
+      yield* provider.refreshUsage!;
+      const published = yield* provider.getSnapshot;
+      assert.deepStrictEqual(published.auth, b.auth);
+      assert.deepStrictEqual(published.usageLimits, freshLimits);
+      yield* Deferred.succeed(finishCheck, undefined);
+      assert.strictEqual(yield* Fiber.join(fullCheck), published);
+      assert.strictEqual(yield* provider.getSnapshot, published);
+    }).pipe(Effect.scoped, Effect.provide(layerHost)),
+  );
+
+  it.effect("allows sequential full checks to verify a different account with its own limits", () =>
+    Effect.gen(function* () {
+      const a = { ...verifiedAs("a@example.com", "ws-a"), usageLimits: freshLimits };
+      const b = { ...verifiedAs("b@example.com", "ws-b"), usageLimits: staleLimits };
+      const currentAccount = yield* Ref.make<ServerProvider>(a);
+      const provider = yield* makeManagedServerProvider({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.void,
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(pending),
+        checkProvider: Ref.get(currentAccount),
+        refreshOnInterval: false,
+      });
+
+      assert.deepStrictEqual(yield* provider.refresh, a);
+      yield* Ref.set(currentAccount, b);
+      assert.deepStrictEqual(yield* provider.refresh, b);
+      assert.deepStrictEqual(yield* provider.getSnapshot, b);
+    }).pipe(Effect.scoped, Effect.provide(layerHost)),
   );
 });

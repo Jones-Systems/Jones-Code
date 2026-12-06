@@ -7,53 +7,102 @@ import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
 
 type ResetCredits = NonNullable<ServerProviderUsageLimits["resetCredits"]>;
 
+export type ClaudeProbeAccount = {
+  readonly usesSavedOAuth: boolean;
+  readonly workspaceId: string | undefined;
+};
+
+export type ClaudeProbeIdentity = {
+  /** An environment token replaces the saved sign-in, so its organization is not the file's. */
+  readonly oauthTokenOverridesSavedSignIn: boolean;
+  readonly usageAccess: Effect.Effect<boolean>;
+  readonly readOrganizationId: Effect.Effect<string | undefined>;
+  readonly readResetCredits: (version: string) => Effect.Effect<ResetCredits | undefined>;
+};
+
+export function claudeUsesApiKey(
+  capabilities: Pick<ClaudeCapabilitiesProbe, "tokenSource" | "apiKeySource">,
+): boolean {
+  const method = capabilities.tokenSource?.toLowerCase().replace(/[\s_-]+/g, "");
+  return (
+    method === "apikey" ||
+    method === "anthropicapikey" ||
+    method === "anthropicauthtoken" ||
+    (Boolean(capabilities.apiKeySource) && capabilities.apiKeySource !== "none")
+  );
+}
+
+export const probeAccount = (
+  capabilities: ClaudeCapabilitiesProbe,
+  organizationBefore: string | undefined,
+  allowSavedOAuth: boolean,
+): ClaudeProbeAccount => {
+  const token = capabilities.tokenSource?.toLowerCase().replace(/[.\s_-]+/g, "");
+  const usesSavedOAuth =
+    allowSavedOAuth &&
+    Boolean(capabilities.subscriptionType) &&
+    (capabilities.apiProvider === undefined || capabilities.apiProvider === "firstParty") &&
+    !claudeUsesApiKey(capabilities) &&
+    (token === undefined || token === "oauth" || token === "claudeai");
+  return { usesSavedOAuth, workspaceId: usesSavedOAuth ? organizationBefore : undefined };
+};
+
+export const stillSignedInTo = (account: ClaudeProbeAccount, identity: ClaudeProbeIdentity) =>
+  account.usesSavedOAuth
+    ? identity.readOrganizationId.pipe(Effect.map((current) => current === account.workspaceId))
+    : Effect.succeed(true);
+
+export const accountChanged = Symbol("Claude sign-in changed");
+
+export const readVerifiedResetCredits = Effect.fnUntraced(function* (
+  account: ClaudeProbeAccount,
+  identity: ClaudeProbeIdentity,
+  version: string | null | undefined,
+  hasUsage: boolean,
+): Effect.fn.Return<ResetCredits | typeof accountChanged | undefined> {
+  if (!account.usesSavedOAuth || !hasUsage || !version || !(yield* identity.usageAccess)) {
+    return undefined;
+  }
+  if (!(yield* stillSignedInTo(account, identity))) return accountChanged;
+  const credits = yield* identity.readResetCredits(version);
+  return (yield* stillSignedInTo(account, identity)) ? credits : accountChanged;
+});
+
 /**
  * Reads Claude's usage limits with the organization they belong to. The organization file is read
  * before the probe and again after it and after the reset-credit read; a result the organization
  * changed under is discarded (`undefined`), never published for either account.
  */
-export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(input: {
-  readonly enabled: boolean;
-  readonly readCurrentSnapshot: Effect.Effect<ServerProvider | undefined>;
-  readonly probeCapabilities: Effect.Effect<ClaudeCapabilitiesProbe, E>;
-  /** An environment token replaces the saved sign-in, so its organization is not the file's. */
-  readonly oauthTokenOverridesSavedSignIn: boolean;
-  readonly usageAccess: Effect.Effect<boolean>;
-  readonly readOrganizationId: Effect.Effect<string | undefined>;
-  readonly recordUsage: (response: {
-    readonly response: NonNullable<ClaudeCapabilitiesProbe["usage"]>;
-    readonly checkedAt: string;
-  }) => Effect.Effect<ServerProviderUsageLimits>;
-  readonly readResetCredits: (version: string) => Effect.Effect<ResetCredits | undefined>;
-  /** Cached probe results describe the previous account once it changes. */
-  readonly discardAccountCaches: Effect.Effect<void>;
-}) {
+export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
+  input: ClaudeProbeIdentity & {
+    readonly enabled: boolean;
+    readonly readCurrentSnapshot: Effect.Effect<ServerProvider | undefined>;
+    readonly probeCapabilities: Effect.Effect<ClaudeCapabilitiesProbe, E>;
+    readonly recordUsage: (response: {
+      readonly response: NonNullable<ClaudeCapabilitiesProbe["usage"]>;
+      readonly checkedAt: string;
+    }) => Effect.Effect<ServerProviderUsageLimits>;
+    /** Cached probe results describe the previous account once it changes. */
+    readonly discardAccountCaches: Effect.Effect<void>;
+  },
+) {
   if (!input.enabled) return undefined;
   const current = yield* input.readCurrentSnapshot;
   const version = current?.version ?? undefined;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  const organizationBefore = yield* input.readOrganizationId;
+  const allowSavedOAuth = !input.oauthTokenOverridesSavedSignIn && (yield* input.usageAccess);
+  const organizationBefore = allowSavedOAuth ? yield* input.readOrganizationId : undefined;
   const probed = yield* input.probeCapabilities.pipe(Effect.result);
   if (probed._tag === "Failure") {
     return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
   }
   const capabilities = probed.success;
-  const usesSavedOAuth =
-    Boolean(capabilities.subscriptionType) &&
-    !capabilities.apiKeySource &&
-    !input.oauthTokenOverridesSavedSignIn;
-  const stillSignedInTo = input.readOrganizationId.pipe(
-    Effect.map((organization) => organization === organizationBefore),
-  );
-  // Only the saved sign-in's organization is read here, so only it can move under the probe.
-  const accountChanged = usesSavedOAuth
-    ? stillSignedInTo.pipe(Effect.map((same) => !same))
-    : Effect.succeed(false);
-  if (yield* accountChanged) {
+  const account = probeAccount(capabilities, organizationBefore, allowSavedOAuth);
+  if (!(yield* stillSignedInTo(account, input))) {
     yield* input.discardAccountCaches;
     return undefined;
   }
-  const workspaceId = usesSavedOAuth ? organizationBefore : undefined;
+  const { workspaceId } = account;
   const auth =
     capabilities.email || workspaceId
       ? {
@@ -79,13 +128,13 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(input: {
     response: capabilities.usage,
     checkedAt: capabilities.usageCheckedAt ?? checkedAt,
   });
-  // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
-  const resetCredits =
-    usesSavedOAuth && !usageLimits.unavailable && version && (yield* input.usageAccess)
-      ? yield* input.readResetCredits(version)
-      : undefined;
-  // The credits came from whichever sign-in was current when the token was read.
-  if (resetCredits !== undefined && (yield* accountChanged)) {
+  const resetCredits = yield* readVerifiedResetCredits(
+    account,
+    input,
+    version,
+    !usageLimits.unavailable,
+  );
+  if (resetCredits === accountChanged) {
     yield* input.discardAccountCaches;
     return undefined;
   }
