@@ -2236,12 +2236,30 @@ describe("SSH launch during desktop update", () => {
     }),
   );
 
+  // Jones: a live recorded owner keeps its host. No runtime record names the port, so the launch
+  // cannot attach to it, but a readiness gap never grants a second server beside the owner.
+  it.effect("keeps a live recorded external owner instead of starting a server beside it", () =>
+    Effect.gen(function* () {
+      const result = runLauncher(yield* captureLauncher, {
+        recordedKind: "external",
+        allowFailure: true,
+      });
+      assert.equal(result.status, 1);
+      assert.include(result.stderr, "already running");
+      assert.isFalse(result.events.some((event) => event.startsWith("start ")));
+    }),
+  );
+
   it.effect(
     "starts a server instead of adopting a recorded external port nothing vouches for",
     () =>
       Effect.gen(function* () {
-        // No runtime record names the port, so whatever answers there may be another account's.
-        const result = runLauncher(yield* captureLauncher, { recordedKind: "external" });
+        // No runtime record names the port and its recorded owner is gone, so whatever answers
+        // there may be another account's.
+        const result = runLauncher(yield* captureLauncher, {
+          recordedKind: "external",
+          recordedServer: { stat: "Z" },
+        });
         assert.deepEqual(result.output, { remotePort: 5999, serverKind: "managed" });
         assert.isTrue(result.events.some((event) => event.startsWith("start ")));
       }),
@@ -2321,9 +2339,9 @@ describe("SSH launch during desktop update", () => {
 });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop script", () => {
-  // In a container whose PID 1 never reaps orphans (`sshd && exec sleep infinity`),
-  // a stopped server stays a zombie, and kill -0 still accepts its PID.
-  it.live("disconnecting stops a managed server whose exit is never reaped", () =>
+  // Jones: disconnect never stops the host-owned server, so a server whose exit nothing reaps
+  // (a container whose PID 1 never reaps orphans, `sshd && exec sleep infinity`) keeps its record.
+  it.live("disconnecting leaves a managed server whose exit is never reaped on record", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -2344,6 +2362,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
         Option.getOrThrow(
           yield* parent.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead),
         ),
+      );
+      // The shell exec'd into sleep, so nothing else owns this server; the test stops it.
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          try {
+            process.kill(serverPid, "SIGKILL");
+          } catch {
+            // Already gone.
+          }
+        }),
       );
       yield* fs.writeFileString(`${stateDir}/pid`, `${serverPid}\n`);
       yield* fs.writeFileString(`${stateDir}/port`, "5999\n");
@@ -2374,7 +2402,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
       yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
         manager.disconnectEnvironment(target),
       ).pipe(Effect.provide(layer));
-      assert.isFalse(yield* fs.exists(`${stateDir}/pid`), "the stopped server is still on record");
+      assert.isTrue(yield* fs.exists(`${stateDir}/pid`), "disconnect removed the server's record");
+      assert.equal((yield* fs.readFileString(`${stateDir}/pid`)).trim(), String(serverPid));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
