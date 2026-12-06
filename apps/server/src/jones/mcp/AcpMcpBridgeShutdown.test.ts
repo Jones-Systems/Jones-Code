@@ -17,8 +17,10 @@ const DRAIN_GRACE_MILLIS = Duration.toMillis(AcpMcpBridgeShutdown.ACP_MCP_BRIDGE
 const TERMINATE_MILLIS = Duration.toMillis(AcpMcpBridgeShutdown.ACP_MCP_SESSION_TERMINATE_TIMEOUT);
 
 // Real I/O such as a stream ending is not driven by the test clock, so give it a few turns.
-const turnsOfTheEventLoop = Effect.promise(
-  () => new Promise<void>((resolve) => setTimeout(resolve, 20)),
+const turnsOfTheEventLoop = Effect.forEach(
+  [0, 1, 2, 3, 4, 5],
+  () => Effect.promise(() => Promise.resolve()).pipe(Effect.andThen(Effect.yieldNow)),
+  { discard: true },
 );
 
 const neverAnswers =
