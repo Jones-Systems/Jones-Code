@@ -21,6 +21,7 @@ import { ServerActivation } from "../serverActivation.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import { scanAndSettle } from "../jones/scheduledTasks/dueDispatch.ts";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -532,7 +533,7 @@ it.effect.each(["current", "legacy"] as const)(
         const staleEdit = yield* Effect.exit(service.setModelSelection(task, task.modelSelection));
 
         yield* TestClock.adjust("1 minute");
-        yield* Ref.get(tick).pipe(Effect.flatten);
+        yield* scanAndSettle(Ref.get(tick).pipe(Effect.flatten));
         expect((yield* Ref.get(launches)).map((request) => request.modelSelection)).toEqual([
           selection,
         ]);

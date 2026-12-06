@@ -391,9 +391,21 @@ export function isUpdateAdmissionRefusal(error: unknown): boolean {
 }
 
 /**
+ * What a scheduled dispatch does when the fence refuses it. A webhook delivery has no retry
+ * loop of its own, so it waits (`"wait"`, the default). A timed run is found again by the next
+ * scan, so it must not park a worker for the length of an installation: it fails with the
+ * refusal (`"refuse"`) and its caller restores the task untouched.
+ */
+export class ScheduledDispatchRefusal extends Context.Reference<"wait" | "refuse">(
+  "t3/jones/updates/ScheduledDispatchRefusal",
+  { defaultValue: () => "wait" },
+) {}
+
+/**
  * Hold scheduled dispatch without recording a failure or dropping an accepted webhook delivery.
  * Retry under the same command id when admission reopens. An accepted handoff interrupts the hold
- * externally, leaving its durable delivery for the next server.
+ * externally, leaving its durable delivery for the next server. A timed run asks to be refused
+ * instead through {@link ScheduledDispatchRefusal}.
  */
 export const holdScheduledDispatch = <A, E, R>(
   fence: Option.Option<UpdateAdmissionFence["Service"]>,
@@ -401,10 +413,16 @@ export const holdScheduledDispatch = <A, E, R>(
 ): Effect.Effect<A, E, R> => {
   if (Option.isNone(fence)) return dispatch;
   const attempt: Effect.Effect<A, E, R> = dispatch.pipe(
-    Effect.catchIf(isUpdateAdmissionRefusal, () =>
-      Effect.logInfo("Scheduled task dispatch held while this host hands off to an update").pipe(
-        Effect.andThen(fence.value.awaitAdmission),
-        Effect.andThen(Effect.suspend(() => attempt)),
+    Effect.catchIf(isUpdateAdmissionRefusal, (refusal) =>
+      Effect.flatMap(ScheduledDispatchRefusal, (policy) =>
+        policy === "refuse"
+          ? Effect.fail(refusal)
+          : Effect.logInfo(
+              "Scheduled task dispatch held while this host hands off to an update",
+            ).pipe(
+              Effect.andThen(fence.value.awaitAdmission),
+              Effect.andThen(Effect.suspend(() => attempt)),
+            ),
       ),
     ),
   );

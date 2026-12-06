@@ -14,6 +14,7 @@ import { SteerBatchFollowUps } from "../jones/orchestration/SteerRecovery.ts";
 import * as ThreadActivityProjection from "../jones/mcp/ThreadActivityProjection.ts";
 import * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
+import { markDispatchStage } from "../jones/scheduledTasks/dispatchTimeout.ts";
 import type { RecordedServerCommand as OrchestrationV2ServerCommand } from "./RecordedTypes.ts";
 import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
 import type { SendIngressPorts } from "../jones/remoteDelegation/SendIngress.ts";
@@ -1200,7 +1201,11 @@ const make = Effect.gen(function* () {
               ),
         ),
       );
-      yield* SendPreparation.prepare(remoteHooks, input.commandId, restoration).pipe(
+      yield* SendPreparation.prepare(
+        remoteHooks,
+        input.commandId,
+        markDispatchStage("worktree-restore").pipe(Effect.andThen(restoration)),
+      ).pipe(
         Effect.mapError((cause) =>
           SendPreparation.isReceiptError(cause)
             ? new Orchestrator.OrchestratorDispatchError({
@@ -1213,6 +1218,7 @@ const make = Effect.gen(function* () {
       );
     }
 
+    yield* markDispatchStage("dispatch");
     const dispatched = yield* dispatch({
       type: "message.dispatch",
       commandId: input.commandId,

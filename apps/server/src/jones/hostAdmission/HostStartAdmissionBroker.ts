@@ -51,7 +51,12 @@ const ADMITTED_KEY_MAX_ENTRIES = 2_000;
 const SWAP_SAMPLE_MAX_FUTURE_SKEW_MS = 5_000;
 const HELD_ENTRY_STALE_GRACE_MS = 60_000;
 
-export type HostStartAdmissionLane = "control" | "owner_input" | "worker_launch";
+/**
+ * `scheduled_wake` is one timer-fired run of a scheduled task. It is not a bulk worker start, so
+ * it never waits behind the worker batch cap, cooldown or reserved capacity, but it still waits
+ * out a macOS swap hold: that protects the host, not the batch.
+ */
+export type HostStartAdmissionLane = "control" | "owner_input" | "worker_launch" | "scheduled_wake";
 
 export interface HostStartAdmissionPolicy {
   readonly profile: HostStartAdmissionProfile;
@@ -709,7 +714,9 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         yield* advanceState(nowMs, true);
 
         const alreadyAdmitted = admittedKeys.has(request.key);
-        const maxConcurrent = request.maxConcurrentWorkerStarts;
+        const scheduledWake = request.lane === "scheduled_wake";
+        const maxConcurrent = scheduledWake ? undefined : request.maxConcurrentWorkerStarts;
+        const heldSince = heldQueue.get(request.key)?.enqueuedAtMs;
 
         if (alreadyAdmitted) {
           if (
@@ -733,18 +740,34 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
           return { admitted: true as const, alreadyAdmitted: true, release: Effect.void };
         }
 
+        const holdScheduledWake = (decision: HostStartAdmissionDecision) =>
+          scheduledWake && heldSince === undefined
+            ? Effect.logInfo("scheduled-task.host-admission-held", {
+                key: request.key,
+                threadId: request.threadId,
+                reason: decision.admitted ? null : decision.status.reason,
+                wakeAt: decision.admitted
+                  ? null
+                  : DateTime.formatIso(DateTime.makeUnsafe(decision.wakeAtMs)),
+              }).pipe(Effect.as(decision))
+            : Effect.succeed(decision);
+
         if (policy.swapHoldEnabled) {
           if (swapHoldUntilMs !== null && nowMs < swapHoldUntilMs) {
-            return recordHeld(request, "macos_swap_hold", swapHoldUntilMs, nowMs);
+            return yield* holdScheduledWake(
+              recordHeld(request, "macos_swap_hold", swapHoldUntilMs, nowMs),
+            );
           }
           const swapAvg = currentSwapAverage(nowMs);
           if (swapAvg !== null && swapAvg > policy.swapThresholdMiBPerSec) {
             swapHoldUntilMs = nowMs + policy.swapRecheckMs;
-            return recordHeld(request, "macos_swap_hold", swapHoldUntilMs, nowMs);
+            return yield* holdScheduledWake(
+              recordHeld(request, "macos_swap_hold", swapHoldUntilMs, nowMs),
+            );
           }
         }
 
-        if (cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
+        if (!scheduledWake && cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
           return recordHeld(request, "batch_cooldown", cooldownUntilMs, nowMs);
         }
 
@@ -759,10 +782,20 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
         }
 
         heldQueue.delete(request.key);
-        if (batchUsed === 0) batchStartedAtMs = nowMs;
-        batchUsed += 1;
+        if (scheduledWake && heldSince !== undefined) {
+          yield* Effect.logInfo("scheduled-task.host-admission-admitted", {
+            key: request.key,
+            threadId: request.threadId,
+            waitedMs: Math.max(0, nowMs - heldSince),
+          });
+        }
+        // A scheduled wake is not part of a worker batch: it neither fills the cap nor starts a cooldown.
+        if (!scheduledWake) {
+          if (batchUsed === 0) batchStartedAtMs = nowMs;
+          batchUsed += 1;
+        }
         admittedKeys.set(request.key, nowMs);
-        if (batchUsed >= policy.batchCap) {
+        if (!scheduledWake && batchUsed >= policy.batchCap) {
           if (policy.cooldownMs > 0) {
             cooldownUntilMs = nowMs + policy.cooldownMs;
           } else {
@@ -1061,8 +1094,10 @@ export const classifyStartEffect = Effect.fnUntraced(function* (
       .pipe(Effect.orElseSucceed(() => new Map()));
     const userMessage = messages.get(run.userMessageId);
     if (userMessage !== undefined) {
+      if (userMessage.scheduledTaskId !== undefined) {
+        return { kind: "check", key: `run:${runId}`, runId, lane: "scheduled_wake" };
+      }
       if (
-        userMessage.scheduledTaskId !== undefined ||
         userMessage.createdBy === "agent" ||
         userMessage.senderThreadId !== undefined ||
         userMessage.linkedSender !== undefined
