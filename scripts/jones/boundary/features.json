@@ -4,6 +4,21 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "superwhisper-capture",
+      "tests": [
+        "apps/desktop/src/jones/superwhisper/rootResolver.test.ts",
+        "apps/desktop/src/jones/superwhisper/metaParser.test.ts",
+        "apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.test.ts",
+        "apps/desktop/src/jones/superwhisper/ipcMethods.test.ts",
+        "apps/desktop/src/settings/DesktopAppSettings.test.ts",
+        "apps/desktop/src/window/DesktopWindow.test.ts",
+        "apps/web/src/jones/superwhisper/draftRetention.test.ts",
+        "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
+        "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx"
+      ],
+      "scope": "macOS Desktop Superwhisper recording capture in the composer with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, and live completion-time detached dispatch to local or linked environments."
+    },
+    {
       "id": "provider-recovery-deadlines",
       "tests": [
         "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
