@@ -17,7 +17,9 @@ import type {
 
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
+import type { SourceControlCiReader } from "@t3tools/source-control-core/server/driver";
 import {
   PullRequestProviderError,
   type PullRequestProviderFailure,
