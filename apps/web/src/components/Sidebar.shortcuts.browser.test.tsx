@@ -133,6 +133,15 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
+  console.log(
+    "SHORTCUT-DIAGNOSTIC-AFTER-FIRST",
+    JSON.stringify(
+      [...document.querySelectorAll("[data-sidebar-row]")].map(
+        (row) =>
+          `${row.getAttribute("data-sidebar-row")}${row.getAttribute("aria-current") ? "*" : ""}`,
+      ),
+    ),
+  );
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
   await vi
@@ -143,7 +152,10 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
         "SHORTCUT-DIAGNOSTIC",
         JSON.stringify({
           pathname: router.history.location.pathname,
-          rows: document.querySelector('nav[aria-label="Threads"]')?.textContent ?? null,
+          rows: [...document.querySelectorAll("[data-sidebar-row]")].map(
+            (row) =>
+              `${row.getAttribute("data-sidebar-row")}${row.getAttribute("aria-current") ? "*" : ""}`,
+          ),
         }),
       );
       throw error;

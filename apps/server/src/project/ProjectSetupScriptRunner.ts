@@ -1158,7 +1158,7 @@ export const make = Effect.gen(function* () {
       ...(completion ? { completion } : {}),
       commandWritten: Deferred.await(written).pipe(
         Effect.map(() => !commandSkipped),
-        Effect.catch(() => Effect.succeed(false)),
+        Effect.orElseSucceed(() => false),
       ),
     } as const;
   });

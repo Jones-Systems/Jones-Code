@@ -14,6 +14,7 @@ import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { readProjects } from "~/state/entities";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -52,9 +53,11 @@ it("starting without a project moves focus to the newly mounted No project trigg
     extraProjects: [{ id: scratchProjectId, title: "scratch" }],
     scratchWorkspaceRoot: "/workspace/scratch",
   });
-  using _scratchRpc = answerRpc(WS_METHODS.projectsEnsureScratch, () =>
-    Effect.succeed({ projectId: scratchProjectId }),
-  );
+  let ensureScratchCalls = 0;
+  using _scratchRpc = answerRpc(WS_METHODS.projectsEnsureScratch, () => {
+    ensureScratchCalls += 1;
+    return Effect.succeed({ projectId: scratchProjectId });
+  });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -86,6 +89,8 @@ it("starting without a project moves focus to the newly mounted No project trigg
         "DRAFT-HERO-DIAGNOSTIC",
         JSON.stringify({
           pathname: router.history.location.pathname,
+          ensureScratchCalls,
+          projects: readProjects().map((project) => `${project.id}:${project.workspaceRoot}`),
           sessions: Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey).map(
             ([key, session]) => ({
               key,

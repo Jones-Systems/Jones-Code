@@ -503,6 +503,8 @@ describe("sidebar render isolation", () => {
     expect(router.state.location.pathname).toBe("/local/thread-1");
 
     await act(() => selection.clearSelection());
+    // Settle appears under the pointer; before that its status slot takes the click.
+    await userEvent.hover(row(1));
     await userEvent.click(row(1).getByRole("button", { name: "Settle thread", exact: true }));
     expect(settle).toHaveBeenCalledExactlyOnceWith({
       environmentId: settledThread.environmentId,

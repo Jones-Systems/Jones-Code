@@ -618,7 +618,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       });
       assert.deepStrictEqual(planned.patchedDependencies, {
         "node-pty@1.2.0-beta.15": "patches/node-pty@1.2.0-beta.15.patch",
-        "@cursor/sdk@1.5.2": "patches/@cursor__sdk@1.5.2.patch",
+        "@cursor/sdk@1.5.5": "patches/@cursor__sdk@1.5.5.patch",
         "@ff-labs/fff-node@0.11.0": "patches/@ff-labs__fff-node@0.11.0.patch",
       });
       for (const [name, spec] of Object.entries(input.desktopDependencies)) {

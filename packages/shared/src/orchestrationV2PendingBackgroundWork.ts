@@ -291,9 +291,13 @@ export function derivePendingBackgroundWork(input: {
   if (hasActiveRun) {
     return [];
   }
-  // A rewind leaves the thread's pull request watches in place.
-  if (input.latestRun == null || input.latestRun.status === "rolled_back") {
+  if (input.latestRun == null) {
     return mergeDependencyTasks(pullRequestWatchTasks(input.pullRequests), input.dependencies);
+  }
+  // A rewind leaves the thread's pull request watches in place. A result dependency still waits on
+  // the run it was recorded against, so it stays behind the latest-run gate.
+  if (input.latestRun.status === "rolled_back") {
+    return pullRequestWatchTasks(input.pullRequests);
   }
   if (!isLatestRunSettledForBackgroundWait(input.latestRun)) {
     return [];

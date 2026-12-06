@@ -592,8 +592,19 @@ function makeTestAdapter(input: {
                   messages: [],
                   runtimeRequests: [],
                 }),
-          forkThread: () =>
-            unimplemented(input.driver, "forkThread unused in provider switch test"),
+          // This adapter never forks natively. Jones falls back to portable context only when the
+          // adapter proves the source was left unforked, which a stub that does nothing can say.
+          forkThread: ({ sourceProviderThread }) =>
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterForkThreadError({
+                driver: input.driver,
+                providerThreadId: sourceProviderThread.id,
+                ...(sourceProviderThread.nativeThreadRef?.nativeId == null
+                  ? {}
+                  : { unappliedSourceNativeId: sourceProviderThread.nativeThreadRef.nativeId }),
+                cause: "forkThread unused in provider switch test",
+              }),
+            ),
         };
         const managed = yield* ProviderReplayHarness.withReplayThreadPublication(
           sessionInput,

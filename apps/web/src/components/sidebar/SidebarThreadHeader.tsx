@@ -76,8 +76,18 @@ export function SidebarThreadHeader({
 
   return (
     <div className="flex items-center gap-1">
-      <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70">
-        <SearchIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
+      <div
+        className={cn(
+          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-within:bg-sidebar-row-hover focus-within:text-sidebar-foreground focus-within:ring-1 focus-within:ring-inset focus-within:ring-ring/70",
+          // The Jones header buttons leave this field little room. With a query typed, Recent
+          // searches and Clear sit beside the text, so the magnifier makes way and the gaps close
+          // to keep the field itself from collapsing to nothing.
+          isSearching && "gap-1 px-1.5",
+        )}
+      >
+        <SearchIcon
+          className={cn("size-4 shrink-0 text-(--sidebar-icon-color)", isSearching && "hidden")}
+        />
         <SidebarInput
           ref={searchInputRef}
           nativeInput
@@ -105,9 +115,7 @@ export function SidebarThreadHeader({
                 <Button
                   size="icon-micro"
                   variant="ghost-muted"
-                  // The Jones header buttons leave the field about 56px: Recent searches next to Clear
-                  // would squeeze it to nothing, so Clear takes this slot while a query is typed.
-                  className={cn(isSearching && "hidden")}
+                  className="shrink-0"
                   aria-label={gt`Recent searches`}
                 />
               }
