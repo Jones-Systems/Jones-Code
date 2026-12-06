@@ -150,6 +150,7 @@ describe("dispatcher clarification recovery", () => {
         routingRequestId: "original-operation",
         requestId,
         questionId: "rest",
+        responseCapability: "message",
         questions: [{ ...question, multiSelect: false }],
       },
     ]);

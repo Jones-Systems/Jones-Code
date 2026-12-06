@@ -289,11 +289,13 @@ export interface ThreadDetailScreenProps {
   readonly activePendingApproval: PendingApproval | null;
   readonly activePendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly activeApprovalError?: string | undefined;
   readonly activePendingUserInput: PendingUserInput | null;
   readonly userInputPager?: InputRequestPager | null;
   readonly activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer>;
   readonly activePendingUserInputAnswers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;
+  readonly activeUserInputError?: string | undefined;
   readonly connectionStateLabel: EnvironmentConnectionPhase;
   readonly historyControls?: ThreadFeedHistoryControls;
   readonly activeThreadBusy: boolean;
@@ -1222,6 +1224,7 @@ function ThreadDetailBody(
       canOperateThread={props.canOperateThread}
       approval={props.activePendingApproval}
       respondingApprovalId={props.respondingApprovalId}
+      responseError={props.activeApprovalError}
       onRespond={props.onRespondToApproval}
     />
   ) : null;
@@ -2016,6 +2019,7 @@ function ThreadDetailBody(
                               drafts={props.activePendingUserInputDrafts}
                               answers={props.activePendingUserInputAnswers}
                               respondingUserInputId={props.respondingUserInputId}
+                              responseError={props.activeUserInputError}
                               onSelectOption={props.onSelectUserInputOption}
                               onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
                               onSubmit={props.onSubmitUserInput}

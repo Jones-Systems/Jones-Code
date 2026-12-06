@@ -1107,11 +1107,13 @@ function ThreadRouteContent(
         activePendingApproval={requests.activePendingApproval}
         activePendingApprovals={requests.activePendingApprovals}
         respondingApprovalId={requests.respondingApprovalId}
+        activeApprovalError={requests.activeApprovalError}
         activePendingUserInput={requests.activePendingUserInput}
         userInputPager={requests.userInputPager}
         activePendingUserInputDrafts={requests.activePendingUserInputDrafts}
         activePendingUserInputAnswers={requests.activePendingUserInputAnswers}
         respondingUserInputId={requests.respondingUserInputId}
+        activeUserInputError={requests.activeUserInputError}
         connectionStateLabel={routeConnectionState}
         historyControls={historyControls}
         activeThreadBusy={composer.activeThreadBusy}

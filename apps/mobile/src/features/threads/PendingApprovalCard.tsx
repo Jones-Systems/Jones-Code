@@ -1,3 +1,4 @@
+import { Notice } from "../../components/ui/Notice";
 import { Button } from "../../components/ui/Button";
 import type {
   ProviderApprovalDecision,
@@ -23,6 +24,7 @@ export interface PendingApprovalCardProps {
   readonly canOperateThread: boolean;
   readonly approval: PendingApproval;
   readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly responseError?: string | undefined;
   readonly onRespond: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -121,6 +123,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {warning ? (
         <Text className="font-sans text-xs leading-normal text-warning-foreground">{warning}</Text>
       ) : null}
+      {props.responseError ? <Notice message={props.responseError} tone="danger" /> : null}
       <View className="gap-2">
         {options.map((option) => (
           <Button

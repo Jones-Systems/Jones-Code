@@ -3831,6 +3831,7 @@
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts": "hook",
     "apps/server/src/orchestration-v2/LiveStreamBudget.ts": "hook",
     "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx": "hook",
+    "apps/mobile/src/features/threads/PendingApprovalCard.tsx": "hook",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx": "hook",
     "apps/desktop/src/updates/DesktopUpdates.ts": "hook",
     "packages/source-control-core/package.json": "hook",

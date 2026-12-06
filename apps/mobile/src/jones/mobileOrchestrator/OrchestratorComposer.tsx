@@ -984,11 +984,21 @@ export function OrchestratorComposer(props: {
                   : null
           }
           status={clarification.status}
+          structuredWaitReason={
+            offline
+              ? gt("Waiting for connection.")
+              : !canOperate
+                ? gt("This connection cannot submit answers.")
+                : null
+          }
+          structuredSubmitting={clarification.structuredSubmitting}
+          structuredError={clarification.structuredError}
+          structuredRetry={clarification.structuredRetry}
+          onSubmitStructured={clarification.submitStructured}
           onSend={clarification.submit}
           onClose={clarification.close}
           onOpenDispatcher={() => {
-            if (openDirectThread) clarification.suspendForDispatcher();
-            else clarification.close();
+            if (!openDirectThread) clarification.close();
             openDispatcher(dispatcherRef);
           }}
         />
