@@ -282,6 +282,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 182, name: "WorkstreamRoutedUnseen" },
           { id: 183, name: "UserResponseRequestCancellations" },
           { id: 184, name: "WorktreePublish" },
+          { id: 185, name: "AccountRoutingPolicies" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
