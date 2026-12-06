@@ -112,15 +112,18 @@ it.effect("dispatches persisted overdue once tasks once after restart and record
         })),
       );
     }).pipe(
-      Effect.provide(Layer.fresh(serviceLayer)),
       Effect.provide(
-        Logger.layer([
-          Logger.make(({ message }) => {
-            if (Array.isArray(message) && message[0] === "scheduled-task.once-dispatch") {
-              dispatches.push(message[1]);
-            }
-          }),
-        ]),
+        Layer.fresh(serviceLayer).pipe(
+          Layer.provideMerge(
+            Logger.layer([
+              Logger.make(({ message }) => {
+                if (Array.isArray(message) && message[0] === "scheduled-task.once-dispatch") {
+                  dispatches.push(message[1]);
+                }
+              }),
+            ]),
+          ),
+        ),
       ),
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
