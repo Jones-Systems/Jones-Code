@@ -247,15 +247,49 @@ describe("stage-laptop-manual-install", () => {
         ],
         { encoding: "utf8", timeout: 30_000 },
       );
-      expect(JSON.parse(result)).toEqual({
+      const expectedRecovery =
+        stateRecovery === "clone-required" ? "clone-required" : "clone-or-copy";
+      const inspected = JSON.parse(result);
+      // `storage` is the disk-preflight breakdown. Per-volume OS stats
+      // (available bytes, device, path) are host-specific, so only their
+      // shape is asserted; the computed byte totals are exact.
+      const { storage, ...rest } = inspected;
+      expect(rest).toEqual({
         protocol: 1,
         operation: "manual-install",
         status: "ready",
         pendingSettlements: [],
         automaticContinuationRequested: false,
         sourceSha: source,
-        stateRecovery: stateRecovery === "clone-required" ? "clone-required" : "clone-or-copy",
+        stateRecovery: expectedRecovery,
       });
+      expect(storage).toEqual({
+        candidateBytes: expect.any(Number),
+        cloneRequiredBytes: expect.any(Number),
+        copyRequiredBytes: expect.any(Number),
+        headroomBytesPerVolume: expect.any(Number),
+        liveDatabaseBytes: expect.any(Number),
+        requiredBytes: expect.any(Number),
+        stateBytes: expect.any(Number),
+        // Reported only when the plan pins `clone-required`.
+        ...(stateRecovery === "clone-required" ? { stateRecovery: "clone-required" } : {}),
+        volumes: expect.any(Array),
+      });
+      expect(storage.requiredBytes).toBe(
+        stateRecovery === "clone-required" ? storage.cloneRequiredBytes : storage.copyRequiredBytes,
+      );
+      expect(storage.stateBytes).toBe(0);
+      expect(storage.liveDatabaseBytes).toBe(0);
+      expect(storage.headroomBytesPerVolume).toBe(268435456);
+      for (const volume of storage.volumes) {
+        expect(volume).toEqual(
+          expect.objectContaining({
+            availableBytes: expect.any(Number),
+            device: expect.anything(),
+            path: expect.any(String),
+          }),
+        );
+      }
     }
   });
 

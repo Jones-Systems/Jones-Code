@@ -17,6 +17,7 @@ export function OrchestratorRecoveryNotice(props: {
   readonly text: string;
   readonly detail?: string;
   readonly danger?: boolean;
+  readonly heading?: ReactNode;
   readonly actions: ReadonlyArray<RecoveryAction>;
   readonly children?: ReactNode;
   readonly onOpen?: () => void;
@@ -28,40 +29,45 @@ export function OrchestratorRecoveryNotice(props: {
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-3">
       <View className="flex-row items-start gap-2">
-        <Pressable
-          accessibilityRole={props.onOpen || props.text ? "button" : undefined}
-          accessibilityState={!props.onOpen && props.text ? { expanded } : undefined}
-          accessibilityHint={
-            props.onOpen
-              ? gt("Open the clarification")
-              : props.text
-                ? gt("Show or hide the full message")
-                : undefined
-          }
-          className="min-w-0 flex-1 gap-1"
-          onPress={
-            props.onOpen ?? (props.text ? () => setExpanded((current) => !current) : undefined)
-          }
-        >
-          <Text
-            accessibilityLiveRegion="polite"
-            className={
-              props.danger
-                ? "font-t3-medium text-danger-foreground"
-                : "font-t3-medium text-foreground"
+        <View className="min-w-0 flex-1">
+          {props.heading}
+          <Pressable
+            accessibilityRole={props.onOpen || props.text ? "button" : undefined}
+            accessibilityState={!props.onOpen && props.text ? { expanded } : undefined}
+            accessibilityHint={
+              props.onOpen
+                ? gt("Open the clarification")
+                : props.text
+                  ? gt("Show or hide the full message")
+                  : undefined
+            }
+            className="min-w-0 flex-1 gap-1"
+            onPress={
+              props.onOpen ?? (props.text ? () => setExpanded((current) => !current) : undefined)
             }
           >
-            {props.title}
-          </Text>
-          {props.text ? (
-            <Text
-              className="text-sm text-foreground-muted"
-              numberOfLines={expanded ? undefined : 2}
-            >
-              {props.text}
-            </Text>
-          ) : null}
-        </Pressable>
+            {props.heading ? null : (
+              <Text
+                accessibilityLiveRegion="polite"
+                className={
+                  props.danger
+                    ? "font-t3-medium text-danger-foreground"
+                    : "font-t3-medium text-foreground"
+                }
+              >
+                {props.title}
+              </Text>
+            )}
+            {props.text ? (
+              <Text
+                className="text-sm text-foreground-muted"
+                numberOfLines={expanded ? undefined : 2}
+              >
+                {props.text}
+              </Text>
+            ) : null}
+          </Pressable>
+        </View>
         {props.onDismiss ? (
           <Pressable
             accessibilityRole="button"

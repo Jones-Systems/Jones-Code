@@ -48,16 +48,19 @@ vi.mock("react-native", () => ({
     presentationStyle,
     visible,
     onDismiss,
+    onRequestClose,
   }: {
     children: ReactNode;
     presentationStyle: string;
     visible: boolean;
     onDismiss?: () => void;
+    onRequestClose: () => void;
   }) => {
     mocks.dismissSheet = onDismiss;
     return visible ? (
       <section role="dialog" data-presentation={presentationStyle}>
         {children}
+        <button onClick={onRequestClose} aria-label="Simulate system back" />
       </section>
     ) : null;
   },
@@ -634,6 +637,15 @@ describe("Orchestrator answer and dispatcher status", () => {
       expect.objectContaining({ kind: "answer", requestId: "request-id" }),
     );
     expect(saved()).toContainEqual(expect.objectContaining({ kind: "request", requestId: "next" }));
+  });
+
+  it.each(["Close", "Simulate system back"])("closes the answer sheet via %s", async (label) => {
+    await renderStatus();
+    await click("Open the full answer");
+    await click(label);
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).toContain("Answer · VPS dispatcher");
+    expect(mocks.reply).not.toHaveBeenCalled();
   });
 
   const suppliedAnswer =

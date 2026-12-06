@@ -1,0 +1,79 @@
+// @effect-diagnostics nodeBuiltinImport:off - Read-only listing in the main process; removal stays in the preparation process.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
+const HANDLE = /^[a-f0-9]{64}$/;
+const MAX_ENTRIES = 1000;
+const MAX_PLAN_RECORD_BYTES = 32 * 1024 * 1024;
+
+async function entries(directory: string, device: number): Promise<string[] | undefined> {
+  let info;
+  try {
+    info = await NodeFSP.lstat(directory);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw cause;
+  }
+  if (
+    !info.isDirectory() ||
+    info.uid !== process.getuid?.() ||
+    info.dev !== device ||
+    (await NodeFSP.realpath(directory)) !== directory
+  )
+    return undefined;
+  const names = await NodeFSP.readdir(directory);
+  return names.length > MAX_ENTRIES ? undefined : names;
+}
+
+/**
+ * Historical stage handles (legacy, indexed or attempt stages under `artifacts/` and `apps/`) that the bounded sweep may offer to the
+ * reclaim job. A handle named by any install plan journal, current or archived, is left out;
+ * anything unknown offers nothing. The reclaim job's own reference proof decides each removal.
+ */
+export async function listJonesStageSweepHandles(updatesRoot: string): Promise<string[]> {
+  const root = NodePath.resolve(updatesRoot);
+  const info = await NodeFSP.lstat(root);
+  if (!info.isDirectory() || info.uid !== process.getuid?.()) return [];
+  const handles = new Set<string>();
+  for (const kind of ["artifacts", "apps"]) {
+    const stageRoot = NodePath.join(root, kind);
+    const names = await entries(stageRoot, info.dev);
+    if (names === undefined) return [];
+    // Legacy stages are handle-named directories at the staging root.
+    for (const name of names) if (HANDLE.test(name)) handles.add(name);
+    // Published stages are indexed as `completed/<handle>.json`.
+    const completed = await entries(NodePath.join(stageRoot, "completed"), info.dev);
+    if (completed === undefined) return [];
+    for (const name of completed) {
+      const handle = name.endsWith(".json") ? name.slice(0, -5) : "";
+      if (HANDLE.test(handle)) handles.add(handle);
+    }
+    // Unindexed attempts hold one handle-named stage each.
+    const attempts = NodePath.join(stageRoot, "attempts");
+    const attemptNames = await entries(attempts, info.dev);
+    if (attemptNames === undefined) return [];
+    for (const attempt of attemptNames) {
+      const inner = await entries(NodePath.join(attempts, attempt), info.dev);
+      if (inner === undefined) return [];
+      for (const name of inner) if (HANDLE.test(name)) handles.add(name);
+    }
+  }
+  if (handles.size === 0) return [];
+  const plans = NodePath.join(NodePath.dirname(root), "jones-install-plan");
+  const journals = await entries(plans, info.dev);
+  if (journals === undefined) return [];
+  for (const journal of journals) {
+    const directory = NodePath.join(plans, journal);
+    const names = await entries(directory, info.dev);
+    if (names === undefined) return [];
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const file = NodePath.join(directory, name);
+      const record = await NodeFSP.lstat(file);
+      if (!record.isFile() || record.size > MAX_PLAN_RECORD_BYTES) return [];
+      const raw = await NodeFSP.readFile(file, "utf8");
+      for (const handle of handles) if (raw.includes(handle)) handles.delete(handle);
+    }
+  }
+  return [...handles].toSorted();
+}

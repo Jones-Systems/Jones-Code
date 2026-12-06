@@ -1237,6 +1237,45 @@ describe("reclaimJonesStagePayload", () => {
   });
 
   it.each([
+    ["a later install superseded it", "b".repeat(64), undefined, "reclaimed"],
+    ["it is the active generation", "a".repeat(64), undefined, "referenced"],
+    ["its recovery reserve cleanup is held", "b".repeat(64), "held", "referenced"],
+    ["the active manifest is unreadable", null, undefined, "referenced"],
+  ] as const)(
+    "releases a launched manual receipt's stage only when %s",
+    async (_label, generation, cleanup, status) => {
+      const root = await updatesRoot(true);
+      const old = await completedStage(root, replaced);
+      const transactionId = "a".repeat(64);
+      const runtime = NodePath.dirname(root);
+      const directory = NodePath.join(runtime, "jones-manual-installs", transactionId);
+      await NodeFSP.mkdir(directory, { recursive: true });
+      await NodeFSP.writeFile(
+        NodePath.join(directory, "receipt.json"),
+        JSON.stringify({
+          protocol: 1,
+          operation: "manual-install",
+          transactionId,
+          phase: "launched",
+          candidate: { stagedHandle: replaced },
+          ...(cleanup === undefined ? {} : { recoveryReserveCleanup: cleanup }),
+        }),
+      );
+      await NodeFSP.writeFile(
+        NodePath.join(runtime, "jones-active-install.json"),
+        generation === null
+          ? "{"
+          : JSON.stringify({ generation, transactionId: `manual-${generation}` }),
+      );
+      const result = await reclaimJonesStagePayload(root, replaced);
+      expect(result.status).toBe(status);
+      expect(await exists(old.appAttempt)).toBe(status !== "reclaimed");
+      // The receipt is install lineage and always stays.
+      expect(await exists(NodePath.join(directory, "receipt.json"))).toBe(true);
+    },
+  );
+
+  it.each([
     ["a selection", "staging", "selection.json"],
     ["an attempt selection", "attempt-selections", "attempt.json"],
     ["a server runtime selection", "selections", "runtime.json"],
