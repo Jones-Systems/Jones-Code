@@ -45,6 +45,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
+import type { ClaudeAuthReadiness } from "../jones/provider/claudeAuthReadiness.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
@@ -691,6 +692,8 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
   scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
   resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
+  /** Jones: a turn's definitive authentication failure outranks credentials the probe can only see exist. */
+  resolveAuthFailure?: ClaudeAuthReadiness["activeFailure"],
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -850,7 +853,29 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     resolvedEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
-  if (!customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated") {
+  const signedOut = !customApiEndpoint && claudeAuthStatus(capabilities) === "unauthenticated";
+  const authFailure = resolveAuthFailure
+    ? yield* resolveAuthFailure({ ...capabilities, signedOut })
+    : undefined;
+  if (!signedOut && authFailure !== undefined) {
+    return buildServerProvider({
+      presentation: CLAUDE_PRESENTATION,
+      enabled: claudeSettings.enabled,
+      checkedAt,
+      models,
+      updateRequiredModels,
+      slashCommands: dedupedSlashCommands,
+      skills,
+      probe: {
+        installed: true,
+        version: parsedVersion,
+        status: "error",
+        auth: { status: "unauthenticated" },
+        message: authFailure.message,
+      },
+    });
+  }
+  if (signedOut) {
     const path = yield* Path.Path;
     const configDir = (yield* makeClaudeEnvironment(claudeSettings, resolvedEnvironment))
       .CLAUDE_CONFIG_DIR;

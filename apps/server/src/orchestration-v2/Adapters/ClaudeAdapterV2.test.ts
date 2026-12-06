@@ -5,6 +5,8 @@ import {
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import { isTransientPrePromptStartRefusal } from "@t3tools/provider-core/server/jones/startRefusal";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
+import type { ClaudeTurnAuthOutcome } from "../../jones/provider/claudeAuthReadiness.ts";
+import { CLAUDE_OFFER_UNANSWERED_MESSAGE } from "../../jones/provider/claudeSilenceWatch.ts";
 import {
   NativeSessionIdentityRejected,
   RequiredNativeSession,
@@ -4336,6 +4338,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     readonly initialAccount?: ClaudeSdk.AccountInfo;
     readonly reinitializeAccount?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["reinitializeAccount"];
     readonly readUsage?: ClaudeAdapterV2.ClaudeAgentSdkQuerySession["readUsage"];
+    readonly authReadiness?: ClaudeAdapterV2.ClaudeAdapterV2Options["authReadiness"];
   }) =>
     Effect.gen(function* () {
       const eventScope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
@@ -4406,6 +4409,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         idAllocator,
         ...(options?.onSessionInit ? { onSessionInit: options.onSessionInit } : {}),
         ...(options?.routeModelCatalog ? { routeModelCatalog: options.routeModelCatalog } : {}),
+        ...(options?.authReadiness ? { authReadiness: options.authReadiness } : {}),
         continuationRequests: {
           offer: (request) =>
             Effect.sync(() => {
@@ -11592,6 +11596,175 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     ),
   );
+
+  describe("reporting how a turn ended to the instance's readiness", () => {
+    const authProviders = Layer.mergeAll(
+      IdAllocator.layer,
+      McpProviderSessions.layer,
+      NodeServices.layer,
+      NodeCrypto.layer,
+    );
+    // Runs one turn to its terminal and returns what the adapter told the readiness.
+    const reportsForTurn = Effect.fnUntraced(function* (
+      name: string,
+      frames: ReadonlyArray<SDKMessage>,
+    ) {
+      const reports: Array<ClaudeTurnAuthOutcome> = [];
+      const harness = yield* makeWakeHarnessWithOptions({
+        authReadiness: {
+          report: (outcome) =>
+            Effect.sync(() => {
+              reports.push(outcome);
+            }),
+        },
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make(`attempt-claude-auth-readiness-${name}`),
+          text: "Continue.",
+          attachments: [],
+        }),
+      );
+      yield* Queue.offerAll(harness.sdkMessages, frames);
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      return { reports, terminal };
+    });
+
+    it.effect("reports a turn that ended on an expired login", () =>
+      Effect.gen(function* () {
+        const { reports, terminal } = yield* reportsForTurn("expired", [
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000a01",
+            error: "authentication_failed",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a02",
+            result: "API Error: 401 Credentials expired.",
+            terminalReason: "api_error",
+          }),
+        ]);
+        assert.equal(terminal.status, "failed");
+        assert.lengthOf(reports, 1);
+        const [report] = reports;
+        assert.equal(report?._tag, "failed");
+        if (report?._tag !== "failed" || terminal.status !== "failed") return;
+        // The readiness shows what the turn showed: the same sign-in guidance.
+        assert.equal(report.message, terminal.failure.message);
+        assert.include(report.message, "run `claude auth login`");
+      }).pipe(Effect.provide(authProviders)),
+    );
+
+    it.effect("reports a turn that ended on a 401 status", () =>
+      Effect.gen(function* () {
+        const { reports } = yield* reportsForTurn("status-401", [
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000a03",
+            error: "authentication_failed",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a04",
+            result: "Invalid API key · Please run /login",
+            isError: true,
+            apiErrorStatus: 401,
+            terminalReason: "api_error",
+          }),
+        ]);
+        assert.deepEqual(
+          reports.map((report) => report._tag),
+          ["failed"],
+        );
+      }).pipe(Effect.provide(authProviders)),
+    );
+
+    it.effect.each([
+      {
+        case: "a 403 the login cannot fix",
+        frames: [
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000a05",
+            error: "authentication_failed",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a06",
+            result: "API Error: 403 Your organization does not have access to this model.",
+            isError: true,
+            apiErrorStatus: 403,
+            terminalReason: "api_error",
+          }),
+        ],
+      },
+      {
+        case: "an overloaded API",
+        frames: [
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000a07",
+            error: "server_error",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a08",
+            result: "API Error: 529 Overloaded.",
+            isError: true,
+            apiErrorStatus: 529,
+            terminalReason: "api_error",
+          }),
+        ],
+      },
+      {
+        case: "a rate limit",
+        frames: [
+          makeAssistantErrorFrame({
+            uuid: "00000000-0000-4000-8000-000000000a09",
+            error: "rate_limit",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a0a",
+            result: "API Error: 429 Rate limited.",
+            isError: true,
+            apiErrorStatus: 429,
+            terminalReason: "api_error",
+          }),
+        ],
+      },
+      {
+        case: "an ordinary turn error",
+        frames: [
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a0b",
+            result: "",
+            subtype: "error_during_execution",
+            isError: true,
+            errors: ["Tool crashed."],
+          }),
+        ],
+      },
+    ])("tells the readiness nothing for $case", ({ case: name, frames }) =>
+      Effect.gen(function* () {
+        const { reports, terminal } = yield* reportsForTurn(name.replaceAll(" ", "-"), frames);
+        assert.equal(terminal.status, "failed");
+        assert.deepEqual(reports, []);
+      }).pipe(Effect.provide(authProviders)),
+    );
+
+    it.effect("reports a turn the model answered as proof the credentials work", () =>
+      Effect.gen(function* () {
+        const { reports, terminal } = yield* reportsForTurn("answered", [
+          makeAssistantTextFrame({
+            uuid: "00000000-0000-4000-8000-000000000a0c",
+            text: "Done.",
+          }),
+          makeResultFrame({
+            uuid: "00000000-0000-4000-8000-000000000a0d",
+            result: "Done.",
+          }),
+        ]);
+        assert.equal(terminal.status, "completed");
+        assert.deepEqual(reports, [{ _tag: "verified" }]);
+      }).pipe(Effect.provide(authProviders)),
+    );
+  });
 
   const lastProviderTurn = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) => {
     const event = events.findLast((candidate) => candidate.type === "provider_turn.updated");
@@ -20501,6 +20674,185 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         assert.equal(harness.terminalEvents()[0]?.status, "completed");
       }).pipe(Effect.provide(providers)),
     );
+
+    describe("pre-progress silence", () => {
+      const requestingFrame = (harness: WakeHarness) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "system",
+            subtype: "status",
+            status: "requesting",
+            uuid: `00000000-0000-4000-8000-0000000009${String(frameOrdinal++).padStart(2, "0")}`,
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+      const startedFrame = (harness: WakeHarness) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "command_lifecycle",
+            command_uuid: harness.promptUuid(0),
+            state: "started",
+            uuid: `00000000-0000-4000-8000-0000000009${String(frameOrdinal++).padStart(2, "0")}`,
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+      const progressFrame = (harness: WakeHarness) =>
+        harness.offerAndWait(
+          claudeSdkFrame({
+            type: "stream_event",
+            event: { type: "message_start", message: { id: `msg_progress_${frameOrdinal}` } },
+            parent_tool_use_id: null,
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: `00000000-0000-4000-8000-0000000009${String(frameOrdinal++).padStart(2, "0")}`,
+          }),
+        );
+      // Waits out `wait` of the clock in steps no longer than the budget, so a watch that was not
+      // restarted would have fired.
+      const failedAfter = Effect.fnUntraced(function* (harness: WakeHarness) {
+        yield* yieldTicks(50);
+        yield* TestClock.adjust("1 minute");
+        yield* harness.awaitTerminal(1);
+        const [terminal] = harness.terminalEvents();
+        assert.equal(terminal?.status, "failed");
+        if (terminal?.status !== "failed") throw new Error("Expected a failed terminal.");
+        return terminal.failure;
+      });
+
+      it.effect("fails a turn whose prompt offer never returns", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarnessWithOptions({ offer: () => Effect.never });
+          const starting = yield* startOfferedTurn(harness, "hung-offer").pipe(Effect.forkChild);
+          yield* harness.until(() => harness.offeredMessages.length === 1);
+
+          yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 1);
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0, "failed before the budget passed");
+          assert.isUndefined(starting.pollUnsafe(), "the start returned before the budget passed");
+
+          yield* TestClock.adjust(1);
+          const failure = yield* failedAfter(harness);
+          assert.equal(failure.code, "claude_request_unanswered");
+          assert.equal(failure.retryable, false);
+          assert.equal(failure.message, CLAUDE_OFFER_UNANSWERED_MESSAGE);
+          // The start itself returns once the hung offer is abandoned.
+          yield* Fiber.join(starting);
+          assert.lengthOf(unansweredFailures(harness), 1);
+        }).pipe(Effect.provide(providers)),
+      );
+
+      it.effect("keeps an offer that returns in time out of the failure path", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarnessWithOptions({
+            offer: () => Effect.sleep(PROVIDER_RETRY_BUDGET_MS - 60_000),
+          });
+          const starting = yield* startOfferedTurn(harness, "slow-offer").pipe(Effect.forkChild);
+          yield* harness.until(() => harness.offeredMessages.length === 1);
+          yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 60_000);
+          yield* Fiber.join(starting);
+          yield* progressFrame(harness);
+          yield* TestClock.adjust("1 hour");
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0);
+        }).pipe(Effect.provide(providers)),
+      );
+
+      it.effect("is not ended by the prompt echoed back or by an ordinary status frame", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          yield* startOfferedTurn(harness, "echo");
+          yield* startedFrame(harness);
+          yield* TestClock.adjust("5 minutes");
+          yield* yieldTicks(50);
+          // The CLI echoes the prompt it was given back as a root user frame.
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "user",
+              parent_tool_use_id: null,
+              isReplay: true,
+              message: { role: "user", content: [{ type: "text", text: "start again" }] },
+              uuid: harness.promptUuid(0),
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          yield* TestClock.adjust("5 minutes");
+          yield* yieldTicks(50);
+          yield* harness.offerAndWait(
+            claudeSdkFrame({
+              type: "system",
+              subtype: "status",
+              status: null,
+              permissionMode: "default",
+              uuid: "00000000-0000-4000-8000-000000000990",
+              session_id: WAKE_NATIVE_SESSION,
+            }),
+          );
+          assert.lengthOf(harness.terminalEvents(), 0);
+
+          yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 1);
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0, "failed before the budget passed");
+          yield* TestClock.adjust(1);
+          const failure = yield* failedAfter(harness);
+          assert.equal(failure.code, "claude_request_unanswered");
+          assert.include(failure.message, "sent nothing for 10 minutes");
+        }).pipe(Effect.provide(providers)),
+      );
+
+      it.effect("stops restarting the budget for repeated requests once the ceiling passes", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          yield* startOfferedTurn(harness, "ceiling");
+          yield* startedFrame(harness);
+          // A gateway that keeps accepting requests and never answers: a request every nine minutes.
+          for (let request = 0; request < 3; request++) {
+            yield* TestClock.adjust("9 minutes");
+            yield* yieldTicks(50);
+            yield* requestingFrame(harness);
+          }
+          assert.lengthOf(harness.terminalEvents(), 0, "failed inside the ceiling");
+
+          // 27 minutes in: the next request restarts a budget that the ceiling cuts to three minutes.
+          yield* TestClock.adjust(179_000);
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0, "failed before the ceiling");
+          yield* TestClock.adjust(1_000);
+          const failure = yield* failedAfter(harness);
+          assert.equal(failure.code, "claude_request_unanswered");
+          assert.include(failure.message, "no progress for 30 minutes");
+        }).pipe(Effect.provide(providers)),
+      );
+
+      it.effect("lets a slow response keep going: real progress ends the stretch", () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarness;
+          yield* startOfferedTurn(harness, "slow-response");
+          yield* startedFrame(harness);
+          for (let request = 0; request < 3; request++) {
+            yield* TestClock.adjust("9 minutes");
+            yield* yieldTicks(50);
+            yield* requestingFrame(harness);
+          }
+          // Twenty-seven silent minutes, then the response starts streaming.
+          yield* progressFrame(harness);
+          // A tool runs for longer than the ceiling, and its next request starts a fresh stretch.
+          yield* TestClock.adjust("45 minutes");
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0, "a running turn was failed as silence");
+          yield* requestingFrame(harness);
+          for (let request = 0; request < 3; request++) {
+            yield* TestClock.adjust("9 minutes");
+            yield* yieldTicks(50);
+            yield* requestingFrame(harness);
+          }
+          assert.lengthOf(harness.terminalEvents(), 0, "a second stretch inherited the first");
+          yield* progressFrame(harness);
+          yield* TestClock.adjust("1 hour");
+          yield* yieldTicks(50);
+          assert.lengthOf(harness.terminalEvents(), 0);
+          assert.lengthOf(unansweredFailures(harness), 0);
+        }).pipe(Effect.provide(providers)),
+      );
+    });
   });
 
   // regression: #17531 a mod that holds a tool behind a focused pane must fail the turn, not hang it
