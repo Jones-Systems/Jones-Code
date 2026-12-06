@@ -207,6 +207,15 @@ evidence live beside the [operation ledger](../../apps/server/src/jones/updates/
 so older receipt readers and historical `reconciliation.state` retain their
 meaning. A rolled-back trial and an unknown handoff are not no-effect evidence.
 
+A trial child that another server's ownership refuses (`state-dir-owned`, exit 78)
+exits before it opens any state, so it is a pre-trial failure too. The launcher
+records the attempt as failed, writes an `ownership` cause, keeps the snapshot,
+and resumes the previous server once the other owner leaves; it never restores.
+Reconcile settles it by the evidence rules below, and refuses while the snapshot
+directory holds a trial, retained-state, trial-end or restore marker. The receipt
+keeps the `launcher-restarted` evidence schema, so the cause names the refusal.
+`intervening-writer` is not settleable: another writer's state stays held.
+
 For a proved pre-trial failure, launcher recovery records the failed outcome,
 removes only its owned pre-trial recovery payload, publishes settlement, then
 records native failure. Interrupted recovery repeats these steps idempotently

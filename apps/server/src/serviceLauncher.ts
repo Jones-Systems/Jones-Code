@@ -51,7 +51,10 @@ import {
   type StagedQualifiedRuntime,
 } from "./jones/cloud/qualifiedRuntime.ts";
 
-import { withStoppedServerOwnership } from "./jones/cloud/stoppedServerOwnership.ts";
+import {
+  StateDirOwnedError,
+  withStoppedServerOwnership,
+} from "./jones/cloud/stoppedServerOwnership.ts";
 import {
   assertQualifiedTrialBinding,
   readJonesStartupGateProtocol,
@@ -168,6 +171,8 @@ const LOCK_ATTEMPTS = 240;
 // Match contracts' SERVER_EXIT_CODE_STATE_DIR_OWNED without depending on Effect.
 const STATE_DIR_OWNED_EXIT_CODE = 78;
 const STATE_DIR_OWNER_POLL_MS = 30_000;
+// Reason recorded when an Install's trial child was refused by another server's ownership.
+const STATE_DIR_OWNED_REASON = "state-dir-owned";
 // The server abandons a launcher exchange after 30 seconds (serviceLauncherClient).
 // Past this fence, measured from message receipt, a qualified Install is not
 // accepted and a qualified pointer is not committed. The margin covers the
@@ -2377,8 +2382,18 @@ export class Launcher {
     if (isInterveningWriterHold(update)) {
       const blocker = await this.#heldRecoveryBlocker(version, paths.entryPath);
       if (this.#stopRequested) return;
+      if (blocker?.kind === "owned") {
+        // Another server holds the home, so the readback cannot run. That is not a verdict on
+        // compatibility: wait for the owner to leave, then check again before serving.
+        this.#releaseServing();
+        this.#log(
+          "[service-launcher] Another T3 Code server owns this T3 home. Qualified recovery checks compatibility once it stops.\n",
+        );
+        this.#pollStateDirOwner();
+        return;
+      }
       if (blocker !== undefined) {
-        this.#idleWithRecoveryHeld(blocker);
+        this.#idleWithRecoveryHeld(blocker.reason);
         return;
       }
     }
@@ -3390,20 +3405,34 @@ export class Launcher {
     throw new Error(`Active child exited unexpectedly (${String(code ?? signal ?? "unknown")}).`);
   }
 
-  // Qualified refusal retains its backup and operation evidence; ordinary refusal
-  // can discard its unused trial backup before polling for the external owner to leave.
+  /**
+   * Another server owns the home. Every retained record waits for it, then resumes the selected
+   * version; `#startChild` still gates an `intervening-writer` hold on its compatibility readback.
+   * A qualified refusal keeps its snapshot as a failed attempt.
+   */
   async #idleWhileStateDirOwned(): Promise<void> {
     this.#clearTimer();
     const pending = this.#state.update;
-    const qualifiedOwner = this.#state.update?.qualified !== undefined;
     if (pending?.status === "pending") {
       if (pending.qualified !== undefined) {
+        // The trial child exited before taking the state, so the previous server owns it again
+        // once the other server leaves. Reconcile settles this failure; it is never rolled back.
         await this.#selectState({
           ...this.#state,
           activeVersion: pending.fromVersion,
-          update: terminalUpdate({ pending, status: "failed", reason: "state-dir-owned" }),
+          update: terminalUpdate({ pending, status: "failed", reason: STATE_DIR_OWNED_REASON }),
         });
         await this.#retainDigestTimings(this.#state.update);
+        await this.#recordPretrialCause(
+          pending,
+          "ownership",
+          Object.assign(
+            new Error("state-dir-owned: Another server held this home at trial start."),
+            {
+              code: STATE_DIR_OWNED_REASON,
+            },
+          ),
+        );
       } else {
         const discarded = await discardDatabaseBackup(this.#baseDir, pending.id).then(
           () => true,
@@ -3414,24 +3443,20 @@ export class Launcher {
           activeVersion: pending.fromVersion,
           update: discarded
             ? { ...pending, phase: "accepted" }
-            : terminalUpdate({ pending, status: "failed", reason: "state-dir-owned" }),
+            : terminalUpdate({ pending, status: "failed", reason: STATE_DIR_OWNED_REASON }),
         };
         await this.#selectState(next);
         if (!discarded) await this.#repointServiceUnit(next.activeVersion);
       }
     }
     this.#releaseServing();
-    if (qualifiedOwner) {
-      // A foreign writer invalidates the qualified pair's recovery assumptions; only explicit recovery may retry it.
-      this.#timer = setInterval(() => {}, 2_147_483_647);
-      this.#log(
-        "[service-launcher] Another T3 Code server owns this T3 home. Qualified recovery remains held.\n",
-      );
-      return;
-    }
     this.#log(
       "[service-launcher] Another T3 Code server owns this T3 home. This service starts again once it stops.\n",
     );
+    this.#pollStateDirOwner();
+  }
+
+  #pollStateDirOwner(): void {
     this.#stateDirFreeProbes = 0;
     // The interval also keeps Node alive: signal listeners alone do not.
     this.#timer = setInterval(
@@ -3484,7 +3509,14 @@ export class Launcher {
     return undefined;
   }
 
-  async #heldRecoveryBlocker(version: string, executable: string): Promise<string | undefined> {
+  /** Why a held restart may not serve yet: another server owns the home, or the readback refused. */
+  async #heldRecoveryBlocker(
+    version: string,
+    executable: string,
+  ): Promise<
+    { readonly kind: "owned" } | { readonly kind: "blocked"; readonly reason: string } | undefined
+  > {
+    const blocked = (reason: string) => ({ kind: "blocked" as const, reason });
     try {
       return await withStoppedServerOwnership(this.#baseDir, async () => {
         const { code, stdout } = await runRuntimeServicePreflight(
@@ -3494,13 +3526,18 @@ export class Launcher {
         );
         const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
         if (result?.version === version) {
-          if (result.status === "blocked") return result.reason;
+          if (result.status === "blocked") return blocked(result.reason);
           if (code === 0 && result.migrationPlan !== undefined) return undefined;
         }
-        return `t3@${version} did not confirm compatibility with the live migration ledgers.`;
+        return blocked(
+          `t3@${version} did not confirm compatibility with the live migration ledgers.`,
+        );
       });
-    } catch {
-      return `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`;
+    } catch (cause) {
+      if (cause instanceof StateDirOwnedError) return { kind: "owned" };
+      return blocked(
+        `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`,
+      );
     }
   }
 
