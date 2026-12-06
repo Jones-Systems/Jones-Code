@@ -167,4 +167,21 @@ describe("logical project presentation order", () => {
     ).toEqual([keys[0], "offline", keys[1]]);
     expect(mergeVisibleOrder(["offline"], keys)).toEqual(["offline", ...keys]);
   });
+  it("honors saved order for pinned projects in updated_at mode while keeping unpinned activity order", () => {
+    const items = groups([
+      project("A", "local", { pinnedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" }),
+      project("B", "local", { pinnedAt: "2026-01-02T00:00:00Z", updatedAt: "2026-03-01T00:00:00Z" }),
+      project("C", "local", { updatedAt: "2026-01-10T00:00:00Z" }),
+      project("D", "local", { updatedAt: "2026-02-10T00:00:00Z" }),
+    ]);
+    expect(
+      names(
+        ordered(
+          items,
+          ["github.com/example/A", "github.com/example/B", "github.com/example/C"],
+          "updated_at",
+        ),
+      ),
+    ).toEqual(["A", "B", "D", "C"]);
+  });
 });

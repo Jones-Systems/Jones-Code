@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   openPersonalWorkstreams,
   personalThreadKey,
@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import {
   Dialog,
   DialogDescription,
@@ -17,6 +18,7 @@ import {
 } from "../../components/ui/dialog";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { showPersonalFailure } from "./personalNotifications";
 import { assignPersonalThreads } from "./personalThreadAssignmentMenu";
 
@@ -35,6 +37,11 @@ export function WorkstreamPicker({
 }) {
   const gt = useGT();
   const state = useAtomValue(controller.state);
+  const projectGroups = useSidebarProjectGroups();
+  const projectByKey = useMemo(
+    () => new Map(projectGroups.map((group) => [group.projectKey, group])),
+    [projectGroups],
+  );
   const threads = [thread, ...additionalThreads];
   const bulk = threads.length > 1;
   const canAssign = () => canOperate() && threads.every((item) => controller.canAssign(item));
@@ -118,16 +125,25 @@ export function WorkstreamPicker({
         <div className="grid gap-1 py-3">
           {openPersonalWorkstreams(state)
             .filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-            .map((item) => (
-              <Button
-                key={item.id}
-                variant="ghost"
-                disabled={busy || !canAssign()}
-                onClick={() => void choose(item.id)}
-              >
-                {item.name}
-              </Button>
-            ))}
+            .map((item) => {
+              const iconProject = item.nameIcon?.projectKey
+                ? projectByKey.get(item.nameIcon.projectKey)
+                : undefined;
+              return (
+                <Button
+                  key={item.id}
+                  variant="ghost"
+                  className="justify-start gap-2"
+                  disabled={busy || !canAssign()}
+                  onClick={() => void choose(item.id)}
+                >
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                  ) : null}
+                  <span className="truncate">{item.name}</span>
+                </Button>
+              );
+            })}
           <Button variant="ghost" disabled={busy || !canAssign()} onClick={() => void choose(null)}>
             {!bulk && historicalWorkstream ? "Remove saved Workstream" : "Unassigned"}
           </Button>

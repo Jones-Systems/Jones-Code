@@ -1,8 +1,9 @@
 import { LayersIcon } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { openPersonalWorkstreams } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ComposerControl } from "../../components/chat/ComposerControl";
 import {
   Menu,
@@ -12,6 +13,7 @@ import {
   MenuTrigger,
 } from "../../components/ui/menu";
 import { Separator } from "../../components/ui/separator";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { availableComposerWorkstreams } from "./newThreadWorkstream";
 
@@ -31,6 +33,11 @@ export function NewThreadWorkstreamPicker({
   showContextDivider?: boolean;
 }) {
   const { state } = usePersonalWorkstreams();
+  const projectGroups = useSidebarProjectGroups();
+  const projectByKey = useMemo(
+    () => new Map(projectGroups.map((group) => [group.projectKey, group])),
+    [projectGroups],
+  );
   const [menuOpenedAt, setMenuOpenedAt] = useState(Date.now);
   const environment = state.environments.find((entry) => entry.environmentId === environmentId);
   const canAssign = environment?.confirmed === true && environment.status === "ready";
@@ -40,6 +47,9 @@ export function NewThreadWorkstreamPicker({
   if (!canAssign && value === null) return null;
 
   const selected = state.workstreams.find(({ id }) => id === value);
+  const selectedIconProject = selected?.nameIcon?.projectKey
+    ? projectByKey.get(selected.nameIcon.projectKey)
+    : undefined;
   const label = selected?.name ?? (value === null ? "Workstream" : "Unavailable Workstream");
   return (
     <div className="flex min-w-0 max-w-[38%] flex-initial items-center gap-1">
@@ -58,7 +68,11 @@ export function NewThreadWorkstreamPicker({
           disabled={disabled}
           data-composer-context-control
         >
-          <LayersIcon aria-hidden />
+          {selectedIconProject ? (
+            <ProjectFavicon project={selectedIconProject} className="size-3.5 shrink-0" />
+          ) : (
+            <LayersIcon aria-hidden />
+          )}
           <ComposerContextLabel>{label}</ComposerContextLabel>
         </MenuTrigger>
         <MenuPopup align="start">
@@ -69,11 +83,21 @@ export function NewThreadWorkstreamPicker({
             <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
               No Workstream
             </MenuRadioItem>
-            {options.map(({ id, name }) => (
-              <MenuRadioItem key={id} value={id} closeOnClick>
-                {name}
-              </MenuRadioItem>
-            ))}
+            {options.map((workstream) => {
+              const iconProject = workstream.nameIcon?.projectKey
+                ? projectByKey.get(workstream.nameIcon.projectKey)
+                : undefined;
+              return (
+                <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {iconProject ? (
+                      <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                    ) : null}
+                    <span className="truncate">{workstream.name}</span>
+                  </span>
+                </MenuRadioItem>
+              );
+            })}
           </MenuRadioGroup>
         </MenuPopup>
       </Menu>

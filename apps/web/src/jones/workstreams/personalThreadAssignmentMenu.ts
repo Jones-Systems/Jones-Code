@@ -95,8 +95,9 @@ export function personalThreadAssignmentMenu(input: {
   additionalThreads?: readonly AssignableThread[];
   canOperate: () => boolean;
   openPicker: () => void;
+  iconImagesByProjectKey?: ReadonlyMap<string, string>;
 }) {
-  const { controller, state, thread, canOperate, openPicker } = input;
+  const { controller, state, thread, canOperate, openPicker, iconImagesByProjectKey } = input;
   const threads = [thread, ...(input.additionalThreads ?? [])];
   const canAssign = () => canOperate() && threads.every((item) => controller.canAssign(item));
   const disabled = !canAssign();
@@ -115,12 +116,17 @@ export function personalThreadAssignmentMenu(input: {
       label: "Search or create Workstream…",
       disabled,
     },
-    ...workstreams.map((item) => ({
-      id: `assign-workstream:group:${item.id}` as const,
-      label: item.name,
-      checked: visibleIds.every((id) => id === item.id),
-      disabled,
-    })),
+    ...workstreams.map((item) => {
+      const projectKey = item.nameIcon?.projectKey;
+      const iconImage = projectKey ? iconImagesByProjectKey?.get(projectKey) : undefined;
+      return {
+        id: `assign-workstream:group:${item.id}` as const,
+        label: item.name,
+        checked: visibleIds.every((id) => id === item.id),
+        disabled,
+        ...(iconImage ? { iconImage } : {}),
+      };
+    }),
     {
       id: "assign-workstream:remove",
       label:

@@ -9,12 +9,15 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readThreadShell } from "../../state/entities";
 import { ensureEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { personalWorkstreamsController as controller } from "../../state/workstreamsPersonal";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { projectWorkstreamSnoozes } from "./personalSnooze";
 import { personalThreadAssignmentMenu } from "./personalThreadAssignmentMenu";
+import { resolveWorkstreamMenuIconImages } from "./workstreamContextMenuIcons";
 import { WorkstreamPicker } from "./WorkstreamPicker";
 
 export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) {
   const [pickerThread, setPickerThread] = useState<PersonalThreadRef | null>(null);
+  const projectGroups = useSidebarProjectGroups();
 
   const onContextMenu = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.defaultPrevented || thread === null) return;
@@ -42,12 +45,17 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
         utcMinute: now.toISOString().slice(0, 16),
         wakeClockMs: now.getTime(),
       });
+      const iconImagesByProjectKey = await resolveWorkstreamMenuIconImages(
+        visibleState.workstreams,
+        projectGroups,
+      );
       const assignment = personalThreadAssignmentMenu({
         controller,
         state: visibleState,
         thread: readThreadShell({ environmentId, threadId }) ?? thread,
         canOperate: () => readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
         openPicker: () => setPickerThread(thread),
+        iconImagesByProjectKey,
       });
       const action = await api.contextMenu.show(
         [
