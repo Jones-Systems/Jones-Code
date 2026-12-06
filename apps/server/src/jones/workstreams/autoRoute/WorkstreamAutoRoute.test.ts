@@ -35,6 +35,7 @@ import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSno
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import autoRouteMigration from "../../persistence/Migrations/158_JonesWorkstreamAutoRoute.ts";
+import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import * as Personal from "../personal/service.ts";
 import * as AutoRoute from "./WorkstreamAutoRoute.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -72,6 +73,7 @@ const makeFixture = () => {
       yield* nameIconMigration;
       yield* fleetMigration;
       yield* autoRouteMigration;
+      yield* routedUnseenMigration;
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const base = Personal.layer.pipe(
@@ -218,6 +220,23 @@ it.effect("assigns a clear match, marks it automatic, and stores no prompt text"
       const [before, after] = yield* Fiber.join(updates);
       assert.strictEqual(after?.sequence, before!.sequence + 1);
       assert.deepStrictEqual(after?.autoAssignments, snapshot.autoAssignments);
+      const routedAt = read.assignment.updatedAt;
+      if (routedAt === null) throw new Error("Expected an assignment timestamp");
+      const arrival = {
+        threadId: target,
+        workstreamId: "voice",
+        revision: 1,
+        routedAt,
+      };
+      assert.deepStrictEqual(after?.routedUnseen, [arrival]);
+      const acknowledged = yield* s.acknowledgeRouted({
+        arrivals: [{ threadId: target, workstreamId: "voice", revision: 1 }],
+      });
+      assert.strictEqual(acknowledged.acknowledgedCount, 1);
+      const acknowledgedSnapshot = yield* s.snapshot();
+      assert.deepStrictEqual(acknowledgedSnapshot.routedUnseen, []);
+      assert.deepStrictEqual(acknowledgedSnapshot.autoAssignments, snapshot.autoAssignments);
+      assert.deepStrictEqual((yield* s.readThread(target)).autoRoute, read.autoRoute);
       const stored = yield* rows;
       assert.strictEqual(stored.length, 1);
       assert.include(f.model.prompts[0]!, SECRET_PROMPT);

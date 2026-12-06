@@ -344,6 +344,7 @@ async function withSidebar(
     },
     canAssign: () => true,
     assign,
+    acknowledgeRouted: unexpectedMutation,
     create: unexpectedMutation,
     rename: unexpectedMutation,
     setColor: unexpectedMutation,

@@ -6699,6 +6699,34 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-workstream-routed-thread-visibility",
+      "tests": [
+        "packages/contracts/src/jones/workstreamsPersonalRpc.test.ts",
+        "packages/client-runtime/src/jones/routedArrivalDwell.test.ts",
+        "packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",
+        "apps/server/src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts",
+        "apps/server/src/jones/workstreams/personal/service.test.ts",
+        "apps/web/src/jones/workstreams/personalThreadWindow.test.ts",
+        "apps/web/src/jones/workstreams/personalThreadWindow.browser.test.tsx",
+        "apps/web/src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "apps/web/src/components/sidebar/SidebarThreadRow.browser.test.tsx",
+        "apps/web/src/jones/threadReadDwell/ThreadVisitWatermark.browser.test.tsx",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
+        "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/jones/workstreamsPersonalRpc.test.ts packages/client-runtime/src/jones/routedArrivalDwell.test.ts packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",
+        "vp run --filter t3 test src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts src/jones/workstreams/personal/service.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web test src/jones/workstreams/personalThreadWindow.test.ts src/jones/workstreams/personalThreadWindow.browser.test.tsx src/jones/workstreams/personalSidebarOrder.browser.test.tsx src/components/sidebar/SidebarThreadRow.browser.test.tsx src/jones/threadReadDwell/ThreadVisitWatermark.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/mobile test src/features/threads/threadListV2.test.ts src/features/workstreams/listProjection.test.ts src/jones/threadVisits/RoutedThreadMetadata.test.tsx src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "T3_MOBILE_TEST_PLATFORM=android vp run --filter @t3tools/mobile test src/jones/threadVisits/RoutedThreadMetadata.test.tsx src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web --filter @t3tools/mobile --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

@@ -1,16 +1,26 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type {
+  AcknowledgeRoutedPersonalWorkstreamArrival,
   PersonalWorkstreamLifecycle,
   PersonalWorkstreamAssignment,
   PersonalWorkstreamFleet,
   PersonalWorkstreamFleetProposal,
   PersonalWorkstreamMembers,
   PersonalWorkstreamOperationResult,
+  PersonalWorkstreamRoutedArrival,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
 import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
 import type { Atom } from "effect/reactivity";
 
 export type PersonalThreadRef = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
+
+export type PersonalRoutedArrivalRef = AcknowledgeRoutedPersonalWorkstreamArrival & {
+  readonly environmentId: EnvironmentId;
+};
+export type PersonalEnvironmentRoutedArrival = PersonalWorkstreamRoutedArrival & {
+  readonly environmentId: EnvironmentId;
+};
+export type PersonalRoutedAcknowledgment = { readonly accepted: boolean };
 
 export interface PersonalWorkstreamView {
   readonly id: string;
@@ -36,6 +46,7 @@ export interface PersonalEnvironmentState {
   readonly environmentId: EnvironmentId;
   readonly status: PersonalEnvironmentStatus;
   readonly confirmed: boolean; // false while showing a cached snapshot
+  readonly supportsRoutedUnseen?: boolean;
   readonly workstreamCount: number; // live definitions on that environment
   /** Live definitions reported by this environment, including its cached snapshot when offline. */
   readonly workstreams?: readonly PersonalWorkstreamView[];
@@ -54,6 +65,7 @@ export interface PersonalWorkstreamsState {
    * optimistic move) is still that exact assignment. Optional so hand-built states stay valid.
    */
   readonly autoAssignedThreadKeys?: ReadonlySet<string>;
+  readonly routedUnseenByThreadKey?: ReadonlyMap<string, PersonalWorkstreamRoutedArrival>;
   readonly canCreate: boolean; // some environment is writable
   readonly canSetNameIcon?: boolean;
   readonly canSnooze?: boolean;
@@ -158,6 +170,9 @@ export interface PersonalWorkstreamsController {
   ): Promise<PersonalResult<PersonalWorkstreamView>>;
   remove(id: string): Promise<PersonalResult<void>>;
   assign(thread: PersonalThreadRef, workstreamId: string | null): Promise<PersonalResult<void>>;
+  acknowledgeRouted?(
+    arrivals: readonly PersonalRoutedArrivalRef[],
+  ): Promise<PersonalRoutedAcknowledgment>;
   createAndAssign(
     thread: PersonalThreadRef,
     name: string,

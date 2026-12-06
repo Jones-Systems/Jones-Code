@@ -1,6 +1,7 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BanIcon } from "lucide-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
@@ -8,6 +9,7 @@ import { formatPersonalThreadCount, type PersonalThreadSummary } from "./persona
 import type { PersonalStatusFilter } from "./personalStatusFilter";
 
 const nameIconClassName = "me-[0.4em] inline-block size-[1em] align-[-0.125em] [&>*]:size-full";
+const TITLE_DOUBLE_CLICK_MS = 500;
 
 type ActivePersonalStatusFilter = Exclude<PersonalStatusFilter, "all">;
 
@@ -42,6 +44,7 @@ export function PersonalSidebarGroupHeader({
   name,
   collapsed,
   onToggle,
+  deferTitleToggle = false,
   summary,
   rosterTotal,
   nameIcon,
@@ -57,6 +60,7 @@ export function PersonalSidebarGroupHeader({
   collapsed: boolean;
   // Return a reversal when title double-click rename is enabled.
   onToggle: () => void | (() => void);
+  deferTitleToggle?: boolean;
   summary: PersonalThreadSummary;
   rosterTotal?: number;
   nameIcon?: ReactNode;
@@ -86,6 +90,16 @@ export function PersonalSidebarGroupHeader({
   const titleProbeIconRef = useRef<HTMLSpanElement>(null);
   const countersRef = useRef<HTMLSpanElement>(null);
   const undoTitleClickRef = useRef<(() => void) | null>(null);
+  const titleToggleTimer = useRef<number | undefined>(undefined);
+  const commitTitleToggle = useStableCallback(() => {
+    if (!collapsed) onToggle();
+  });
+  const cancelTitleToggle = () => {
+    window.clearTimeout(titleToggleTimer.current);
+    titleToggleTimer.current = undefined;
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A pending title gesture belongs to the mounted header.
+  useEffect(() => () => window.clearTimeout(titleToggleTimer.current), []);
   const description = `${formatPersonalThreadCount(total)}, ${summary.running} working, ${summary.attention} need attention, ${summary.done} done, ${summary.failed} failed.`;
   const hasNameIcon = Boolean(nameIcon);
   // Measure whether the title would wrap at its base unwrapped font size so
@@ -194,6 +208,7 @@ export function PersonalSidebarGroupHeader({
               aria-expanded={!collapsed}
               aria-keyshortcuts={hasContextMenu ? "Shift+F10" : undefined}
               onClick={() => {
+                cancelTitleToggle();
                 undoTitleClickRef.current = null;
                 onToggle();
               }}
@@ -259,10 +274,22 @@ export function PersonalSidebarGroupHeader({
               onClick={(event) => {
                 event.stopPropagation();
                 if (onRenameRequested && event.detail !== 0) {
-                  // Retain the first click's reversal for the browser's native
-                  // double-click interval, including slower double-click settings.
-                  if (event.detail === 1) undoTitleClickRef.current = onToggle() ?? null;
+                  if (event.detail === 1) {
+                    cancelTitleToggle();
+                    if (deferTitleToggle) {
+                      // Dismissing a routed arrival cannot be undone by a second click.
+                      undoTitleClickRef.current = null;
+                      titleToggleTimer.current = window.setTimeout(() => {
+                        titleToggleTimer.current = undefined;
+                        commitTitleToggle();
+                      }, TITLE_DOUBLE_CLICK_MS);
+                    } else {
+                      // Reversible toggles can follow the native double-click interval.
+                      undoTitleClickRef.current = onToggle() ?? null;
+                    }
+                  }
                 } else {
+                  cancelTitleToggle();
                   undoTitleClickRef.current = null;
                   onToggle();
                 }
@@ -271,6 +298,7 @@ export function PersonalSidebarGroupHeader({
                 onRenameRequested
                   ? (event) => {
                       event.stopPropagation();
+                      cancelTitleToggle();
                       undoTitleClickRef.current?.();
                       undoTitleClickRef.current = null;
                       onRenameRequested();
@@ -297,6 +325,7 @@ export function PersonalSidebarGroupHeader({
             statusFilter={statusFilter}
             {...(onStatusFilterChange ? { onStatusFilterChange } : {})}
             onInteract={() => {
+              cancelTitleToggle();
               undoTitleClickRef.current = null;
             }}
           />

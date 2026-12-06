@@ -473,6 +473,7 @@ it.effect(
         [179, "ThreadLinkMirrorRevision"],
         [180, "PeerLinkSourceReadGrants"],
         [181, "SlotPools"],
+        [182, "WorkstreamRoutedUnseen"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

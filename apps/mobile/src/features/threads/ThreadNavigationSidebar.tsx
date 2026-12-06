@@ -330,6 +330,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     collapsedKeys: workstreams.collapsedKeys,
     secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
     confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
+    routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
     selectedThreadKey: props.selectedThreadKey ?? null,
     searching: props.searchQuery.trim().length > 0,
   });
@@ -433,7 +434,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       return (
         <ThreadListV2WorkstreamHeader
           {...item}
-          onToggle={() => workstreams.toggleGroup(item.groupKey)}
+          onToggle={() => {
+            if (!workstreams.collapsedKeys.has(item.groupKey)) {
+              void workstreams.acknowledgeWorkstreamRouted(item.groupKey);
+            }
+            workstreams.toggleGroup(item.groupKey);
+          }}
           onOpen={() => workstreams.openGroup(item.groupKey)}
         />
       );
@@ -481,6 +487,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             rowLayout={rowLayout}
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
+            {...workstreams.getRoutedRowProps(thread)}
             inWorkingShelf={item.inWorkingShelf === true}
             onOpenWorkstreams={workstreams.openThread}
             secondaryWorkstreamLabel={item.secondaryWorkstreamLabel}

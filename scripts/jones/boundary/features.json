@@ -4323,6 +4323,26 @@
       "id": "timeline-minimap-filter",
       "scope": "Filter agent-to-agent (T3M), server, scheduled-automation, guest, and idle-compaction messages out of the left-side timeline minimap rail so it only navigates the owner's own messages.",
       "tests": ["apps/web/src/jones/timelineMinimap/filter.test.ts"]
+    },
+    {
+      "id": "workstream-routed-thread-visibility",
+      "scope": "Dispatcher and automatic Workstream assignments record a separate unseen arrival bound to the assignment revision. Web, desktop, and mobile keep unseen arrivals visible in Workstream navigation and acknowledge them after a foreground dwell. Ordinary thread visits and manual assignments retain their existing behavior.",
+      "tests": [
+        "packages/contracts/src/jones/workstreamsPersonalRpc.test.ts",
+        "packages/client-runtime/src/jones/routedArrivalDwell.test.ts",
+        "packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",
+        "apps/server/src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts",
+        "apps/server/src/jones/workstreams/personal/service.test.ts",
+        "apps/web/src/jones/workstreams/personalThreadWindow.test.ts",
+        "apps/web/src/jones/workstreams/personalThreadWindow.browser.test.tsx",
+        "apps/web/src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "apps/web/src/components/sidebar/SidebarThreadRow.browser.test.tsx",
+        "apps/web/src/jones/threadReadDwell/ThreadVisitWatermark.browser.test.tsx",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
+        "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
+      ]
     }
   ]
 }

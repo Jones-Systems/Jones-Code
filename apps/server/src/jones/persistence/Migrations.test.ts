@@ -514,6 +514,7 @@ it.effect(
           [179, "ThreadLinkMirrorRevision"],
           [180, "PeerLinkSourceReadGrants"],
           [181, "SlotPools"],
+          [182, "WorkstreamRoutedUnseen"],
         ],
       );
       assert.deepStrictEqual(
@@ -777,6 +778,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [179, "ThreadLinkMirrorRevision"],
       [180, "PeerLinkSourceReadGrants"],
       [181, "SlotPools"],
+      [182, "WorkstreamRoutedUnseen"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

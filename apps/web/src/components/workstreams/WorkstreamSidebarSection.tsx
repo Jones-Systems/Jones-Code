@@ -18,6 +18,7 @@ import {
 } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import {
+  getPersonalWorkstreamRoutedUnseenArrivals,
   openPersonalWorkstreams,
   type PersonalResult,
   type PersonalThreadRef,
@@ -98,8 +99,9 @@ import {
   setPersonalGroupsCollapsed,
 } from "../../jones/workstreams/personalSidebarOrder";
 import {
+  projectPersonalThreadWindow,
   usePersonalThreadWindow,
-  type PersonalThreadLimit,
+  type RetainedPersonalThreadPeek,
 } from "../../jones/workstreams/personalThreadWindow";
 import {
   finishWorkstreamReferenceDrag,
@@ -160,17 +162,16 @@ type ThreadWindow = ReturnType<typeof usePersonalThreadWindow>;
 
 function ThreadWindowFooter({
   name,
-  memberCount,
+  showMoreCount,
   threadWindow,
 }: {
   name: string;
-  memberCount: number;
+  showMoreCount: number;
   threadWindow: ThreadWindow;
 }) {
   const gt = useGT();
   const { expanded, limit, setExpanded } = threadWindow;
-  const overflowCount = memberCount - limit;
-  if (overflowCount <= 0 && !expanded) return null;
+  if (showMoreCount === 0 && !expanded) return null;
   return (
     <button
       data-workstream-window-footer
@@ -180,9 +181,9 @@ function ThreadWindowFooter({
       aria-label={
         expanded
           ? gt("Show only {limit} threads in {name}", { limit, name })
-          : overflowCount === 1
+          : showMoreCount === 1
             ? gt("Show 1 more thread in {name}", { name })
-            : gt("Show {count} more threads in {name}", { count: overflowCount, name })
+            : gt("Show {count} more threads in {name}", { count: showMoreCount, name })
       }
       onClick={() => setExpanded((value) => !value)}
     >
@@ -190,7 +191,7 @@ function ThreadWindowFooter({
         aria-hidden
         className={`size-2.5 shrink-0 ${expanded ? "rotate-180" : ""}`}
       />
-      {expanded ? gt("Show fewer") : gt("Show {count} more", { count: overflowCount })}
+      {expanded ? gt("Show fewer") : gt("Show {count} more", { count: showMoreCount })}
     </button>
   );
 }
@@ -294,7 +295,7 @@ export function WorkstreamCreateForm({
     </form>
   );
 }
-function Group({
+function Group<T extends PersonalThreadRef>({
   item,
   automaticColor,
   nameIconProjects,
@@ -308,7 +309,9 @@ function Group({
   onDragStart,
   confirmingDelete,
   onDeleteRequested,
-  memberCount,
+  members,
+  retainedThreadKey,
+  onMinimize,
   snoozedIds,
   sharedFilter,
 }: {
@@ -317,8 +320,10 @@ function Group({
   nameIconProjects: readonly WorkstreamNameIconProject[];
   newThreadAction: WorkstreamThreadAction | undefined;
   controller: PersonalWorkstreamsController;
-  children: (window: { limit: PersonalThreadLimit; expanded: boolean }) => ReactNode;
-  memberCount: number;
+  children: (members: readonly T[], collapsed: boolean) => ReactNode;
+  members: readonly T[];
+  retainedThreadKey: string | null;
+  onMinimize: (arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>) => void;
   snoozedIds: ReadonlySet<string>;
   sharedFilter: PersonalStatusFilter | null;
   summary: PersonalThreadSummary;
@@ -338,6 +343,15 @@ function Group({
   );
   const [editing, setEditing] = useState<"name" | null>(null);
   const threadWindow = usePersonalThreadWindow(item.id);
+  const projected = projectPersonalThreadWindow(
+    members,
+    { ...threadWindow, collapsed },
+    {
+      state,
+      retainedThreadKey,
+    },
+  );
+  const routedArrivals = getPersonalWorkstreamRoutedUnseenArrivals(state, item.id);
   const { filter: statusFilter, setFilter: setStatusFilter } = usePersonalStatusFilter(item.id);
   const activeFilter = statusFilter === "all" ? null : statusFilter;
   const clearFilter = () => setStatusFilter(sharedFilter === "all" ? null : "all");
@@ -471,7 +485,9 @@ function Group({
           hasContextMenu
           nameIcon={nameIconProject ? <ProjectFavicon project={nameIconProject} /> : null}
           collapsed={collapsed}
+          deferTitleToggle={!collapsed && (routedArrivals.length > 0 || retainedThreadKey !== null)}
           onToggle={() => {
+            if (!collapsed) onMinimize(routedArrivals);
             threadWindow.setExpanded(false);
             setCollapsed((value) => !value);
             return () => {
@@ -698,20 +714,19 @@ function Group({
           </MenuItem>
         </MenuPopup>
       </Menu>
-      {!collapsed ? (
-        <>
-          {children(threadWindow)}
-          <ThreadWindowFooter
-            name={item.name}
-            memberCount={memberCount}
-            threadWindow={threadWindow}
-          />
-        </>
-      ) : null}
+      {(!collapsed || projected.visibleThreads.length > 0) &&
+        children(projected.visibleThreads, collapsed)}
+      {!collapsed && (
+        <ThreadWindowFooter
+          name={item.name}
+          showMoreCount={projected.showMoreCount}
+          threadWindow={threadWindow}
+        />
+      )}
     </section>
   );
 }
-export function WorkstreamSidebarSection({
+export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   controller,
   nameIconProjects = [],
   newThreadAction,
@@ -721,7 +736,9 @@ export function WorkstreamSidebarSection({
   summaries,
   rosterTotals,
   unassignedSummary = emptySummary,
-  memberCounts,
+  membersByGroup,
+  retainedPeek,
+  clearRetainedPeek,
   dropTargetId,
   snoozedIds = new Set<string>(),
 }: {
@@ -732,11 +749,10 @@ export function WorkstreamSidebarSection({
   dropTargetId?: string | null | undefined;
   snoozedIds?: ReadonlySet<string>;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
-  renderMembers: (
-    id: string | null,
-    window: { limit: PersonalThreadLimit; expanded: boolean },
-  ) => ReactNode;
-  memberCounts?: ReadonlyMap<string, number>;
+  renderMembers: (id: string | null, members: readonly T[], collapsed: boolean) => ReactNode;
+  membersByGroup: ReadonlyMap<string | null, readonly T[]>;
+  retainedPeek?: RetainedPersonalThreadPeek | null | undefined;
+  clearRetainedPeek?: ((ids: readonly string[]) => void) | undefined;
   summaries?: ReadonlyMap<string, PersonalThreadSummary>;
   rosterTotals?: ReadonlyMap<string, number>;
   unassignedSummary?: PersonalThreadSummary;
@@ -748,6 +764,10 @@ export function WorkstreamSidebarSection({
     collapsedSchema,
   );
   const unassignedWindow = usePersonalThreadWindow(null);
+  const unassigned = projectPersonalThreadWindow(membersByGroup.get(null) ?? [], {
+    ...unassignedWindow,
+    collapsed: unassignedCollapsed,
+  });
   const unassignedMenu = useHeaderContextMenu();
   // Hiding is separate from each group's own collapsed state so showing again restores it exactly.
   const [namedHidden, setNamedHidden] = useLocalStorage(
@@ -762,6 +782,13 @@ export function WorkstreamSidebarSection({
   const openWorkstreams = allOpenWorkstreams.filter((entry) => !snoozedIds.has(entry.id));
   const automaticColors = personalWorkstreamAutomaticColors(allOpenWorkstreams);
   const namedIds = openWorkstreams.map((entry) => entry.id);
+  const dismissRoutedPeeks = (
+    ids: readonly string[],
+    arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>,
+  ) => {
+    clearRetainedPeek?.(ids);
+    if (arrivals.length > 0) void controller.acknowledgeRouted?.(arrivals);
+  };
   const sharedStatus = useSharedPersonalStatusFilter(namedIds);
   const namedSummary = openWorkstreams.reduce(
     (total, entry) => {
@@ -998,7 +1025,13 @@ export function WorkstreamSidebarSection({
           hidden={namedHidden}
           onHiddenChange={setNamedHidden}
           onExpandAll={() => setPersonalGroupsCollapsed(namedIds, false)}
-          onCollapseAll={() => setPersonalGroupsCollapsed(namedIds, true)}
+          onCollapseAll={() => {
+            dismissRoutedPeeks(
+              namedIds,
+              namedIds.flatMap((id) => getPersonalWorkstreamRoutedUnseenArrivals(state, id)),
+            );
+            setPersonalGroupsCollapsed(namedIds, true);
+          }}
           statusFilter={sharedStatus.filter}
           onStatusFilterChange={sharedStatus.setFilter}
           controlsId={namedGroupsId}
@@ -1060,10 +1093,10 @@ export function WorkstreamSidebarSection({
           </Menu>
           {!unassignedCollapsed ? (
             <>
-              {renderMembers(null, unassignedWindow)}
+              {renderMembers(null, unassigned.visibleThreads, false)}
               <ThreadWindowFooter
                 name="Unassigned"
-                memberCount={unassignedSummary.total}
+                showMoreCount={unassigned.showMoreCount}
                 threadWindow={unassignedWindow}
               />
             </>
@@ -1090,7 +1123,11 @@ export function WorkstreamSidebarSection({
                   controller={controller}
                   summary={summaries?.get(item.id) ?? emptySummary}
                   rosterTotal={rosterTotals?.get(item.id) ?? summaries?.get(item.id)?.total ?? 0}
-                  memberCount={memberCounts?.get(item.id) ?? 0}
+                  members={membersByGroup.get(item.id) ?? []}
+                  retainedThreadKey={
+                    retainedPeek?.workstreamId === item.id ? retainedPeek.threadKey : null
+                  }
+                  onMinimize={(arrivals) => dismissRoutedPeeks([item.id], arrivals)}
                   snoozedIds={snoozedIds}
                   sharedFilter={sharedStatus.filter}
                   dragging={draggedId === item.id}
@@ -1117,7 +1154,7 @@ export function WorkstreamSidebarSection({
                     setInsertion(null);
                   }}
                 >
-                  {(window) => renderMembers(item.id, window)}
+                  {(members, collapsed) => renderMembers(item.id, members, collapsed)}
                 </Group>
               </div>
             ))
