@@ -6699,6 +6699,16 @@
       ]
     },
     {
+      "id": "jones-macos-install-rehearsal-lab",
+      "tests": ["scripts/jones/updates/rehearse-macos-lab.test.ts"],
+      "commands": [
+        "vp test run scripts/jones/updates/rehearse-macos-lab.test.ts --maxWorkers=1",
+        "vp lint scripts/jones/updates/rehearse-macos-lab.ts scripts/jones/updates/rehearse-macos-lab.test.ts",
+        "vp run --filter @t3tools/scripts typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-server-side-slot-pool",
       "tests": [
         "packages/contracts/src/jones/slotPool.test.ts",
