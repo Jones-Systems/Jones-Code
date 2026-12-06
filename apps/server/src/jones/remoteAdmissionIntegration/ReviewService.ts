@@ -6,6 +6,7 @@ import { findGrantSourceAdmission } from "./grantSource.ts";
 import { lookupRestoreCommand } from "./restoreReadback.ts";
 import { recordedLaunchResult } from "./recordedResult.ts";
 import { classifyLaunchEvidence } from "./LaunchRecovery.ts";
+import { readDispatchResult } from "./DispatchOutcome.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -119,6 +120,28 @@ export function makeReviewService(
           Effect.orElseSucceed(() => false),
         );
     }
+    // The effective launch result is the recovered one when present, else the original.
+    // An unknown one is explained by current evidence; a failed read leaves the diagnosis null.
+    const launchDiagnosis: DTO.RemoteAdmissionLaunchDiagnosis | null | undefined =
+      record.status === "dispatched" &&
+      record.envelope.operation === "t3_thread_launch" &&
+      (recoveredResult?.result ?? originalResult)?.outcome === "unknown"
+        ? yield* evidence.read(record).pipe(
+            Effect.map((raw) => {
+              const classified = classifyLaunchEvidence(raw);
+              return {
+                reasonCode: classified.result.reasonCode,
+                contradictions: classified.evidence.contradictions,
+                observedAt: classified.evidence.observedAt,
+              };
+            }),
+            Effect.orElseSucceed(() => null),
+          )
+        : undefined;
+    // A malformed stored result must not hide the rest of the item.
+    const dispatch = yield* readDispatchResult(sql, record, ext?.outcome ?? null).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     const grantable =
       ["t3_thread_send", "t3_thread_launch"].includes(record.envelope.operation) &&
       (yield* sql`SELECT 1 FROM jones_remote_admission_extensions WHERE admission_id=${id} AND binding_json IS NOT NULL`)
@@ -154,7 +177,11 @@ export function makeReviewService(
         originNotifiedAt: acknowledgment?.acknowledged_at ?? null,
         retryEligible,
         recheckEligible:
-          record.envelope.operation === "t3_thread_launch" && record.status === "dispatched",
+          record.status === "dispatched" &&
+          (record.envelope.operation === "t3_thread_launch" ||
+            (record.envelope.operation === "t3_thread_send" && ext?.outcome === "unknown")),
+        ...(dispatch === null ? {} : { dispatch }),
+        ...(launchDiagnosis === undefined ? {} : { launchDiagnosis }),
       },
     });
   });
@@ -629,8 +656,13 @@ export function makeReviewService(
           Effect.andThen(
             locked(
               Effect.gen(function* () {
-                const recoveredResult = yield* recovery.recheck(input);
-                return { item: yield* item(input.id), recoveredResult };
+                // An inconclusive recheck is a normal 200 with its diagnosis, never an error.
+                const { recoveredResult, diagnosis } = yield* recovery.recheck(input);
+                return {
+                  item: yield* item(input.id),
+                  recoveredResult,
+                  ...(diagnosis === null ? {} : { diagnosis }),
+                };
               }),
             ),
           ),

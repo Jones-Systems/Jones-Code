@@ -573,3 +573,188 @@ it.effect(
       yield* tools.pipe(Effect.provide(registration));
     }).pipe(Effect.provide(layer)),
 );
+
+const withOutcome = (id: string, outcome: "success" | "failure" | "unknown") =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome) VALUES(${id},${outcome})`;
+  });
+const exact = (id: string) =>
+  Effect.gen(function* () {
+    const requests = yield* Requests.RequestManagement;
+    const result = yield* requests.ownerQuery(
+      { action: "inspect", receiverEnvironmentId, id },
+      cli,
+    );
+    if (result.action !== "inspect") return yield* Effect.die("Expected an exact request");
+    return result.request;
+  });
+const dismissWith = (id: string, acknowledgeUnknown?: boolean) =>
+  Effect.gen(function* () {
+    const requests = yield* Requests.RequestManagement;
+    const current = yield* exact(id);
+    return yield* requests.edit(
+      {
+        receiverEnvironmentId,
+        id,
+        action: "dismiss",
+        expectedRevision: current.revision,
+        ...(acknowledgeUnknown === undefined ? {} : { acknowledgeUnknown }),
+      },
+      cli,
+    );
+  });
+
+it.effect("reports a dispatched non-launch outcome additively and never for other requests", () =>
+  Effect.gen(function* () {
+    const requests = yield* Requests.RequestManagement;
+    const sql = yield* SqlClient.SqlClient;
+    const success = yield* seed("peer-a", "sent-success", "dispatched", "t3_thread_send");
+    const failure = yield* seed("peer-a", "sent-failure", "dispatched", "t3_thread_send");
+    const unknown = yield* seed("peer-a", "sent-unknown", "dispatched", "t3_thread_send");
+    const unclassified = yield* seed("peer-a", "sent-bare", "dispatched", "t3_thread_send");
+    const launch = yield* seed("peer-a", "launched", "dispatched");
+    const held = yield* seed("peer-a", "held-send", "held", "t3_thread_send");
+    yield* withOutcome(success, "success");
+    yield* withOutcome(failure, "failure");
+    yield* withOutcome(unknown, "unknown");
+    yield* withOutcome(launch, "failure");
+    yield* withOutcome(held, "success");
+    const reader = { sessionId: "peer-a" };
+    const listed = yield* requests.list({ view: "all", limit: 100 }, reader);
+    const outcomeOf = (id: string) => listed.requests.find((item) => item.id === id);
+    expect(outcomeOf(success)?.dispatchOutcome).toBe("success");
+    expect(outcomeOf(failure)?.dispatchOutcome).toBe("failure");
+    expect(outcomeOf(unknown)?.dispatchOutcome).toBe("unknown");
+    // The field is additive: it is absent, not null, when there is nothing to report.
+    for (const id of [unclassified, launch, held])
+      expect(Object.keys(outcomeOf(id)!)).not.toContain("dispatchOutcome");
+    expect(outcomeOf(unknown)?.recoveryOutcome).toBeNull();
+    expect((yield* requests.inspect(failure, reader)).request).toMatchObject({
+      dispatchOutcome: "failure",
+      recoveryOutcome: null,
+    });
+    expect(JSON.stringify(listed)).not.toContain("SENTINEL");
+    // Resolving an unknown outcome changes the revision an edit must present.
+    const before = yield* exact(unknown);
+    expect(before.canDismiss).toBe(false);
+    yield* sql`UPDATE jones_remote_admission_extensions SET outcome='failure' WHERE admission_id=${unknown}`;
+    const after = yield* exact(unknown);
+    expect(after).toMatchObject({ dispatchOutcome: "failure", canDismiss: true });
+    expect(after.revision).not.toBe(before.revision);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "dismisses an unknown outcome only on explicit acknowledgement and never over a live grant",
+  () =>
+    Effect.gen(function* () {
+      const requests = yield* Requests.RequestManagement;
+      const admissions = yield* Admission.RemoteAdmission;
+      const sql = yield* SqlClient.SqlClient;
+      const unknownSend = yield* seed("peer-a", "unknown-send", "dispatched", "t3_thread_send");
+      yield* withOutcome(unknownSend, "unknown");
+      const notDismissible = { code: "request_not_dismissible" };
+      expect(yield* exact(unknownSend)).toMatchObject({
+        dispatchOutcome: "unknown",
+        canDismiss: false,
+      });
+      // Without the acknowledgement an unknown outcome stays on the list, exactly as before.
+      expect(yield* dismissWith(unknownSend).pipe(Effect.flip)).toMatchObject(notDismissible);
+      expect(yield* dismissWith(unknownSend, false).pipe(Effect.flip)).toMatchObject(
+        notDismissible,
+      );
+      expect(yield* sql`SELECT * FROM jones_request_management_edits`).toEqual([]);
+
+      // The acknowledgement never widens dismissal to requests that are still deciding.
+      for (const status of ["held", "evaluating", "passed", "approved", "dispatching"] as const) {
+        const id = yield* seed("peer-a", `ack-${status}`, status, "t3_thread_send");
+        expect(yield* dismissWith(id, true).pipe(Effect.flip), status).toMatchObject(
+          notDismissible,
+        );
+      }
+      // ... nor to a dispatched request with no classified outcome at all.
+      const bare = yield* seed("peer-a", "ack-bare", "dispatched", "t3_thread_send");
+      expect(yield* dismissWith(bare, true).pipe(Effect.flip)).toMatchObject(notDismissible);
+
+      // A live grant blocks even an acknowledged dismissal.
+      const granted = yield* seed("peer-a", "ack-granted", "dispatched", "t3_thread_send");
+      yield* withOutcome(granted, "unknown");
+      const grant = yield* sql.withTransaction(
+        admissions.access.createGrantInTransaction({
+          admissionId: granted,
+          binding: {
+            receiverEnvironmentId,
+            originEnvironmentId: "synthetic-origin",
+            originThreadId: "synthetic-origin-thread",
+            destinationThreadId: null,
+            sessionId: "peer-a",
+            operation: "t3_thread_send",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+          },
+          durationSeconds: 86400,
+          now: "2099-01-01T00:00:00.000Z",
+        }),
+      );
+      expect(yield* dismissWith(granted, true).pipe(Effect.flip)).toMatchObject(notDismissible);
+      expect(yield* admissions.access.getGrant(grant.grant_id)).toMatchObject({ state: "pending" });
+
+      // An acknowledged dismissal of an unknown send hides it reversibly and rewrites nothing.
+      const original = yield* admissions.get(unknownSend);
+      const dismissed = yield* dismissWith(unknownSend, true);
+      expect(dismissed.request).toMatchObject({ dismissed: true, dispatchOutcome: "unknown" });
+      expect(yield* admissions.get(unknownSend)).toEqual(original);
+      expect(
+        (yield* sql<{
+          outcome: string;
+        }>`SELECT outcome FROM jones_remote_admission_extensions WHERE admission_id=${unknownSend}`)[0]
+          ?.outcome,
+      ).toBe("unknown");
+      expect(
+        (yield* requests.list({ view: "all", limit: 100 }, null)).requests.map((item) => item.id),
+      ).not.toContain(unknownSend);
+      const restored = yield* requests.edit(
+        {
+          receiverEnvironmentId,
+          id: unknownSend,
+          action: "restore",
+          expectedRevision: dismissed.request.revision,
+          acknowledgeUnknown: true,
+        },
+        cli,
+      );
+      expect(restored.request.dismissed).toBe(false);
+      expect(
+        yield* sql`SELECT action FROM jones_request_management_edits ORDER BY revision`,
+      ).toEqual([{ action: "dismiss" }, { action: "restore" }]);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "an unknown launch outcome is dismissed only with acknowledgement, a known one without",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const unknownLaunch = yield* seed("peer-a", "unknown-launch", "dispatched");
+      // A dispatched launch that left no classified result reports its recovery outcome as unknown.
+      expect(yield* exact(unknownLaunch)).toMatchObject({
+        recoveryOutcome: "unknown",
+        canDismiss: false,
+      });
+      expect(yield* dismissWith(unknownLaunch).pipe(Effect.flip)).toMatchObject({
+        code: "request_not_dismissible",
+      });
+      expect((yield* dismissWith(unknownLaunch, true)).request.dismissed).toBe(true);
+      // A known outcome needs no acknowledgement, and carrying one changes nothing.
+      const known = yield* seed("peer-a", "known-send", "dispatched", "t3_thread_send");
+      yield* withOutcome(known, "success");
+      expect((yield* dismissWith(known)).request.dismissed).toBe(true);
+      const alsoKnown = yield* seed("peer-a", "known-ack", "dispatched", "t3_thread_send");
+      yield* withOutcome(alsoKnown, "failure");
+      expect((yield* dismissWith(alsoKnown, true)).request.dismissed).toBe(true);
+      expect(
+        (yield* sql<{ n: number }>`SELECT count(*) AS n FROM jones_request_management_edits`)[0]?.n,
+      ).toBe(3);
+    }).pipe(Effect.provide(layer)),
+);
