@@ -848,9 +848,13 @@ function ReviewRows({
   chooseAccess: (id: string) => void;
 }) {
   const { page, view, controller } = state;
-  const records = useFrozenRows(page?.records ?? [], (item) => bindingKey(item.record));
-  const access = useFrozenRows(page?.access ?? [], (entry) => entry.id);
-  const diagnostics = useFrozenRows(page?.diagnostics ?? [], (entry) => entry.id);
+  const records = useFrozenRows(page?.records ?? [], (item) => bindingKey(item.record), {
+    refresh: true,
+  });
+  const access = useFrozenRows(page?.access ?? [], (entry) => entry.id, { refresh: true });
+  const diagnostics = useFrozenRows(page?.diagnostics ?? [], (entry) => entry.id, {
+    refresh: true,
+  });
   const frozen = view === "access" ? access : records;
   const showDiagnostics = view === "blocked" && diagnostics.rows.length > 0;
   return (

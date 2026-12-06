@@ -29,14 +29,18 @@ export function useReview(receiver: EnvironmentId) {
   return { ...state, controller };
 }
 
-export function useFrozenRows<T>(rows: readonly T[], key: (item: T) => string) {
+export function useFrozenRows<T>(
+  rows: readonly T[],
+  key: (item: T) => string,
+  options?: { readonly refresh?: boolean },
+) {
   const [pointer, setPointer] = useState(false);
   const [focus, setFocus] = useState(false);
   const [pinned, setPinned] = useState<readonly T[]>([]);
   const frozen = pointer || focus;
-  // Membership and order stay pinned, but each row that is still live shows its latest value, so a
-  // hovered or focused row never keeps a stale outcome. A row that left `rows` keeps its snapshot.
-  const shown = frozen ? refreshPinnedRows(pinned, rows, key) : rows;
+  // Opt-in live refresh keeps membership and order pinned while updating still-live rows; callers
+  // that pin structural positions (like grouped lists) keep exact pinned snapshots by default.
+  const shown = frozen ? (options?.refresh ? refreshPinnedRows(pinned, rows, key) : pinned) : rows;
   return {
     rows: shown,
     frozen,
