@@ -14,6 +14,8 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { SourceControlFailureReason, SourceControlProviderKind } from "./sourceControl.ts";
+import { PullRequestCheckObservation } from "./jones/pullRequestCheckObservation.ts";
+export { PullRequestCheckObservation } from "./jones/pullRequestCheckObservation.ts";
 
 export const PullRequestInvolvement = Schema.Literals(["all", "reviewing", "authored"]);
 export type PullRequestInvolvement = typeof PullRequestInvolvement.Type;

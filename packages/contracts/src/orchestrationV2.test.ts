@@ -41,6 +41,21 @@ const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
+  it("decodes guarded and legacy active reorder commands", () => {
+    const decode = Schema.decodeUnknownSync(OrchestrationV2Command);
+    const reorder = {
+      type: "thread.active.reorder",
+      commandId: "reorder",
+      threadId: "thread",
+      orderKey: "g",
+    };
+    expect(decode(reorder)).toEqual(reorder);
+    for (const expectedPosition of [{ orderKey: "m" }, { orderKey: null, anchorEpochMs: 123 }]) {
+      expect(decode({ ...reorder, expectedPosition })).toEqual({ ...reorder, expectedPosition });
+    }
+    expect(() => decode({ ...reorder, expectedPosition: { orderKey: null } })).toThrow();
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),
