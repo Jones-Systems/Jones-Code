@@ -51,6 +51,8 @@ import {
 } from "../../test/fakeEnvironment";
 import { act, render, fakeTimers } from "../../test/render";
 import type { IssueRef, ThreadIssueLink, IssueDetail } from "@t3tools/contracts";
+// Sidebar chrome positions its width probe with these utilities; unstyled, it covers the composer.
+import "~/index.css";
 import stylesheet from "~/index.css?inline";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { environmentContextRecord } from "~/lib/composerContextRecords";
