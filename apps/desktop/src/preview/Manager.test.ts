@@ -598,6 +598,7 @@ describe("PreviewManager", () => {
         yield* fs.writeFileString(sources[1]!, "second download");
         const checked = yield* Deferred.make<void>();
         const finished = makeChangeSignal();
+        const runForkDownload = Effect.runForkWith(yield* Effect.context<never>());
         let probes = 0;
         let completions = 0;
         using _reveal = vi.spyOn(shell, "showItemInFolder").mockImplementation(() => {
@@ -628,7 +629,15 @@ describe("PreviewManager", () => {
                 loadFailed: () => {},
                 humanStartedDownload: () => true,
                 agentLedPage: () => false,
-                placeDownload: () => true,
+                // The browser host runs the copy once Electron reports the download done.
+                placeDownload: (_source, item, copy) => {
+                  item.once("done", (_event, state) => {
+                    if (state === "completed" && copy) {
+                      runForkDownload(copy(item.getSavePath(), item.getFilename()));
+                    }
+                  });
+                  return true;
+                },
                 replaceCompanionAssignments: () => {},
                 isCompanionAssigned: () => false,
                 isCompanionOwned: () => false,
