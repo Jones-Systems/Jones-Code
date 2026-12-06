@@ -5,10 +5,22 @@ import { useGT } from "gt-react";
 import type { CSSProperties } from "react";
 
 import { ContextChip, ContextChipLabel } from "~/components/ContextChip";
+import { ProjectFavicon } from "~/components/ProjectFavicon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { personalWorkstreamsController } from "~/state/workstreamsPersonal";
 import { contextChipAccentWithHueOf } from "~/themePalette";
+import { useWorkstreamNameIconProjects } from "./workstreamNameIconMenuImages";
 import { requestWorkstreamSidebarFocus } from "./workstreamSidebarFocus";
+
+function WorkstreamChipIcon({ projectKey }: { readonly projectKey: string }) {
+  const nameIconProjects = useWorkstreamNameIconProjects();
+  const project = nameIconProjects.find((entry) => entry.projectKey === projectKey) ?? null;
+  return project ? (
+    <ProjectFavicon project={project} className="size-3.5 shrink-0" />
+  ) : (
+    <LayersIcon aria-hidden />
+  );
+}
 
 export function WorkstreamContextChip(props: {
   record: Pick<WorkstreamContextRecord, "workstreamId" | "name">;
@@ -18,6 +30,7 @@ export function WorkstreamContextChip(props: {
   const state = useAtomValue(personalWorkstreamsController.state);
   const workstream =
     state.workstreams.find((entry) => entry.id === props.record.workstreamId) ?? null;
+  const nameIconProjectKey = workstream?.nameIcon?.projectKey ?? null;
   const name = workstream?.name.trim() || props.record.name;
   const accentColor = workstream?.color
     ? contextChipAccentWithHueOf("workstream", workstream.color)
@@ -52,7 +65,11 @@ export function WorkstreamContextChip(props: {
             className="font-semibold no-underline"
             style={style}
           >
-            <LayersIcon aria-hidden />
+            {nameIconProjectKey ? (
+              <WorkstreamChipIcon projectKey={nameIconProjectKey} />
+            ) : (
+              <LayersIcon aria-hidden />
+            )}
             <ContextChipLabel className="font-semibold">{name}</ContextChipLabel>
           </ContextChip>
         }

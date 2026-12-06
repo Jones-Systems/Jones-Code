@@ -340,4 +340,25 @@ describe("showContextMenuFallback", () => {
     expect(button?.textContent).toBe("In 1 hour3:00 PM");
     expect(button?.attributes.get("aria-label")).toBe("In 1 hour, 3:00 PM");
   });
+
+  it("renders iconImage alongside the checked indicator for radio menu items", () => {
+    const iconImage = "data:image/png;base64,iVBORw0KGgo=";
+    void showContextMenuFallback([
+      { id: "ws:alpha", label: "Alpha", checked: true, iconImage },
+      { id: "ws:beta", label: "Beta", checked: false, iconImage },
+    ]);
+
+    const alpha = findButton("Alpha");
+    const beta = findButton("Beta");
+    const hasIconImage = (button: FakeElement | undefined) =>
+      button?.children.some(
+        (child) =>
+          child.tagName.toLowerCase() === "img" &&
+          (child as FakeElement & { src?: string }).src === iconImage,
+      ) ?? false;
+    expect(alpha?.attributes.get("aria-checked")).toBe("true");
+    expect(hasIconImage(alpha)).toBe(true);
+    expect(beta?.attributes.get("aria-checked")).toBe("false");
+    expect(hasIconImage(beta)).toBe(true);
+  });
 });
