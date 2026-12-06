@@ -302,6 +302,7 @@ import {
 } from "@t3tools/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
+import { superviseDesktopServe } from "./jones/desktopServe/desktopServe.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -1245,6 +1246,16 @@ const layerMakeServer = Layer.unwrap(
 
               const localPort = address.port;
               const localHost = loopbackUrlHostForAddress(address);
+              if (config.mode === "desktop" && config.desktopBootstrapSecret !== undefined) {
+                yield* superviseDesktopServe({
+                  stateDir: config.stateDir,
+                  bootstrapSecret: config.desktopBootstrapSecret,
+                  localPort,
+                  localHost,
+                  servePort: config.tailscaleServePort,
+                });
+                return null;
+              }
               const route = {
                 localPort,
                 urlHost: localHost,

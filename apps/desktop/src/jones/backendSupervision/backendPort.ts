@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import type { DesktopServerExposure } from "../../backend/DesktopServerExposure.ts";
 
@@ -23,6 +24,7 @@ export class DesktopBackendPortUnavailableError extends Schema.TaggedError<Deskt
 export const selectBackendPort = Effect.fn("desktop.selectBackendPort")(function* (
   configuredPort: Option.Option<number>,
   previousPort?: number,
+  occupiedPorts?: ReadonlySet<number>,
 ) {
   if (Option.isSome(configuredPort)) {
     return { port: configuredPort.value, selectedByScan: false } as const;
@@ -30,6 +32,7 @@ export const selectBackendPort = Effect.fn("desktop.selectBackendPort")(function
 
   const net = yield* Net.NetService;
   const available = Effect.fnUntraced(function* (port: number) {
+    if (occupiedPorts?.has(port)) return false;
     for (const host of PROBE_HOSTS) {
       if (!(yield* net.canListenOnHost(port, host))) return false;
     }
@@ -51,11 +54,16 @@ export const selectBackendPort = Effect.fn("desktop.selectBackendPort")(function
 export const refreshBackendPort = Effect.fn("desktop.refreshBackendPort")(function* (
   configuredPort: Option.Option<number>,
   exposure: DesktopServerExposure["Service"],
+  occupiedPorts?: ReadonlySet<number>,
 ) {
   const current = yield* exposure.backendConfig;
   if (Option.isSome(configuredPort)) return current;
 
-  const { port } = yield* selectBackendPort(configuredPort, current.port || undefined).pipe(
+  const { port } = yield* selectBackendPort(
+    configuredPort,
+    current.port || undefined,
+    occupiedPorts,
+  ).pipe(
     Effect.mapError((cause) =>
       PlatformError.systemError({
         _tag: "Busy",
@@ -69,6 +77,51 @@ export const refreshBackendPort = Effect.fn("desktop.refreshBackendPort")(functi
   if (port === current.port) return current;
   yield* exposure.configureFromSettings({ port });
   return yield* exposure.backendConfig;
+});
+
+// WSL2 NAT can hide Linux listeners from Windows, including listeners bound to the distro IP.
+export const readWslListeningPorts = Effect.fn("desktop.readWslListeningPorts")(function* (
+  distro: string,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const command = ChildProcess.make("wsl.exe", ["-d", distro, "--exec", "sh", "-s"], {
+    stdin: Stream.encodeText(
+      Stream.make(
+        "set -e\ncat /proc/net/tcp\nif [ -e /proc/net/tcp6 ]; then cat /proc/net/tcp6; fi\n",
+      ),
+    ),
+    stderr: "ignore",
+    forceKillAfter: "1 second",
+  });
+  const output = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const child = yield* spawner.spawn(command);
+      return yield* Effect.all(
+        [child.exitCode, child.stdout.pipe(Stream.decodeText(), Stream.mkString)],
+        {
+          concurrency: 2,
+        },
+      );
+    }),
+  ).pipe(Effect.timeoutOption("10 seconds"));
+  if (
+    Option.isNone(output) ||
+    output.value[0] !== 0 ||
+    !/^\s*sl\s+local_address\s+/u.test(output.value[1])
+  ) {
+    return yield* PlatformError.systemError({
+      _tag: "Unknown",
+      module: "Net",
+      method: "readWslListeningPorts",
+      description: `Could not read listening TCP ports in WSL distro ${distro}.`,
+    });
+  }
+  const ports = new Set<number>();
+  for (const line of output.value[1].split("\n")) {
+    const port = /^\s*\d+:\s+[\dA-F]+:([\dA-F]{4})\s+\S+\s+0A\s/iu.exec(line)?.[1];
+    if (port !== undefined) ports.add(Number.parseInt(port, 16));
+  }
+  return ports;
 });
 
 export const reloadAfterBackendPortChange = (input: {

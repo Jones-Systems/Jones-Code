@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
@@ -39,11 +40,11 @@ const layerShellEnvironment = (prepared = true) =>
     updates: Stream.empty,
   });
 
-const layerBackendConfiguration = (prepared = true) =>
+const layerBackendConfiguration = (prepared = true, net: Partial<Net.NetService["Service"]> = {}) =>
   DesktopBackendConfiguration.layer.pipe(
     Layer.provide(layerShellEnvironment(prepared)),
     Layer.provide(DesktopState.layer),
-    Layer.provide(Layer.mock(Net.NetService, {})),
+    Layer.provide(Layer.mock(Net.NetService, net)),
   );
 
 const layerServerExposure = Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
@@ -75,6 +76,7 @@ function layerEnvironment(
     readonly otlpTracesUrl?: string;
     readonly otlpMetricsUrl?: string;
     readonly otlpLogsUrl?: string;
+    readonly backendPort?: number | null;
   },
 ) {
   return DesktopEnvironment.layer({
@@ -94,7 +96,8 @@ function layerEnvironment(
         NodeCrypto.layer,
         DesktopConfig.layerTest({
           T3CODE_HOME: baseDir,
-          T3CODE_PORT: "9999",
+          T3CODE_PORT:
+            options?.backendPort === null ? undefined : String(options?.backendPort ?? 9999),
           T3CODE_MODE: "desktop",
           T3CODE_DESKTOP_LAN_HOST: "192.168.1.50",
           VITE_DEV_SERVER_URL: options?.devServerUrl,
@@ -911,6 +914,125 @@ describe("DesktopBackendConfiguration", () => {
             ),
           ),
         );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each([
+    { backendPort: null, expectedPort: 3774 },
+    { backendPort: 3773, expectedPort: 3773 },
+  ])(
+    "resolves the WSL-only primary with configured port $backendPort",
+    ({ backendPort, expectedPort }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-desktop-backend-config-test-",
+        });
+        yield* fs.makeDirectory(`${baseDir}/apps/server/dist`, { recursive: true });
+        yield* fs.writeFileString(`${baseDir}/apps/server/dist/bin.mjs`, "");
+
+        let port = 3773;
+        let occupied = false;
+        const published: number[] = [];
+        const probedDistros: string[] = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (command._tag !== "StandardCommand" || command.command !== "wsl.exe") {
+            return Effect.die("unexpected probe command");
+          }
+          assert.deepEqual(command.args, ["-d", "Ubuntu", "--exec", "sh", "-s"]);
+          const distro = command.args[1];
+          if (typeof distro !== "string") return Effect.die("missing probe distro");
+          probedDistros.push(distro);
+          // Linux sees a listener on 3773, even though the Windows socket probe is free.
+          const stdout =
+            "  sl  local_address remote_address   st\n" +
+            (occupied
+              ? "   0: 00000000000000000000000000000000:0EBD 00000000000000000000000000000000:0000 0A 0\n"
+              : "");
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(1),
+              stdout: Stream.encodeText(Stream.make(stdout)),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              stdin: Sink.drain,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+              unref: Effect.succeed(Effect.void),
+            }),
+          );
+        });
+        const exposure = yield* DesktopServerExposure.DesktopServerExposure.pipe(
+          Effect.provide(layerServerExposure),
+        );
+        const layer = layerBackendConfiguration(true, {
+          canListenOnHost: () => Effect.succeed(true),
+        }).pipe(
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+          Layer.provide(
+            Layer.succeed(DesktopServerExposure.DesktopServerExposure, {
+              ...exposure,
+              backendConfig: Effect.sync(() => ({
+                port,
+                bindHost: "127.0.0.1",
+                httpBaseUrl: new URL(`http://127.0.0.1:${port}`),
+                tailscaleServeEnabled: false,
+                tailscaleServePort: 443,
+              })),
+              configureFromSettings: (input) =>
+                Effect.sync(() => {
+                  port = input.port;
+                  published.push(port);
+                  return {
+                    mode: "local-only" as const,
+                    endpointUrl: null,
+                    advertisedHost: null,
+                    tailscaleServeEnabled: false,
+                    tailscaleServePort: 443,
+                  };
+                }),
+            }),
+          ),
+          Layer.provide(
+            DesktopAppSettings.layerTest({
+              ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+              wslBackendEnabled: true,
+              wslOnly: true,
+            }),
+          ),
+          Layer.provide(DesktopWslServerTree.layerTest({ result: { ok: true, root: baseDir } })),
+          Layer.provide(
+            DesktopWslEnvironment.layerTest({
+              isAvailable: true,
+              distros: [{ name: "Ubuntu", isDefault: true, version: 2 }],
+              getDistroIp: () => Option.some("172.27.0.99"),
+              windowsToWslPath: () => Option.some("/mnt/c/runtime"),
+              ensureNodePty: () => ({
+                ok: true,
+                nodePath: "/usr/bin/node",
+                resolvedPath: "/usr/bin",
+                t3Home: null,
+              }),
+            }),
+          ),
+          Layer.provide(layerEnvironment(baseDir, { platform: "win32", backendPort })),
+        );
+        yield* Effect.gen(function* () {
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const first = yield* configuration.resolvePrimary;
+          assert.isTrue(Option.isNone(first.preflightFailure));
+          assert.equal(first.bootstrap.port, 3773);
+          occupied = true;
+          const restarted = yield* configuration.resolvePrimary;
+          assert.isTrue(Option.isNone(restarted.preflightFailure));
+          assert.equal(restarted.bootstrap.port, expectedPort);
+          assert.equal(restarted.httpBaseUrl.origin, `http://172.27.0.99:${expectedPort}`);
+          assert.deepEqual(published, backendPort === null ? [expectedPort] : []);
+          assert.deepEqual(probedDistros, backendPort === null ? ["Ubuntu", "Ubuntu"] : []);
+        }).pipe(Effect.provide(layer));
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

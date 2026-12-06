@@ -1457,6 +1457,7 @@
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
         "apps/server/src/jones/cloud/serviceLog.test.ts",
         "apps/server/src/jones/hostService/HostService.test.ts",
+        "apps/server/src/jones/hostService/runtimeProcessIdentity.test.ts",
         "apps/server/src/jones/hostService/cli.test.ts",
         "apps/server/src/jones/hostService/artifactVerification.test.ts",
         "apps/server/src/jones/hostService/HostServiceConfig.test.ts",
@@ -4255,6 +4256,7 @@
       "tests": [
         "apps/desktop/src/jones/backendSupervision/backendPort.test.ts",
         "apps/desktop/src/backend/DesktopBackendConfiguration.test.ts",
+        "apps/server/src/jones/desktopServe/desktopServe.test.ts",
         "apps/desktop/src/app/DesktopApp.test.ts",
         "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
         "apps/desktop/src/backend/DesktopBackendManager.test.ts",

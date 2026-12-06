@@ -22,10 +22,14 @@ import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
+import { ChildProcessSpawner } from "effect/process";
 
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
-import { refreshBackendPort } from "../jones/backendSupervision/backendPort.ts";
+import {
+  readWslListeningPorts,
+  refreshBackendPort,
+} from "../jones/backendSupervision/backendPort.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
 import { resolveJonesColdBackendPermit } from "../jones/updates/jonesColdBackendCustody.ts";
 
@@ -611,6 +615,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     readonly port: number;
     readonly distro: string | null;
     readonly readiness: LaunchReadiness;
+    readonly selectPort?: (distro: string) => Effect.Effect<number, PlatformError.PlatformError>;
   },
 ): Effect.fn.Return<
   DesktopBackendManager.DesktopBackendStartConfig,
@@ -627,21 +632,6 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 
   // wslhost loopback forwarding is unreliable on some Windows hosts; advertise the WSL IP instead.
   const wslBindHost = "0.0.0.0";
-
-  const bootstrap = {
-    mode: "desktop" as const,
-    noBrowser: true,
-    port: input.port,
-    // Omit t3Home to keep the Linux backend from sharing the primary's Windows SQLite file.
-    host: wslBindHost,
-    desktopBootstrapToken: input.bootstrapToken,
-    desktopBootstrapSecret: input.bootstrapSecret,
-    desktopReadinessSecret: input.readiness.secret,
-    // PortSchema rejects 0 even when Tailscale Serve is disabled.
-    tailscaleServeEnabled: false,
-    tailscaleServePort: 443,
-    ...buildObservabilityFragment(input.observabilitySettings),
-  };
 
   const archivePath = environment.path.join(environment.resourcesPath, WSL_RUNTIME_ARCHIVE_NAME);
   const archiveHashPath = environment.path.join(
@@ -665,7 +655,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     );
   }
 
-  const preflight = yield* runWslPreflight({
+  let preflight = yield* runWslPreflight({
     distro: input.distro,
     runtimeArchive:
       archiveHash === null
@@ -681,6 +671,27 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   // Pin the preflight distro so a default change cannot race backend startup.
   const runningDistro = preflight._tag === "Ready" ? preflight.runningDistro : null;
   const distroForConfig = runningDistro ?? input.distro;
+  let port = input.port;
+  if (runningDistro !== null && input.selectPort !== undefined) {
+    const selection = yield* Effect.result(input.selectPort(runningDistro));
+    if (selection._tag === "Success") port = selection.success;
+    else preflight = { _tag: "Failed", reason: selection.failure.message, fatal: false };
+  }
+
+  const bootstrap = {
+    mode: "desktop" as const,
+    noBrowser: true,
+    port,
+    // Omit t3Home to keep the Linux backend from sharing the primary's Windows SQLite file.
+    host: wslBindHost,
+    desktopBootstrapToken: input.bootstrapToken,
+    desktopBootstrapSecret: input.bootstrapSecret,
+    desktopReadinessSecret: input.readiness.secret,
+    // PortSchema rejects 0 even when Tailscale Serve is disabled.
+    tailscaleServeEnabled: false,
+    tailscaleServePort: 443,
+    ...buildObservabilityFragment(input.observabilitySettings),
+  };
 
   const distroIp = yield* wslEnvironment.getDistroIp(distroForConfig);
   const usesSharedNetworkStack = Option.match(distroIp, {
@@ -690,7 +701,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const rendererHost = usesSharedNetworkStack
     ? "127.0.0.1"
     : Option.getOrElse(distroIp, () => "127.0.0.1");
-  const httpBaseUrl = new URL(`http://${rendererHost}:${input.port}`);
+  const httpBaseUrl = new URL(`http://${rendererHost}:${port}`);
 
   const distroArgs = distroForConfig ? ["-d", distroForConfig] : [];
   const forwardedEnv: Record<string, string> = { [DESKTOP_HOST_SCOPE_ENV]: input.hostScope };
@@ -793,6 +804,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
   const net = yield* Net.NetService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const resolveBackendExposure = refreshBackendPort(
     environment.configuredBackendPort,
     serverExposure,
@@ -863,12 +875,25 @@ export const make = Effect.gen(function* () {
     const persistedSettings = yield* settings.get;
     const shared = yield* sharedInputs;
     yield* wslEnvironment.preWarm(persistedSettings.wslDistro);
-    const backendExposure = yield* resolveBackendExposure;
+    const backendExposure = yield* serverExposure.backendConfig;
     return yield* resolveWslStartConfig({
       ...shared,
       port: backendExposure.port,
       distro: persistedSettings.wslDistro,
       readiness: yield* makeLaunchReadiness,
+      ...(Option.isSome(environment.configuredBackendPort)
+        ? {}
+        : {
+            selectPort: (distro: string) =>
+              readWslListeningPorts(distro).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.flatMap((ports) =>
+                  refreshBackendPort(environment.configuredBackendPort, serverExposure, ports),
+                ),
+                Effect.map((exposure) => exposure.port),
+                Effect.provideService(Net.NetService, net),
+              ),
+          }),
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),

@@ -11,6 +11,7 @@ import {
 export interface ServeMappingInput {
   readonly servePort: number;
   readonly expectedTarget: string;
+  readonly expectedHost?: string;
 }
 
 export type ServeMappingState =
@@ -20,6 +21,7 @@ export type ServeMappingState =
       readonly _tag: "conflicting";
       readonly reason:
         | "other-target"
+        | "other-site"
         | "extra-handlers"
         | "tcp-forward"
         | "funnel"
@@ -91,6 +93,12 @@ export function classifyServeConfig(json: string, input: ServeMappingInput): Ser
     return { _tag: "conflicting", reason: "non-web-tcp" };
   }
   if (webEntries.length === 0) return { _tag: "conflicting", reason: "non-web-tcp" };
+  if (input.expectedHost !== undefined) {
+    const site = `${input.expectedHost.toLowerCase()}:${input.servePort}`;
+    if (webEntries.length !== 1 || webEntries[0]?.[0].toLowerCase() !== site) {
+      return { _tag: "conflicting", reason: "other-site" };
+    }
+  }
   let otherTarget: string | undefined;
   for (const [, entry] of webEntries) {
     if (!isRecord(entry) || Object.keys(entry).some((key) => key !== "Handlers"))

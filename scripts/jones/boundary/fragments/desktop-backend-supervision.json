@@ -1,10 +1,17 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "desktop-backend-supervision",
-  "jonesOwnedPaths": ["apps/desktop/src/jones/backendSupervision/"],
+  "jonesOwnedPaths": [
+    "apps/desktop/src/jones/backendSupervision/",
+    "apps/server/src/jones/desktopServe/"
+  ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/desktopServe/desktopServe.ts"
+    },
     {
       "from": "apps/desktop/src/app/DesktopApp.ts",
       "to": "apps/desktop/src/jones/backendSupervision/backendPort.ts"

@@ -63,6 +63,7 @@ function fixture(
     readonly foreignBase?: string;
     readonly foreground?: boolean;
     readonly processStartTime?: string;
+    readonly runtimeStartedAt?: string;
     readonly unverified?: boolean;
     readonly initiallyInstalled?: boolean;
     readonly initiallyCurrent?: boolean;
@@ -108,7 +109,7 @@ function fixture(
         port: 4321,
         host: "127.0.0.1",
         origin: "http://127.0.0.1:4321",
-        startedAt: "2026-10-07T00:00:00Z",
+        startedAt: options.runtimeStartedAt ?? "2026-10-07T00:00:00Z",
         serviceManaged: false,
       }),
     );
@@ -313,7 +314,8 @@ it.effect("rejects recycled runtime PIDs before descriptor readback or setup", (
     const f = fixture({
       foreground: true,
       initiallyInstalled: false,
-      processStartTime: "Wed Oct  7 00:00:10 2026",
+      runtimeStartedAt: "2026-10-07T00:00:00.100Z",
+      processStartTime: "Wed Oct  7 00:00:01 2026",
     });
     yield* Effect.gen(function* () {
       const service = yield* HostService.HostService;
@@ -328,15 +330,19 @@ it.effect("rejects recycled runtime PIDs before descriptor readback or setup", (
   }),
 );
 
-it.effect("reports a live PID with unavailable start time as unknown", () =>
-  Effect.gen(function* () {
-    const f = fixture({ foreground: true, processStartTime: "" });
-    const status = yield* Effect.flatMap(HostService.HostService, (service) =>
-      service.status({ baseDir }),
-    ).pipe(Effect.provide(f.layer));
-    expect(status.runtime).toBe("unknown");
-    expect(f.descriptorRequests.some((url) => url.startsWith("http://127.0.0.1:4321"))).toBe(false);
-  }),
+it.effect.each(["", "Wed Oct  7 00:00:00 2026"])(
+  "reports a live PID with unavailable or ambiguous start time %j as unknown",
+  (processStartTime) =>
+    Effect.gen(function* () {
+      const f = fixture({ foreground: true, processStartTime });
+      const status = yield* Effect.flatMap(HostService.HostService, (service) =>
+        service.status({ baseDir }),
+      ).pipe(Effect.provide(f.layer));
+      expect(status.runtime).toBe("unknown");
+      expect(f.descriptorRequests.some((url) => url.startsWith("http://127.0.0.1:4321"))).toBe(
+        false,
+      );
+    }),
 );
 
 it.effect("status is read-only and reports failed probes as unknown", () =>
