@@ -1744,6 +1744,8 @@
     {
       "id": "jones-qualified-updates",
       "tests": [
+        "apps/server/integration/jones-e2e/installRehearsal/fleetRehearsal.integration.test.ts",
+        "apps/server/integration/jones-e2e/installRehearsal/trace.test.ts",
         "apps/server/src/ServerSettingsPersistence.test.ts",
         "apps/server/src/serverSettings.test.ts",
         "apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.test.ts",
@@ -1827,6 +1829,7 @@
         "apps/server/src/jones/updates/retainedPolicyConfig.test.ts"
       ],
       "commands": [
+        "vp test run apps/server/integration/jones-e2e/installRehearsal/fleetRehearsal.integration.test.ts apps/server/integration/jones-e2e/installRehearsal/trace.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/cloud/serviceLauncherClient.jones.test.ts apps/desktop/src/jones/updates/previewUpdateTarget.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/ServerSettingsPersistence.test.ts apps/server/src/serverSettings.test.ts",
         "vp test run apps/server/src/orchestration-v2/RestartContinuation.test.ts apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.test.ts",
