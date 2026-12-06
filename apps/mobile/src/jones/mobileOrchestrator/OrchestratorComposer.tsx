@@ -452,12 +452,11 @@ export function OrchestratorComposer(props: {
         {!props.hidden || props.keepStatusMounted ? (
           <OrchestratorStatusScroll
             openThread={openDirectThread}
+            afterEditorFlush={afterEditorFlush}
             onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
             <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
-              <OrchestratorDraftSwitchContext value={afterEditorFlush}>
-                {props.leading}
-              </OrchestratorDraftSwitchContext>
+              {props.leading}
               <View className="flex-row items-center gap-2">
                 <View className="min-w-0 flex-1 gap-2">
                   <View className="flex-row flex-wrap items-center gap-2">
@@ -544,10 +543,9 @@ export function OrchestratorComposer(props: {
                   onPress={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
-              <OrchestratorDraftSwitchContext value={afterEditorFlush}>
-                {props.children}
-              </OrchestratorDraftSwitchContext>
+              {props.children}
               <DispatcherFailureRecovery
+                composerVisible={!props.hidden}
                 onChangeModel={openModelPicker}
                 onChangeDispatcher={chooseThread}
                 onOpenDispatcher={openDispatcher}
@@ -734,6 +732,7 @@ export function OrchestratorComposer(props: {
                 <DispatcherReceipt
                   thread={target}
                   latestSubmitted={lastSubmitted}
+                  composerVisible={!props.hidden}
                   onOpenDispatcher={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
@@ -1041,10 +1040,12 @@ function OrchestratorStatusScroll({
   children,
   onDismissKeyboard,
   openThread,
+  afterEditorFlush,
 }: {
   readonly children: ReactNode;
   readonly onDismissKeyboard: (() => void) | undefined;
   readonly openThread: ((params: OrchestratorDirectThreadParams) => void) | null;
+  readonly afterEditorFlush: (action: () => void) => void;
 }) {
   return (
     <ScreenScrollView
@@ -1057,7 +1058,11 @@ function OrchestratorStatusScroll({
       onScrollBeginDrag={onDismissKeyboard}
     >
       <Pressable accessible={false} style={{ flexGrow: 1 }} onPress={onDismissKeyboard}>
-        <OrchestratorThreadLinkContext value={openThread}>{children}</OrchestratorThreadLinkContext>
+        <OrchestratorThreadLinkContext value={openThread}>
+          <OrchestratorDraftSwitchContext value={afterEditorFlush}>
+            {children}
+          </OrchestratorDraftSwitchContext>
+        </OrchestratorThreadLinkContext>
       </Pressable>
     </ScreenScrollView>
   );

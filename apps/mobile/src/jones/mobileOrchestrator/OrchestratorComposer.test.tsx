@@ -460,7 +460,10 @@ vi.mock("../../native/SelectableMarkdownText", () => ({
     onLinkPress?: (href: string) => void;
   }) =>
     onLinkPress ? (
-      <button onClick={() => onLinkPress("t3-thread://v2/laptop/routed")}>Research</button>
+      <>
+        <pre>{markdown}</pre>
+        <button onClick={() => onLinkPress("t3-thread://v2/laptop/routed")}>Research</button>
+      </>
     ) : (
       <div>{markdown}</div>
     ),
@@ -1857,6 +1860,72 @@ describe("Dispatcher failure and selection", () => {
     return { origin, run: origin.runs[0] as OrchestrationV2Run };
   }
 
+  it("reads the dispatch reply after flushing the editor and restores the reader after a thread visit", async () => {
+    const { origin, run } = currentReceiptRun();
+    const markdown = "## Dispatched\n\n[Research](t3-thread://v2/laptop/routed) has the request.";
+    mocks.origin = {
+      ...origin,
+      runs: [{ ...run, status: "completed" }],
+      messages: [
+        ...origin.messages!,
+        {
+          id: MessageId.make("dispatch-reply"),
+          runId: run.id,
+          threadId: run.threadId,
+          role: "assistant",
+          creationSource: "provider",
+          text: markdown,
+        },
+      ],
+    };
+    mocks.linkedReader = true;
+    using screen = mountNavigationScreen();
+    const dialog = () => screen.container.querySelector('[role="dialog"]');
+    screen.click("Sent message: Route a request");
+    expect(screen.container.textContent).toContain("Request ID routing-request");
+    expect(dialog()).toBeNull();
+    screen.click("Open routed thread");
+    expect(dialog()).toBeNull();
+    expect(screen.state().routes[1]?.params).toMatchObject(routedTarget);
+    screen.nativeBack();
+    screen.click("Open dispatcher");
+    expect(dialog()).toBeNull();
+    expect(screen.state().routes[1]?.params).toMatchObject(target);
+    screen.nativeBack();
+
+    let finishFlush = () => {};
+    mocks.flushPendingInput.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishFlush = resolve;
+        }),
+    );
+    screen.click("Dispatcher sent");
+    expect(mocks.flushPendingInput).toHaveBeenCalled();
+    expect(dialog()).toBeNull();
+    mocks.dismiss.mockClear();
+    await act(async () => finishFlush());
+    expect(mocks.dismiss).toHaveBeenCalled();
+    expect(dialog()?.querySelector("pre")?.textContent).toBe(markdown);
+    const scroll = dialog()!.querySelector<HTMLElement>("[data-scroll]")!;
+    scroll.scrollTop = 82;
+    act(() => scroll.dispatchEvent(new Event("scroll")));
+    screen.click("Research");
+    expect(dialog()).toBeNull();
+    expect(screen.state().routes[1]?.params).toMatchObject({
+      ...routedTarget,
+      viaEnvironmentId: target.environmentId,
+    });
+    screen.nativeBack();
+    expect(dialog()?.querySelector("pre")?.textContent).toBe(markdown);
+    expect(dialog()?.querySelector("[data-scroll]")?.getAttribute("data-content-offset")).toBe(
+      "82",
+    );
+    screen.click("Close");
+    expect(dialog()).toBeNull();
+    expect(screen.container.textContent).toContain("Request ID routing-request");
+  });
+
   it.each([
     ["completed", false, "Dispatcher sent"],
     ["cancelled", true, "Cancelled before start"],
@@ -1962,6 +2031,26 @@ describe("Dispatcher failure and selection", () => {
     attachmentNames: ["image.png"],
     failure: { message: "The provider could not start" },
   } satisfies DispatcherRecovery;
+
+  it("opens a failure summary from the recovery card while keeping its controls independent", async () => {
+    mocks.blocked = true;
+    mocks.recoveries = [originalFailure];
+    using screen = mountScreen();
+    await act(async () => button(screen.container, "Dispatcher failed")!.click());
+    const dialog = screen.container.querySelector('[role="dialog"]');
+    expect(dialog?.querySelector("pre")?.textContent).toContain(
+      "No finalized dispatcher reply is available for this request.",
+    );
+    expect(dialog?.querySelector("pre")?.textContent).toContain(originalFailure.failure.message);
+    screen.click("Close");
+    expect(screen.container.querySelector('[role="dialog"]')).toBeNull();
+    expect(button(screen.container, "Change dispatcher")).toBeDefined();
+    expect(button(screen.container, "Change provider/model")).toBeDefined();
+    expect(button(screen.container, "Open dispatcher")).toBeDefined();
+    await act(async () => button(screen.container, "Dismiss notice")!.click());
+    screen.render();
+    expect(button(screen.container, "Dispatcher failed")).toBeUndefined();
+  });
 
   it("keeps both recovery actions available for a dispatcher that cannot send", async () => {
     mocks.blocked = true;
