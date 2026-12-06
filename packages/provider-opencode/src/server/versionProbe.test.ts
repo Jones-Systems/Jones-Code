@@ -9,7 +9,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { classifyOpenCodeCliVersion, probeOpenCodeRuntime } from "./versionProbe.ts";
+import { classifyOpenCodeCliVersion, probeOpenCodeRuntime, makeOpenCodeRuntimeProbe } from "./versionProbe.ts";
 import {
   OPENCODE_1_RESPONSES,
   OPENCODE_2_RESPONSES,
@@ -107,5 +107,130 @@ describe("OpenCode version probe", () => {
         assert.notInclude(error.detail, "10.0.0.1", serverUrl);
       }
     }),
+  );
+
+  it.effect("remembers a probed runtime but never a failure", () =>
+    Effect.gen(function* () {
+      const outputs = ["", "opencode v2.0.18\n", "1.18.32\n"];
+      let calls = 0;
+      const runtime = {
+        runOpenCodeCommand: () => {
+          const stdout = outputs[calls++];
+          return stdout
+            ? Effect.succeed({ stdout, stderr: "", code: 0 })
+            : Effect.fail(
+                new OpenCodeRuntime.OpenCodeRuntimeError({ operation: "spawn", detail: "ENOENT" }),
+              );
+        },
+      } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
+      const probe = yield* makeOpenCodeRuntimeProbe(
+        probeOpenCodeRuntime({ binaryPath: "opencode", serverUrl: "", serverPassword: "" }).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP")),
+          ),
+        ),
+      );
+
+      yield* Effect.flip(probe.get);
+      assert.isTrue((yield* probe.lastSuccess)._tag === "None");
+      assert.strictEqual((yield* probe.get).generation, "v2");
+      assert.strictEqual((yield* probe.get).generation, "v2");
+      assert.strictEqual(calls, 2);
+      assert.strictEqual((yield* probe.refresh).generation, "v1");
+      assert.strictEqual((yield* probe.get).generation, "v1");
+      assert.strictEqual(calls, 3);
+    }),
+  );
+
+  it.effect(
+    "ages authenticated external evidence without inspecting or running a local binary",
+    () =>
+      Effect.gen(function* () {
+        const paths: Array<string> = [];
+        let responses: typeof OPENCODE_1_RESPONSES | typeof OPENCODE_2_RESPONSES =
+          OPENCODE_1_RESPONSES;
+        let password = "secret";
+        const http = HttpClient.make((request) =>
+          replayOpenCodeServer(responses, password, paths).execute(request),
+        );
+        const settings = { binaryPath: "/must-not-inspect/opencode", serverUrl: SERVER_URL };
+        const probe = yield* makeOpenCodeRuntimeProbe(
+          probeServer(SERVER_URL, "secret", http),
+          readOpenCodeProtocolSource(settings).pipe(
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.makeNoop({
+                stat: () => Effect.die("An external source must not stat the local binary"),
+                realPath: () => Effect.die("An external source must not resolve the local binary"),
+              }),
+            ),
+            Effect.provide(Path.layer),
+          ),
+        );
+        assert.strictEqual((yield* probe.get).generation, "v1");
+        assert.deepStrictEqual(paths, ["/api/info", "/global/health"]);
+        responses = OPENCODE_2_RESPONSES;
+        assert.strictEqual((yield* probe.get).generation, "v1");
+        assert.strictEqual(paths.length, 2);
+        yield* TestClock.adjust("60 seconds");
+        assert.strictEqual((yield* probe.get).generation, "v2");
+        assert.strictEqual(paths.length, 3);
+        responses = OPENCODE_1_RESPONSES;
+        yield* TestClock.adjust("60 seconds");
+        assert.strictEqual((yield* probe.get).generation, "v1");
+        assert.strictEqual(paths.length, 5);
+
+        password = "changed-secret";
+        yield* TestClock.adjust("60 seconds");
+        const error = yield* Effect.flip(probe.get);
+        assert.strictEqual(
+          error.detail,
+          "401 Unauthorized: the OpenCode server rejected the password.",
+        );
+        assert.notInclude(error.detail, password);
+        assert.strictEqual(paths.length, 6);
+        assert.deepStrictEqual(
+          yield* probe.lastSuccess,
+          Option.some({ generation: "v1", version: "1.18.32" }),
+        );
+        yield* Effect.flip(probe.get);
+        assert.strictEqual(paths.length, 7);
+      }),
+  );
+
+  it.effect("retains the bounded binary and authenticated server probe deadlines", () =>
+    Effect.gen(function* () {
+      const runtime = {
+        runOpenCodeCommand: () => Effect.never,
+      } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
+      const local = yield* probeOpenCodeRuntime({
+        binaryPath: "opencode",
+        serverUrl: "",
+        serverPassword: "",
+      }).pipe(
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.never),
+        ),
+        Effect.flip,
+        Effect.forkChild,
+      );
+      const remote = yield* probeServer(
+        SERVER_URL,
+        "secret",
+        HttpClient.make(() => Effect.never),
+      ).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      assert.strictEqual(
+        (yield* Fiber.join(remote)).detail,
+        "Timed out while checking the OpenCode server version.",
+      );
+      assert.isUndefined(local.pollUnsafe());
+      yield* TestClock.adjust("5 seconds");
+      assert.match((yield* Fiber.join(local)).detail, /timed out after 10 seconds/);
+    }).pipe(Effect.scoped),
   );
 });

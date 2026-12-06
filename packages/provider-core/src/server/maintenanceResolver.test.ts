@@ -1,4 +1,3 @@
-import * as FileSystem from "effect/FileSystem";
 // @effect-diagnostics nodeBuiltinImport:off
 import { expect, it } from "@effect/vitest";
 import * as NodeFS from "node:fs";
@@ -38,6 +37,7 @@ import {
   type ProviderMaintenanceCapabilities,
 } from "./maintenanceResolver.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+import * as FileSystem from "effect/FileSystem";
 
 const driver = (value: string) => ProviderDriverKind.make(value);
 // Shell stubs use POSIX paths; Windows temp paths cannot split on colon.
@@ -603,6 +603,37 @@ it.layer(
     }),
   );
 
+  it.effect.each([
+    {
+      name: "the default home",
+      resolved: "/Users/theo/.vite-plus/bin/claude",
+      real: "/Users/theo/.vite-plus/current/bin/vp",
+      platform: "darwin",
+    },
+    {
+      name: "the XDG home",
+      resolved: "/home/theo/.local/share/vite-plus/bin/claude",
+      real: "/home/theo/.local/share/vite-plus/current/bin/vp",
+      platform: "linux",
+    },
+    {
+      name: "the Windows home",
+      resolved: "C:\\Users\\Theo\\AppData\\Local\\vite-plus\\bin\\claude.cmd",
+      real: "C:\\Users\\Theo\\AppData\\Local\\vite-plus\\packages\\@anthropic-ai\\claude-code\\lib\\node_modules\\@anthropic-ai\\claude-code\\cli.js",
+      platform: "win32",
+    },
+  ] as const)("updates a Vite+ global install in $name with vp", (fixture) =>
+    Effect.gen(function* () {
+      const capabilities = yield* resolveInstall({ definition: claudeUpdate, ...fixture });
+
+      expect(capabilities.update).toMatchObject({
+        command: "vp i -g @anthropic-ai/claude-code",
+        lockKey: "vite-plus-global",
+        env: {},
+      });
+    }),
+  );
+
   it.effect("proves Windows npm ownership from the package manifest beside the shim", () =>
     Effect.gen(function* () {
       const tempDir = yield* makeTempDir("t3-npm-windows-capabilities");
@@ -1065,6 +1096,41 @@ it.layer(
     }),
   );
 
+  it.effect.skipIf(windowsHost)(
+    "preserves instance environment with native updater overrides",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-native-env-" });
+        const nativePath = NodePath.join(tempDir, ".local", "bin", "native-package-tool");
+        writeExecutable(nativePath);
+        const resolver = makePackageManagedProviderMaintenanceResolver({
+          provider: driver("nativePackageTool"),
+          npmPackageName: "@example/native-package-tool",
+          nativeUpdate: {
+            args: ["update"],
+            isCommandPath: isNativeTestCommandPath("/.local/bin/native-package-tool"),
+            env: { CODEX_HOME: NodePath.join(tempDir, "shared-codex-home") },
+          },
+        });
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(resolver, {
+          binaryPath: nativePath,
+          env: {
+            PATH: "",
+            CODEX_HOME: NodePath.join(tempDir, "instance-codex-home"),
+            HOME: tempDir,
+          },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+        expect(capabilities.update?.env).toEqual({
+          PATH: "",
+          CODEX_HOME: NodePath.join(tempDir, "shared-codex-home"),
+          HOME: tempDir,
+        });
+      }).pipe(Effect.scoped),
+  );
+
   it("recognizes Homebrew kegs and casks from the real executable path", () => {
     expect(
       homebrewOwnershipFromCommandPath("/opt/homebrew/Cellar/claude-code@latest/2.1.0/bin/claude"),
@@ -1269,6 +1335,39 @@ it.layer(
     { skip: windowsHost },
   );
 
+  it.effect.skipIf(windowsHost)(
+    "keeps the provider's own updater for an install mise does not own",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = yield* makeTempDir("t3-mise-native");
+        const nativePath = NodePath.join(tempDir, ".local", "bin", "native-package-tool");
+        writeExecutable(nativePath);
+        const miseMappedNative = makePackageManagedProviderMaintenanceResolver({
+          provider: driver("nativePackageTool"),
+          npmPackageName: "@example/native-package-tool",
+          mise: { tool: "native-package-tool" },
+          nativeUpdate: {
+            args: ["update"],
+            isCommandPath: isNativeTestCommandPath("/.local/bin/native-package-tool"),
+          },
+        });
+
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(miseMappedNative, {
+          binaryPath: nativePath,
+          env: { PATH: "" },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+        // Jones: the native updater runs with the resolver's environment.
+        expect(capabilities.update).toEqual({
+          command: `${nativePath} update`,
+          executable: nativePath,
+          args: ["update"],
+          lockKey: "nativePackageTool-native",
+          env: { PATH: "" },
+        });
+      }),
+  );
+
   it.effect.skipIf(!symlinksSupported || windowsHost)(
     "updates an npm global under mise's Node with npm even when mise runs it",
     () =>
@@ -1358,6 +1457,63 @@ it.layer(
           HttpClient.make(() => Effect.die("mise answers for its own installs")),
         ),
       ),
+  );
+
+  it.effect.skipIf(!symlinksSupported)("updates Yarn global installs with yarn", () =>
+    Effect.gen(function* () {
+      const tempDir = yield* makeTempDir("t3-yarn-capabilities");
+      const link = linkIntoPackage(tempDir, "package-tool", [
+        ".config",
+        "yarn",
+        "global",
+        "node_modules",
+        "@example",
+        "package-tool",
+      ]);
+
+      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+        binaryPath: link,
+        env: { PATH: "" },
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+      expect(capabilities.update).toMatchObject({
+        command: "yarn global add @example/package-tool@latest",
+        lockKey: "yarn-global",
+        env: { PATH: "" },
+      });
+      expect(makeTargetedProviderUpdateAction(capabilities, "2.0.0")?.args).toEqual([
+        "global",
+        "add",
+        "@example/package-tool@2.0.0",
+      ]);
+    }),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "updates Volta installs only when Volta has the package",
+    () =>
+      Effect.gen(function* () {
+        const voltaHome = NodePath.join(yield* makeTempDir("t3-volta-capabilities"), ".volta");
+        const shim = NodePath.join(voltaHome, "bin", "volta-shim");
+        writeExecutable(shim);
+        const link = NodePath.join(voltaHome, "bin", "package-tool");
+        NodeFS.symlinkSync(shim, link);
+        const resolve = resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+          binaryPath: link,
+          env: { PATH: "" },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+
+        expect((yield* resolve).update).toBeNull();
+        NodeFS.mkdirSync(
+          NodePath.join(voltaHome, "tools", "image", "packages", "@example", "package-tool"),
+          { recursive: true },
+        );
+        expect((yield* resolve).update).toMatchObject({
+          command: "volta install @example/package-tool@latest",
+          lockKey: "volta",
+          env: { PATH: "" },
+        });
+      }),
   );
 
   it.effect.skipIf(windowsHost)("upgrades with the keg's own brew when brew is not on PATH", () =>

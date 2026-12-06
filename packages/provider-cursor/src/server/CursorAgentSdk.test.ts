@@ -1,4 +1,4 @@
-import type { ListRunsOptions, SDKAgent } from "@cursor/sdk";
+import type { InteractionUpdate, ListRunsOptions, RunResult } from "@cursor/sdk";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
@@ -9,13 +9,13 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Exit from "effect/Exit";
 import { vi } from "vite-plus/test";
 
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import { loadCursorSdk, loadCursorSqlite } from "./sdk.ts";
+import { type SDKAgent } from "@cursor/sdk";
 
 const cursorSdkMock = vi.hoisted(() => {
   const closeExecutionOrder: Array<string> = [];
@@ -655,6 +655,86 @@ describe("CursorAgentSdkRunner", () => {
           cwd: process.cwd(),
         },
       ]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("reports the SDK's startup phases only to the send that is starting", () =>
+    Effect.gen(function* () {
+      const publish = (phase: string) =>
+        (Reflect.get(globalThis, Symbol.for("@cursor/sdk.startupPhase")) as Function)(phase);
+      const startSend = cursorSdkMock.send.getMockImplementation()!;
+      cursorSdkMock.send.mockImplementationOnce(async (message, options) => {
+        await Promise.resolve();
+        publish("plugins");
+        return startSend(message, options);
+      });
+      const phases: Array<string> = [];
+      const reported = yield* Deferred.make<void>();
+      const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
+      const session = yield* runner.open({
+        operation: "create",
+        options: {},
+        threadId: ThreadId.make("thread-cursor-agent-sdk-phase"),
+        providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-phase"),
+      });
+      const run = yield* session.send({
+        message: "start",
+        onStartupPhase: (phase) =>
+          Effect.sync(() => phases.push(phase)).pipe(
+            Effect.andThen(Deferred.succeed(reported, undefined)),
+          ),
+      });
+      yield* Deferred.await(reported);
+      publish("mcp");
+      yield* run.wait;
+
+      assert.deepStrictEqual(phases, ["plugins"]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("waits for reserved shell starts and refuses admission after the send closes", () =>
+    Effect.gen(function* () {
+      const releaseStart = Promise.withResolvers<void>();
+      const checkLate = Promise.withResolvers<void>();
+      const lateAdmission = Promise.withResolvers<false | ((observed: boolean) => void)>();
+      cursorSdkMock.send.mockImplementationOnce(async () => {
+        const admit = Reflect.get(
+          globalThis,
+          Symbol.for("@cursor/sdk.backgroundShellAdmission"),
+        ) as () => false | ((observed: boolean) => void);
+        if (typeof admit !== "function") throw new Error("Missing Cursor shell admission hook");
+        const release = admit();
+        if (release === false) throw new Error("The originating send is still open");
+        void releaseStart.promise.then(() => release(true));
+        void checkLate.promise.then(() => lateAdmission.resolve(admit()));
+        return {
+          id: "run-cursor-agent-sdk-test",
+          agentId: "agent-cursor-agent-sdk-test",
+          wait: cursorSdkMock.runWait,
+          cancel: cursorSdkMock.runCancel,
+          steer: undefined,
+        };
+      });
+      const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
+      const session = yield* runner.open({
+        operation: "create",
+        options: {},
+        threadId: ThreadId.make("thread-cursor-agent-sdk-shell-seal"),
+        providerSessionId: ProviderSessionId.make("provider-session-cursor-agent-sdk-shell-seal"),
+      });
+      const run = yield* session.send({
+        message: "shell admission",
+        onBackgroundShell: () => Effect.void,
+      });
+      assert.equal((yield* run.nativeWait).status, "finished");
+      const waiting = yield* run.wait.pipe(Effect.forkChild({ startImmediately: true }));
+      assert.isFalse(yield* run.backgroundShellRosterClosed!);
+      assert.isUndefined(waiting.pollUnsafe());
+      releaseStart.resolve();
+      yield* Fiber.join(waiting);
+      assert.isTrue(yield* run.backgroundShellRosterClosed!);
+      checkLate.resolve();
+      assert.isFalse(yield* Effect.promise(() => lateAdmission.promise));
     }).pipe(Effect.provide(layerTest)),
   );
 
