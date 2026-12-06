@@ -6808,6 +6808,25 @@
         "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web --filter @t3tools/mobile --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-acp-retry-mcp-shutdown",
+      "tests": [
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "apps/server/src/jones/provider/StalledRetryEscalation.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/provider-acp/src/jones/promptInactivity.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/provider/StalledRetryEscalation.test.ts apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts apps/server/src/mcp/AcpMcpStdioBridge.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/GrokAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/KiroAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/FxAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/ProviderSessionManager.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/provider-acp typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

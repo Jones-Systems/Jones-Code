@@ -1,4 +1,5 @@
 import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.ts";
+import * as StalledRetryEscalation from "../jones/provider/StalledRetryEscalation.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as DecisionSnapshotAccess from "../jones/mcp/decisionSnapshot/access.ts";
@@ -4844,6 +4845,8 @@ export const layerWithOptions = (
         const runningRetries = new Map<ProviderTurnId, ProviderRetryItem>();
         const stalledRetries = new Map<ProviderTurnId, ProviderRetryItem>();
         const stallTimers = new Map<ProviderTurnId, Fiber.Fiber<void>>();
+        // Completed by a stalled turn's terminal event, which ends the wait on its stop.
+        const terminalSignals = new Map<ProviderTurnId, Deferred.Deferred<void>>();
         // Claude and Pi keep the retry row running while a recovered reply streams, so any
         // event on the retry's thread counts as the provider being alive.
         const activeSinceCheck = new Set<ProviderTurnId>();
@@ -4864,7 +4867,59 @@ export const layerWithOptions = (
             if (item.threadId === threadId) activeSinceCheck.add(item.providerTurnId);
           }
         };
+        // The retry is neither superseded by a newer announcement nor settled by a terminal.
+        const isUnsettledStall = (item: ProviderRetryItem) => {
+          const running = runningRetries.get(item.providerTurnId);
+          return (
+            running === item ||
+            (running === undefined && stalledRetries.get(item.providerTurnId) === item)
+          );
+        };
+        // A provider that ignores the stop would hold its thread running forever, so the session
+        // is replaced the way a failed event stream replaces it. Detached: the release closes
+        // the pump this timer belongs to.
+        const escalateStalledRetry = Effect.fn("ProviderSessionManager.escalateStalledRetry")(
+          function* (
+            item: ProviderRetryItem,
+            reason: StalledRetryEscalation.StalledRetryEscalationReason,
+          ) {
+            const current = (yield* Ref.get(sessions)).get(
+              sessionKey(entry.runtime.providerSessionId),
+            );
+            if (current?.runtime !== entry.runtime || !isUnsettledStall(item)) return;
+            yield* Effect.logWarning("orchestration-v2.provider-retry-stall-escalated", {
+              providerSessionId: entry.runtime.providerSessionId,
+              providerTurnId: item.providerTurnId,
+              reason,
+            });
+            const cause = Cause.fail(
+              new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver: entry.runtime.driver,
+                providerSessionId: entry.runtime.providerSessionId,
+                raisedByT3: true,
+                cause: "The provider did not end a turn whose retry stalled.",
+              }),
+            );
+            yield* entry.failureOwnership.permit.withPermits(1)(
+              Effect.sync(() => {
+                entry.failureOwnership.failed = true;
+              }),
+            );
+            yield* releaseEntry({
+              providerSessionId: entry.runtime.providerSessionId,
+              onlyIfRuntime: entry.runtime,
+              reason: "runtime_error",
+              detail: makeProviderFailure({ cause }).message,
+              eventStreamCause: cause,
+            }).pipe(
+              logReleaseFailure(entry.runtime.providerSessionId),
+              Effect.forkIn(layerScope),
+              Effect.asVoid,
+            );
+          },
+        );
         // Stops the stalled turn; its interrupted terminal is then reported as the retry's failure.
+        // A stop that times out, fails or never ends the turn is followed through, not abandoned.
         const stopStalledRetry = Effect.fn("ProviderSessionManager.stopStalledRetry")(
           function* (item: ProviderRetryItem) {
             if (runningRetries.get(item.providerTurnId) !== item) return;
@@ -4881,28 +4936,42 @@ export const layerWithOptions = (
             if (providerThread === undefined || runningRetries.get(item.providerTurnId) !== item)
               return;
             stalledRetries.set(item.providerTurnId, item);
-            yield* entry.exposedRuntime
-              .interruptTurn({ providerThread, providerTurnId: item.providerTurnId })
-              .pipe(
-                // A slow stop can still end the turn later, so that terminal keeps the retry failure.
-                Effect.catchTags({
-                  ProviderAdapterInterruptTimeoutError: (cause) =>
-                    Effect.logWarning("orchestration-v2.provider-retry-stall-stop-timed-out", {
-                      providerSessionId: entry.runtime.providerSessionId,
-                      cause,
-                    }),
-                }),
-              );
+            const terminal = yield* Deferred.make<void>();
+            terminalSignals.set(item.providerTurnId, terminal);
+            yield* StalledRetryEscalation.stopStalledRetry({
+              interrupt: entry.exposedRuntime.interruptTurn({
+                providerThread,
+                providerTurnId: item.providerTurnId,
+              }),
+              terminal,
+              // A slow stop can still end the turn later, so that terminal keeps the retry failure.
+              onInterruptFailure: (cause) =>
+                Effect.logWarning(
+                  Option.exists(
+                    Cause.findErrorOption(cause),
+                    (error) => error._tag === "ProviderAdapterInterruptTimeoutError",
+                  )
+                    ? "orchestration-v2.provider-retry-stall-stop-timed-out"
+                    : "orchestration-v2.provider-retry-stall-stop-failed",
+                  { providerSessionId: entry.runtime.providerSessionId, cause },
+                ),
+              escalate: (reason) => escalateStalledRetry(item, reason),
+            }).pipe(
+              Effect.ensuring(Effect.sync(() => terminalSignals.delete(item.providerTurnId))),
+            );
           },
           (effect, item) =>
             effect.pipe(
               Effect.catchCause((cause) =>
-                Effect.sync(() => stalledRetries.delete(item.providerTurnId)).pipe(
+                Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
+                  providerSessionId: entry.runtime.providerSessionId,
+                  cause,
+                }).pipe(
+                  // Without a stop to wait on, the thread still must not stay running forever.
                   Effect.andThen(
-                    Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
-                      providerSessionId: entry.runtime.providerSessionId,
-                      cause,
-                    }),
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.void
+                      : escalateStalledRetry(item, "interrupt_failed"),
                   ),
                 ),
               ),
@@ -4920,6 +4989,8 @@ export const layerWithOptions = (
           readonly event: ProviderAdapter.ProviderAdapterV2Event;
           readonly armed?: ProviderRetryItem;
           readonly settled?: ProviderTurnId;
+          /** The turn's terminal event, which ends the wait on a stalled retry's stop. */
+          readonly terminated?: ProviderTurnId;
         } => {
           noteThreadActivity(event);
           if (event.type === "turn_item.updated") {
@@ -4967,9 +5038,10 @@ export const layerWithOptions = (
             stalled === undefined ||
             (event.status !== "interrupted" && event.status !== "cancelled")
           )
-            return { event, settled };
+            return { event, settled, terminated: settled };
           return {
             settled,
+            terminated: settled,
             event: {
               type: "turn.terminal",
               driver: event.driver,
@@ -4994,6 +5066,10 @@ export const layerWithOptions = (
           // Runs for every provider event; spans would be per-event noise. Timers are children
           // of the pump fiber, so a released session takes them down.
           update: Effect.fnUntraced(function* (tracked: ReturnType<typeof trackProviderRetry>) {
+            if (tracked.terminated !== undefined) {
+              const signal = terminalSignals.get(tracked.terminated);
+              if (signal !== undefined) yield* Deferred.succeed(signal, undefined);
+            }
             const item = tracked.armed;
             if (item === undefined) {
               if (tracked.settled !== undefined) yield* stopStallTimer(tracked.settled);

@@ -4401,6 +4401,17 @@
         "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
         "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
       ]
+    },
+    {
+      "id": "acp-retry-mcp-shutdown",
+      "tests": [
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "apps/server/src/jones/provider/StalledRetryEscalation.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts"
+      ],
+      "scope": "Every ACP flavor now bounds a silent prompt: a flavor that sets no inactivity timeout takes a 30 minute default, and a flavor's own value, such as Antigravity's 15 minutes, is kept. While a tool or subagent is marked running the quiet window still re-arms, but only for 4 hours with no update from the agent at all; any progress starts the count again, and a wait on an approval or other agent request is never capped. The shared stalled-retry backstop in the provider session manager no longer ends with its one stop request: when the stop fails or times out, or is acknowledged but no terminal event follows within 30 seconds, the provider session is released with a failure so the thread settles and the next turn gets a fresh session, while a stop that ends the turn promptly settles as before. The ACP MCP stdio bridge gives in-flight requests 5 seconds to finish after stdin closes and then aborts them, and the terminal-fallback session DELETE in acp-mcp-call is aborted after 5 seconds, so a stalled server cannot hold either process open. The policy and bounds live in Jones modules; the adapter, session manager and bridge call them, and their existing tests carry the integration cases."
     }
   ]
 }
