@@ -5199,7 +5199,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
                 releasePaste(process);
                 return;
               }
-              break;
+              const finished = yield* Deferred.await(paste.finished).pipe(
+                Effect.timeoutOption(Duration.millis(remaining)),
+              );
+              if (Option.isSome(finished)) return;
             }
             if (activePastes.get(process) === paste) releasePaste(process);
           }).pipe(Effect.interruptible, Effect.forkIn(workerScope));
@@ -5548,7 +5551,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
 
   const restartResolved = Effect.fn("Manager.restartResolved")(function* (
-    input: TerminalRestartInput,
+    input: TerminalRestartInput & LaunchEnvironmentUnset,
   ) {
     yield* increment(terminalRestartsTotal, { scope: "thread" });
     const terminalId = input.terminalId;
@@ -5585,6 +5588,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         hasRunningSubprocess: false,
         childCommandLabel: null,
         runtimeEnv: normalizedRuntimeEnv(input.env),
+        runtimeUnsetEnv: normalizedRuntimeUnsetEnv(input.unsetEnv, platform),
         stopOnSettle: input.stopOnSettle ?? false,
         startupError: null,
       };
@@ -5604,6 +5608,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.cwd = input.cwd;
       session.worktreePath = input.worktreePath ?? null;
       session.runtimeEnv = normalizedRuntimeEnv(input.env);
+      session.runtimeUnsetEnv = normalizedRuntimeUnsetEnv(input.unsetEnv, platform);
     }
 
     const cols = input.cols ?? session.cols;
@@ -5673,11 +5678,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               pendingKeys.push(key);
             }
           }
-          yield* Effect.forEach(
-            pendingKeys,
-            (key) => persistWorker.drainKey(key),
-            { discard: true },
-          );
+          yield* Effect.forEach(pendingKeys, (key) => persistWorker.drainKey(key), {
+            discard: true,
+          });
           yield* deleteAllHistoryForThread(input.threadId);
         }
       }),
