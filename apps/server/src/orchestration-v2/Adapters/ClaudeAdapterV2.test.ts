@@ -72,9 +72,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { Tool } from "effect/ai";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
-import {
-  backgroundWorkHoldsCompletion,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as PortScanner from "../../preview/PortScanner.ts";
@@ -82,9 +80,7 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import {
-  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
-} from "@t3tools/provider-core/server/orchestrationInstructions";
+import { T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
@@ -12329,7 +12325,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             nativeHome,
             tool: updateTask({ taskId: "2", status: "completed" }),
             listId: undefined,
-            directory: WAKE_NATIVE_SESSION,
+            // Without a configured list id, Claude's task list is keyed by the T3 thread, so a
+            // cleared native session keeps it.
+            directory: undefined,
             status: "completed",
           },
           {
@@ -12350,7 +12348,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           { CLAUDE_CODE_TASK_LIST_ID: listId },
           nativeHome,
         );
-        const tasksDir = `${harness.configDir}/tasks/${directory}`;
+        const tasksDir = `${harness.configDir}/tasks/${
+          directory ?? harness.threadId.replace(/[^a-zA-Z0-9_-]/g, "-")
+        }`;
         yield* fs.makeDirectory(tasksDir, { recursive: true });
         // The native tool has already written its result before emitting the SDK frame.
         for (const task of [
@@ -12640,7 +12640,9 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       const releaseClose = yield* Deferred.make<void>();
       const harness = yield* makeWakeHarnessWithOptions({
         // An unconfirmed retirement fences the session; scope cleanup must not report success.
-        expectUncertainCleanup: response === "unconfirmed" || response === "close-hangs",
+        // A late retry leaves the stream open like an unconfirmed close does.
+        expectUncertainCleanup:
+          response === "unconfirmed" || response === "close-hangs" || response === "late-retry",
         interrupt: Deferred.succeed(interruptSent, undefined).pipe(
           Effect.andThen(response === "interrupt-hangs" ? Effect.never : Effect.void),
         ),
@@ -15424,6 +15426,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
               stopTask: () => Effect.void,
               interrupt: Effect.void,
               close: options?.holdStreamOnClose === true ? Effect.void : Queue.shutdown(queue),
+              termination: Effect.void,
             };
           }),
         forkSession: () => Effect.die("unused forkSession"),
