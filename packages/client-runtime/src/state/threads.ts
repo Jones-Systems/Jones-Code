@@ -738,9 +738,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       const projection = boundedSnapshotProjection(item);
       yield* setThread(
         projection,
-        hasProgressiveHistory
-          ? { history: historyMetaFromSnapshot({ ...item, projection }) }
-          : { resetHistory: true },
+        {
+          snapshotSequence: item.snapshotSequence,
+          history: hasProgressiveHistory
+            ? historyMetaFromSnapshot({ ...item, projection })
+            : EMPTY_THREAD_HISTORY_META,
+        },
+        producer,
       );
       if (producerGuard.isCurrent(producer)) yield* Ref.set(forceSnapshot, false);
       return;
@@ -902,6 +906,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           prepared: preparedOption.value,
           threadId,
           cursor: fetchCursor,
+          threadMoveEvents: true,
           throughEntryId: workAnchorId ?? throughEntryId,
           view: workAnchorId === undefined ? undefined : "work",
           detach,
@@ -940,7 +945,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           continue;
         }
         const pages = held.splice(0);
-        const waiting = yield* Ref.get(awaitingCompletion);
+        const waiting = awaitingCompletion;
         const result = yield* applyLock.withPermits(1)(
           SubscriptionRef.modify(
             state,

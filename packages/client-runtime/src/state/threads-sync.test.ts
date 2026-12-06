@@ -27,7 +27,6 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -444,6 +443,42 @@ const deleted = (sequence = 3): OrchestrationV2ThreadStreamItem => {
 };
 
 describe("EnvironmentThreads", () => {
+  it.effect(
+    "opts into compact visits and applies them without replacing newer detail metadata",
+    () =>
+      Effect.gen(function* () {
+        const projection = {
+          ...BASE_PROJECTION,
+          thread: {
+            ...BASE_PROJECTION.thread,
+            title: "newer metadata",
+            threadMessagesBlocked: true,
+          },
+        };
+        const h = yield* makeHarness({ cached: projection });
+        yield* awaitThreadState(h.observed, (state) => state.status === "live");
+        expect(yield* Ref.get(h.lastAcceptCompactThreadVisits)).toBe(true);
+        const visitedAt = DateTime.add(v2Now, { seconds: 10 });
+        yield* Queue.offer(h.inputs, {
+          kind: "event",
+          sequence: 8,
+          event: {
+            id: EventId.make("compact-visit:client"),
+            threadId: THREAD_ID,
+            occurredAt: visitedAt,
+            type: "thread.visit-recorded",
+            payload: { lastVisitedAt: visitedAt },
+          },
+        });
+        const next = yield* awaitThreadState(h.observed, (state) => state.appliedSequence === 8);
+        expect(Option.getOrThrow(next.data).thread).toEqual({
+          ...projection.thread,
+          lastVisitedAt: visitedAt,
+        });
+        expect(Option.getOrThrow(next.data).updatedAt).toEqual(projection.updatedAt);
+      }),
+  );
+
   it.effect.each([
     ["disk", false],
     ["retained", false],
@@ -711,6 +746,15 @@ describe("EnvironmentThreads", () => {
       status: "deleted",
       loads: [0, 1],
     },
+    // The first socket-only defect hands off to HTTP without waiting for the normal backoff.
+    {
+      label: "a socket-only open that hits a defect asks HTTP",
+      socketSnapshots: true,
+      httpSnapshot: { _tag: "missing" },
+      failure: TEST_DEFECT,
+      status: "deleted",
+      loads: [0, 1],
+    },
     // Authorization failures are never retried, so the error must show at once.
     {
       label: "a socket-only open shows an authorization error",
@@ -756,6 +800,46 @@ describe("EnvironmentThreads", () => {
         expect(settled.status).toBe(status);
         expect(yield* Ref.get(harness.loaderCalls)).toBe(after);
       }),
+  );
+
+  it.effect.each([
+    { label: "expected failure", failure: new Error("Socket closed") },
+    { label: "defect", failure: TEST_DEFECT },
+  ])("hands a socket-only $label to HTTP without leaving a second retry", ({ failure }) =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        socketSnapshots: true,
+        httpSnapshot: { _tag: "unavailable" },
+      });
+      yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+        Stream.filter((count) => count === 1),
+        Stream.runHead,
+      );
+
+      yield* Queue.offer(harness.inputs, failure);
+      yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+        Stream.filter((count) => count === 2),
+        Stream.runHead,
+      );
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(1);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
+
+      yield* Queue.offer(harness.inputs, TEST_DEFECT);
+      const failed = yield* awaitThreadState(harness.observed, (value) =>
+        Option.isSome(value.error),
+      );
+      expect(Option.getOrThrow(failed.error)).toBe("Could not synchronize the thread.");
+      expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
+      yield* TestClock.adjust("1 second");
+      yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+        Stream.filter((count) => count === 3),
+        Stream.runHead,
+      );
+      expect(yield* Ref.get(harness.loaderCalls)).toBe(2);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(3);
+    }),
   );
 
   it.effect("resumes a warm cache via afterSequence without an HTTP fetch", () =>
@@ -2175,6 +2259,74 @@ describe("EnvironmentThreads", () => {
         });
         expect(titles).not.toContain("Stale");
       }),
+  );
+
+  it.effect("does not apply a replaced attempt's late marker without its dropped prefix", () =>
+    Effect.gen(function* () {
+      const oldItems = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+      const prefixReceived = yield* Deferred.make<void>();
+      const markerSent = yield* Deferred.make<void>();
+      const successorStarted = yield* Deferred.make<void>();
+      let attempts = 0;
+      const resolvedSequence = CACHED_SNAPSHOT_SEQUENCE + 1;
+      const oldPrefix = questionResolved(resolvedSequence);
+      Object.defineProperty(oldPrefix, "kind", {
+        get: () => {
+          Deferred.doneUnsafe(prefixReceived, Exit.void);
+          return "event";
+        },
+      });
+      const replay = [
+        questionResolved(resolvedSequence),
+        titleUpdated("Recovered prefix", resolvedSequence + 1),
+        synchronized(),
+      ];
+      const harness = yield* makeHarness({
+        cached: PROJECTION_WITH_QUESTION,
+        completionMarker: true,
+        initialConfig: Effect.gen(function* () {
+          if (++attempts === 2) yield* Deferred.succeed(successorStarted, undefined);
+          return {};
+        }),
+        streamFor: (subscription) =>
+          subscription === 1
+            ? Stream.fromQueue(oldItems).pipe(
+                Stream.take(2),
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(markerSent, undefined)).pipe(Stream.drain),
+                ),
+                Stream.concat(Stream.never),
+              )
+            : undefined,
+      });
+      yield* awaitSubscriptionCount(harness, 1);
+      yield* harness.threadState.semaphore.withPermits(1)(
+        Effect.gen(function* () {
+          yield* Queue.offer(oldItems, oldPrefix);
+          yield* Deferred.await(prefixReceived);
+          yield* Queue.offer(oldItems, synchronized());
+          yield* Deferred.await(markerSent);
+          yield* Queue.offer(harness.wakeups, "application-active");
+          yield* Deferred.await(successorStarted);
+        }),
+      );
+      yield* awaitSubscriptionCount(harness, 2);
+      expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE);
+      const before = yield* SubscriptionRef.get(harness.threadState);
+      expect(before.status).toBe("synchronizing");
+      expect(Option.getOrThrow(before.data).runtimeRequests[0]?.status).toBe("pending");
+      yield* Queue.offerAll(harness.inputs, [
+        ...replay,
+        titleUpdated("Live", resolvedSequence + 2),
+      ]);
+      const live = yield* awaitThreadState(
+        harness.observed,
+        (value) => Option.getOrNull(value.data)?.thread.title === "Live",
+      );
+      expect(Option.getOrThrow(live.data).runtimeRequests.map((request) => request.status)).toEqual(
+        ["resolved"],
+      );
+    }),
   );
 
   it.effect("skips an unknown event type and resumes after it", () =>

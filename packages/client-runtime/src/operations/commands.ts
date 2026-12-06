@@ -42,6 +42,7 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -917,11 +918,28 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     input.message.attachments,
     attachments,
   );
-  const resend = input.resendAfterSocketLoss ?? true;
-  const maxResends = input.resendUntilAnswered ? Infinity : undefined;
-  const bootstrap = input.bootstrap?.createThread;
-  const prepareWorktree = input.bootstrap?.prepareWorktree;
-  if (bootstrap !== undefined || prepareWorktree !== undefined) {
+  const conversation = input.bootstrap?.conversation;
+  let prepareWorktree = input.bootstrap?.prepareWorktree;
+  if (
+    prepareWorktree !== undefined &&
+    prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.baseFreshness === undefined &&
+    input.serverResolvesWorktreeBase !== true
+  ) {
+    const result = yield* request(WS_METHODS.vcsListRefs, {
+      cwd: prepareWorktree.projectCwd,
+      limit: 100,
+    });
+    const baseBranch = result.isRepo ? resolveDefaultWorktreeBaseBranch(result.refs) : null;
+    if (baseBranch === null) {
+      return yield* new OrchestrationDispatchCommandError({
+        message:
+          "Unable to select a base branch for the new worktree. Choose a base ref and retry.",
+      });
+    }
+    prepareWorktree = { ...prepareWorktree, baseBranch };
+  }
+  if (bootstrap !== undefined || prepareWorktree !== undefined || conversation !== undefined) {
     const existingProjection =
       bootstrap === undefined ? yield* getProjection(input.threadId) : null;
     const thread = bootstrap ?? existingProjection!.thread;
@@ -983,7 +1001,6 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         },
       },
     });
-    return yield* resend ? resendAfterSocketLoss(launch, maxResends) : launch;
   }
 
   const requestedMode = input.dispatchMode ?? "auto";
@@ -1022,9 +1039,7 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         ...(input.freshContext ? { freshContext: true } : {}),
         dispatchMode: { type: "start_immediately" },
       },
-      resend,
-      maxResends,
-    );
+    });
   }
 
   const capabilities = (yield* getInitialServerConfig()).environment.capabilities;
@@ -1107,9 +1122,52 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
       dispatchMode,
       ...(queuedToolBoundaryEligible ? { queuedToolBoundaryEligible: true } : {}),
     },
-    resend,
-    maxResends,
-  );
+  });
+});
+
+export type PreparedThreadTurn = Effect.Success<ReturnType<typeof prepareThreadTurn>>;
+
+export const dispatchPreparedThreadTurn = Effect.fn(
+  "EnvironmentCommands.dispatchPreparedThreadTurn",
+)(function* (prepared: PreparedThreadTurn) {
+  if (prepared.method === ORCHESTRATION_V2_WS_METHODS.launchThread) {
+    if (prepared.payload.accountRouting !== undefined) {
+      return yield* requestGuarded(prepared.method, prepared.payload, {
+        validateSession: (session) =>
+          session.initialConfig.pipe(
+            Effect.flatMap((config) =>
+              config.environment.capabilities.accountAutoRouting === true
+                ? Effect.void
+                : Effect.fail(
+                    new AccountAutoRoutingSessionError(accountAutoRoutingUnavailableMessage()),
+                  ),
+            ),
+          ),
+      });
+    }
+    return yield* request(prepared.method, prepared.payload);
+  }
+  return yield* request(prepared.method, prepared.payload);
+});
+
+export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
+  input: StartThreadTurnInput,
+) {
+  const prepared = yield* prepareThreadTurn(input);
+  if (
+    prepared.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
+    prepared.payload.type === "message.dispatch"
+  ) {
+    return yield* dispatchMessage(
+      prepared.payload,
+      input.resendAfterSocketLoss ?? true,
+      input.resendUntilAnswered ? Infinity : undefined,
+    );
+  }
+  const send = dispatchPreparedThreadTurn(prepared);
+  return yield* input.resendAfterSocketLoss === false
+    ? send
+    : resendAfterSocketLoss(send, input.resendUntilAnswered ? Infinity : undefined);
 });
 
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (

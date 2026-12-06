@@ -406,14 +406,12 @@ export function presentConnectionDiagnosis(
       ? null
       : DateTime.formatIso(DateTime.makeUnsafe(input.state.retryAt)),
   );
-  add(
-    resolve(msg({ context: "diagnostics field label" })`Route`),
-    relayPath ? "T3 Connect" : resolve(msg({ context: "connection route" })`Direct`),
-  );
-  add(resolve(msg("App version")), input.clientVersion);
-  add(resolve(msg("Host version")), input.serverVersion);
-  add(resolve(msg({ context: "diagnostics field label" })`Error`), failure?.detail);
-  add(resolve(msg("Trace ID")), failure?.traceId);
+  add("Route", relayPath ? "T3 Connect" : "Direct");
+  add("App version", input.clientVersion);
+  add("Host version", input.serverVersion);
+  add("Error", failure?.detail);
+  add("Trace ID", failure?.traceId);
+  facts.push(...connectionSessionFacts(input.state));
 
   return {
     headline: headline(host, located, failure, resolve),

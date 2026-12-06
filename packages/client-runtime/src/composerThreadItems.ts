@@ -10,6 +10,10 @@ import { fileBasename } from "@t3tools/shared/path";
 
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
 import { threadSearchSubject, type ThreadSearchShell } from "./state/threadSearch.ts";
+import {
+  matchJonesComposerThreadItems,
+  type JonesComposerThreadMatchInput,
+} from "./jones/composerThreadMatching.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -61,7 +65,7 @@ export interface ComposerThreadItem {
 
 export function matchComposerThreadItems(
   input: JonesComposerThreadMatchInput,
-  resolve?: MFunctionType,
+  resolve?: M,
 ): ComposerThreadItem[] {
   return matchJonesComposerThreadItems(input, resolve);
 }

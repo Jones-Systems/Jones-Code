@@ -1,5 +1,10 @@
 import { mFallback, msg, select, part } from "gt-i18n";
 import type { M } from "gt-i18n";
+import {
+  isDelegatedTaskShownUnderParent,
+  pendingSubagentRequestsByThread,
+  subagentRequest,
+} from "@t3tools/shared/jones/threadAttention";
 import type {
   EnvironmentId,
   OrchestrationV2ShellSnapshot,
@@ -8,16 +13,13 @@ import type {
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
-import {
-  isListedThreadLineage,
-  isProviderNativeSubagentThread,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { isListedThreadLineage, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { sameData } from "./sameData.ts";
 
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { delegatedChildIsWorking, presentThreadShell, threadRuntimeIsActive } from "./models.ts";
+import { createQuietShellList } from "../jones/shellPublication/batchedPublication.ts";
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -29,8 +31,6 @@ import {
   threadKey,
   threadRefsEqual,
 } from "./entities.ts";
-import type { MFunctionType } from "gt-i18n/types";
-import { mFallback, msg } from "gt-i18n";
 
 const EMPTY_THREADS: ReadonlyArray<OrchestrationV2ThreadShell> = Object.freeze([]);
 const EMPTY_SCOPED_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
@@ -782,7 +782,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   // ticks reach only what reads its live shell.
   const keepQuietShellList = createQuietShellList<EnvironmentThreadShell>(
     (thread) => threadKey({ environmentId: thread.environmentId, threadId: thread.id }),
-    sameApartFromStreaming,
+    sameQuietThreadShell,
   );
   const quietThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];

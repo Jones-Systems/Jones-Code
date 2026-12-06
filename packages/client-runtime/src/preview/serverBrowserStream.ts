@@ -6,6 +6,10 @@ import {
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
+import {
+  decodePreviewHostUnavailable,
+  type PreviewHostUnavailable,
+} from "../jones/previewCompanion/streamUnavailable.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 

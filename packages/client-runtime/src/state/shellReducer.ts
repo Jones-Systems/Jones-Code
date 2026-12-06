@@ -3,7 +3,12 @@ import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
+  ThreadId,
 } from "@t3tools/contracts";
+import {
+  applyThreadRefresh,
+  isThreadReplayBehindRefresh,
+} from "../jones/threadResultDependencies/shellRefresh.ts";
 import { sameData } from "./sameData.ts";
 
 export function sameThreadPullRequests(
