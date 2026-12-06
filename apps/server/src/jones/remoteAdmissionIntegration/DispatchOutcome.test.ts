@@ -92,7 +92,7 @@ const storeResult = (sql: SqlClient.SqlClient, id: string, result: unknown) =>
 const storeExtension = (
   sql: SqlClient.SqlClient,
   id: string,
-  outcome: string,
+  outcome: string | null,
   terminalAt: string | null = null,
 ) =>
   sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome,terminal_at) VALUES(${id},${outcome},${terminalAt})`;
@@ -485,14 +485,12 @@ it.effect("reconciliation never touches ineligible rows and never reads a missin
     const held = recordOf("held-row", "t3_thread_send", { status: "held" });
     const classified = sendOf("classified");
     const bare = sendOf("no-result");
-    const noExtension = sendOf("no-extension");
-    for (const row of [launch, held, classified, bare, noExtension])
-      yield* insertAdmission(sql, row);
-    for (const row of [launch, held, classified, noExtension])
+    for (const row of [launch, held, classified, bare]) yield* insertAdmission(sql, row);
+    for (const row of [launch, held, classified])
       yield* storeResult(sql, row.id, failure("capability_denied"));
     for (const row of [launch, held, bare]) yield* storeExtension(sql, row.id, "unknown");
     yield* storeExtension(sql, classified.id, "success");
-    for (const row of [launch, held, classified, bare, noExtension]) {
+    for (const row of [launch, held, classified, bare]) {
       const settled = yield* reconcile(sql, row);
       expect(settled.settled.status, row.id).toBe("ineligible");
       expect(settled.changed, row.id).toEqual([]);
@@ -500,6 +498,29 @@ it.effect("reconciliation never touches ineligible rows and never reads a missin
     expect((yield* extensionOf(sql, classified.id))?.outcome).toBe("success");
     expect((yield* extensionOf(sql, launch.id))?.outcome).toBe("unknown");
     expect((yield* extensionOf(sql, bare.id))?.outcome).toBe("unknown");
-    expect(yield* extensionOf(sql, noExtension.id)).toBeUndefined();
   }).pipe(Effect.provide(memory)),
+);
+
+it.effect.each([false, true])(
+  "reconciliation upserts historical outcomes from durable evidence (empty extension: %s)",
+  (hasExtension) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const record = sendOf("historical");
+      yield* insertAdmission(sql, record);
+      yield* storeResult(sql, record.id, failure("orchestration_error"));
+      if (hasExtension) yield* storeExtension(sql, record.id, null, now);
+      expect((yield* reconcile(sql, record)).settled.status).toBe("inconclusive");
+      expect(yield* extensionOf(sql, record.id)).toEqual(
+        hasExtension ? { outcome: null, terminal_at: now } : undefined,
+      );
+      yield* receipt(sql, record, "accepted");
+      yield* writeAcceptedSendReceipt(sql, "client:session", sendArgs(record.id));
+      expect((yield* reconcile(sql, record)).settled.status).toBe("reconciled");
+      expect(yield* extensionOf(sql, record.id)).toEqual({
+        outcome: "success",
+        terminal_at: hasExtension ? now : later,
+      });
+      expect((yield* reconcile(sql, record)).changed).toEqual([]);
+    }).pipe(Effect.provide(memory)),
 );
