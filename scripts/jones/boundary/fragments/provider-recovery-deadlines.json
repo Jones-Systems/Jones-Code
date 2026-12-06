@@ -4,7 +4,8 @@
   "jonesOwnedPaths": [
     "packages/provider-cursor/src/jones/cursorWorkerDeadlines.ts",
     "packages/provider-opencode/src/server/jones/reconnectDeadline.ts",
-    "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts"
+    "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
+    "packages/provider-opencode/src/server/jones/serverRetirementFence.ts"
   ],
   "hookPaths": ["packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts"],
   "tombstones": [],
@@ -28,6 +29,10 @@
     {
       "from": "packages/provider-opencode/src/server/v2/adapter.ts",
       "to": "packages/provider-opencode/src/server/jones/reconnectDeadline.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/OpenCodeServerOwner.ts",
+      "to": "packages/provider-opencode/src/server/jones/serverRetirementFence.ts"
     }
   ]
 }

@@ -339,6 +339,8 @@ export const OpenCodeDriver: ProviderDriver<
       serverPassword: effectiveConfig.serverPassword,
       directory: host.paths.cwd,
       environment: processEnv,
+      // A rebuilt instance never starts beside its predecessor's unsettled process.
+      retirementKey: `opencode2:${instanceId}`,
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(
@@ -538,6 +540,7 @@ export const OpenCodeDriver: ProviderDriver<
       directory: host.paths.cwd,
       ...(effectiveConfig.serverPassword ? { serverPassword: effectiveConfig.serverPassword } : {}),
       environment: processEnv,
+      retirementKey: `opencode:${instanceId}`,
     });
     const textGeneration = selectOpenCodeRuntimeTextGeneration(
       runtimeProbe,

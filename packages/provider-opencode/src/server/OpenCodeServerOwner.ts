@@ -1,5 +1,7 @@
 import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
+import * as RetirementFence from "./jones/serverRetirementFence.ts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -19,19 +21,11 @@ interface ActiveServer {
   readonly scope: Scope.Closeable;
 }
 
-/**
- * A process detached from the active slot. Its scope cleanup and exit wait run in `settled`,
- * outside the owner lock; no replacement starts until it settles.
- */
-interface Retirement {
-  readonly server: OpenCodeRuntime.OpenCodeServerProcess;
-  readonly settled: Fiber.Fiber<void>;
-}
+type Retirement = RetirementFence.Retirement<OpenCodeRuntime.OpenCodeServerProcess>;
 
 interface OpenCodeServerOwnerState {
-  // Invariant: a server is active only while no retirement is pending.
+  // Invariant: a server is active only while no retirement under the owner's key is pending.
   active: ActiveServer | null;
-  retiring: Retirement | null;
   borrowers: number;
   idleCloseFiber: Fiber.Fiber<void, never> | null;
   closed: boolean;
@@ -59,15 +53,22 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   readonly serverPassword?: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntime.OpenCodeRuntimeError>;
+  /**
+   * Owners that replace one another, such as one provider instance rebuilt by the registry,
+   * share this key: no owner starts a process while another's retired process under the same
+   * key is unsettled, even after that owner has closed. Without one, only this owner is fenced.
+   */
+  readonly retirementKey?: string;
 }) {
   const runtime = yield* OpenCodeRuntime.OpenCodeRuntime;
+  const retirementKey: RetirementFence.RetirementKey =
+    input.retirementKey ?? Symbol("OpenCodeServerOwner");
   const ownerScope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
     Scope.close(scope, Exit.void),
   );
   const mutex = yield* Semaphore.make(1);
   const state: OpenCodeServerOwnerState = {
     active: null,
-    retiring: null,
     borrowers: 0,
     idleCloseFiber: null,
     closed: false,
@@ -81,40 +82,38 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     }
   });
 
-  // Callers hold the owner lock, which never waits for process cleanup or exit: this only moves
-  // the active slot into a detached retirement. Closing the scope stops the process group and
-  // waits for its leader. A process that stopped answering or exited on its own settles only
-  // once its own exit signal also arrives.
-  const retireActive = Effect.fn("OpenCodeServerOwner.retireActive")(function* (
+  // Callers hold the owner lock, which never waits for cleanup or exit. Clearing the active slot,
+  // fencing replacements and forking cleanup are one uninterruptible step on every path. A process
+  // that stopped answering or exited on its own settles only once its exit signal also arrives.
+  const retireActive = (
     expected: OpenCodeRuntime.OpenCodeServerProcess | undefined,
     settlement: "cleanup" | "cleanupAndExit",
-  ) {
-    const active = state.active;
-    if (active === null || (expected !== undefined && active.server !== expected)) return;
-    state.active = null;
-    state.borrowers = 0;
-    const settled = yield* Scope.close(active.scope, Exit.void).pipe(
-      Effect.exit,
-      Effect.andThen(
-        settlement === "cleanup" ? Effect.void : Effect.asVoid(active.server.exitCode),
-      ),
-      Effect.forkDetach,
-    );
-    state.retiring = { server: active.server, settled };
-  });
+  ): Effect.Effect<Retirement | undefined> =>
+    Effect.suspend(() => {
+      const active = state.active;
+      if (active === null || (expected !== undefined && active.server !== expected)) {
+        return Effect.undefined;
+      }
+      return RetirementFence.retire({
+        key: retirementKey,
+        scope: active.scope,
+        server: active.server,
+        settle: settlement === "cleanup" ? Effect.void : Effect.asVoid(active.server.exitCode),
+        detach: () => {
+          state.active = null;
+          state.borrowers = 0;
+        },
+      });
+    }).pipe(Effect.uninterruptible);
 
-  // Callers hold the owner lock. A settled retirement no longer quarantines replacements.
-  const pendingRetirement = () => {
-    if (state.retiring !== null && state.retiring.settled.pollUnsafe() !== undefined) {
-      state.retiring = null;
-    }
-    return state.retiring;
-  };
+  // A settled retirement no longer quarantines replacements.
+  const pendingRetirement = () =>
+    RetirementFence.pendingRetirement<OpenCodeRuntime.OpenCodeServerProcess>(retirementKey);
 
   // Waits without the owner lock. An unsettled retirement stays in place, so later borrowers
   // keep waiting for the same process instead of starting beside it.
   const awaitRetirement = (retirement: Retirement) =>
-    Fiber.await(retirement.settled).pipe(
+    Deferred.await(retirement.settled).pipe(
       Effect.timeoutOption(OPENCODE_SERVER_RETIREMENT_TIMEOUT),
       Effect.flatMap((settled) =>
         Option.isSome(settled)
@@ -134,15 +133,14 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
         Effect.gen(function* () {
           if (state.active?.server === server) {
             yield* cancelIdleClose();
-            yield* retireActive(server, "cleanupAndExit");
+            return yield* retireActive(server, "cleanupAndExit");
           }
-          const retiring = pendingRetirement();
-          return retiring?.server === server ? retiring : null;
+          return RetirementFence.retirementOf(retirementKey, server);
         }).pipe(Effect.uninterruptible),
       )
       .pipe(
         Effect.flatMap((retirement) =>
-          retirement === null ? Effect.void : awaitRetirement(retirement),
+          retirement === undefined ? Effect.void : awaitRetirement(retirement),
         ),
       );
 
@@ -183,8 +181,14 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
           ),
         );
         if (Exit.isFailure(started)) {
-          // The runtime already closed each failed attempt's scope; nothing it owns remains here.
-          yield* Scope.close(serverScope, Exit.void).pipe(Effect.ignore);
+          // The runtime closes each failed attempt's own scope, but anything left in this one
+          // still cleans up outside the owner lock, and fences the next start until it does.
+          yield* RetirementFence.retire({
+            key: retirementKey,
+            scope: serverScope,
+            server: undefined,
+            settle: Effect.void,
+          });
           return yield* Effect.failCause(started.cause);
         }
 
@@ -222,7 +226,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     }
     yield* cancelIdleClose();
     const retiring = pendingRetirement();
-    if (retiring !== null) {
+    if (retiring !== undefined) {
       return { _tag: "Retiring", retirement: retiring };
     }
     const active = state.active;
@@ -231,7 +235,8 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
         state.borrowers += 1;
         return { _tag: "Lent", server: active.server };
       }
-      yield* retireActive(active.server, "cleanup");
+      const retirement = yield* retireActive(active.server, "cleanup");
+      if (retirement !== undefined) return { _tag: "Retiring", retirement };
       return yield* lendOrStart(creationHooks);
     }
     return { _tag: "Lent", server: yield* startServer(creationHooks) };
@@ -275,8 +280,18 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
       }),
     );
 
-  // The owner does not finish closing until its last process settles, so a replacement owner
-  // cannot start beside it; past the bound, the unconfirmed cleanup is reported instead.
+  // Waits for every unsettled retirement under this owner's key, including a failed start's.
+  const awaitRetirementsSettled = (): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const retirement = pendingRetirement();
+      return retirement === undefined
+        ? Effect.void
+        : Deferred.await(retirement.settled).pipe(Effect.andThen(awaitRetirementsSettled));
+    });
+
+  // Shutdown starts no process and waits, within the bound, for its retired processes to settle.
+  // Past the bound it reports the unconfirmed cleanup and finishes, but the retirement stays
+  // fenced under the owner's key, so a replacement owner still cannot start beside it.
   yield* Effect.addFinalizer(() =>
     mutex
       .withPermit(
@@ -284,21 +299,26 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
           state.closed = true;
           yield* cancelIdleClose();
           yield* retireActive(undefined, "cleanup");
-          return pendingRetirement();
         }).pipe(Effect.uninterruptible),
       )
       .pipe(
-        Effect.flatMap((retirement) =>
-          retirement === null
-            ? Effect.void
-            : awaitRetirement(retirement).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning(error.detail).pipe(
-                    Effect.annotateLogs({ openCodeServerUrl: retirement.server.url }),
-                  ),
-                ),
-              ),
+        Effect.andThen(
+          awaitRetirementsSettled().pipe(Effect.timeoutOption(OPENCODE_SERVER_RETIREMENT_TIMEOUT)),
         ),
+        Effect.flatMap((settled) => {
+          const retirement = pendingRetirement();
+          return Option.isSome(settled) || retirement === undefined
+            ? Effect.void
+            : Effect.logWarning(
+                "The retired OpenCode server has not confirmed its exit; its replacement stays fenced until it does.",
+              ).pipe(
+                Effect.annotateLogs(
+                  retirement.server === undefined
+                    ? {}
+                    : { openCodeServerUrl: retirement.server.url },
+                ),
+              );
+        }),
       ),
   );
 
