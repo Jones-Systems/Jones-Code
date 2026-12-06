@@ -2,10 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "once-dispatch-telemetry",
   "jonesOwnedPaths": ["apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"],
-  "hookPaths": [
-    "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
-    "apps/server/src/scheduling/Scheduler.ts"
-  ],
+  "hookPaths": ["apps/server/src/scheduling/Scheduler.ts"],
   "tombstones": [],
   "allowedImports": [
     {

@@ -1,11 +1,8 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "codex-model-observability",
-  "jonesOwnedPaths": [
-    "apps/server/src/jones/threadConfiguration/CodexObservability.ts",
-    "packages/contracts/src/jones/providerRuntimeIdentity.ts"
-  ],
-  "hookPaths": ["apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts"],
+  "jonesOwnedPaths": ["apps/server/src/jones/threadConfiguration/CodexObservability.ts"],
+  "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
     {
