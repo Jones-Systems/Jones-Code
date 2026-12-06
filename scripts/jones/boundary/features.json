@@ -128,6 +128,7 @@
     {
       "id": "provider-sign-out-isolation",
       "tests": [
+        "apps/server/src/jones/provider/providerSessionClosures.test.ts",
         "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/provider/CodexChatGptAuth.test.ts",
@@ -135,7 +136,7 @@
         "packages/provider-acp-registry/src/server/auth.test.ts",
         "packages/provider-core/src/server/providerAuthFlow.test.ts"
       ],
-      "scope": "Provider credential changes serialize by instance and shared credential binding. Each provider session scope registers one joinable close when it is created, before native startup, with the instance and credential binding resolved then. Every teardown path, including an unmanaged parent close, resolves that close only after the scope's finalizers have run. Generic sign-out stops owned sessions, then waits within its deadline for matching startups to settle and for every matching close, including an idle release already recorded as stopped, a peer removed or rebound since it opened, and a failed open still tearing down. The session manager integration harness also verifies that a release interrupted before scope close leaves a usable sign-out path. Cleanup that outlives the request keeps the instance and original credential binding fenced across controller rebuilds."
+      "scope": "Provider credential changes serialize by instance and shared credential binding. The registry captures the binding with the selected adapter before MCP preparation. Live release and retirement use that captured binding and preserve an older session when its instance is rebound. Parent shutdown and explicit release use the same joinable close, and a failed close remains in the ledger and blocks credential revocation. Generic sign-out stops owned sessions, then waits within its deadline for matching startups and teardown, including idle releases already recorded as stopped and failed opens still draining. Shared manager tests exercise interrupted release, registry rebinding during MCP setup and sign-out on a rebound peer. Cleanup beyond the deadline fences the instance and original binding across controller rebuilds."
     },
     {
       "id": "source-handoff-custody",

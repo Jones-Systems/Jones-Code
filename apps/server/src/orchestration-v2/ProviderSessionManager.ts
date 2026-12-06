@@ -1,7 +1,9 @@
 import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.ts";
 import {
   makeProviderSessionClosures,
+  matchesProviderSessionCredentials,
   type CredentialBinding,
+  type ProviderSessionClosureMatch,
 } from "../jones/provider/providerSessionClosures.ts";
 import * as StalledRetryEscalation from "../jones/provider/StalledRetryEscalation.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
@@ -414,7 +416,7 @@ export interface ProviderSessionManagerV2Shape {
     options?: {
       /** Joins every original close, matched by the owner captured before native startup. */
       readonly awaitRetirement?: boolean;
-      /** Also retires sessions that captured this credential binding when they were opened. */
+      /** Sign-out retires only sessions whose captured credentials match. */
       readonly credentialBinding?: CredentialBinding;
     },
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -422,6 +424,7 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
     readonly detail?: string;
+    readonly credentialOwner?: ProviderSessionClosureMatch;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly detach: (input: {
     readonly providerSessionId: ProviderSessionId;
@@ -511,6 +514,7 @@ interface ProviderSessionEventSubscriber {
 }
 
 interface LiveSessionEntry {
+  readonly credentialOwner: ProviderSessionClosureMatch;
   readonly eventPumpSettled: Deferred.Deferred<void>;
   readonly failureOwnership: { readonly permit: Semaphore.Semaphore; failed: boolean };
   readonly completedThreadTransfers: ReadonlyMap<ThreadId, CompletedThreadTransfer>;
@@ -725,10 +729,6 @@ export const layerWithOptions = (
       yield* WorkspaceDuty.startup;
       const workspaceDuty = yield* WorkspaceDuty.hooks;
       const dutyRelease = yield* DutyRelease.make;
-      const workspaceDuties = new Map<
-        Scope.Closeable,
-        Effect.Success<ReturnType<typeof workspaceDuty.hold>>
-      >();
       type OriginalThreadLoad = {
         target:
           | (Pick<
@@ -2306,13 +2306,18 @@ export const layerWithOptions = (
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleGeneration?: number;
           readonly onlyIfRuntime?: ProviderAdapterV2SessionRuntime;
+          readonly credentialOwner?: ProviderSessionClosureMatch;
           readonly drainSubscribers?: boolean;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
           const key = sessionKey(input.providerSessionId);
           const candidate = (yield* Ref.get(sessions)).get(key);
-          if (candidate === undefined) {
+          if (
+            candidate === undefined ||
+            (input.credentialOwner !== undefined &&
+              !matchesProviderSessionCredentials(candidate.credentialOwner, input.credentialOwner))
+          ) {
             return [Option.none<LiveSessionEntry>(), yield* DateTime.now] as const;
           }
           const remove = (keepRequested: boolean) =>
@@ -2383,12 +2388,10 @@ export const layerWithOptions = (
         Effect.suspend(() => {
           const owner = lifecycleOwners.get(scope);
           if (owner !== undefined) owner.active = false;
-          const closed = scope === sessionScopes ? [...workspaceDuties.keys()] : [scope];
-          const ownedHandles = closed.filter((owned) => workspaceDuties.has(owned));
           return Scope.close(scope, Exit.void).pipe(
             Effect.tap(() => retirements.completeScope(scope)),
             // Late successful native completion drains the captured handles only.
-            Effect.tap(() => dutyRelease.drained(ownedHandles)),
+            Effect.tap(() => dutyRelease.drained([scope])),
           );
         });
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
@@ -2406,6 +2409,7 @@ export const layerWithOptions = (
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
         readonly onlyIfRuntime?: ProviderAdapterV2SessionRuntime;
+        readonly credentialOwner?: ProviderSessionClosureMatch;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
         readonly gracefulSubscribers?: boolean;
@@ -2423,6 +2427,8 @@ export const layerWithOptions = (
               // Jones: a release that finds no live entry still waits, within the
               // shared scope-close budget, for a pending session or opening retirement.
               if (Option.isNone(entry)) {
+                // Credential retirement joins only matching pending scopes in its ledger.
+                if (input.credentialOwner !== undefined) return;
                 const pending =
                   retirements.find(input.providerSessionId, undefined, "session") ??
                   retirements.find(input.providerSessionId, undefined, "opening");
@@ -5290,7 +5296,8 @@ export const layerWithOptions = (
       };
 
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
-      const sessionScopes = yield* Scope.make("parallel");
+      const sessionScopes = yield* Scope.make();
+      yield* Scope.addFinalizer(sessionScopes, scopeClosures.closeAll(closeManagedScope));
       const shutdown = Effect.gen(function* () {
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
@@ -6464,6 +6471,10 @@ export const layerWithOptions = (
                       }),
                   ),
                 );
+                const credentialOwner = {
+                  instanceId: adapter.instanceId,
+                  credentialBinding: adapter.credentialBinding,
+                };
                 const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
                 const prepared = yield* prepareMcpSession(
                   input.threadId,
@@ -6477,10 +6488,19 @@ export const layerWithOptions = (
                     dropMcpCredentialReservation(input.threadId, mcpCredentialId);
                   }
                 });
-                const sessionScope = yield* Scope.fork(sessionScopes);
+                const clearPreparedMcp = dropReservation.pipe(
+                  Effect.andThen(
+                    prepared.issued
+                      ? clearMcpSession(input.threadId, mcpCredentialId)
+                      : Effect.void,
+                  ),
+                );
+                const sessionScope = yield* Scope.make();
                 // Jones: owned before native startup, so sign-out can join every teardown of it.
                 opening.scope = sessionScope;
-                yield* scopeClosures.register(sessionScope, input.modelSelection.instanceId);
+                yield* scopeClosures
+                  .register(sessionScope, credentialOwner)
+                  .pipe(Effect.onError(() => clearPreparedMcp));
                 // Signal after the adapter's finalizers so the pump can ingest shutdown events.
                 const sessionClosed = yield* Deferred.make<void>();
                 yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
@@ -6509,13 +6529,7 @@ export const layerWithOptions = (
                     ),
                   ),
                   (releaseWorkspaceDuty) => {
-                    workspaceDuties.set(sessionScope, releaseWorkspaceDuty);
-                    dutyRelease.register(
-                      sessionScope,
-                      releaseWorkspaceDuty.pipe(
-                        Effect.tap(() => Effect.sync(() => workspaceDuties.delete(sessionScope))),
-                      ),
-                    );
+                    dutyRelease.register(sessionScope, releaseWorkspaceDuty);
                     return installationGate
                       .execute(
                         input.modelSelection.instanceId,
@@ -6618,12 +6632,7 @@ export const layerWithOptions = (
                         sessionWide: true,
                         bindings: [],
                       });
-                      yield* dropReservation.pipe(
-                        Effect.andThen(
-                          prepared.issued
-                            ? clearMcpSession(input.threadId, mcpCredentialId)
-                            : Effect.void,
-                        ),
+                      yield* clearPreparedMcp.pipe(
                         Effect.ensuring(
                           closeScopeWithin(sessionScope, {
                             providerSessionId: input.providerSessionId,
@@ -6640,6 +6649,7 @@ export const layerWithOptions = (
                 writerPresence.attach(runtime, input.threadId);
                 const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
                 const entry: LiveSessionEntry = {
+                  credentialOwner,
                   eventPumpSettled: yield* Deferred.make<void>(),
                   failureOwnership: { permit: yield* Semaphore.make(1), failed: false },
                   attachedThreadIds: new Set([input.threadId]),
@@ -6838,9 +6848,10 @@ export const layerWithOptions = (
           function* (instanceId, options) {
             const match = { instanceId, credentialBinding: options?.credentialBinding };
             const releaseLive = Effect.gen(function* () {
-              const active = [...(yield* Ref.get(sessions)).values()].filter(
-                (entry) =>
-                  entry.runtime.instanceId === instanceId || scopeClosures.owns(entry.scope, match),
+              const active = [...(yield* Ref.get(sessions)).values()].filter((entry) =>
+                options?.awaitRetirement
+                  ? matchesProviderSessionCredentials(entry.credentialOwner, match)
+                  : entry.runtime.instanceId === instanceId,
               );
               const outcomes = yield* Effect.forEach(
                 active,

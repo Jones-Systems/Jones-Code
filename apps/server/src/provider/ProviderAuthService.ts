@@ -98,6 +98,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
   const stopSessions = Effect.fn("ProviderAuthService.stopSessions")(function* (
     instanceId: ProviderInstanceId,
     binding: ProviderAuthController["credentialBinding"],
+    signingOut = false,
   ) {
     const failure = (detail: string) =>
       new ProviderSetupError({ instanceId, operation: "stopSessions", detail });
@@ -132,7 +133,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
               ),
               (session) =>
                 Effect.gen(function* () {
-                  if (session.providerInstanceId !== instanceId) {
+                  if (!signingOut && session.providerInstanceId !== instanceId) {
                     const current = yield* registry.getInstance(session.providerInstanceId);
                     if (!sharesBinding(current?.auth?.credentialBinding)) return;
                   }
@@ -141,6 +142,9 @@ export const makeProviderAuthService = Effect.gen(function* () {
                       providerSessionId: session.id,
                       reason: "manual_shutdown",
                       detail: "Provider sign-in changed.",
+                      ...(signingOut
+                        ? { credentialOwner: { instanceId, credentialBinding: binding } }
+                        : {}),
                     })
                     .pipe(Effect.tap(() => Effect.sync(() => released.add(session.id))));
                 }),
@@ -169,7 +173,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
 
   const signOut = (instanceId: ProviderInstanceId, auth: ProviderAuthController) => {
     const binding = auth.credentialBinding;
-    return auth.logout(stopSessions(instanceId, binding), {
+    return auth.logout(stopSessions(instanceId, binding, true), {
       // Recovery projections omit stopped sessions, and the registry may have changed since
       // a session opened. Sessions are matched by the instance and binding they started with.
       awaitRetirement: providerSessions

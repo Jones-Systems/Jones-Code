@@ -58,8 +58,8 @@ const makeInstance = (instanceId: ProviderInstanceId, auth: Controller): Provide
 function makeService(
   controllers: ReadonlyArray<readonly [ProviderInstanceId, Controller]>,
   session?: {
-    record: OrchestrationV2ProviderSession;
-    release: ProviderSessionManager.ProviderSessionManagerV2["Service"]["release"];
+    record?: OrchestrationV2ProviderSession;
+    release?: ProviderSessionManager.ProviderSessionManagerV2["Service"]["release"];
     closeInstance: ProviderSessionManager.ProviderSessionManagerV2["Service"]["closeInstance"];
   },
 ) {
@@ -74,13 +74,16 @@ function makeService(
           listInstances: Effect.succeed(instances),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getRecoveryThreadIds: () => Effect.succeed(session ? [threadId] : []),
+          getRecoveryThreadIds: () => Effect.succeed(session?.record ? [threadId] : []),
           getThreadRecords: () =>
-            Effect.succeed({ providerSessions: session ? [session.record] : [] } as never),
+            Effect.succeed({ providerSessions: session?.record ? [session.record] : [] } as never),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
           session
-            ? { release: session.release, closeInstance: session.closeInstance }
+            ? {
+                ...(session.release === undefined ? {} : { release: session.release }),
+                closeInstance: session.closeInstance,
+              }
             : { closeInstance: () => Effect.void },
         ),
       ),
@@ -240,7 +243,8 @@ it.effect("sign-out waits past the session manager's 30-second close budget", ()
     const closing = yield* Deferred.make<void>();
     const finishClose = yield* Deferred.make<void>();
     const closures = yield* makeProviderSessionClosures(Effect.void);
-    yield* closures.register(sessionScope, providerA);
+    const binding = { owner: "provider", key: "acp:test-agent" } as const;
+    yield* closures.register(sessionScope, { instanceId: providerA, credentialBinding: binding });
     yield* closures.beginStartup(sessionScope);
     yield* closures.markLive(sessionScope);
     const now = yield* DateTime.now;
@@ -248,7 +252,7 @@ it.effect("sign-out waits past the session manager's 30-second close budget", ()
     let nativeLogoutCalls = 0;
     const controller = yield* ProviderAuthFlow.make({
       instanceId: providerA,
-      credentialBinding: { owner: "provider", key: "acp:test-agent" },
+      credentialBinding: binding,
       methods: Effect.succeed([]),
       authenticate: () => Effect.void,
       logout: Effect.sync(() => {
@@ -282,7 +286,9 @@ it.effect("sign-out waits past the session manager's 30-second close budget", ()
           .pipe(Effect.asVoid),
       closeInstance: (instanceId, options) =>
         options?.awaitRetirement
-          ? closures.retire({ instanceId }, Effect.void, () => Effect.succeed(false))
+          ? closures.retire({ instanceId, credentialBinding: binding }, Effect.void, () =>
+              Effect.succeed(false),
+            )
           : Effect.void,
     });
 
@@ -340,103 +346,22 @@ it.effect("timed-out native sign-out fences the original binding across controll
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );
 
-it.effect("a second close of a registered scope joins the finalizers already running", () =>
-  Effect.gen(function* () {
-    const finishTeardown = yield* Deferred.make<void>();
-    yield* Effect.gen(function* () {
-      const closures = yield* makeProviderSessionClosures(Effect.void);
-      const parent = yield* Scope.make();
-      const sessionScope = yield* Scope.fork(parent);
-      const teardownStarted = yield* Deferred.make<void>();
-      yield* closures.register(sessionScope, providerA);
-      yield* Scope.addFinalizer(
-        sessionScope,
-        Deferred.succeed(teardownStarted, undefined).pipe(
-          Effect.andThen(Deferred.await(finishTeardown)),
-        ),
-      );
-
-      // The parent's close is the first closer, as at server shutdown.
-      const parentClose = yield* Scope.close(parent, Exit.void).pipe(
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* Deferred.await(teardownStarted);
-      const completion = yield* closures.start(sessionScope, Scope.close(sessionScope, Exit.void));
-      yield* Effect.yieldNow;
-      assert.isFalse(yield* Deferred.isDone(completion));
-
-      yield* Deferred.succeed(finishTeardown, undefined);
-      yield* Fiber.join(parentClose);
-      assert.isTrue(Exit.isSuccess(yield* Deferred.await(completion)));
-    }).pipe(Effect.ensuring(Deferred.succeed(finishTeardown, undefined)));
-  }),
-);
-
-it.effect("an unmanaged close settles a registered startup that sign-out is waiting on", () =>
-  Effect.gen(function* () {
-    const finishTeardown = yield* Deferred.make<void>();
-    yield* Effect.gen(function* () {
-      const closures = yield* makeProviderSessionClosures(Effect.void);
-      const parent = yield* Scope.make();
-      const sessionScope = yield* Scope.fork(parent);
-      let nativeClosed = false;
-      yield* closures.register(sessionScope, providerA);
-      yield* closures.beginStartup(sessionScope);
-      yield* Scope.addFinalizer(
-        sessionScope,
-        Deferred.await(finishTeardown).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              nativeClosed = true;
-            }),
-          ),
-        ),
-      );
-
-      const retired = yield* closures
-        .retire({ instanceId: providerA }, Effect.void, () => Effect.succeed(false))
-        .pipe(Effect.forkChild({ startImmediately: true }));
-      const parentClose = yield* Scope.close(parent, Exit.void).pipe(
-        Effect.forkChild({ startImmediately: true }),
-      );
-      yield* Effect.yieldNow;
-      assert.isUndefined(retired.pollUnsafe());
-
-      yield* Deferred.succeed(finishTeardown, undefined);
-      yield* Fiber.join(parentClose);
-      yield* Fiber.join(retired);
-      assert.isTrue(nativeClosed);
-      // A finished closure leaves nothing for a later sign-out to wait on.
-      yield* closures.retire({ instanceId: providerA }, Effect.void, () => Effect.succeed(false));
-    }).pipe(Effect.ensuring(Deferred.succeed(finishTeardown, undefined)));
-  }),
-);
-
 it.effect("sign-out matches the credential binding captured when the session opened", () =>
   Effect.gen(function* () {
     const finishTeardown = yield* Deferred.make<void>();
     yield* Effect.gen(function* () {
       const binding = { owner: "provider", key: "acp:test-agent" } as const;
-      const instances = new Map([
-        [sharedPeer, makeInstance(sharedPeer, stubController(sharedPeer, binding))],
-      ]);
-      const closures = yield* makeProviderSessionClosures(Effect.void).pipe(
-        Effect.provide(
-          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-            getCatalogSource: (instanceId) => instances.get(instanceId),
-            getInstance: (instanceId) => Effect.sync(() => instances.get(instanceId)),
-          }),
-        ),
-      );
+      const closures = yield* makeProviderSessionClosures(Effect.void);
       const sessionScope = yield* Scope.make();
-      yield* closures.register(sessionScope, sharedPeer);
+      yield* closures.register(sessionScope, {
+        instanceId: sharedPeer,
+        credentialBinding: binding,
+      });
       yield* closures.beginStartup(sessionScope);
       yield* closures.markLive(sessionScope);
       yield* Scope.addFinalizer(sessionScope, Deferred.await(finishTeardown));
       yield* closures.start(sessionScope, Scope.close(sessionScope, Exit.void));
 
-      // The peer is removed after its release began; its captured binding still matches.
-      instances.delete(sharedPeer);
       const retired = yield* closures
         .retire({ instanceId: providerA, credentialBinding: binding }, Effect.void, () =>
           Effect.succeed(false),
@@ -454,4 +379,82 @@ it.effect("sign-out matches the credential binding captured when the session ope
       yield* Fiber.join(retired);
     }).pipe(Effect.ensuring(Deferred.succeed(finishTeardown, undefined)));
   }),
+);
+
+it.effect("a failed parent finalizer rejects concurrent closes and subsequent sign-out", () =>
+  Effect.gen(function* () {
+    const parent = yield* Scope.make();
+    const sessionScope = yield* Scope.make();
+    const closures = yield* makeProviderSessionClosures(Effect.void);
+    const teardownStarted = yield* Deferred.make<void>();
+    const finishTeardown = yield* Deferred.make<void>();
+    const retirementStarted = yield* Deferred.make<void>();
+    const binding = { owner: "provider", key: "shared-failed-teardown" } as const;
+    const match = { instanceId: providerA, credentialBinding: binding };
+    const defect = new Error("Native teardown failed");
+    const close = (scope: Scope.Closeable) => Scope.close(scope, Exit.void);
+    let nativeLogoutCalls = 0;
+
+    yield* closures.register(sessionScope, match);
+    yield* closures.beginStartup(sessionScope);
+    yield* closures.markLive(sessionScope);
+    yield* Scope.addFinalizer(parent, closures.closeAll(close));
+    yield* Scope.addFinalizer(
+      sessionScope,
+      Deferred.succeed(teardownStarted, undefined).pipe(
+        Effect.andThen(Deferred.await(finishTeardown)),
+        Effect.andThen(Effect.die(defect)),
+      ),
+    );
+    const controller = yield* ProviderAuthFlow.make({
+      instanceId: providerA,
+      credentialBinding: binding,
+      methods: Effect.succeed([]),
+      authenticate: () => Effect.void,
+      logout: Effect.sync(() => {
+        nativeLogoutCalls++;
+      }),
+    });
+    const { service } = yield* makeService([[providerA, controller]], {
+      closeInstance: (instanceId, options) =>
+        closures
+          .retire(
+            { instanceId, credentialBinding: options?.credentialBinding },
+            Deferred.succeed(retirementStarted, undefined).pipe(Effect.asVoid),
+            () => Effect.succeed(false),
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.fail(
+                new ProviderSessionManager.ProviderSessionCloseError({
+                  providerSessionId: ProviderSessionId.make("failed-teardown"),
+                  cause,
+                }),
+              ),
+            ),
+          ),
+    });
+
+    const closing = yield* close(parent).pipe(Effect.exit, Effect.forkChild);
+    const logout = service.logout({ instanceId: providerA });
+    const [joining, signingOut] = yield* Effect.gen(function* () {
+      yield* Deferred.await(teardownStarted);
+      const completion = yield* closures.start(sessionScope, close(sessionScope));
+      const joining = yield* Deferred.await(completion).pipe(
+        Effect.exit,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      const signingOut = yield* logout.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(retirementStarted);
+      assert.isUndefined(joining.pollUnsafe());
+      assert.isUndefined(signingOut.pollUnsafe());
+      return [joining, signingOut] as const;
+    }).pipe(Effect.ensuring(Deferred.succeed(finishTeardown, undefined)));
+
+    assert.deepEqual(yield* Fiber.join(closing), Exit.die(defect));
+    assert.deepEqual(yield* Fiber.join(joining), Exit.die(defect));
+    assert.equal((yield* Fiber.join(signingOut)).operation, "stopSessions");
+    assert.equal((yield* Effect.flip(logout)).operation, "stopSessions");
+    assert.equal(nativeLogoutCalls, 0);
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );

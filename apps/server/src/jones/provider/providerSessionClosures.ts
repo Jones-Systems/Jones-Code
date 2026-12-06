@@ -6,40 +6,36 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
-import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../cloud/shutdownBudget.ts";
 
 export type CredentialBinding = NonNullable<ProviderAuthController["credentialBinding"]>;
 
-/** Sessions a sign-out must retire: those of the instance or of its credential binding. */
 export interface ProviderSessionClosureMatch {
   readonly instanceId: ProviderInstanceId;
   readonly credentialBinding?: CredentialBinding | undefined;
 }
 
-interface Registration {
+interface Registration extends ProviderSessionClosureMatch {
   readonly scope: Scope.Closeable;
-  /** Captured before native startup, so a later registry change cannot hide this session. */
-  readonly instanceId: ProviderInstanceId;
-  readonly credentialBinding: CredentialBinding | undefined;
   /** Present once native startup may run; done when the session goes live or starts closing. */
   startup: Deferred.Deferred<void> | undefined;
-  /** Done by the scope's first finalizer, which runs after every finalizer added later. */
-  readonly finalized: Deferred.Deferred<void>;
 }
 
 interface Closure {
   /** Done after the close exits and, for a registered scope, after its finalizers have run. */
-  readonly completion: Deferred.Deferred<Exit.Exit<void>>;
+  readonly completion: Deferred.Deferred<void>;
   readonly registration: Registration | undefined;
   started: boolean;
 }
 
-const matches = (registration: Registration, match: ProviderSessionClosureMatch) =>
-  registration.instanceId === match.instanceId ||
-  (match.credentialBinding !== undefined &&
-    registration.credentialBinding?.owner === match.credentialBinding.owner &&
-    registration.credentialBinding.key === match.credentialBinding.key);
+export const matchesProviderSessionCredentials = (
+  owner: ProviderSessionClosureMatch,
+  target: ProviderSessionClosureMatch,
+) =>
+  target.credentialBinding === undefined
+    ? owner.instanceId === target.instanceId && owner.credentialBinding === undefined
+    : owner.credentialBinding?.owner === target.credentialBinding.owner &&
+      owner.credentialBinding.key === target.credentialBinding.key;
 
 /**
  * One joinable close per provider session scope. A scope is registered when it is created,
@@ -48,15 +44,15 @@ const matches = (registration: Registration, match: ProviderSessionClosureMatch)
 export const makeProviderSessionClosures = Effect.fnUntraced(function* (
   beforeWait: Effect.Effect<void>,
 ) {
-  const instances = yield* Effect.serviceOption(ProviderInstanceRegistry.ProviderInstanceRegistry);
-  const closures = new WeakMap<Scope.Closeable, Closure>();
-  // Registered closures stay listed until their scope has finished closing.
-  const registered = new Set<Closure>();
+  const closures = yield* Effect.sync(() => new WeakMap<Scope.Closeable, Closure>());
+  // Keep failures for subsequent sign-outs. A failed finalizer cannot prove retirement.
+  const registered = new Map<Scope.Closeable, Closure>();
+  let closingAll = false;
   const getClosure = (scope: Scope.Closeable) => {
     const existing = closures.get(scope);
     if (existing !== undefined) return existing;
     const closure: Closure = {
-      completion: Deferred.makeUnsafe<Exit.Exit<void>>(),
+      completion: Deferred.makeUnsafe<void>(),
       registration: undefined,
       started: false,
     };
@@ -68,24 +64,20 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
     const startup = closure.registration?.startup;
     if (startup !== undefined) Deferred.doneUnsafe(startup, Exit.void);
   };
-  const finish = (closure: Closure, exit: Exit.Exit<void>) =>
-    Effect.sync(() => registered.delete(closure)).pipe(
-      Effect.andThen(Deferred.succeed(closure.completion, exit)),
-      Effect.asVoid,
-    );
-
   const start = (scope: Scope.Closeable, close: Effect.Effect<void>) =>
     Effect.uninterruptible(
       Effect.gen(function* () {
         const closure = getClosure(scope);
         if (!closure.started) {
           begin(closure);
-          const finalized = closure.registration?.finalized;
           yield* close.pipe(
             Effect.exit,
-            // Scope.close returns at once when another closer runs the finalizers. Join them.
-            Effect.tap(() => (finalized === undefined ? Effect.void : Deferred.await(finalized))),
-            Effect.flatMap((exit) => finish(closure, exit)),
+            Effect.tap((exit) =>
+              Effect.sync(() => {
+                if (Exit.isSuccess(exit)) registered.delete(scope);
+                Deferred.doneUnsafe(closure.completion, exit);
+              }),
+            ),
             Effect.forkDetach({ startImmediately: true }),
           );
         }
@@ -94,57 +86,42 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
     );
 
   return {
-    /** Registers a new session scope with the owner it will use for native startup. */
-    register: Effect.fnUntraced(function* (scope: Scope.Closeable, instanceId: ProviderInstanceId) {
-      const credentialBinding = Option.isSome(instances)
-        ? (yield* instances.value.getInstance(instanceId))?.auth?.credentialBinding
-        : undefined;
-      yield* Effect.uninterruptible(
-        Effect.suspend(() => {
-          const registration: Registration = {
-            scope,
-            instanceId,
-            credentialBinding,
-            startup: undefined,
-            finalized: Deferred.makeUnsafe<void>(),
-          };
-          const closure: Closure = {
-            completion: Deferred.makeUnsafe<Exit.Exit<void>>(),
-            registration,
-            started: false,
-          };
-          closures.set(scope, closure);
-          registered.add(closure);
-          return Scope.addFinalizer(
-            scope,
-            Effect.suspend(() => {
-              Deferred.doneUnsafe(registration.finalized, Exit.void);
-              if (closure.started) return Effect.void;
-              // An unmanaged close, such as the parent's at server shutdown, still settles.
-              begin(closure);
-              return finish(closure, Exit.void);
-            }),
-          );
-        }),
-      );
-    }),
+    register: (scope: Scope.Closeable, owner: ProviderSessionClosureMatch) =>
+      Effect.suspend(() => {
+        if (closingAll) return Effect.interrupt;
+        const closure: Closure = {
+          completion: Deferred.makeUnsafe<void>(),
+          registration: { ...owner, scope, startup: undefined },
+          started: false,
+        };
+        closures.set(scope, closure);
+        registered.set(scope, closure);
+        return Effect.void;
+      }),
     /** Marks that native startup may begin using the captured credentials. */
     beginStartup: (scope: Scope.Closeable) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
         const closure = closures.get(scope);
-        if (closure?.registration === undefined || closure.started) return;
+        if (closure?.registration === undefined || closure.started) return Effect.interrupt;
         closure.registration.startup ??= Deferred.makeUnsafe<void>();
+        return Effect.void;
       }),
     markLive: (scope: Scope.Closeable) =>
       Effect.sync(() => {
         const startup = closures.get(scope)?.registration?.startup;
         if (startup !== undefined) Deferred.doneUnsafe(startup, Exit.void);
       }),
-    owns: (scope: Scope.Closeable, match: ProviderSessionClosureMatch) => {
-      const registration = closures.get(scope)?.registration;
-      return registration !== undefined && matches(registration, match);
-    },
     start,
+    /** Parent shutdown starts the same joinable close for children that still need a closer. */
+    closeAll: Effect.fnUntraced(function* (close: (scope: Scope.Closeable) => Effect.Effect<void>) {
+      closingAll = true;
+      const scopes = [...registered].filter(([, closure]) => !closure.started);
+      const completions = yield* Effect.forEach(scopes, ([scope]) => start(scope, close(scope)));
+      const exits = yield* Effect.forEach(completions, (completion) =>
+        Deferred.await(completion).pipe(Effect.exit),
+      );
+      yield* Exit.asVoidAll(exits);
+    }),
     /**
      * Waits until no session matching the captured owner can still hold its credentials.
      * Startups settle first; any session that went live is released before its close is joined.
@@ -162,9 +139,13 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
           readonly startup: Deferred.Deferred<void>;
           readonly completion: Closure["completion"];
         }> = [];
-        for (const { registration, completion } of registered) {
+        for (const { registration, completion } of registered.values()) {
           // A scope that never began native startup holds no credentials.
-          if (registration?.startup === undefined || !matches(registration, match)) continue;
+          if (
+            registration?.startup === undefined ||
+            !matchesProviderSessionCredentials(registration, match)
+          )
+            continue;
           const { scope, startup } = registration;
           if (yield* isLive(scope)) releaseAgain = true;
           else pending.push({ scope, startup, completion });
@@ -175,9 +156,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
             Deferred.await(startup).pipe(
               Effect.andThen(isLive(scope)),
               Effect.flatMap((live) =>
-                live
-                  ? Effect.succeed(true)
-                  : Deferred.await(completion).pipe(Effect.flatten, Effect.as(false)),
+                live ? Effect.succeed(true) : Deferred.await(completion).pipe(Effect.as(false)),
               ),
             ),
           { concurrency: "unbounded" },
@@ -193,6 +172,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
       const completion = yield* start(scope, close);
       yield* beforeWait;
       const result = yield* Deferred.await(completion).pipe(
+        Effect.exit,
         Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS),
       );
       if (Option.isSome(result)) return result;
@@ -201,6 +181,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         timeoutMs: PROVIDER_SCOPE_CLOSE_TIMEOUT_MS,
       });
       yield* Deferred.await(completion).pipe(
+        Effect.exit,
         Effect.flatMap((exit) =>
           Exit.isFailure(exit)
             ? Effect.logWarning("orchestration-v2.provider-session-scope-close-failed", {
