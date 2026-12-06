@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createWorkspaceInspectionAtoms } from "@t3tools/client-runtime/jones/workspaceInspection";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
 import { AuthAccessReadScope, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
 import {
   WORKSPACE_INSPECTION_VERSION,
@@ -12,6 +13,7 @@ import { Checkbox } from "~/components/ui/checkbox";
 import { Switch } from "~/components/ui/switch";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
+import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { useProjects } from "~/state/entities";
 import { useEnvironment } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
@@ -37,8 +39,12 @@ export function InboundWorkspaceInspectionSettings({
     canRead ? workspaceInspection.grants({ environmentId, input: {} }) : null,
     useMessages(),
   );
-  const projects = useProjects().filter(
-    (project) => project.environmentId === environmentId && project.isScratch !== true,
+  const sidebarProjectGroups = useSidebarProjectGroups();
+  const projects = sortProjectsByGroupOrder(
+    useProjects().filter(
+      (project) => project.environmentId === environmentId && project.isScratch !== true,
+    ),
+    sidebarProjectGroups,
   );
   useLiveRefresh(
     () => {

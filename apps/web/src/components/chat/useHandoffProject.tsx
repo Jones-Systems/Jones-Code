@@ -4,11 +4,13 @@ import type {
   ScopedThreadRef,
   ThreadHandoffProjectChoice,
 } from "@t3tools/contracts";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
 import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { useAddProjectTargets } from "~/hooks/useAddProjectTargets";
 import { useLogicalProjectEnvironments } from "~/hooks/useLogicalProjectEnvironments";
+import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import { useProject, useProjects, useThreadShell } from "~/state/entities";
 import { openAddProjectToMachine } from "../AddProjectToMachineDialog";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -26,10 +28,14 @@ export function useHandoffProject(
     thread ? { environmentId: threadRef.environmentId, projectId: thread.projectId } : null,
   );
   const projects = useProjects();
+  const sidebarProjectGroups = useSidebarProjectGroups();
   const cloneTargets = useAddProjectTargets(source, useLogicalProjectEnvironments(source, false));
   const [picked, setPicked] = useState<{ environmentId: EnvironmentId; projectId: ProjectId }>();
   const synced = needsProject
-    ? projects.filter((project) => project.environmentId === targetId)
+    ? sortProjectsByGroupOrder(
+        projects.filter((project) => project.environmentId === targetId),
+        sidebarProjectGroups,
+      )
     : [];
   const candidates =
     needsProject && projectChoices

@@ -1,10 +1,16 @@
 import { useClientSettings } from "../../hooks/useSettings";
+import { orderProjectGroups } from "../../jones/presentationOrder/projectOrder";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { useProjects } from "../../state/entities";
+import { useDelegatedUnderParent, useProjects, useQuietThreadShells } from "../../state/entities";
+import { useUiStateStore } from "../../uiStateStore";
 
 export function useSettingsProjectGroups() {
   const projects = useProjects();
+  const threads = useQuietThreadShells();
+  const delegatedUnderParent = useDelegatedUnderParent();
+  const projectOrder = useUiStateStore((store) => store.projectOrder);
+  const sortOrder = useClientSettings((settings) => settings.sidebarProjectSortOrder);
   // Avoid object selector identities that rebuild groups and every settings row on each write.
   const sidebarProjectGroupingMode = useClientSettings(
     (settings) => settings.sidebarProjectGroupingMode,
@@ -15,10 +21,20 @@ export function useSettingsProjectGroups() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const { environments } = useEnvironments();
   const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
-  return buildSidebarProjectSnapshots({
-    projects,
-    settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
-    primaryEnvironmentId,
-    resolveEnvironmentLabel: (id) => labels.get(id) ?? null,
-  }).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  const ordered = orderProjectGroups({
+    groups: buildSidebarProjectSnapshots({
+      projects,
+      settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: (id) => labels.get(id) ?? null,
+    }),
+    threads,
+    sortOrder,
+    projectOrder,
+    delegatedUnderParent,
+  });
+  const pinned = ordered.filter((group) => !group.archived && group.pinned);
+  const openUnpinned = ordered.filter((group) => !group.archived && !group.pinned);
+  const archived = ordered.filter((group) => group.archived);
+  return [...pinned, ...openUnpinned, ...archived];
 }
