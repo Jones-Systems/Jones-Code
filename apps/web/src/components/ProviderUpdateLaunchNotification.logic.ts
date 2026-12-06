@@ -149,44 +149,6 @@ export function isProviderSettingsUpdateCandidate(
   );
 }
 
-function hasOneClickUpdateProviderCandidate(
-  candidate: ProviderUpdateCandidate,
-  providers: ReadonlyArray<ServerProvider>,
-): boolean {
-  if (candidate.versionAdvisory.canUpdate !== true) {
-    return false;
-  }
-
-  const driverProviders = providers.filter((provider) => provider.driver === candidate.driver);
-  if (driverProviders.length === 0) {
-    return false;
-  }
-
-  // A null command is an installer T3 Code runs itself, such as a managed runtime.
-  const updateCommands = new Set<string | null>();
-  for (const provider of driverProviders) {
-    if (!isProviderUpdateCandidate(provider)) {
-      continue;
-    }
-    const advisory = provider.versionAdvisory;
-    if (!advisory || advisory.canUpdate !== true) {
-      return false;
-    }
-    updateCommands.add(advisory.updateCommand);
-  }
-
-  return updateCommands.size === 1;
-}
-
-export function canOneClickUpdateProviderCandidate(
-  candidate: ProviderUpdateCandidate,
-  providers: ReadonlyArray<ServerProvider>,
-): boolean {
-  return (
-    !isProviderUpdateActive(candidate) && hasOneClickUpdateProviderCandidate(candidate, providers)
-  );
-}
-
 function formatProviderList(
   providers: ReadonlyArray<Pick<ServerProvider, "driver">>,
   resolve: MessageResolver,
@@ -523,24 +485,9 @@ export function getProviderUpdateSidebarPillView(
       tone: "warning",
       title:
         unchangedProviders.length === 1
-          ? resolve(msg`${{ provider: unchangedProviderName }} still needs an update`)
-          : resolve(
-              msg`${plural(
-                { count: unchangedProviders.length },
-                {
-                  one: part`${{ count: unchangedProviders.length }} providers still need updates`,
-                  other: part`${{ count: unchangedProviders.length }} providers still need updates`,
-                },
-              )}`,
-            ),
-      description:
-        unchangedProviders.length === 1
-          ? resolve(
-              msg`${{ providers: formatProviderList(unchangedProviders, resolve) }} still appears outdated. Review provider settings for details.`,
-            )
-          : resolve(
-              msg`${{ providers: formatProviderList(unchangedProviders, resolve) }} still appear outdated. Review provider settings for details.`,
-            ),
+          ? `${unchangedProviderName} update could not be verified`
+          : `${unchangedProviders.length} provider updates could not be verified`,
+      description: getUnverifiedProviderUpdateDescription(unchangedProviders),
       dismissible: true,
     });
   }

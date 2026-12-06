@@ -1291,8 +1291,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           <SettingsSection
             {...searchableSetting("connections-environment")}
             title={
-              accessEnvironment?.label ??
-              (desktopBridge ? gt`This machine` : gt`Primary environment`)
+              accessEnvironment?.displayLabel ??
+              (desktopBridge ? "This machine" : "Primary environment")
             }
             icon={
               <EnvironmentMachineIcon
@@ -1371,8 +1371,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                       targetVersion={primaryVersionMismatch.clientVersion}
                       label={
                         primaryServerUpdateState.status === "failed"
-                          ? gt`Retry update`
-                          : gt`Update to ${{ version: primaryVersionMismatch.clientVersion }}`
+                          ? "Retry update"
+                          : `Update to ${clientServerBuildLabels(primaryVersionMismatch).clientLabel.text}`
                       }
                     />
                   ) : primaryServerUpdateState.status === "idle" && primaryServerConfig ? (

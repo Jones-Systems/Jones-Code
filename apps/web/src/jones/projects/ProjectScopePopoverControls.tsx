@@ -97,7 +97,7 @@ export function SortablePinnedProjectRow({
   const dragHandle = (
     <button
       type="button"
-      aria-label={gt("Drag to reorder {name}", { name })}
+      aria-label={gt`Drag to reorder ${{ name }}`}
       className={cn(
         "inline-flex size-6 shrink-0 cursor-grab items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground active:cursor-grabbing",
       )}
@@ -143,7 +143,7 @@ export function ProjectHideButton({
         variant="ghost-muted"
         tabIndex={-1}
         aria-hidden="true"
-        title={gt("Hide {name} (keeps threads)", { name })}
+        title={gt`Hide ${{ name }} (keeps threads)`}
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
@@ -201,7 +201,7 @@ export function HiddenProjectsSection({
           <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
         )}
         <span className="truncate">
-          {gt("Hidden projects ({count})", { count: matchingProjects.length })}
+          {gt`Hidden projects (${{ count: matchingProjects.length }})`}
         </span>
       </button>
       {isExpanded ? (
@@ -218,8 +218,8 @@ export function HiddenProjectsSection({
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    title={gt("Unhide {name}", { name: project.displayName })}
-                    aria-label={gt("Unhide {name}", { name: project.displayName })}
+                    title={gt`Unhide ${{ name: project.displayName }}`}
+                    aria-label={gt`Unhide ${{ name: project.displayName }}`}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={(event) => {
                       event.preventDefault();
@@ -233,8 +233,8 @@ export function HiddenProjectsSection({
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"
-                  title={gt("Project settings for {name}", { name: project.displayName })}
-                  aria-label={gt("Project settings for {name}", { name: project.displayName })}
+                  title={gt`Project settings for ${{ name: project.displayName }}`}
+                  aria-label={gt`Project settings for ${{ name: project.displayName }}`}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.preventDefault();

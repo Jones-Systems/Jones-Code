@@ -1682,7 +1682,8 @@ export function BrowserSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
+      <BrowserHostsSettings />
+      <SettingsSection id="browser-agent-access" title="Agent access">
         <AgentBrowserAccessSetting />
       </SettingsSection>
       <SettingsSection id="browser" title={gt`Browsing`}>

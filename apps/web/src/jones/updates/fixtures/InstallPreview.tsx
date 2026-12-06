@@ -443,7 +443,7 @@ function FixtureScreen({ fixture }: { readonly fixture: InstallPreviewFixture })
 }
 
 export async function mountInstallPreview(fixture: InstallPreviewFixture) {
-  initializeI18n(() => {});
+  initializeI18n();
   const routeTree = createRootRoute({ component: () => <FixtureScreen fixture={fixture} /> });
   const router = createRouter({
     routeTree,

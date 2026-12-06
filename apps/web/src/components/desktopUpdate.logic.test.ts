@@ -41,6 +41,29 @@ describe("desktop update button state", () => {
     expect(getDesktopUpdateButtonTooltip(state)).toContain("Click to retry");
   });
 
+  it("shows the install failure after the desktop returns to downloaded", () => {
+    // reduceDesktopUpdateStateOnInstallFailure: a refused macOS install prompt lands here.
+    const state: DesktopUpdateState = {
+      ...baseState,
+      status: "downloaded",
+      availableVersion: "1.1.0",
+      downloadedVersion: "1.1.0",
+      message: "Desktop updater install operation reported an error.",
+      errorContext: "install",
+      canRetry: true,
+    };
+    expect(resolveDesktopUpdateButtonAction(state)).toBe("install");
+    expect(getDesktopUpdateButtonTooltip(state)).toBe("Install failed for 1.1.0. Click to retry.");
+    expect(
+      getDesktopUpdateButtonTooltip({
+        ...state,
+        errorContext: null,
+        message: null,
+        canRetry: false,
+      }),
+    ).toBe("Update 1.1.0 downloaded. Click to restart and install.");
+  });
+
   it("reports an install the desktop refuses after accepting it", async () => {
     const downloaded: DesktopUpdateState = {
       ...baseState,

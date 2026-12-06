@@ -3,6 +3,7 @@ import { useJonesBulkUpdates } from "../../jones/installStatus/bulkUpdates";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
+import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { Atom } from "effect/reactivity";
@@ -67,6 +68,7 @@ const noRegistryLookupAtom = Atom.make(AsyncResult.initial<null>());
 export function useUpdateEverything(
   localUpdateVersion: string | null,
   channelSwitch?: ChannelSwitchRelease,
+  desktopJonesTarget?: string,
   lookUpNewest = false,
 ) {
   const { environments } = useEnvironments();
@@ -100,9 +102,25 @@ export function useUpdateEverything(
     localUpdateVersion ?? APP_VERSION,
     AsyncResult.isSuccess(registry) ? (registry.value?.version ?? null) : null,
   );
-  const { targets: servers, skipped } = channelSwitch
-    ? collectChannelSwitchTargets(machines, channelSwitch, resolve)
-    : collectServerUpdateTargets(machines, targetVersion, resolve);
+  const jones = useJonesBulkUpdates(
+    machines,
+    targetVersion,
+    localUpdateVersion,
+    desktopJonesTarget,
+  );
+  const { targets: selectedServers, skipped } = channelSwitch
+    ? collectChannelSwitchTargets(jones.other, channelSwitch)
+    : collectServerUpdateTargets(jones.other, targetVersion);
+  const servers = selectedServers.map((server) => {
+    const config = machines.find(
+      (machine) => machine.environmentId === server.environmentId,
+    )?.serverConfig;
+    return {
+      ...server,
+      threadContinuation: supportsServerUpdateThreadContinuation(config),
+      continueThreadsAfterServerUpdate: config?.settings.continueThreadsAfterServerUpdate === true,
+    };
+  });
   // Track-only hosts save a setting and restart nothing, so they are neither listed nor counted.
   const moving = servers.filter((server) => server.trackOnly !== true);
   const restarts = collectRestartingMachines(

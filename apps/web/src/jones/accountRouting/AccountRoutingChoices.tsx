@@ -9,10 +9,10 @@ export function useAccountRoutingLabel() {
   const gt = useGT();
   return (family: AccountRoutingFamily | "unavailable") =>
     family === "codex"
-      ? gt("Codex Auto")
+      ? gt`Codex Auto`
       : family === "claudeAgent"
-        ? gt("Claude Auto")
-        : gt("Auto account");
+        ? gt`Claude Auto`
+        : gt`Auto account`;
 }
 
 export function AccountRoutingChoices({

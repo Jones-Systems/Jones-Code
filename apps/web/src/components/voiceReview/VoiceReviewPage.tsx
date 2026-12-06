@@ -7,7 +7,7 @@ import type {
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { T, useGT } from "gt-react";
+import { part, plural, T, useGT } from "gt-react";
 import {
   useEffect,
   useEffectEvent,
@@ -673,10 +673,13 @@ export function EnvironmentVoiceReview({
       ) : null}
       {omittedDrafts > 0 ? (
         <p role="status" className="text-xs text-muted-foreground">
-          {gt(
-            "{count, plural, one {{count} prompt could not be read and is not shown.} other {{count} prompts could not be read and are not shown.}}",
+          {gt`${plural(
             { count: omittedDrafts },
-          )}
+            {
+              one: part`${{ count: omittedDrafts }} prompt could not be read and is not shown.`,
+              other: part`${{ count: omittedDrafts }} prompts could not be read and are not shown.`,
+            },
+          )}`}
         </p>
       ) : null}
       {qualifier !== "" && pending.length > 0 ? (
@@ -710,8 +713,8 @@ export function EnvironmentVoiceReview({
                 <EmptyHeader>
                   <EmptyTitle>
                     {omittedDrafts > 0
-                      ? gt("No readable prompts in this sample.")
-                      : gt("Nothing waiting for review.")}
+                      ? gt`No readable prompts in this sample.`
+                      : gt`Nothing waiting for review.`}
                   </EmptyTitle>
                   {omittedDrafts === 0 ? (
                     <EmptyDescription>
@@ -778,7 +781,7 @@ function DeletedPromptNotice() {
     <section
       ref={ref}
       tabIndex={-1}
-      aria-label={gt("Deleted before send")}
+      aria-label={gt`Deleted before send`}
       className="rounded-md border p-4 text-sm text-muted-foreground"
     >
       <p role="status" className="font-medium text-foreground">

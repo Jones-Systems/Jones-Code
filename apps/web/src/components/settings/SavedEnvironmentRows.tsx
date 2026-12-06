@@ -250,8 +250,8 @@ export function SavedBackendListRow({
   const subtitleText = [
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
-    diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
-    enabled && versionMismatch ? serverVersion : null,
+    diagnosis ? null : resumingServerUpdate ? "Restarting" : status.text,
+    enabled && versionMismatch ? clientServerBuildLabels(versionMismatch).serverLabel.text : null,
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -267,13 +267,9 @@ export function SavedBackendListRow({
       ? (connectionErrorText(environment.connection, messages) ??
         connectionStatusText(environment.connection, messages))
       : enabled
-        ? connectionStatusText(environment.connection, messages)
-        : gt`Switched off`
-  }${
-    versionMismatch
-      ? `\n${gt`Update available: ${{ serverVersion: versionMismatch.serverVersion }} → ${{ clientVersion: versionMismatch.clientVersion }}`}`
-      : ""
-  }`;
+        ? connectionStatusText(environment.connection)
+        : "Switched off"
+  }${versionMismatch ? `\nUpdate available: ${clientServerBuildDetail(versionMismatch)}` : ""}`;
 
   return (
     <EnvironmentRow
@@ -447,22 +443,28 @@ export function SavedBackendListRow({
           appearance="icon"
         />
       ) : null}
-      <SharedTooltipTrigger
-        render={
-          <Switch
-            size="sm"
-            checked={enabled}
-            disabled={isRemoving || blocked}
-            aria-label={
-              enabled
-                ? gt`Switch off ${{ label: environment.label }}`
-                : gt`Switch on ${{ label: environment.label }}`
-            }
-            onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
-          />
-        }
-        label={blocked ? gt`Client not supported` : enabled ? gt`Switch off` : gt`Switch on`}
-      />
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Switch
+              size="sm"
+              checked={enabled}
+              disabled={isRemoving || blocked || historicalUpdate}
+              aria-label={`${enabled ? "Switch off" : "Switch on"} ${environment.label}`}
+              onCheckedChange={(checked) => onSetEnabled(environmentId, checked)}
+            />
+          }
+        />
+        <TooltipPopup side="top">
+          {blocked
+            ? "Client not supported"
+            : historicalUpdate
+              ? "Previously required an update; refresh host status"
+              : enabled
+                ? "Switch off"
+                : "Switch on"}
+        </TooltipPopup>
+      </Tooltip>
       <Menu>
         <MenuTrigger
           render={

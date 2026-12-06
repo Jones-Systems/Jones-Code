@@ -23,7 +23,6 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 }));
 vi.mock(import("~/connection/onboarding"), async (original) => ({
   ...(await original()),
-  connectPairing: mocks.connectPairing as never,
   connectSshEnvironment: mocks.connectSshEnvironment as never,
   connectPairing: mocks.connectPairing as never,
 }));
@@ -92,6 +91,43 @@ async function expectDefaultModeAfterReopen() {
 }
 
 describe("AddEnvironmentDialog", () => {
+  it("submits a pairing URL entered one character at a time", async () => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    const host = page.getByRole("textbox", { name: "Host", exact: true });
+    await userEvent.type(host, "https://devbox.example.com/pair#token=SYNTHETIC");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+
+    expect(mocks.connectPairing).toHaveBeenCalledExactlyOnceWith({
+      host: "https://devbox.example.com",
+      pairingCode: "SYNTHETIC",
+    });
+  });
+
+  it("splits a pasted pairing URL into host and code fields", async () => {
+    using _bridge = setup();
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    const host = page.getByRole("textbox", { name: "Host", exact: true });
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "https://devbox.example.com/pair#token=SYNTHETIC");
+    host
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+
+    await expect.element(host).toHaveValue("https://devbox.example.com");
+    await expect
+      .element(page.getByRole("textbox", { name: "Pairing code" }))
+      .toHaveValue("SYNTHETIC");
+  });
+
   it("pairs with a machine chosen elsewhere only if it answers as that machine", async () => {
     using _bridge = setup();
     const vm = EnvironmentId.make("vm");

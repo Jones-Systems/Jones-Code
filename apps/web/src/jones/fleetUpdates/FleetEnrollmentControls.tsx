@@ -161,9 +161,7 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
         setStatusObservedAt(new Date().toISOString());
         setStatusUnavailable(false);
         setMessage(
-          gt(
-            "Automatic updates on. This host follows verified builds reported by this laptop. Builds installed through Install status use that plan’s host selection and review.",
-          ),
+          gt`Automatic updates on. This host follows verified builds reported by this laptop. Builds installed through Install status use that plan’s host selection and review.`,
         );
       }
     })()
@@ -175,12 +173,8 @@ function FleetEnrollmentControlsForHost({ environmentId, label }: FleetEnrollmen
         } else {
           setMessage(
             enrollment?.enabled
-              ? gt(
-                  "The laptop could not confirm that it saved the shutoff. Refresh before retrying.",
-                )
-              : gt(
-                  "Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.",
-                ),
+              ? gt`The laptop could not confirm that it saved the shutoff. Refresh before retrying.`
+              : gt`Enrollment wasn’t confirmed and saved, so no automatic update was started. Refresh before retrying.`,
           );
         }
       })

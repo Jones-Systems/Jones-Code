@@ -137,23 +137,17 @@ export function getDesktopUpdateButtonTooltip(
     (state.status === "available" || state.status === "downloaded") &&
     getDesktopUpdateDownloadedVersion(state) === state.notAppliedVersion
   ) {
-    return resolve(
-      msg`Update ${{ version: state.notAppliedVersion }} did not apply. Click to retry.`,
-    );
+    return `Update ${desktopUpdateVersionLabel(state, state.notAppliedVersion)} did not apply. Click to retry.`;
   }
   if (
     (state.status === "available" || state.status === "error") &&
     state.errorContext === "download" &&
     state.availableVersion
   ) {
-    return resolve(
-      msg`Download failed for ${{ version: state.availableVersion }}. Click to retry.`,
-    );
+    return `Download failed for ${desktopUpdateVersionLabel(state, state.availableVersion)}. Click to retry.`;
   }
   if (state.status === "available") {
-    return state.availableVersion === null
-      ? resolve(msg("Update available ready to download"))
-      : resolve(msg`Update ${{ version: state.availableVersion }} ready to download`);
+    return `Update ${state.availableVersion ? desktopUpdateVersionLabel(state, state.availableVersion) : "available"} ready to download`;
   }
   if (state.status === "downloading") {
     return typeof state.downloadPercent === "number"
@@ -163,32 +157,14 @@ export function getDesktopUpdateButtonTooltip(
   if (state.status === "downloaded" || (state.status === "error" && state.downloadedVersion)) {
     if (state.errorContext === "install" && state.downloadedVersion) {
       return resolve(
-        msg`Install failed for ${{ version: state.downloadedVersion }}. Click to retry.`,
-      );
-    }
-    const version = state.downloadedVersion ?? state.availableVersion;
-    return version === null
-      ? resolve(msg("Update ready downloaded. Click to restart and install."))
-      : resolve(msg`Update ${{ version }} downloaded. Click to restart and install.`);
-  }
-  if (state.status === "error") {
-    if (state.errorContext === "install" && state.downloadedVersion) {
-      return resolve(
-        msg`Install failed for ${{ version: state.downloadedVersion }}. Click to retry.`,
-      );
-    }
-    if (state.downloadedVersion) {
-      return resolve(
-        msg`Update ${{ version: state.downloadedVersion }} downloaded. Click to restart and install.`,
+        msg`Install failed for ${{ version: desktopUpdateVersionLabel(state, state.downloadedVersion) }}. Click to retry.`,
       );
     }
     const version = getDesktopUpdateDownloadedVersion(state);
     return version === null
       ? resolve(msg("Update ready downloaded. Click to restart and install."))
       : resolve(
-          msg("Update {version} downloaded. Click to restart and install.", {
-            version: desktopUpdateVersionLabel(state, version),
-          }),
+          msg`Update ${{ version: desktopUpdateVersionLabel(state, version) }} downloaded. Click to restart and install.`,
         );
   }
   if (state.status === "error") {

@@ -386,9 +386,29 @@ function SidebarUpdateControl() {
   const isDownloading = state?.status === "downloading";
   const localUpdateVersion =
     state && action !== "none" ? getDesktopUpdateDownloadedVersion(state) : null;
-  const everything = useUpdateEverything(localUpdateVersion, undefined, isConfirmingEverything);
+  const desktopJonesTarget =
+    state !== null && action !== "none" && !isDesktopUpdateButtonDisabled(state)
+      ? targetForDesktop(state)
+      : undefined;
+  const everything = useUpdateEverything(
+    localUpdateVersion,
+    undefined,
+    (isConfirmingEverything ? reviewedBuild?.sourceSha : undefined) ??
+      desktopJonesTarget?.sourceSha,
+    isConfirmingEverything,
+  );
   const checkProviderUpdates = useCheckProviderUpdates();
-  const runsEverything = everything.hasUpdates && !isDownloading;
+  const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  const offeredBuild =
+    action === "download" &&
+    state?.jones?.provenance?.version !== undefined &&
+    bridge?.installPlan !== undefined &&
+    bridge.listJonesUpdateBuilds !== undefined &&
+    bridge.selectJonesUpdateBuild !== undefined
+      ? state.jones.provenance
+      : undefined;
+  const hasUpdates = everything.hasUpdates || offeredBuild !== undefined;
+  const runsEverything = hasUpdates && !isDownloading;
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
@@ -410,18 +430,21 @@ function SidebarUpdateControl() {
     showCheckIcon,
   });
   const idleTooltip =
-    !showUpdateDetails && !showCheckIcon
-      ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
-      : null;
-  const tooltip = runsEverything
-    ? everything.summary
-    : showUpdateDetails
-      ? state
-        ? getDesktopUpdateButtonTooltip(state, messages)
-        : gt`Update available`
-      : showCheckIcon
-        ? gt`Checking for updates…`
-        : (idleTooltip?.title ?? gt`Check for updates`);
+    !showUpdateDetails && !showCheckIcon ? getDesktopUpdateIdleTooltip(state, updatesDenial) : null;
+  const opensInstallStatus = canOpenInstallStatusPill(installPlan.native, state, hasUpdates);
+  const tooltip = opensInstallStatus
+    ? "Open Install status"
+    : runsEverything
+      ? offeredBuild !== undefined && everything.jonesMachineCount <= 1
+        ? `Review Jones Code ${offeredBuild.version} · ${offeredBuild.sourceSha.slice(0, 8)}`
+        : everything.summary
+      : showUpdateDetails
+        ? state
+          ? getDesktopUpdateButtonTooltip(state)
+          : "Update available"
+        : showCheckIcon
+          ? "Checking for updates…"
+          : (idleTooltip?.title ?? "Check for updates");
   const disabled = showCheckIcon
     ? true
     : runsEverything
@@ -463,6 +486,9 @@ function SidebarUpdateControl() {
     if (isInteractionDisabled) return;
 
     if (confirmsEverything) {
+      const generation = ++reviewGeneration.current;
+      setReviewedBuild(offeredBuild);
+      setBuildList(undefined);
       setIsConfirmingEverything(true);
       if (offeredBuild !== undefined && bridge?.listJonesUpdateBuilds !== undefined) {
         void bridge
@@ -547,36 +573,14 @@ function SidebarUpdateControl() {
       setIsCheckAnimationLatched(true);
       setCheckAnimationKey((key) => key + 1);
     }
-    const appCheck = bridge
-      .checkForUpdate()
-      .then((result) => {
-        if (result.checked) return;
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not check for updates`,
-            description:
-              updatesDenial ??
-              result.state.message ??
-              gt`Automatic updates are not available in this build.`,
-          }),
-        );
-      })
-      .catch((error) => {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not check for updates`,
-            description: thrownErrorMessage(error, m) ?? gt`Update check failed.`,
-          }),
-        );
-      });
+    const appCheck = checkForSidebarUpdate(bridge);
     setProviderCheck("button");
     const providersChecked = checkProviderUpdates().finally(() => setProviderCheck(null));
     void Promise.allSettled([appCheck, providersChecked]).then(() => setIsActionPending(false));
   };
 
-  const runEverything = async () => {
+  const runEverything = async (providersOnly: boolean) => {
+    if (confirmationInFlight.current) return;
     if (!everything.hasUpdates && localUpdateVersion === null) return;
     const bridge = window.desktopBridge;
     const runCombined = async () => {
@@ -612,12 +616,9 @@ function SidebarUpdateControl() {
     setIsActionPending(false);
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not update everything`,
-          description: thrownErrorMessage(error, m) ?? gt`An unexpected error occurred.`,
-        }),
+      toastUpdateError(
+        providersOnly ? "Could not update providers" : "Could not update everything",
+        error instanceof Error ? error.message : "An unexpected error occurred.",
       );
     }
   };
@@ -676,7 +677,7 @@ function SidebarUpdateControl() {
       />
     );
 
-    if (run !== null) {
+    if (run !== null && !opensInstallStatus) {
       const local: UpdateRunLocalState =
         run.localVersion === null
           ? null

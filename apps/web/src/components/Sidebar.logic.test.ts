@@ -5,6 +5,8 @@ import {
   animateSidebarLayoutChanges,
   resolveSidebarThreadSection,
   resolveSidebarRowAccessibility,
+  filterSidebarV2VisibleThreads,
+  searchSidebarThreads,
 } from "./Sidebar.logic";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
@@ -492,7 +494,34 @@ describe("resolveThreadStatusPill", () => {
     }
   });
 
-  it("shows plan ready when a settled plan turn has a proposed plan ready for follow-up", () => {
+  it("keeps an active turn working when background tasks are also present", () => {
+    expect(
+      resolveThreadStatusPill({
+        thread: {
+          ...baseThread,
+          pendingBackgroundTasks: [{ taskId: "bg-1", description: "sleep 20", kind: "command" }],
+        },
+      }),
+    ).toMatchObject({ label: "Working", pulse: true });
+  });
+
+  it("does not show waiting after the background task roster clears", () => {
+    expect(
+      resolveThreadStatusPill({
+        thread: {
+          ...baseThread,
+          pendingBackgroundTasks: [],
+          runtime: {
+            ...baseThread.runtime,
+            status: "idle",
+            activeRunId: null,
+          },
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it("does not infer an input request from a settled plan turn with a proposed plan", () => {
     expect(
       resolveThreadStatusPill({
         thread: {
@@ -782,6 +811,13 @@ describe("unseen completion with background work", () => {
       status: "ready",
       receded: false,
       pill: "Completed",
+    },
+    {
+      roster: "legacy Jones monitor",
+      task: { kind: "monitor" },
+      status: "waiting",
+      receded: true,
+      pill: "Waiting",
     },
     {
       roster: "awaited command",

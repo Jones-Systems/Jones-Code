@@ -394,17 +394,14 @@ export function voiceProbeMessage(
 ) {
   switch (failure) {
     case "not_configured":
-      return resolve(msg("Prompt review is not set up on {label}.", { label }));
+      return resolve(msg`Prompt review is not set up on ${{ label }}.`);
     case "not_responding":
-      return resolve(msg("Prompt review on {label} is not responding. Retry sources.", { label }));
+      return resolve(msg`Prompt review on ${{ label }} is not responding. Retry sources.`);
     default:
       return flagged
-        ? resolve(msg("Prompt review could not be checked on {label}. Retry sources.", { label }))
+        ? resolve(msg`Prompt review could not be checked on ${{ label }}. Retry sources.`)
         : resolve(
-            msg(
-              "Prompt review could not be reached on {label}. Its server may predate prompt review.",
-              { label },
-            ),
+            msg`Prompt review could not be reached on ${{ label }}. Its server may predate prompt review.`,
           );
   }
 }
@@ -455,8 +452,8 @@ export function itemStatus(item: PromptItem, resolve: MessageResolver = m): Prom
         item.origin === "queue" || total === handedOff
           ? resolve(msg("Handed off"))
           : total === null
-            ? resolve(msg("{handedOff} handed off · total unknown", { handedOff }))
-            : resolve(msg("{handedOff} of {total} handed off", { handedOff, total })),
+            ? resolve(msg`${{ handedOff }} handed off · total unknown`)
+            : resolve(msg`${{ handedOff }} of ${{ total }} handed off`),
       tone: turn ? "warning" : "success",
       explanation: null,
     };
