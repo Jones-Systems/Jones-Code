@@ -1026,8 +1026,20 @@ export const guardShellChains =
                 sent.push(item);
                 continue;
               }
-              if ("sequence" in item && item.sequence <= state.coveredThrough) continue;
-              if (item.kind === "thread.removed") state.held.delete(item.threadId);
+              // Jones: a thread refresh carries derived dependency facts at its snapshot's own
+              // sequence, so the snapshot cannot cover it.
+              const carriesDerivedFacts =
+                item.kind === "thread.refreshed" || item.kind === "thread.omitted";
+              if (
+                "sequence" in item &&
+                item.sequence <= state.coveredThrough &&
+                !carriesDerivedFacts
+              )
+                continue;
+              if (item.kind === "thread.removed" || item.kind === "thread.omitted")
+                state.held.delete(item.threadId);
+              if (item.kind === "thread.refreshed")
+                state.held.set(item.thread.id, nextInWalk(item.thread));
               if (item.kind === "thread.updated") {
                 const thread = item.thread;
                 if (item.location !== "active") {

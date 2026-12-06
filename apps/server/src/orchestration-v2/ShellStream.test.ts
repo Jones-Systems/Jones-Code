@@ -309,6 +309,33 @@ describe("guardShellChains", () => {
     }),
   );
 
+  it.effect("passes a thread refresh at its snapshot's own sequence", () =>
+    Effect.gen(function* () {
+      const refreshed = (row: OrchestrationV2ThreadShell, sequence: number) =>
+        ({ kind: "thread.refreshed", sequence, location: "active", thread: row }) as const;
+      const omitted = (row: OrchestrationV2ThreadShell, sequence: number) =>
+        ({
+          kind: "thread.omitted",
+          sequence,
+          location: "active",
+          threadId: row.id,
+        }) as const;
+      // A snapshot covers an ordinary row at its sequence, but not a Jones refresh, which carries
+      // derived dependency facts the snapshot's application events do not.
+      expect(
+        yield* run([
+          snapshotOf(4, [root, upper, middle, child, direct]),
+          updated(direct, 4),
+          refreshed(child, 4),
+          omitted(direct, 4),
+        ]),
+      ).toEqual({
+        loads: 0,
+        sent: ["snapshot@4", "thread.refreshed", "thread.omitted"],
+      });
+    }),
+  );
+
   it.effect("fails before the child's batch goes out when the snapshot does not load", () =>
     Effect.gen(function* () {
       const sent: Array<string> = [];
@@ -724,11 +751,9 @@ describe("skipUnchangedThreadShells", () => {
       "leaf",
     ]);
     expect(snapshot(family, false).snapshot.threads).toEqual(family);
+    // An idle chain has no row to badge. Only a kept child brings the subagents above it along.
     for (const count of [0, undefined]) {
-      expect(snapshot(guestFamily(count)).snapshot.threads.map(({ id }) => id)).toEqual([
-        "root",
-        "middle",
-      ]);
+      expect(snapshot(guestFamily(count)).snapshot.threads.map(({ id }) => id)).toEqual(["root"]);
     }
   });
 
@@ -737,7 +762,7 @@ describe("skipUnchangedThreadShells", () => {
     () =>
       Effect.gen(function* () {
         const initial = snapshot(guestFamily(0));
-        expect(initial.snapshot.threads.map(({ id }) => id)).toEqual(["root", "middle"]);
+        expect(initial.snapshot.threads.map(({ id }) => id)).toEqual(["root"]);
         const before = guestFamily(0)[2]!;
         const pending = { ...before, pendingGuestMessageCount: 1 };
         const dismissed = { ...before, pendingGuestMessageCount: 0 };
