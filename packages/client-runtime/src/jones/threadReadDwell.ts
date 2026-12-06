@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off globalTimers:off - Browser and native view lifecycles own this imperative timer outside an Effect runtime.
-const THREAD_READ_DWELL_MS = 3_000;
+export const THREAD_READ_DWELL_MS = 3_000;
 // During an active turn the thread's updatedAt advances several times per
 // second, and every server-side visit is a full command dispatch plus a
 // broadcast to all shell subscribers.

@@ -12,6 +12,8 @@ const reactTests = [
   "src/features/threads/ThreadGuestShareSheet.test.tsx",
   "src/features/threads/useSubmitAfterNativeImages.test.tsx",
   "src/features/workstreams/Controls.operations.test.tsx",
+  "src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
+  "src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx",
   "src/jones/updates/actionJournal.test.ts",
   "src/jones/updates/JonesUpdateControls.test.tsx",
   "src/jones/updates/SettingsEnvironmentDetailRouteScreen.test.tsx",

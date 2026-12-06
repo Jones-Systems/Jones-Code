@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { settlementRestoreMenuItems } from "../../jones/settlementRestore/menu";
+import {
+  RoutedThreadPill,
+  ThreadRowEnvironmentMetadata,
+} from "../../jones/threadVisits/RoutedThreadMetadata";
 import { automaticLaunchNeedsReconciliation } from "../../jones/threadConfiguration/outboxDelivery";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
@@ -919,6 +923,8 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly inWorkingShelf: boolean;
   readonly secondaryWorkstreamLabel?: string;
+  readonly routedUnseen?: boolean;
+  readonly routedAccentColor?: string | null;
   readonly onOpenWorkstreams?: (thread: EnvironmentThreadShell) => void;
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
@@ -1040,7 +1046,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const theme = useUniwindTheme();
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected === true;
-  const rowAppearance = getThreadListV2RowAppearance(theme, sidebarPane, selected);
+  const rowAppearance = getThreadListV2RowAppearance(
+    theme,
+    sidebarPane,
+    selected,
+    props.routedUnseen,
+    props.routedAccentColor,
+  );
 
   const rawStatus = resolveThreadListV2Status(thread);
   const status = resolveThreadListV2RowStatus(thread);
@@ -1085,10 +1097,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     },
     m,
   );
-  const rowAccessibilityLabel =
-    hostPressure === null
-      ? baseAccessibilityLabel
-      : `${baseAccessibilityLabel}, ${hostPressure.title}`;
+  const rowAccessibilityLabel = [
+    baseAccessibilityLabel,
+    props.routedUnseen ? gt("Routed") : null,
+    hostPressure?.title,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
@@ -1601,6 +1616,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : null,
     environmentLabel: props.environmentLabel,
     environmentMachine: props.environmentMachine,
+    routedUnseen: props.routedUnseen,
     agents: providerInstance
       ? {
           instance: providerInstance,
@@ -1815,6 +1831,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
           </View>
+          {props.routedUnseen ? (
+            <RoutedThreadPill textClassName={rowItemContent.tone.text} />
+          ) : null}
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
           <Text
             className={cn(
@@ -1929,6 +1948,7 @@ export interface ThreadRowItemContent {
   readonly pullRequestAction?: { readonly label: string; readonly onPress: () => void } | null;
   readonly environmentLabel: string | null;
   readonly environmentMachine?: EnvironmentMachineKind | undefined;
+  readonly routedUnseen?: boolean | undefined;
   readonly agents: {
     readonly instance: ThreadRowProviderInstance;
     readonly iconUrl: string | null | undefined;
@@ -1986,22 +2006,16 @@ export function threadRowItemNode(
         </Text>
       ) : null;
     case "environment":
-      return content.environmentLabel ? (
-        <View className="min-w-0 flex-row items-center gap-1">
-          {content.environmentMachine ? (
-            <EnvironmentMachineSymbol
-              kind={content.environmentMachine}
-              size={metrics.machineIconSize}
-              tintColorClassName={tone.icon}
-            />
-          ) : null}
-          {/* Icon only needs an icon: a machine of unknown kind shows its name instead. */}
-          {token.form === "compact" && content.environmentMachine ? null : (
-            <Text className={cn("shrink text-xs", tone.text)} numberOfLines={1}>
-              {content.environmentLabel}
-            </Text>
-          )}
-        </View>
+      return content.environmentLabel || content.routedUnseen ? (
+        <ThreadRowEnvironmentMetadata
+          label={content.environmentLabel}
+          machine={content.environmentMachine}
+          compact={token.form === "compact"}
+          machineIconSize={metrics.machineIconSize}
+          iconClassName={tone.icon}
+          textClassName={tone.text}
+          routedUnseen={content.routedUnseen}
+        />
       ) : null;
     case "branch":
       return content.branch ? (
@@ -2183,6 +2197,11 @@ export function ThreadRowLines(props: {
   const timeShown = (["top", "middle", "bottom"] as const).some((line) =>
     layout[line].some((token) => token.id === "time"),
   );
+  const showRoutedWithoutEnvironment =
+    content.routedUnseen &&
+    !(["top", "middle", "bottom"] as const).some((line) =>
+      layout[line].some((token) => token.id === "environment"),
+    );
   const trailing = slotTime ? itemNode(slotTime) : timeShown ? null : status;
   // Lines under the title start where the title text does.
   const titleTextInset = layout[titleLine]
@@ -2233,7 +2252,12 @@ export function ThreadRowLines(props: {
                     {props.error.text}
                   </Text>
                   {renderItems(
-                    shown.filter((token) => !isTextItem(token) && token.id !== "spacer"),
+                    shown.filter(
+                      (token) =>
+                        (!isTextItem(token) ||
+                          (content.routedUnseen && token.id === "environment")) &&
+                        token.id !== "spacer",
+                    ),
                   )}
                 </>
               ) : (
@@ -2245,6 +2269,9 @@ export function ThreadRowLines(props: {
                   style={{ minHeight: metrics.titleLineHeight }}
                 >
                   {props.topTrailing}
+                  {showRoutedWithoutEnvironment ? (
+                    <RoutedThreadPill textClassName={content.tone.text} />
+                  ) : null}
                   {trailing}
                 </View>
               ) : null}

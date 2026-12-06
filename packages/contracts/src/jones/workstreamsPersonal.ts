@@ -119,6 +119,14 @@ export const PersonalWorkstreamAutoAssignment = Schema.Struct({
 });
 export type PersonalWorkstreamAutoAssignment = typeof PersonalWorkstreamAutoAssignment.Type;
 
+export const PersonalWorkstreamRoutedArrival = Schema.Struct({
+  threadId: ThreadId,
+  workstreamId: PersonalWorkstreamId,
+  revision: NonNegativeInt,
+  routedAt: PersonalTimestamp,
+});
+export type PersonalWorkstreamRoutedArrival = typeof PersonalWorkstreamRoutedArrival.Type;
+
 export const PersonalWorkstreamOperationKind = Schema.Literals([
   "put",
   "close",
@@ -193,6 +201,7 @@ export const PersonalWorkstreamsSnapshot = Schema.Struct({
   supportsSnooze: Schema.optionalKey(Schema.Literal(true)),
   // Optional: older servers omit it and older clients ignore it.
   autoAssignments: Schema.optionalKey(Schema.Array(PersonalWorkstreamAutoAssignment)),
+  routedUnseen: Schema.optional(Schema.Array(PersonalWorkstreamRoutedArrival)),
   fleet: Schema.optionalKey(PersonalWorkstreamFleet),
   fleetProposals: Schema.optionalKey(Schema.Array(PersonalWorkstreamFleetProposal)),
 });
@@ -253,6 +262,28 @@ export const AssignPersonalWorkstreamResult = Schema.Struct({
   sequence: NonNegativeInt,
 });
 export type AssignPersonalWorkstreamResult = typeof AssignPersonalWorkstreamResult.Type;
+
+export const AcknowledgeRoutedPersonalWorkstreamArrival = Schema.Struct({
+  threadId: ThreadId,
+  workstreamId: PersonalWorkstreamId,
+  revision: NonNegativeInt,
+});
+export type AcknowledgeRoutedPersonalWorkstreamArrival =
+  typeof AcknowledgeRoutedPersonalWorkstreamArrival.Type;
+
+export const AcknowledgeRoutedPersonalWorkstreamInput = Schema.Struct({
+  arrivals: Schema.NonEmptyArray(AcknowledgeRoutedPersonalWorkstreamArrival),
+});
+export type AcknowledgeRoutedPersonalWorkstreamInput =
+  typeof AcknowledgeRoutedPersonalWorkstreamInput.Type;
+
+export const AcknowledgeRoutedPersonalWorkstreamResult = Schema.Struct({
+  acknowledgedCount: NonNegativeInt,
+  sequence: NonNegativeInt,
+});
+export type AcknowledgeRoutedPersonalWorkstreamResult =
+  typeof AcknowledgeRoutedPersonalWorkstreamResult.Type;
+
 export type PutResult = PutPersonalWorkstreamResult;
 export type AssignResult = AssignPersonalWorkstreamResult;
 

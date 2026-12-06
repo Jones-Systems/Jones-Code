@@ -50,7 +50,7 @@ import {
   personalPlacementPending,
   runPersonalPlacement,
 } from "../../jones/workstreams/personalPlacementOperation";
-import { windowPersonalThreads } from "../../jones/workstreams/personalThreadWindow";
+import type { RetainedPersonalThreadPeek } from "../../jones/workstreams/personalThreadWindow";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 
 type DropPoint = { x: number; y: number };
@@ -90,6 +90,8 @@ export function WorkstreamNativeSidebar({
   placeThread,
   readDragSelection,
   unpinSelectionThread,
+  retainedPeek,
+  clearRetainedPeek,
 }: {
   controller: PersonalWorkstreamsController;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
@@ -124,6 +126,8 @@ export function WorkstreamNativeSidebar({
   ) => Promise<boolean>;
   readDragSelection?: (keys: readonly string[]) => readonly EnvironmentThreadShell[] | null;
   unpinSelectionThread?: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  retainedPeek?: RetainedPersonalThreadPeek | null;
+  clearRetainedPeek?: (ids: readonly string[]) => void;
 }) {
   const allWorkstreams = useAtomValue(controller.state);
   const snoozedIds = new Set(snoozedWorkstreams.map((item) => item.id));
@@ -248,7 +252,9 @@ export function WorkstreamNativeSidebar({
     const section = element?.closest<HTMLElement>("[data-native-workstream]");
     if (!section || !root.current?.contains(section) || !canMove(thread)) return reject();
     const id = JSON.parse(section.dataset.nativeWorkstream!) as string | null;
-    const list = section.querySelector<HTMLElement>("[data-personal-thread-list]");
+    const list = section.querySelector<HTMLElement>(
+      "[data-personal-thread-list]:not([data-personal-thread-peeks])",
+    );
     if (id !== null && !state.workstreams.some((item) => item.id === id)) return reject();
     const key = personalThreadKey(thread);
     const gap = element?.closest<HTMLElement>("[data-personal-thread-insertion]");
@@ -260,7 +266,9 @@ export function WorkstreamNativeSidebar({
       setDrop(id);
       return target;
     }
-    const row = element?.closest<HTMLElement>("[data-personal-thread]");
+    const row = list?.contains(element)
+      ? element?.closest<HTMLElement>("[data-personal-thread]")
+      : null;
     let neighbor = threads.find(
       (entry) => personalThreadKey(entry) === row?.dataset.personalThread,
     );
@@ -606,8 +614,13 @@ export function WorkstreamNativeSidebar({
         onOpenHistoryThread={onOpenHistoryThread}
         rosterTotals={personalSidebarRosterTotals(state, rosterThreads)}
         dropTargetId={drop}
-        memberCounts={
-          new Map(grouping.groups.map((group) => [group.workstream.id, group.threads.length]))
+        retainedPeek={retainedPeek}
+        clearRetainedPeek={clearRetainedPeek}
+        membersByGroup={
+          new Map<string | null, readonly EnvironmentThreadShell[]>([
+            [null, unassignedThreads],
+            ...grouping.groups.map((group) => [group.workstream.id, group.threads] as const),
+          ])
         }
         summaries={
           new Map(
@@ -618,15 +631,12 @@ export function WorkstreamNativeSidebar({
           )
         }
         unassignedSummary={summarizePersonalThreads(grouping.ungrouped)}
-        renderMembers={(id, window) => {
-          const allMembers =
-            id === null
-              ? unassignedThreads
-              : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
-          const members = windowPersonalThreads(allMembers, window.limit, window.expanded);
+        renderMembers={(id, members, collapsed) => {
+          const insertion = !collapsed && dropRow?.id === id ? dropRow : null;
           return (
             <ul
               data-personal-thread-list
+              data-personal-thread-peeks={collapsed ? "" : undefined}
               aria-label={
                 id === null
                   ? "Unassigned threads"
@@ -642,7 +652,7 @@ export function WorkstreamNativeSidebar({
               ) : null}
               {members.map((thread) => (
                 <Fragment key={personalThreadKey(thread)}>
-                  {dropRow?.id === id && dropRow.key === personalThreadKey(thread) && !dropRow.after
+                  {insertion?.key === personalThreadKey(thread) && !insertion.after
                     ? renderGap()
                     : null}
                   <li
@@ -652,12 +662,12 @@ export function WorkstreamNativeSidebar({
                   >
                     <ul>{renderThread(thread)}</ul>
                   </li>
-                  {dropRow?.id === id && dropRow.key === personalThreadKey(thread) && dropRow.after
+                  {insertion?.key === personalThreadKey(thread) && insertion.after
                     ? renderGap()
                     : null}
                 </Fragment>
               ))}
-              {dropRow?.id === id && dropRow.key === null ? renderGap() : null}
+              {insertion?.key === null ? renderGap() : null}
             </ul>
           );
         }}

@@ -3782,6 +3782,7 @@
     "scripts/jones/boundary/fragments/workstreams-rebuild-integration.json": "jones-owned",
     "scripts/jones/boundary/fragments/workstreams-personal.json": "jones-owned",
     "scripts/jones/boundary/fragments/workstream-auto-route.json": "jones-owned",
+    "scripts/jones/boundary/fragments/workstream-routed-thread-visibility.json": "jones-owned",
     "apps/server/src/textGeneration/TextGenerators.ts": "accepted-shared",
     "apps/server/src/textGeneration/TextGenerators.test.ts": "accepted-shared",
     "apps/server/src/textGeneration/textGeneratorDrivers.ts": "accepted-shared",

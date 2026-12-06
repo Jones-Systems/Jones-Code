@@ -132,3 +132,33 @@
   border-radius: inherit;
   content: "";
 }
+
+[data-jones-sidebar-card-surface][data-jones-routed-unseen="true"] {
+  --jones-routed-accent: var(--jones-board-section-accent, var(--sidebar-foreground));
+  --jones-routed-fill: 16%;
+  background-color: color-mix(
+    in oklab,
+    var(--jones-routed-accent) var(--jones-routed-fill),
+    var(--sidebar-row-active)
+  );
+}
+
+[data-jones-sidebar-card-surface][data-jones-routed-unseen="true"][aria-current="page"] {
+  --jones-routed-fill: 24%;
+}
+
+:is([data-jones-thread-board], [data-personal-thread-drag])
+  [data-jones-sidebar-card-surface][data-jones-routed-unseen="true"]::after {
+  border-color: color-mix(in oklab, var(--jones-routed-accent) 35%, transparent);
+}
+
+[data-jones-routed-pill="true"] {
+  --jones-routed-accent: var(--jones-board-section-accent, var(--sidebar-foreground));
+  border-radius: 999px;
+  padding-inline: 0.35em;
+  background-color: color-mix(in oklab, var(--jones-routed-accent) 23%, transparent);
+  color: color-mix(in oklab, var(--jones-routed-accent) 28%, var(--sidebar-foreground));
+  font-size: 0.85em;
+  font-weight: 500;
+  line-height: 1.25;
+}

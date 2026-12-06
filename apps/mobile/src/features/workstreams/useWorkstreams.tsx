@@ -1,39 +1,26 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
+  getPersonalWorkstreamRoutedUnseenArrivals,
   groupPersonalThreads,
   personalThreadKey,
-  type PersonalWorkstreamsState,
+  type PersonalRoutedArrivalRef,
   type PersonalThreadRef,
   type PersonalResult,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { Atom } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { personalMobileStorage } from "./personalStorage";
 import { useEnvironments } from "../../state/environments";
 import { Toast } from "../../components/ui/Toast";
 import { MobileWorkstreamControls } from "./Controls";
-import { mountPersonalMobile, type getPersonalMobileBinding } from "./personalBinding";
+import { usePersonalMobileBinding } from "./usePersonalMobileBinding";
 import { personalWorkstreamFailureText } from "./personalPresentation";
 
-const emptyState: PersonalWorkstreamsState = {
-  workstreams: [],
-  environments: [],
-  assignmentsByThreadKey: new Map(),
-  pendingThreadKeys: new Set(),
-  canCreate: false,
-};
-const empty = Atom.make(emptyState);
 const COLLAPSE = "jones.workstreams.personal.collapsed.v1";
 export function useMobileWorkstreams(
   threads: readonly PersonalThreadRef[],
   onOpenThread?: (thread: PersonalThreadRef) => void,
 ) {
   const { environments } = useEnvironments();
-  const idsKey = JSON.stringify(environments.map((entry) => entry.environmentId).sort());
-  const [binding, setBinding] = useState<Awaited<
-    ReturnType<typeof getPersonalMobileBinding>
-  > | null>(null);
   const [selection, setSelection] = useState<{
     thread?: PersonalThreadRef;
     groupKey?: string;
@@ -41,27 +28,10 @@ export function useMobileWorkstreams(
   const [collapsedKeys, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<{ key: string; text: string } | null>(null);
   const seen = useRef(new Set<string>());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Attach the shared controller to mounted native screens and release its connection subscriptions on unmount.
-  useEffect(() => {
-    let active = true;
-    let release: (() => void) | undefined;
-    void mountPersonalMobile(JSON.parse(idsKey))
-      .then((mounted) => {
-        if (!active) {
-          mounted.release();
-          return;
-        }
-        release = mounted.release;
-        setBinding(mounted);
-      })
-      .catch(() => {
-        if (active) setNotice({ key: "storage", text: "Couldn't load Workstreams. Try again." });
-      });
-    return () => {
-      active = false;
-      release?.();
-    };
-  }, [idsKey]);
+  const { binding, state } = usePersonalMobileBinding(
+    environments.map((entry) => entry.environmentId),
+    () => setNotice({ key: "storage", text: "Couldn't load Workstreams. Try again." }),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read persisted native collapse preferences once, cancelling delivery to an unmounted screen.
   useEffect(() => {
     let active = true;
@@ -86,7 +56,6 @@ export function useMobileWorkstreams(
     }, 6000);
     return () => clearTimeout(timer);
   }, [notice]);
-  const state = useAtomValue(binding?.controller.state ?? empty);
   const grouped = groupPersonalThreads(state, threads);
   const groups = grouped.groups.map(({ workstream, threads: members }) => ({
     key: workstream.id,
@@ -107,6 +76,11 @@ export function useMobileWorkstreams(
       )
       .map(personalThreadKey),
   );
+  const routedUnseenByThreadKey = state.routedUnseenByThreadKey;
+  const routedUnseenThreadKeys = new Set(routedUnseenByThreadKey?.keys());
+  const workstreamColors = new Map(state.workstreams.map(({ id, color }) => [id, color]));
+  const acknowledgeRouted = (arrivals: readonly PersonalRoutedArrivalRef[]) =>
+    binding?.controller.acknowledgeRouted(arrivals) ?? Promise.resolve({ accepted: false });
   async function perform<A>(action: () => Promise<PersonalResult<A>>) {
     const result = await action();
     if (!result.ok && !seen.current.has(result.failure.dedupeKey)) {
@@ -126,10 +100,20 @@ export function useMobileWorkstreams(
     groups,
     collapsedKeys,
     confirmedUnassignedKeys,
+    routedUnseenThreadKeys,
+    getRoutedRowProps: (thread: PersonalThreadRef) => {
+      const arrival = routedUnseenByThreadKey?.get(personalThreadKey(thread));
+      return {
+        routedUnseen: arrival !== undefined,
+        routedAccentColor: arrival ? (workstreamColors.get(arrival.workstreamId) ?? null) : null,
+      };
+    },
     secondaryLabelsByKey: new Map<string, readonly string[]>(),
     bindingRevision: JSON.stringify([
       [...state.assignmentsByThreadKey],
       grouped.groups.map(({ workstream }) => workstream.id),
+      [...(routedUnseenByThreadKey ?? [])],
+      [...workstreamColors],
     ]),
     toggleGroup: (key: string) =>
       setCollapsed((previous) => {
@@ -139,6 +123,9 @@ export function useMobileWorkstreams(
         void personalMobileStorage.setItem(COLLAPSE, JSON.stringify([...next])).catch(() => {});
         return next;
       }),
+    acknowledgeRouted,
+    acknowledgeWorkstreamRouted: (key: string) =>
+      acknowledgeRouted(getPersonalWorkstreamRoutedUnseenArrivals(state, key)),
     openThread: (thread: PersonalThreadRef) => setSelection({ thread }),
     openGroup: (groupKey: string) => setSelection({ groupKey }),
     controls: (

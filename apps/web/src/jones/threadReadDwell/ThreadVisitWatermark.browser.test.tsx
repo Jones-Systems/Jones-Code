@@ -4,6 +4,10 @@ import { RegistryContext } from "@effect/atom-react";
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { makeThreadFixture } from "../../test-fixtures";
@@ -13,7 +17,20 @@ import type { SidebarThreadSummary } from "../../types";
 const state = vi.hoisted(() => ({
   thread: null as SidebarThreadSummary | null,
   visit: vi.fn(),
+  acknowledgeRouted: vi.fn(),
 }));
+vi.mock(
+  import("../../state/workstreamsPersonal"),
+  () =>
+    ({
+      personalWorkstreamsController: {
+        get state() {
+          return workstreams;
+        },
+        acknowledgeRouted: state.acknowledgeRouted,
+      },
+    }) as never,
+);
 vi.mock(import("../../state/entities"), () => ({ useThreadShell: () => state.thread }) as never);
 vi.mock(import("../../state/threads"), () => ({ threadEnvironment: { visit: {} } }) as never);
 vi.mock(
@@ -35,6 +52,13 @@ import { ThreadVisitWatermark } from "../../components/chat/ThreadVisitWatermark
 const sessionGeneration = Atom.family((_environmentId: string) =>
   Atom.make(0).pipe(Atom.keepAlive),
 );
+const workstreams = Atom.make<PersonalWorkstreamsState>({
+  workstreams: [],
+  environments: [],
+  assignmentsByThreadKey: new Map(),
+  pendingThreadKeys: new Set<string>(),
+  canCreate: false,
+});
 
 const updatedAt = "2026-10-17T12:00:00.000Z";
 const thread = makeThreadFixture({
@@ -43,6 +67,20 @@ const thread = makeThreadFixture({
   updatedAt,
   lastVisitedAt: "2026-10-17T11:00:00.000Z",
 });
+const routedThread = { ...thread, id: ThreadId.make("routed-viewed"), lastVisitedAt: updatedAt };
+const arrival = {
+  threadId: routedThread.id,
+  workstreamId: "routed-to",
+  revision: 2,
+  routedAt: updatedAt,
+};
+const publishRoutedArrival = async () =>
+  await act(() =>
+    registry.update(workstreams, (current) => ({
+      ...current,
+      routedUnseenByThreadKey: new Map([[personalThreadKey(routedThread), arrival]]),
+    })),
+  );
 let root: Screen;
 let registry = AtomRegistry.make();
 const render = async (next = thread) =>
@@ -84,6 +122,7 @@ async function setupTest(): Promise<AsyncDisposable> {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     state.visit.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+    state.acknowledgeRouted.mockReset().mockResolvedValue({ accepted: true });
     useUiStateStore.setState({ threadLastVisitedAtById: {} });
     registry = AtomRegistry.make();
     root = await renderTest(null, { container: document.createElement("div"), router: false });
@@ -95,6 +134,51 @@ async function setupTest(): Promise<AsyncDisposable> {
     throw error;
   }
 }
+
+it("does not acknowledge a routed arrival when navigating away before three seconds", async () => {
+  await using _fixture = await setupTest();
+  await publishRoutedArrival();
+  await render(routedThread);
+  await advance(2999);
+  await render({ ...routedThread, id: ThreadId.make("after-quick-tap") });
+  await advance(3000);
+  expect(state.acknowledgeRouted).not.toHaveBeenCalled();
+});
+
+it("starts a new focused dwell when an arrival appears on an already read thread", async () => {
+  await using _fixture = await setupTest();
+  await render(routedThread);
+  await advance(4000);
+  await publishRoutedArrival();
+  await advance(2999);
+  expect(state.acknowledgeRouted).not.toHaveBeenCalled();
+  await advance(1);
+  expect(state.acknowledgeRouted).toHaveBeenCalledExactlyOnceWith([
+    { environmentId: thread.environmentId, ...arrival },
+  ]);
+  expect(state.visit).not.toHaveBeenCalled();
+});
+
+it("restarts the routed dwell after hiding or blurring the thread view", async () => {
+  await using _fixture = await setupTest();
+  await publishRoutedArrival();
+  await render(routedThread);
+  await advance(2000);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  visibility.mockReturnValue("hidden");
+  await act(() => document.dispatchEvent(new Event("visibilitychange")));
+  await advance(3000);
+  visibility.mockReturnValue("visible");
+  await act(() => document.dispatchEvent(new Event("visibilitychange")));
+  await advance(2000);
+  await act(() => window.dispatchEvent(new Event("blur")));
+  await advance(3000);
+  await act(() => window.dispatchEvent(new Event("focus")));
+  await advance(2999);
+  expect(state.acknowledgeRouted).not.toHaveBeenCalled();
+  await advance(1);
+  expect(state.acknowledgeRouted).toHaveBeenCalledOnce();
+});
 
 it("waits until 3000 continuous visible milliseconds before dispatching the visit", async () => {
   await using _fixture = await setupTest();

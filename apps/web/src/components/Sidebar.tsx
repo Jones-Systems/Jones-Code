@@ -62,6 +62,7 @@ import { WorkstreamPicker } from "../jones/workstreams/WorkstreamPicker";
 import {
   groupPersonalThreads,
   personalThreadKey,
+  isPersonalThreadRoutedUnseen,
   visiblePersonalWorkstreamId,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import {
@@ -1678,10 +1679,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const workstreamGrouping = groupPersonalThreads(visibleWorkstreamState, activeThreads);
   const workstreamRouteThread = routeRowThreadKey ? parseScopedThreadKey(routeRowThreadKey) : null;
   const workstreamActiveThreads = usePersonalSidebarActiveThreads(
+    visibleWorkstreamState,
     workstreamGrouping,
     workstreamRouteThread === null
       ? null
       : { environmentId: workstreamRouteThread.environmentId, id: workstreamRouteThread.threadId },
+    workstreamsEnabled && routeThreadRef
+      ? { environmentId: routeThreadRef.environmentId, id: routeThreadRef.threadId }
+      : null,
   );
   const orderedShelfThreads = [
     ...pinnedThreads,
@@ -4335,6 +4340,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               wokeAt={threadWokeAt(thread, { now: snoozeNow })}
                               isActive={routeRowThreadKey === threadKey}
+                              isRoutedUnseen={
+                                workstreamsEnabled &&
+                                isPersonalThreadRoutedUnseen(workstreamController.state, thread)
+                              }
                               revealRef={
                                 routeRowThreadKey === threadKey ? revealActiveRow : undefined
                               }
@@ -4406,6 +4415,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <li key="native-workstream-groups" className="list-none">
                               <WorkstreamNativeSidebar
                                 controller={workstreamController.controller}
+                                retainedPeek={workstreamActiveThreads.retainedPeek}
+                                clearRetainedPeek={workstreamActiveThreads.clearRetainedPeek}
                                 nameIconProjects={nameIconProjects}
                                 newThreadAction={newWorkstreamThreadAction}
                                 drafts={drafts}

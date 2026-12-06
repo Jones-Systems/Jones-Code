@@ -1,16 +1,21 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { AtomRegistry } from "effect/reactivity";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   comparePersonalWorkstreams,
+  type AcknowledgeRoutedPersonalWorkstreamResult,
   type PersonalWorkstream,
   type PersonalWorkstreamOperationResult,
+  type PersonalWorkstreamRoutedArrival,
   type PersonalWorkstreamsSnapshot,
   type RequestPersonalWorkstreamOperation,
 } from "@t3tools/contracts/jones/workstreamsPersonal";
 import {
   createPersonalWorkstreamsController,
+  getPersonalThreadRoutedUnseen,
+  getPersonalWorkstreamRoutedUnseenArrivals,
   groupPersonalThreads,
+  isPersonalThreadRoutedUnseen,
   personalThreadKey,
   type PersonalConnection,
   type PersonalWorkstreamsTransport,
@@ -114,6 +119,103 @@ function harness(
     },
   };
 }
+
+describe("routed workstream arrivals", () => {
+  const workstream = definition();
+  const arrival = (revision = 1): PersonalWorkstreamRoutedArrival => ({
+    threadId: thread.id,
+    workstreamId: workstream.id,
+    revision,
+    routedAt: workstream.createdAt,
+  });
+  const routed = (id: string, sequence = 1, revision = 1, unseen = true) => ({
+    ...snapshot(id, [workstream], sequence),
+    assignments: [{ ...arrival(revision), updatedAt: workstream.createdAt }],
+    routedUnseen: unseen ? [arrival(revision)] : [],
+  });
+  const at = (id: string, revision = 1) => ({ ...arrival(revision), environmentId: env(id) });
+  type Acknowledge = NonNullable<PersonalWorkstreamsTransport["acknowledgeRouted"]>;
+
+  it("uses confirmed capability and batches exact arrivals on each owning environment", async () => {
+    const acknowledgeRouted = vi.fn<Acknowledge>(async () => ({
+      acknowledgedCount: 1,
+      sequence: 2,
+    }));
+    const h = harness({ acknowledgeRouted });
+    const connections = [connection("a"), connection("b"), connection("legacy")];
+    h.controller.setEnvironments(connections);
+    h.controller.loadCache(routed("a"));
+    expect(h.read().environments[0]?.supportsRoutedUnseen).toBe(false);
+    expect(await h.controller.acknowledgeRouted([at("a")])).toEqual({ accepted: false });
+    h.frames[0]!.emit(routed("a"));
+    h.frames[1]!.emit(routed("b"));
+    h.frames[2]!.emit(snapshot("legacy", [workstream]));
+    expect(h.read().environments.map((e) => e.supportsRoutedUnseen)).toEqual([true, true, false]);
+    expect(getPersonalThreadRoutedUnseen(h.read(), thread)).toEqual(arrival());
+    const arrivals = getPersonalWorkstreamRoutedUnseenArrivals(h.read(), workstream.id);
+    expect(arrivals).toEqual([at("a"), at("b")]);
+    const outcome = h.controller.acknowledgeRouted([...arrivals, at("legacy"), at("a")]);
+    expect(getPersonalWorkstreamRoutedUnseenArrivals(h.read(), workstream.id)).toEqual([]);
+    expect(await outcome).toEqual({ accepted: false });
+    const { routedAt: _routedAt, ...exact } = arrival();
+    expect(acknowledgeRouted.mock.calls).toEqual([
+      [connections[0], { arrivals: [exact] }],
+      [connections[1], { arrivals: [exact] }],
+    ]);
+    h.frames[0]!.emit(routed("a"));
+    expect(isPersonalThreadRoutedUnseen(h.read(), thread)).toBe(false);
+    h.frames[0]!.emit(routed("a", 2, 1, false));
+    h.frames[1]!.emit(routed("b", 2, 1, false));
+    expect(getPersonalWorkstreamRoutedUnseenArrivals(h.read(), workstream.id)).toEqual([]);
+    h.close();
+  });
+
+  it("rolls back failure, shares duplicate calls, and leaves a newer revision visible", async () => {
+    const failed = deferred<AcknowledgeRoutedPersonalWorkstreamResult>();
+    const superseded = deferred<AcknowledgeRoutedPersonalWorkstreamResult>();
+    const acknowledgeRouted = vi
+      .fn<Acknowledge>()
+      .mockReturnValueOnce(failed.promise)
+      .mockReturnValueOnce(superseded.promise);
+    const h = harness({ acknowledgeRouted });
+    h.controller.setEnvironments([connection("a")]);
+    h.frames[0]!.emit(routed("a"));
+    const first = h.controller.acknowledgeRouted([at("a")]);
+    const duplicate = h.controller.acknowledgeRouted([at("a")]);
+    expect(isPersonalThreadRoutedUnseen(h.read(), thread)).toBe(false);
+    failed.reject(new Error("disconnected"));
+    expect(await Promise.all([first, duplicate])).toEqual([
+      { accepted: false },
+      { accepted: false },
+    ]);
+    expect(acknowledgeRouted).toHaveBeenCalledTimes(1);
+    expect(getPersonalThreadRoutedUnseen(h.read(), thread)).toEqual(arrival());
+
+    const earlier = h.controller.acknowledgeRouted([at("a")]);
+    h.frames[0]!.emit(routed("a", 3, 2));
+    expect(getPersonalThreadRoutedUnseen(h.read(), thread)).toEqual(arrival(2));
+    superseded.resolve({ acknowledgedCount: 0, sequence: 3 });
+    expect(await earlier).toEqual({ accepted: true });
+    expect(getPersonalThreadRoutedUnseen(h.read(), thread)).toEqual(arrival(2));
+    h.close();
+  });
+
+  it("omits mismatched revisions and hides an arrival while a manual move is pending", async () => {
+    const move = deferred<PersonalAssignResult>();
+    const h = harness({ assign: () => move.promise });
+    h.controller.setEnvironments([connection("a")]);
+    h.frames[0]!.emit({ ...routed("a"), routedUnseen: [arrival(0)] });
+    expect(getPersonalThreadRoutedUnseen(h.read(), thread)).toBeNull();
+    h.frames[0]!.emit(routed("a", 2));
+    expect(isPersonalThreadRoutedUnseen(h.read(), thread)).toBe(true);
+    const pending = h.controller.assign(thread, null);
+    expect(isPersonalThreadRoutedUnseen(h.read(), thread)).toBe(false);
+    move.reject(new Error("assignment failed"));
+    expect((await pending).ok).toBe(false);
+    expect(isPersonalThreadRoutedUnseen(h.read(), thread)).toBe(true);
+    h.close();
+  });
+});
 
 const laptop = env("laptop");
 const fleetConnection = (id: string, patch: Partial<PersonalConnection> = {}) =>

@@ -3,6 +3,8 @@ import * as Rpc from "effect/rpc/Rpc";
 import { EnvironmentAuthorizationError } from "../auth.ts";
 import { EnvironmentId, NonNegativeInt } from "../baseSchemas.ts";
 import {
+  AcknowledgeRoutedPersonalWorkstreamInput,
+  AcknowledgeRoutedPersonalWorkstreamResult,
   AssignPersonalWorkstreamInput,
   AssignPersonalWorkstreamResult,
   PersonalWorkstreamsSnapshot,
@@ -18,6 +20,8 @@ import {
 } from "./workstreamsPersonal.ts";
 
 export {
+  AcknowledgeRoutedPersonalWorkstreamInput,
+  AcknowledgeRoutedPersonalWorkstreamResult,
   AssignPersonalWorkstreamInput,
   AssignPersonalWorkstreamResult,
   PutPersonalWorkstreamInput,
@@ -51,6 +55,15 @@ export const AssignPersonalWorkstreamRpc = Rpc.make("workstreamsPersonal.assign"
   success: AssignPersonalWorkstreamResult,
   error: Failure,
 });
+
+export const AcknowledgeRoutedPersonalWorkstreamRpc = Rpc.make(
+  "workstreamsPersonal.acknowledgeRouted",
+  {
+    payload: AcknowledgeRoutedPersonalWorkstreamInput,
+    success: AcknowledgeRoutedPersonalWorkstreamResult,
+    error: Failure,
+  },
+);
 
 export const ManagePersonalWorkstreamFleetInput = Schema.Union([
   Schema.Struct({
