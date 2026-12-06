@@ -15,6 +15,7 @@ import {
   resolveClaudeUserHome,
   usesClaudeHostConfig,
 } from "./ClaudeHome.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 it.layer(NodeServices.layer)("ClaudeHome", (it) => {
   describe("Claude home resolution", () => {

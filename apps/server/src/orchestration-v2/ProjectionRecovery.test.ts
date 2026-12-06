@@ -1,31 +1,15 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  ContextTransferId,
-  EventId,
-  MessageId,
-  NodeId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2Run,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-  ProviderTurnId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { CommandId, ContextTransferId, EventId, MessageId, NodeId, type OrchestrationV2AppThread, type OrchestrationV2ProviderThread, type OrchestrationV2RunAttempt, type OrchestrationV2Run, ProjectId, ProviderDriverKind, ProviderInstanceId, ProviderSessionId, ProviderThreadId, ProviderTurnId, RunId, RuntimeRequestId, ThreadId, TurnItemId, RunAttemptId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+
+import { makeRun } from "../jones/orchestration/OrphanedRunRecords.testkit.ts";
+import { makeUnreleasedStartProof } from "../jones/provider/UnsentStartProof.ts";
+import * as StartRefusals from "../jones/startRefusal/Store.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -1055,9 +1039,155 @@ it.effect("bounds runtime provider-thread reads by ownership and preserves recov
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("reads the run that owns a background roster, not a queued or resumed one", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const withRoster = Effect.fn(function* (threadId: ThreadId) {
+      yield* projections.apply({
+        id: EventId.make(`event:${threadId}:roster`),
+        type: "provider-thread.updated",
+        threadId,
+        driver,
+        providerInstanceId,
+        occurredAt: now,
+        payload: {
+          id: ProviderThreadId.make(`provider-thread:${threadId}`),
+          appThreadId: threadId,
+          ownerNodeId: null,
+          driver,
+          providerInstanceId,
+          providerSessionId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: null,
+          lastRunOrdinal: null,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          pendingBackgroundTasks: [
+            { taskId: "background", description: "Still running", kind: "command" },
+          ],
+        },
+      });
+    });
+    const runIds = (threadId: ThreadId) =>
+      projections
+        .getRuntimeRecoveryProjection(threadId)
+        .pipe(Effect.map((state) => state.runs.map((run) => run.id)));
+    const settled = yield* createThread("roster-before-queue");
+    const settledRun = yield* createRun(settled, "completed", {
+      providerThreadId: ProviderThreadId.make(`provider-thread:${settled}`),
+    });
+    const queuedRun = yield* createRun(settled, "queued", { ordinal: 2, completedAt: null });
+    yield* withRoster(settled);
+    assert.deepEqual(yield* runIds(settled), [settledRun, queuedRun]);
+    const resumed = yield* createThread("roster-after-resume");
+    const resumedRun = yield* createRun(resumed, "completed", {
+      providerThreadId: ProviderThreadId.make(`provider-thread:${resumed}`),
+      completedAt: DateTime.makeUnsafe("2026-10-03T10:05:00.000Z"),
+    });
+    const continuationRun = yield* createRun(resumed, "completed", {
+      providerThreadId: ProviderThreadId.make(`provider-thread:${resumed}`),
+      ordinal: 2,
+      completedAt: DateTime.makeUnsafe("2026-10-03T10:00:00.000Z"),
+    });
+    yield* withRoster(resumed);
+    assert.deepEqual(yield* runIds(resumed), [resumedRun, continuationRun]);
+    const quiet = yield* createThread("no-roster-before-queue");
+    yield* createRun(quiet, "completed");
+    const quietQueued = yield* createRun(quiet, "queued", { ordinal: 2, completedAt: null });
+    assert.deepEqual(yield* runIds(quiet), [quietQueued]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// Commit the queued prompt and its first attempt together, before any worker owns a start.
+const admitQueuedPrompt = Effect.fn(function* (
+  threadId: ThreadId,
+  providerThreadId: ProviderThreadId,
+  now: DateTime.Utc,
+) {
+  const sink = yield* EventSink.EventSinkV2;
+  const runId = RunId.make(`run:${threadId}:2`);
+  const rootNodeId = NodeId.make(`node:${runId}:root`);
+  const attemptId = RunAttemptId.make(`attempt:${runId}:1`);
+  const run = makeRun({
+    threadId,
+    id: runId,
+    ordinal: 2,
+    status: "queued",
+    providerThreadId,
+    rootNodeId,
+    activeAttemptId: attemptId,
+    now,
+  });
+  const attempt: OrchestrationV2RunAttempt = {
+    id: attemptId,
+    runId,
+    attemptOrdinal: 1,
+    rootNodeId,
+    providerInstanceId,
+    providerThreadId,
+    providerTurnId: null,
+    reason: "initial",
+    status: "pending",
+    startedAt: null,
+    completedAt: null,
+  };
+  const event = { threadId, runId, occurredAt: now };
+  yield* sink.commitCommand({
+    commandId: CommandId.make(`command:${runId}:message`),
+    commandType: "message.dispatch",
+    threadId,
+    acceptedAt: now,
+    events: [
+      {
+        ...event,
+        id: EventId.make(`event:${runId}:message`),
+        type: "message.updated",
+        payload: {
+          id: run.userMessageId,
+          threadId,
+          runId,
+          nodeId: null,
+          role: "user",
+          text: "Queued input",
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: now,
+          updatedAt: now,
+        },
+      },
+      { ...event, id: EventId.make(`event:${runId}:created`), type: "run.created", payload: run },
+      {
+        ...event,
+        id: EventId.make(`event:${attemptId}:created`),
+        type: "run-attempt.created",
+        payload: attempt,
+      },
+    ],
+    effects: [],
+  });
+  const readBirth = sink.readUnreleasedStartBirth;
+  assert.isDefined(readBirth);
+  const prove = makeUnreleasedStartProof({
+    readBirth,
+    outbox: yield* EffectOutbox.EffectOutboxV2,
+    refusals: yield* StartRefusals.StartRefusals.pipe(Effect.provide(StartRefusals.layer)),
+  });
+  assert.isTrue(yield* prove(run, [attempt]));
+  return runId;
+});
+
 it.effect.each([
-  ["a wake cut before it started", { status: "starting", startedAt: null }],
-] as const)("wakes the run whose subagent lost its shell, past %s", ([, later]) =>
+  ["a wake cut before it started", "starting"],
+  ["a prompt with a recorded, unreleased start", "queued"],
+  ["a running prompt with unknown acceptance", "running"],
+] as const)("recovers lost subagent work after %s", ([, laterStatus]) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;

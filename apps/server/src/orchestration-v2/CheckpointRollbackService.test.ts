@@ -1110,6 +1110,6 @@ describe("rollback history reads", () => {
           .map((checkpoint) => checkpoint.id),
         [history.checkpointId(0), history.checkpointId(8)],
       );
-    }),
+    }).pipe(Effect.provide(layerHistory)),
   );
 });

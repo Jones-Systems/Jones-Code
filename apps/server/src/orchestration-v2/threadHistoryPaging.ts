@@ -381,6 +381,8 @@ export function createThreadHistoryPageBudget(
     encodedBytes: number;
   }) => boolean;
   readonly keep: () => number;
+  /** User turns accepted so far. */
+  readonly userTurns: () => number;
 } {
   const turnLimit = hasUserTurns ? policy.maxUserTurns : undefined;
   const maxItems =
@@ -394,7 +396,7 @@ export function createThreadHistoryPageBudget(
     !(
       selected >= maxItems ||
       (turnLimit !== undefined &&
-        (userTurns >= turnLimit || rawTurns >= THREAD_HISTORY_MAX_RAW_TURNS))
+        (userTurns >= turnLimit || rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS)))
     );
   return {
     canAccept,
@@ -404,7 +406,7 @@ export function createThreadHistoryPageBudget(
         (selected >= maxItems ||
           encodedBytes + row.encodedBytes > policy.maxEncodedBytes ||
           (turnLimit !== undefined &&
-            (userTurns >= turnLimit || rawTurns >= THREAD_HISTORY_MAX_RAW_TURNS)))
+            (userTurns >= turnLimit || rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS))))
       ) {
         return false;
       }
@@ -414,10 +416,13 @@ export function createThreadHistoryPageBudget(
       if (row.turnStart) rawTurns += 1;
       return true;
     },
-    // Inside a turn longer than the window, no selected row starts a user turn.
-    // Later pages and the snapshot query see only such rows and use `maxItems`,
-    // so this page uses it too.
-    keep: () => (userTurns === 0 ? Math.min(selected, policy.maxItems) : selected),
+    userTurns: () => userTurns,
+    // Inside a turn longer than a cold-open window, no selected row starts a user turn.
+    // The snapshot query uses `maxItems` there, so cold-open selection trims to match.
+    keep: () =>
+      userTurns === 0 && policy.trimUnmatchedTurn === true
+        ? Math.min(selected, policy.maxItems)
+        : selected,
   };
 }
 
@@ -453,19 +458,18 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
     const row = input.items[index]!;
     if (!budget.canAccept()) break;
     if (
-      selected.length > 0 &&
-      (selected.length >= maxItems ||
-        (turnLimit !== undefined &&
-          (userTurns >= turnLimit ||
-            rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS))))
-    ) {
+      !budget.accept({
+        userTurn: isThreadHistoryUserTurn(row.item),
+        turnStart: turnStarts[index]!,
+        encodedBytes: rowCost(row),
+      })
+    )
       break;
     selected.push(row);
   }
-  // Inside a turn longer than a cold-open window, no selected row starts a user turn.
-  // The snapshot query uses `maxItems` there, so cold-open selection trims to match.
   const oldestScanned = selected.at(-1);
-  if (userTurns === 0 && policy.trimUnmatchedTurn === true) selected.splice(policy.maxItems);
+  const userTurns = budget.userTurns();
+  selected.splice(budget.keep());
   selected.reverse();
 
   const oldest = selected[0];

@@ -112,7 +112,12 @@ import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { DispatchModeLimit, exceededDispatchModeLimit } from "./DispatchModeLimit.ts";
 import { projectTurnItemForDetail } from "./WireProjection.ts";
-import { cancelledBeforeStart, latestRestartContinuation } from "./RestartBackgroundNote.ts";
+import {
+  cancelledBeforeStart,
+  continuationFailedBeforePrompt,
+  isRestartContinuationSource,
+  latestRestartContinuation,
+} from "./RestartBackgroundNote.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -515,6 +520,19 @@ export interface ThreadManagementServiceShape
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
   readonly getWorkspaceMoveBlocker: Orchestrator.OrchestratorV2["Service"]["getWorkspaceMoveBlocker"];
   readonly hasUnsettledCheckpointCapture: Orchestrator.OrchestratorV2["Service"]["hasUnsettledCheckpointCapture"];
+  readonly getLegacyBootstrapRecords: (
+    threadId: ThreadId,
+    filter?: { readonly runIds?: ReadonlyArray<RunId> },
+  ) => Effect.Effect<
+    LegacyBootstrapRecords.LegacyBootstrapRecords,
+    Orchestrator.OrchestratorProjectionError
+  >;
+  readonly dispatchLegacyFailureDelete?: (
+    command: LegacyFailureDeleteCommand,
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
+  readonly dispatchLegacyGuardRejectionDelete?: (
+    command: LegacyGuardRejectionDeleteCommand,
+  ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
@@ -1149,7 +1167,9 @@ const make = Effect.gen(function* () {
     } else {
       dispatchMode = {
         type:
-          mode === "queue" || (startsNewTurn && steerableRun !== undefined)
+          mode === "queue" ||
+          mode === "separate_turn" ||
+          (startsNewTurn && steerableRun !== undefined)
             ? "queue_after_active"
             : "start_immediately",
       };
@@ -1488,8 +1508,28 @@ const make = Effect.gen(function* () {
               : {}),
           }),
     });
-    const initial = yield* evaluate(runs);
-    if (initial.settled) return settledResult(initial);
+    const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
+    const dependencySubscription = Option.isSome(dependencyChanges)
+      ? yield* dependencyChanges.value.subscribe
+      : undefined;
+    const continuationSignals = yield* Queue.unbounded<void>();
+    const watchingContinuations = new Set<RunId>();
+    const evaluateAndWatch = (runs: ReadonlyArray<OrchestrationV2Run>) =>
+      evaluate(runs).pipe(
+        Effect.tap((current) => {
+          if (!current.pending || watchingContinuations.has(current.run.id)) return Effect.void;
+          watchingContinuations.add(current.run.id);
+          return orchestrator
+            .awaitRestartContinuation(current.run)
+            .pipe(
+              Effect.andThen(Queue.offer(continuationSignals, undefined)),
+              Effect.forkScoped,
+              Effect.asVoid,
+            );
+        }),
+      );
+    const initial = yield* evaluateAndWatch(runs);
+    if (initial.settled || initial.questionChanged) return settledResult(initial);
 
     // A declined continuation records no event, so its effect settling wakes
     // the wait too.
@@ -1541,8 +1581,10 @@ const make = Effect.gen(function* () {
             ),
       ),
     ).pipe(
-      Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
-      Stream.filter((current) => current.settled),
+      Stream.mapEffect(() =>
+        readRuns.pipe(Effect.flatMap(evaluateAndWatch)),
+      ),
+      Stream.filter((current) => current.settled || current.questionChanged),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
     );
@@ -1552,7 +1594,7 @@ const make = Effect.gen(function* () {
     // winning the race; the final projection read decides what actually
     // happened, so only a still-active run counts as timed out.
     return settledResult(yield* readRuns.pipe(Effect.flatMap(evaluate)));
-  });
+  }, Effect.scoped);
 
   const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = Effect.fn(
     "orchestrationV2.threadManagement.settleAfterRun",
@@ -2455,7 +2497,23 @@ const make = Effect.gen(function* () {
     ),
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
-    getThreadProjection,
+    getLegacyBootstrapRecords,
+    ...(orchestrator.dispatchLegacyFailureDelete === undefined
+      ? {}
+      : { dispatchLegacyFailureDelete: orchestrator.dispatchLegacyFailureDelete }),
+    ...(orchestrator.dispatchLegacyGuardRejectionDelete === undefined
+      ? {}
+      : { dispatchLegacyGuardRejectionDelete: orchestrator.dispatchLegacyGuardRejectionDelete }),
+    getThreadProjection: Effect.fn("ThreadManagementService.getThreadProjection")((threadId) =>
+      getThreadProjection(threadId).pipe(
+        Effect.flatMap((records) =>
+          Effect.gen(function* () {
+            const lookup = yield* RetirementOutcome.lookup;
+            return { ...records, thread: { ...records.thread, ...(yield* lookup(threadId)) } };
+          }),
+        ),
+      ),
+    ),
     getCheckpointContext,
     getThreadSnapshot,
     getThreadTranscript,

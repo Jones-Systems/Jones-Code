@@ -1,15 +1,3 @@
-import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
-import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import * as PersonalWorkstreams from "../jones/workstreams/personal/service.ts";
-import * as RemoteAdmissionIntake from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
-import * as ReceiverInspection from "../jones/remoteAdmissionIntegration/Inspection.ts";
-import * as ReceiverProtocol from "../jones/remoteAdmissionIntegration/protocolTools.ts";
-import * as ProviderSessions from "../orchestration-v2/ProviderSessionManager.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as EventSink from "../orchestration-v2/EventSink.ts";
-import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
-import * as Receipts from "../orchestration-v2/CommandReceiptStore.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -22,7 +10,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts";
 import { McpSchema, McpServer } from "effect/ai";
-
 import { AssetSigner } from "../assets/AssetSigner.ts";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerConfig } from "../config.ts";
@@ -42,7 +29,6 @@ import {
   makeClaudeQueryOptions,
 } from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
-import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import { ProviderAdapterRegistryV2 } from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
@@ -67,17 +53,30 @@ import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts"
 import { SecretRequests } from "../secrets/SecretRequests.ts";
 import { FeedbackStore } from "../feedback/FeedbackStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
-import { StorageCleanup } from "../storageCleanup.ts";
 import { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
 import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
-import { UsageLimitSources } from "../usage/UsageLimitSources.ts";
-import { ProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as PersonalWorkstreams from "../jones/workstreams/personal/service.ts";
+import * as RemoteAdmissionIntake from "../jones/remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
+import * as ReceiverInspection from "../jones/remoteAdmissionIntegration/Inspection.ts";
+import * as ReceiverProtocol from "../jones/remoteAdmissionIntegration/protocolTools.ts";
+import * as ProviderSessions from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
+import * as Receipts from "../orchestration-v2/CommandReceiptStore.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
+import { StorageCleanup } from "../storageCleanup.ts";
+import { UsageLimitSources } from "../usage/UsageLimitSources.ts";
+import { ProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
 
 // Registration only stores tool definitions, so the handlers' services are never called.
 const toolHandlerServices = Layer.mergeAll(
@@ -181,6 +180,21 @@ const codexAdditionalContext = () =>
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(toolHandlerServices),
+);
+
+// Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
+it.effect("only request_secret and send_to_user ask Claude Code to load them up front", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const alwaysLoad = mcp.tools
+      .filter(({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined)
+      .toSorted((left, right) => left.tool.name.localeCompare(right.tool.name))
+      .map(({ tool }) => [tool.name, tool._meta]);
+    expect(alwaysLoad).toEqual([
+      ["request_secret", { "anthropic/alwaysLoad": true }],
+      ["send_to_user", { "anthropic/alwaysLoad": true }],
+    ]);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
 // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.

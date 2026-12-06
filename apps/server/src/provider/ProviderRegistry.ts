@@ -789,20 +789,16 @@ export const layer = Layer.effect(
           return next;
         });
 
-        const existingProviders = yield* Ref.get(providersRef);
-        const matchingProviders = existingProviders.filter((candidate) =>
-          targetIds.has(candidate.instanceId),
+        return yield* updateProviders((providers) =>
+          providers.map((provider) => {
+            if (!targetIds.has(provider.instanceId)) return provider;
+            const updateState = Ref.getUnsafe(maintenanceActionStatesRef).get(
+              provider.instanceId,
+            )?.update;
+            const { updateState: _previousUpdateState, ...withoutUpdateState } = provider;
+            return updateState ? { ...provider, updateState } : withoutUpdateState;
+          }),
         );
-        if (matchingProviders.length === 0) {
-          return existingProviders;
-        }
-
-        const nextProviders = yield* Effect.forEach(matchingProviders, applyProviderUpdateState, {
-          concurrency: "unbounded",
-        });
-        return yield* upsertProviders(nextProviders, {
-          persist: false,
-        });
       },
     );
 
@@ -899,7 +895,7 @@ export const layer = Layer.effect(
                 inFlight,
               ];
             }
-            const completion = Deferred.makeUnsafe<ReadonlyArray<ServerProvider>>();
+            const completion = Deferred.makeUnsafe<void>();
             return [
               { kind: "owner", completion },
               Option.some({ completion, generation: currentGeneration }),
@@ -929,6 +925,7 @@ export const layer = Layer.effect(
                 Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
               ),
             ),
+            Effect.asVoid,
             Effect.onExit((exit) =>
               Ref.update(refreshAllInFlightRef, (current) =>
                 Option.isSome(current) && current.value.completion === claimed.completion
@@ -939,7 +936,9 @@ export const layer = Layer.effect(
             Effect.forkDetach,
           );
         }
-        return yield* Deferred.await(claimed.completion);
+        return yield* Deferred.await(claimed.completion).pipe(
+          Effect.andThen(Ref.get(providersRef)),
+        );
       }
     });
 

@@ -100,7 +100,29 @@ export function evaluatePullRequestWatch(
   const failedBefore = failedChecks;
   const newlyFailed = failed.filter((check) => !failedBefore.includes(check.name));
   let toldFailed = false;
-  if (checks.length > 0) {
+  // Jones: a host that bound its observation to this head decides failures and the gate from it.
+  const observed =
+    detail.jonesCheckObservation === undefined
+      ? undefined
+      : evaluateObservedChecks({
+          headSha,
+          checks,
+          // A placeholder stands for checks the host could not list, so the read is incomplete.
+          observation: unread
+            ? { ...detail.jonesCheckObservation, enumerationComplete: false }
+            : detail.jonesCheckObservation,
+          failedChecks,
+          passed,
+          passedChecks,
+          owedChecks,
+          baseline: checksBaseline,
+          baselineIsNews: baselineIsNews(watch, now),
+        });
+  if (observed !== undefined) {
+    if (checks.length > 0) checksPending = checks.some((check) => check.status === "pending");
+    changes.push(...observed.changes);
+    ({ failedChecks, passed, passedChecks, owedChecks } = observed);
+  } else if (checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.
     // An unfinished baseline read keeps the seed below for the next one.
     checksPending =

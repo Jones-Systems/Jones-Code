@@ -2982,12 +2982,26 @@ const layerBase: Layer.Layer<
         ),
       );
 
+    const assertProjectCommandUnreserved = Effect.fn("EventSink.assertProjectCommandUnreserved")(
+      function* (commandId: CommandId, commandType: string) {
+        yield* legacyStorage.assertUnreserved(commandId);
+        yield* assertKeyedLaunchOwner({ commandId, commandType });
+        if ((yield* autoAccountBindings.readLaunch(commandId)) !== undefined)
+          return yield* new EventSinkWriteError({
+            commandId,
+            eventCount: 0,
+            cause: "The command belongs to a thread launch.",
+          });
+      },
+    );
+
     const commitProjectEvent = Effect.fnUntraced(function* (
       input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0],
     ) {
       const result = yield* commitThenPublish(
         [],
         Effect.gen(function* () {
+          yield* assertProjectCommandUnreserved(input.commandId, input.commandType);
           const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
             commandId: input.commandId,
             projectId: input.projectId,
@@ -3022,6 +3036,7 @@ const layerBase: Layer.Layer<
         if (beforeCommit === undefined) return yield* commitProjectEvent(input);
         return yield* beforeCommitLane.withPermit(
           Effect.gen(function* () {
+            yield* assertProjectCommandUnreserved(input.commandId, input.commandType);
             const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
             if (Option.isSome(existing)) return { receipt: existing.value, committed: false };
             if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {

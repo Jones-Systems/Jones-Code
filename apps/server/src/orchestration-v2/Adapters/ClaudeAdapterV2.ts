@@ -6182,6 +6182,35 @@ interface ActiveClaudeSubagent {
 const claudeQueryLeftNoSession = (query: ClaudeLiveQueryContext) =>
   !query.resumed && !query.receivedInit;
 
+class ClaudeProducerContext extends Context.Reference<ClaudeLiveQueryContext | undefined>(
+  "t3/ClaudeAdapterV2/ProducerContext",
+  { defaultValue: () => undefined },
+) {}
+
+class ClaudeEventProducerContext extends Context.Reference<
+  ProviderEventOrigin.ProviderEventProducer | undefined
+>("t3/ClaudeAdapterV2/EventProducerContext", { defaultValue: () => undefined }) {}
+
+function claudeObservedRuntimeIdentity(model: string | undefined) {
+  return {
+    backend: {
+      status: "unavailable" as const,
+      reason: "The SDK init message does not identify the effective model backend.",
+    },
+    model: model?.trim()
+      ? { status: "observed" as const, value: model.trim(), sourceEvent: "claude.system:init" }
+      : { status: "unavailable" as const, reason: "Claude SDK init did not report a model." },
+    account: {
+      status: "unavailable" as const,
+      reason: "The SDK init message does not bind an account to this runtime.",
+    },
+    serviceTier: {
+      status: "unavailable" as const,
+      reason: "The SDK init message does not report a service tier.",
+    },
+  };
+}
+
 interface ClaudeLiveQueryContext {
   observedNativeSessionId: string | null;
   readonly openingNativeSessionProof: ClaudeNativeSessionProof | undefined;
@@ -6591,7 +6620,7 @@ const claudeTaskListDirectory = Effect.fnUntraced(function* (
   const configDirOverride = environment.CLAUDE_CONFIG_DIR?.trim();
   const configDir = configDirOverride
     ? path.resolve(cwd ?? ".", configDirOverride)
-    : yield* resolveClaudeHomePath({ homePath: "" });
+    : yield* resolveClaudeHomePath({ homePath: "" }, environment);
   return path.join(configDir, "tasks", listId.replace(/[^a-zA-Z0-9_-]/g, "-"));
 });
 
@@ -11029,6 +11058,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           readonly threadDisposition?: "reusable" | "broken";
           readonly result?: SDKResultMessage;
           readonly promptDropped?: boolean;
+          readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure";
         }) {
           // A turn stopped by the retry budget settles as failed with the retry's error. An
           // unconfirmed stop stays a local failure, not an interruption, but still reports
@@ -11271,6 +11301,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           const threadDisposition = input.threadDisposition ?? "reusable";
           const promptDropped = input.status !== "completed" && input.promptDropped === true;
+          const terminalEvidenceKind =
+            input.evidenceKind ??
+            (input.result === undefined
+              ? "local_failure"
+              : input.status === "interrupted"
+                ? "attributed_abort"
+                : "provider_result");
           const terminalEvent: ProviderAdapter.ProviderAdapterV2Event =
             input.status === "failed"
               ? {
@@ -15445,7 +15482,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 );
             }
             if ((yield* Ref.get(queryContext)) === existing && !existing.stopping) {
-              return existing;
+              return yield* reuseQuery(existing);
             }
           }
 
@@ -15490,8 +15527,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             closingExisting !== null ? closingExisting.nativeThreadId : null;
           clearedNativeSessions.delete(nativeThreadId);
           if (closingExisting !== null) {
-            closingExisting.stopping = true;
-            yield* closingExisting.query.close.pipe(Effect.ignore);
+            yield* retirePredecessor(closingExisting);
             if (closingExisting.nativeThreadId !== nativeThreadId) {
               yield* clearWakeStateForNativeThread(closingExisting.nativeThreadId);
               yield* resetBackgroundTaskStateForNativeThreadProcess(
@@ -16056,19 +16092,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   );
                   const reportedCwd = turnInput.runtimePolicy.cwd;
                   if (!firstInit) {
-                    return handled;
+                    return yield* handled;
                   }
-                  return Effect.gen(function* () {
-                    const live =
-                      !context.stopping && (yield* Ref.get(queryContext))?.query === querySession;
-                    if (live) {
-                      yield* markOpenedNativeThread(context.nativeThreadId);
-                      if (reportedCwd !== null && adapterOptions.onSessionInit) {
-                        yield* adapterOptions.onSessionInit(reportedCwd);
-                      }
+                  const live =
+                    !context.stopping && (yield* Ref.get(queryContext))?.query === querySession;
+                  if (live) {
+                    yield* markOpenedNativeThread(context.nativeThreadId);
+                    if (reportedCwd !== null && adapterOptions.onSessionInit) {
+                      yield* adapterOptions.onSessionInit(reportedCwd);
                     }
-                    yield* handled;
-                  });
+                  }
+                  return yield* handled;
                 }),
               ),
             ),
@@ -16924,6 +16958,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 driver: CLAUDE_PROVIDER,
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
+            }
+            yield* turnInput.revalidateSteerAdmission ?? Effect.void;
+            // An active SDK query can have pending hook callbacks. Let the
+            // caller queue a new turn, whose idle query can safely reattest.
+            if (currentTurn.input.runtimePolicy.autoAccountDigest !== undefined)
+              return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver: CLAUDE_PROVIDER,
+                providerThreadId: turnInput.providerThread.id,
+                providerTurnId: turnInput.providerTurnId,
+              });
+            if (currentTurn.nativeSessionProof !== undefined) {
+              yield* currentTurn.nativeSessionProof
+                .confirm(existing.observedNativeSessionId, existing.runtimeGeneration)
+                .pipe(Effect.onError((cause) => rejectNativeSessionQuery(existing, cause)));
             }
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.

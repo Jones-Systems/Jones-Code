@@ -325,6 +325,31 @@ describe("AcpSessionRuntime", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("preserves caller cancellation while initialize is consumed by a live child", () =>
+    Effect.gen(function* () {
+      const observed = yield* Deferred.make<void>();
+      const runtime = yield* AcpSessionRuntime.make({
+        ...mockRuntimeOptions,
+        spawn: {
+          command: process.execPath,
+          args: [
+            "-e",
+            "process.stdin.once('data', () => { process.stderr.write('initialize-consumed\\n'); }); process.stdin.resume();",
+          ],
+        },
+        onStderr: (chunk) =>
+          chunk.includes("initialize-consumed")
+            ? Deferred.succeed(observed, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      });
+      const caller = yield* runtime.initialize().pipe(Effect.forkChild);
+      yield* Deferred.await(observed);
+      yield* Fiber.interrupt(caller);
+      const result = yield* Fiber.await(caller);
+      expect(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect.each([{ name: "exit code", terminate: "process.exit(1)", code: 1, signal: undefined }])(
     "retains the $name and sanitized stderr when ACP exits before initialize",
     (testCase) =>

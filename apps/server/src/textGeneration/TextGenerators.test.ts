@@ -15,6 +15,7 @@ import { expect, vi } from "vite-plus/test";
 import * as ServerSettings from "../serverSettings.ts";
 import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import * as TextGenerators from "./TextGenerators.ts";
+import { TEXT_GENERATOR_DRIVERS } from "./textGeneratorDrivers.ts";
 
 const ID = ProviderInstanceId.make("router");
 
@@ -100,6 +101,70 @@ it.effect.each([
       run!(request).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
     );
     expect(failure.detail).toMatch(/rejected the API key: Incorrect API key provided$/);
+  }),
+);
+
+it.effect("HTTP error detail does not split an emoji at the cutoff", () =>
+  Effect.gen(function* () {
+    const prefix = "a".repeat(299);
+    const upstream: typeof fetch = async () =>
+      Response.json({ error: { message: `${prefix}🚀` } }, { status: 400 });
+    const failure = yield* TEXT_GENERATOR_DRIVERS.openaiCompatible
+      .listModels({ baseUrl: "https://api.test/v1", apiKey: "", label: "Test API" })
+      .pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+        Effect.flip,
+      );
+
+    expect(failure.detail).toBe(`Test API returned HTTP 400: ${prefix}`);
+  }),
+);
+
+it.effect.each([
+  {
+    reason: "a missing finish reason",
+    kind: "openaiCompatible",
+    reply: { choices: [{ message: { content: "{}" } }] },
+  },
+  {
+    reason: "a tool-call finish reason",
+    kind: "openaiCompatible",
+    reply: { choices: [{ finish_reason: "tool_calls", message: { content: "{}" } }] },
+  },
+  {
+    reason: "tool calls in the message",
+    kind: "openaiCompatible",
+    reply: {
+      choices: [
+        { finish_reason: "stop", message: { content: "{}", tool_calls: [{ id: "synthetic" }] } },
+      ],
+    },
+  },
+  {
+    reason: "a missing stop reason",
+    kind: "anthropic",
+    reply: { content: [{ type: "text", text: "{}" }] },
+  },
+  {
+    reason: "a tool-use content block",
+    kind: "anthropic",
+    reply: {
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: "{}" }, { type: "tool_use" }],
+    },
+  },
+] as const)("prompt-only $kind rejects $reason", ({ kind, reply }) =>
+  Effect.gen(function* () {
+    const generators = yield* TextGenerators.TextGenerators.pipe(
+      Effect.provide(layer({ kind, apiKey: "synthetic" })),
+    );
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(reply));
+    const failure = yield* generators
+      .generatePromptOnlyText(request)
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
+    expect(failure.detail).toContain("did not finish with text only");
+    expect(fetch).toHaveBeenCalledOnce();
   }),
 );
 

@@ -1036,17 +1036,18 @@ export const layer: Layer.Layer<
       const threads = yield* purgeableThreads(undefined).pipe(classifyRead);
       const purgedRowCount = yield* purgeThreads(threads, betweenPages);
 
-        const receiptRowId = bounds[0]?.receipt_row_id ?? 0;
-        const legacyReceiptsThrough = read(LEGACY_RECEIPTS_THROUGH)?.last_sequence;
-        const legacy = yield* pruneImportedLegacyHistory(
-          head,
-          Math.min(receiptRowId, legacyReceiptsThrough ?? receiptRowId),
-          betweenPages,
-        );
-        deletedEventCount += legacy.deletedEventCount;
-        if (legacy.legacyReceiptsThrough !== legacyReceiptsThrough) {
-          yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
-        }
+      const receiptRowId = bounds[0]?.receipt_row_id ?? 0;
+      const legacyReceiptsThrough = read(LEGACY_RECEIPTS_THROUGH)?.last_sequence;
+      const legacy = yield* pruneImportedLegacyHistory(
+        head,
+        Math.min(receiptRowId, legacyReceiptsThrough ?? receiptRowId),
+        betweenPages,
+        classifyRead,
+      );
+      deletedEventCount += legacy.deletedEventCount;
+      if (legacy.legacyReceiptsThrough !== legacyReceiptsThrough) {
+        yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
+      }
 
       const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
       const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;

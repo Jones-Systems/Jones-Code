@@ -22,7 +22,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
-
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -647,6 +646,36 @@ it.live.each([{ label: "whose baseline is lost", runSnapshot: "ready" }] as cons
     ),
 );
 
+it.live("refuses a project folder whose own snapshot is missing, before any folder changes", () =>
+  withThread({ projectIsRepository: true }, (thread) =>
+    Effect.gen(function* () {
+      const { path, folders, write, read } = thread;
+      yield* thread.turn(1, write(path.join(folders.api, "a.txt"), "1"));
+      yield* thread.turn(2, write(path.join(folders.api, "a.txt"), "2"));
+      const target = (yield* thread.records).checkpoints.find(
+        (checkpoint) => checkpoint.appRunOrdinal === 1,
+      )!;
+      const untouched = Effect.gen(function* () {
+        assert.equal(yield* read(path.join(folders.api, "a.txt")), "2");
+        assert.deepEqual((yield* thread.recorded).runs, ["completed", "completed"]);
+      });
+
+      // Recorded as present, but the snapshot itself is gone.
+      yield* thread.run(folders.shop, "update-ref", "-d", target.ref);
+      assert.equal((yield* thread.rewind(1).pipe(Effect.flip)).reason, "task-folder-unverified");
+      yield* untouched;
+
+      yield* thread.apply({
+        type: "checkpoint.captured",
+        nodeId: target.nodeId,
+        payload: { ...target, status: "missing" },
+      });
+      assert.equal((yield* thread.rewind(1).pipe(Effect.flip)).reason, "rollback-target-invalid");
+      yield* untouched;
+    }),
+  ),
+);
+
 it.live("puts restored folders back when a later folder's restore fails", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
@@ -685,8 +714,8 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
   ),
 );
 
-it.live.each([{ projectIsRepository: true }])(
-  "restores a task folder storage cleanup removed before rewinding it, project is a repository=$projectIsRepository",
+it.live.each([{ projectIsRepository: true }, { projectIsRepository: false }])(
+  "holds rewind when storage cleanup removed the task folder, project is a repository=$projectIsRepository",
   (options) =>
     withThread(options, (thread) =>
       Effect.gen(function* () {

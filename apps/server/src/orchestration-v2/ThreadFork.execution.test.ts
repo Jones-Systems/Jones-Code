@@ -1242,7 +1242,11 @@ it.effect("merge-back rejects a second fork's context until the first is consume
   }).pipe(Effect.provide(forkCases[0]!.layer)),
 );
 
-const runForkWithFailingNativeSource = (forkFailures: number) => {
+const runForkWithFailingNativeSource = (
+  forkFailures: number,
+  sourceUnavailable = true,
+  mismatch?: "driver" | "source-turn" | "generation" | "record-native" | "reject-portable",
+) => {
   const driver = ProviderDriverKind.make("claudeAgent");
   const instanceId = ProviderInstanceId.make("claudeAgent");
   const modelSelection = { instanceId, model: "test-model" };
@@ -1743,6 +1747,66 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("the original fork survives a failed recording and refuses a different source cut", () =>
+  Effect.gen(function* () {
+    const { projection, forkCalls, runningWrites, started } = yield* runForkWithFailingNativeSource(
+      0,
+      true,
+      "record-native",
+    );
+    assert.equal(forkCalls, 1);
+    assert.equal(runningWrites, 2);
+    assert.equal(projection.contextTransfers[0]?.status, "consumed");
+    assert.isTrue(yield* Deferred.isDone(started));
+  }),
+);
+
+it.effect("a rejected running write leaves portable fork history and transfer unresolved", () =>
+  Effect.gen(function* () {
+    const { projection, runningWrites, ensureCalls, started } =
+      yield* runForkWithFailingNativeSource(Infinity, true, "reject-portable");
+    assert.equal(runningWrites, 1);
+    assert.equal(ensureCalls, 1);
+    assert.lengthOf(projection.contextHandoffs, 0);
+    assert.equal(projection.contextTransfers[0]?.status, "pending");
+    assert.isNull(projection.providerThreads[0]?.nativeThreadRef);
+    assert.isFalse(yield* Deferred.isDone(started));
+  }),
+);
+
+it.effect.each(["driver", "source-turn", "generation"] as const)(
+  "a native fork with a mismatched %s is held before it can save or consume the transfer",
+  (mismatch) =>
+    Effect.gen(function* () {
+      const { projection, started, forkCalls, ensureCalls } = yield* runForkWithFailingNativeSource(
+        0,
+        true,
+        mismatch,
+      );
+      assert.equal(forkCalls, 1);
+      assert.equal(ensureCalls, 0);
+      assert.isFalse(yield* Deferred.isDone(started));
+      assert.isNull(projection.providerThreads[0]?.nativeThreadRef);
+      assert.isNull(projection.contextTransfers[0]?.resolution);
+      assert.equal(projection.contextTransfers[0]?.status, "pending");
+      assert.equal(projection.runs[0]?.status, "failed");
+    }),
+);
+
+it.effect("an unconfirmed native fork cannot be retried or replaced from its error text", () =>
+  Effect.gen(function* () {
+    const { projection, started, forkCalls, ensureCalls } = yield* runForkWithFailingNativeSource(
+      1,
+      false,
+    );
+    assert.equal(forkCalls, 1);
+    assert.equal(ensureCalls, 0);
+    assert.isFalse(yield* Deferred.isDone(started));
+    assert.equal(projection.contextTransfers[0]?.status, "pending");
+    assert.equal(projection.runs[0]?.status, "failed");
+  }),
 );
 
 it.effect("the original fork survives a failed recording and refuses a different source cut", () =>
