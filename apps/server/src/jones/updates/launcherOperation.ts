@@ -1074,13 +1074,14 @@ type LegacySettlementRefusal =
   | "trial-evidence-present";
 
 /**
- * Native reasons for a failure before the candidate started. Earlier launchers
- * recorded `stage-promotion-failed` without restarting. Receipts keep their
- * `launcher-restarted` evidence schema so older readers still decode them.
+ * Native reasons for a failure before the candidate took the state: an earlier launcher's
+ * `stage-promotion-failed`, and a trial another server's ownership refused (`state-dir-owned`).
+ * Receipts keep their `launcher-restarted` evidence schema so older readers still decode them.
  */
 const PRE_TRIAL_FAILURE_REASONS: ReadonlySet<string> = new Set([
   "launcher-restarted",
   "stage-promotion-failed",
+  "state-dir-owned",
 ]);
 
 export async function evaluateLegacyUpdateSettlement(input: {
@@ -1141,9 +1142,13 @@ export async function evaluateLegacyUpdateSettlement(input: {
             /^\..+-restore\.json(?:\.complete)?$/.test(entry.name)
           )
             return refuse("restore-pending");
+          // `trial-ended.json` is the launcher's own record that it stopped a running trial child;
+          // the retention receipt marks state a rollback replaced and must keep.
           if (
             entry.name === "advanced-state" ||
+            entry.name === "advanced-state-retained.json" ||
             entry.name === "resume-dispatched.json" ||
+            entry.name === "trial-ended.json" ||
             entry.name.startsWith(".resume-dispatched.")
           )
             trial = true;

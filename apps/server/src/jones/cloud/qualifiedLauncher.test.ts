@@ -59,6 +59,7 @@ import {
 } from "./launcherPointer.ts";
 import { assertStageNotRevoked } from "../updates/stageRevocation.ts";
 import { readMigrationPlan } from "../updates/migrationPlan.ts";
+import { withStoppedServerOwnership } from "./stoppedServerOwnership.ts";
 
 const baseline = "0.0.0-preview.20261002.100";
 const target = "0.0.0-preview.20261002.101.1";
@@ -179,6 +180,12 @@ async function runScenario(
     readonly handoffResume?: "healthy" | "silent";
     /** The scenario stops the launcher itself, so its run resolves instead of failing. */
     readonly stoppedByTest?: true;
+    readonly stateDirOwnerPollMs?: number;
+    /**
+     * After an Install the launcher recorded as `state-dir-owned`, the resumed previous server asks
+     * to settle it (unless `skip-reconcile` exists beside `retry-settled`) and then to install again.
+     */
+    readonly reinstallAfterRefusal?: true;
   } = {},
 ) {
   const allocated = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-launcher-test-"));
@@ -236,7 +243,8 @@ if (process.argv.includes("__service-preflight")) {
   process.exit(0);
 }
 const ownership = new NodeSqlite.DatabaseSync(${JSON.stringify(NodePath.join(userdata, "server-owner.sqlite"))});
-ownership.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;");
+// A real server refuses a home another server owns with exit 78, before it touches any state.
+try { ownership.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;"); } catch { process.exit(78); }
 const rawContext = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
 const context = ${JSON.stringify(options.historicalReceipt !== undefined)} ? decodeServiceLauncherContext(process.env.T3_SERVICE_LAUNCHER_CONTEXT) : rawContext;
 if (context === undefined) throw new Error("Historical stage rejected by child context decoder");
@@ -269,6 +277,22 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
     else process.exit(0);
   });
   process.send(install);
+  setInterval(() => {}, 1000);
+} else if (${JSON.stringify(options.reinstallAfterRefusal === true)} && context.update?.status === "failed" && context.update.reason === "state-dir-owned" && existsSync(${JSON.stringify(NodePath.join(base, "runtime", "retry-settled"))})) {
+  const install = {type:"request-update", targetVersion:${JSON.stringify(target)}, dbPath:${JSON.stringify(dbPath)}, stagedHandle:readFileSync(${JSON.stringify(NodePath.join(base, "runtime", "test-handle"))}, "utf8"), operationId:"32345678-1234-4234-8234-123456789abc"};
+  process.on("message", m => {
+    if (m.type === "update-reconciled") {
+      writeFileSync(${JSON.stringify(NodePath.join(base, "runtime", "reconcile-reply.json"))}, JSON.stringify(m));
+      process.send(install);
+    }
+    if (m.type === "update-rejected") {
+      writeFileSync(${JSON.stringify(NodePath.join(base, "runtime", "install-rejection.json"))}, JSON.stringify(m));
+      process.exit(0);
+    }
+  });
+  process.send(existsSync(${JSON.stringify(NodePath.join(base, "runtime", "skip-reconcile"))})
+    ? install
+    : {type:"reconcile-failed-update", operationId:context.update.id, requestId:"22345678-1234-4234-8234-123456789abc"});
   setInterval(() => {}, 1000);
 } else if (${JSON.stringify(options.retirementRace !== undefined)} && context.update === undefined) {
   const handle = readFileSync(${JSON.stringify(NodePath.join(base, "runtime", "test-handle"))}, "utf8");
@@ -652,6 +676,9 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
             },
           }),
       ...(now === undefined ? {} : { now }),
+      ...(options.stateDirOwnerPollMs === undefined
+        ? {}
+        : { stateDirOwnerPollMs: options.stateDirOwnerPollMs }),
       ...(options.preparedTimeoutMs === undefined
         ? {}
         : { preparedTimeoutMs: options.preparedTimeoutMs }),
@@ -2436,6 +2463,36 @@ const captureStderr = () => {
   return { output, restore: () => spy.mockRestore() };
 };
 
+/**
+ * Another Jones server (the desktop app) holds the home's ownership lock. It leaves the moment the
+ * launcher reports that it is waiting, so the scenario needs no timing and cannot leave it held.
+ */
+function anotherServerOwnsHome() {
+  const logs: string[] = [];
+  let owner: NodeSqlite.DatabaseSync | undefined;
+  const release = () => {
+    owner?.close();
+    owner = undefined;
+  };
+  const spy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    logs.push(String(chunk));
+    if (String(chunk).includes("owns this T3 home")) release();
+    return true;
+  });
+  return {
+    logs,
+    hold: (base: string) => {
+      release();
+      owner = new NodeSqlite.DatabaseSync(NodePath.join(base, "userdata", "server-owner.sqlite"));
+      owner.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;");
+    },
+    restore: () => {
+      release();
+      spy.mockRestore();
+    },
+  };
+}
+
 it.each([
   { label: "reserved", reserve: true, generation: false },
   { label: "reserved beside a complete generation", reserve: true, generation: true },
@@ -2565,6 +2622,8 @@ async function assertRecoveryHoldsForAnotherWriter(
   interrupted: ServiceState,
   output: readonly string[],
   migrated = false,
+  /** Another server holds the home when the held restart begins, until the launcher reports waiting. */
+  ownerConflict = false,
 ) {
   const updateId = interrupted.update!.id;
   const generation = recoveryGeneration(base, updateId);
@@ -2604,15 +2663,41 @@ async function assertRecoveryHoldsForAnotherWriter(
   assert.equal(readMarker(NodePath.join(generation, "database")), "before");
   for (const name of ["advanced-state", ".restore-pending", ".database-restore.json"])
     await NodeAssert.rejects(NodeFSP.lstat(NodePath.join(generation, name)), { code: "ENOENT" });
-  const restarted = new Launcher(base, held, { startupGateProtocol: 1 });
+  const restarted = new Launcher(base, held, {
+    startupGateProtocol: 1,
+    ...(ownerConflict ? { stateDirOwnerPollMs: 10 } : {}),
+  });
   const childContext = NodePath.join(base, "runtime", "restart-context.json");
+  const logStart = output.length;
+  let anotherOwner: NodeSqlite.DatabaseSync | undefined;
+  if (ownerConflict) {
+    anotherOwner = new NodeSqlite.DatabaseSync(
+      NodePath.join(base, "userdata", "server-owner.sqlite"),
+    );
+    anotherOwner.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;");
+  }
+  // The readback cannot run beside another owner. That is a wait, never a hold or a skipped check.
+  const waitForOwner = async () => {
+    if (anotherOwner === undefined) return;
+    try {
+      await until(
+        () => output.slice(logStart).join("").includes("checks compatibility once it stops"),
+        "the launcher to wait for the other owner",
+      );
+      assert.notInclude(output.slice(logStart).join(""), "Qualified recovery remains held");
+      await NodeAssert.rejects(NodeFSP.lstat(childContext), { code: "ENOENT" });
+    } finally {
+      anotherOwner.close();
+      anotherOwner = undefined;
+    }
+  };
   if (migrated) {
-    const logStart = output.length;
     const blocked = () =>
       output.slice(logStart).join("").includes("Candidate older than this database");
     const running = restarted.run();
     void running.catch(() => undefined);
     try {
+      await waitForOwner();
       await until(
         () => blocked() || NodeFS.existsSync(childContext),
         "the launcher's restart decision",
@@ -2624,7 +2709,10 @@ async function assertRecoveryHoldsForAnotherWriter(
       await running;
     }
   } else {
-    await NodeAssert.rejects(restarted.run(), /Active child exited unexpectedly/);
+    const running = restarted.run();
+    void running.catch(() => undefined);
+    await waitForOwner();
+    await NodeAssert.rejects(running, /Active child exited unexpectedly/);
     assert.equal(JSON.parse(await NodeFSP.readFile(childContext, "utf8")).childVersion, baseline);
   }
   assert.deepEqual(await readServiceState(launcherStatePath(base)), held);
@@ -2662,6 +2750,26 @@ it.each([{ migrated: false }, { migrated: true }])(
             pendingJones: [],
           });
           await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated);
+        },
+        undefined,
+        { applyTrialMigration: migrated },
+      );
+    } finally {
+      logs.restore();
+    }
+  },
+);
+
+it.each([{ migrated: false }, { migrated: true }])(
+  "waits for another server before the held restart's compatibility readback (trial migrated: $migrated)",
+  async ({ migrated }) => {
+    const logs = captureStderr();
+    try {
+      await runScenario(
+        "stale-child",
+        async (base) => {
+          const state = await readServiceState(launcherStatePath(base));
+          await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated, true);
         },
         undefined,
         { applyTrialMigration: migrated },
@@ -2851,6 +2959,168 @@ it("serializes legacy reconciliation and returns the original reply for a repeat
         first,
         reconciliationRequest("32345678-1234-4234-8234-123456789abc"),
       ],
+    },
+  );
+});
+
+it("resumes a committed qualified service once another server that held its home exits", async () => {
+  const other = anotherServerOwnsHome();
+  try {
+    await runScenario(
+      "commit",
+      async (base, failure) => {
+        // The resumed server started; the fixture ends a settled record's server immediately.
+        assert.match(String(failure), /Active child exited unexpectedly/);
+        const output = other.logs.join("");
+        assert.include(output, "owns this T3 home");
+        assert.notInclude(output, "remains held");
+        const resumed = JSON.parse(
+          await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
+        );
+        assert.equal(resumed.childVersion, baseline);
+        assert.equal(resumed.update.status, "committed");
+        assert.equal((await readServiceState(launcherStatePath(base))).update?.status, "committed");
+      },
+      undefined,
+      {
+        previous: "committed",
+        recoveryOnly: true,
+        stateDirOwnerPollMs: 10,
+        beforeLaunch: async (base) => other.hold(base),
+      },
+    );
+  } finally {
+    other.restore();
+  }
+});
+
+it("resumes the previous server after another server refuses a trial, then settles it and admits a fresh Install", async () => {
+  const other = anotherServerOwnsHome();
+  let handedOver = false;
+  try {
+    await runScenario(
+      "commit",
+      async (base, failure) => {
+        assert.match(String(failure), /Active child exited unexpectedly/);
+        const refused = await readServiceState(launcherStatePath(base));
+        const failedId = "12345678-1234-4234-8234-123456789abc";
+        assert.equal(refused.activeVersion, baseline);
+        assert.equal(refused.update?.id, failedId);
+        assert.equal(refused.update?.status, "failed");
+        assert.equal(
+          refused.update?.status === "failed" ? refused.update.reason : undefined,
+          "state-dir-owned",
+        );
+        assert.include(other.logs.join(""), "owns this T3 home");
+        // The previous server was started on the live state once the other owner left.
+        const resumed = JSON.parse(
+          await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
+        );
+        assert.equal(resumed.childVersion, baseline);
+        assert.equal(resumed.update.reason, "state-dir-owned");
+        // The refused trial never opened state: nothing was restored, and the snapshot is kept.
+        assert.equal(readMarker(liveDatabase(base)), "before");
+        assert.equal(
+          readMarker(NodePath.join(recoveryGeneration(base, failedId), "database")),
+          "before",
+        );
+        const cause = await readUpdateOperationCause(base, failedId);
+        assert.equal(cause?.step, "ownership");
+        assert.equal(cause?.code, "state-dir-owned");
+        await NodeAssert.rejects(
+          assertNoUnreconciledUpdateOperations(base, refused.update),
+          FailedOperationUnsettledError,
+        );
+
+        // Install alone stays refused while the failure is unsettled.
+        await NodeFSP.writeFile(NodePath.join(base, "runtime", "retry-settled"), "");
+        await NodeFSP.writeFile(NodePath.join(base, "runtime", "skip-reconcile"), "");
+        await NodeAssert.rejects(
+          new Launcher(base, refused, { startupGateProtocol: 1 }).run(),
+          /Active child exited unexpectedly/,
+        );
+        const refusal = JSON.parse(
+          await NodeFSP.readFile(NodePath.join(base, "runtime", "install-rejection.json"), "utf8"),
+        );
+        assert.match(refusal.reason, /^failed-operation-unsettled:/);
+        assert.deepEqual(await readServiceState(launcherStatePath(base)), refused);
+
+        // Reconcile settles it from the retained evidence, and the next Install commits.
+        await NodeFSP.rm(NodePath.join(base, "runtime", "skip-reconcile"));
+        await NodeAssert.rejects(
+          new Launcher(base, refused, { startupGateProtocol: 1 }).run(),
+          /Active child exited unexpectedly/,
+        );
+        const reply = JSON.parse(
+          await NodeFSP.readFile(NodePath.join(base, "runtime", "reconcile-reply.json"), "utf8"),
+        );
+        assert.equal(reply.result, "settled");
+        const settled = await readUpdateOperationSettlement(base, failedId);
+        assert.equal(settled?.basis, "legacy-reconciled");
+        assert.equal(settled?.settlement, "no-effect");
+        assert.isFalse(
+          NodeFS.existsSync(NodePath.join(recoveryGeneration(base, failedId), "database")),
+        );
+        const final = await readServiceState(launcherStatePath(base));
+        assert.equal(final.update?.status, "committed", JSON.stringify(final.update));
+        assert.equal(final.update?.id, "32345678-1234-4234-8234-123456789abc");
+        assert.equal(final.activeVersion, target);
+      },
+      undefined,
+      {
+        advanceHandoff: true,
+        afterOperationReserve: () => undefined,
+        stateDirOwnerPollMs: 10,
+        reinstallAfterRefusal: true,
+        recoveryIO: {
+          // Another server takes the home as soon as the launcher's snapshot releases it.
+          ownership: async (baseDir, body) => {
+            const result = await withStoppedServerOwnership(baseDir, body);
+            if (!handedOver) {
+              handedOver = true;
+              other.hold(baseDir);
+            }
+            return result;
+          },
+        },
+      },
+    );
+  } finally {
+    other.restore();
+  }
+});
+
+it.each([
+  ["state-dir-owned", ".restore-pending", "restore-pending"],
+  ["state-dir-owned", "advanced-state", "trial-evidence-present"],
+  ["state-dir-owned", "advanced-state-retained.json", "trial-evidence-present"],
+  ["state-dir-owned", "resume-dispatched.json", "trial-evidence-present"],
+  ["state-dir-owned", "trial-ended.json", "trial-evidence-present"],
+  ["intervening-writer", undefined, "insufficient-evidence"],
+] as const)("refuses to settle a %s failure beside %s", async (failure, marker, expected) => {
+  await runScenario(
+    "commit",
+    async (base, launcherFailure) => {
+      assert.match(String(launcherFailure), /Active child exited unexpectedly/);
+      const { replies } = await readSettlementReplies(base);
+      assert.equal(replies[0].result, "refused");
+      assert.equal(replies[0].reason, expected);
+      assert.isUndefined(await readUpdateOperationSettlement(base, previousId));
+      // The retained snapshot and the live state are untouched.
+      assert.equal(
+        readMarker(NodePath.join(recoveryGeneration(base, previousId), "database")),
+        "before",
+      );
+      assert.equal(readMarker(liveDatabase(base)), "before");
+    },
+    undefined,
+    {
+      settlementRequests: [reconciliationRequest()],
+      beforeLaunch: async (base, qualified) => {
+        await seedSettlementFixture(base, qualified, false, failure);
+        if (marker !== undefined)
+          await NodeFSP.writeFile(NodePath.join(recoveryGeneration(base, previousId), marker), "");
+      },
     },
   );
 });
