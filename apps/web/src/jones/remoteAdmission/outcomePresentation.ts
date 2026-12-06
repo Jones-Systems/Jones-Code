@@ -127,7 +127,7 @@ const diagnosisExplanations: Readonly<Record<string, string>> = {
   evidence_changed: msg("Current receipts no longer agree with the outcome the receiver stored"),
 };
 /** Why the receiver still cannot classify this request, as a sentence plus its stable code. */
-export const launchDiagnosisReasonText = (code: string, resolve: MessageResolver = m) => {
+const launchDiagnosisReasonText = (code: string, resolve: MessageResolver = m) => {
   const explanation = diagnosisExplanations[code];
   return `${explanation === undefined ? code.replaceAll("_", " ") : resolve(explanation)} (${code})`;
 };
