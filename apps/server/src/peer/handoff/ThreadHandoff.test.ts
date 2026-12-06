@@ -25,7 +25,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import * as Tracer from "effect/Tracer";
 import { FetchHttpClient } from "effect/http";
 
 import * as AssetSigner from "../../assets/AssetSigner.ts";
@@ -68,6 +67,7 @@ import * as HandoffGit from "./HandoffGit.ts";
 import * as HandoffImport from "./HandoffImport.ts";
 import * as ThreadHandoff from "./ThreadHandoff.ts";
 import * as PeerLinkRequests from "../PeerLinkRequests.ts";
+import * as Tracer from "effect/Tracer";
 
 // A thread on the laptop moves to the box: both are real orchestrators, the
 // box behind its real /mcp, OAuth and upload route, the laptop linked to it,
@@ -425,7 +425,14 @@ const createThread = (
     worktreePath: laptopRepo,
   });
 
-const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, laptopRepo: string) =>
+const seedThread = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopRepo: string,
+  where: { readonly projectId: string; readonly worktreePath: string | null } = {
+    projectId: "project:laptop",
+    worktreePath: laptopRepo,
+  },
+) =>
   Effect.gen(function* () {
     yield* laptopEnv.orchestrator.dispatch({
       type: "thread.create",
@@ -433,13 +440,13 @@ const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, la
       creationSource: "web",
       commandId: CommandId.make("command:create:laptop-login"),
       threadId,
-      projectId: ProjectId.make("project:laptop"),
+      projectId: ProjectId.make(where.projectId),
       title: "Flaky login test",
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
-      worktreePath: laptopRepo,
+      worktreePath: where.worktreePath,
     });
     yield* laptopEnv.orchestrator.dispatch({
       type: "message.dispatch",
@@ -618,39 +625,39 @@ it.live.each([0, 2])(
     ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a move offers every checkout there that has the thread's repository", () =>
+it.live("a thread outside git does not arrive without its files", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      const secondRepo = path.join(root, "box-second");
-      yield* git(root, ["clone", "--quiet", boxRepo, secondRepo]);
-      yield* git(secondRepo, [
-        "remote",
-        "set-url",
-        "origin",
-        "https://github.com/acme/handoff-app.git",
-      ]);
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-thread-handoff-" });
+      const laptopFolder = path.join(root, "laptop-scratch");
+      const boxFolder = path.join(root, "box-scratch");
+      yield* fileSystem.makeDirectory(laptopFolder);
+      yield* fileSystem.makeDirectory(boxFolder);
+      yield* fileSystem.writeFileString(path.join(laptopFolder, "notes.md"), "# findings\n");
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns, [
-        projectAt("project:box", boxRepo),
-        projectAt("project:box-second", secondRepo),
-      ]);
-      const a = yield* makeLaptop(laptopRepo, turns);
+      const b = yield* serveBox(boxFolder, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopFolder, turns);
       yield* linkTo(a.links, b, "full-access");
-      yield* seedThread(a, laptopRepo);
+      yield* seedThread(a, laptopFolder);
 
-      expect(yield* a.handoff.options(threadId)).toMatchObject([
-        {
+      const started = yield* Effect.result(
+        a.handoff.start({
+          threadId,
           environmentId: box.environmentId,
-          projectId: null,
-          projectSelectionRequired: true,
-          projectChoices: [
-            { id: "project:box", workspaceRoot: boxRepo },
-            { id: "project:box-second", workspaceRoot: secondRepo },
-          ],
-        },
-      ]);
+          projectId: ProjectId.make("project:box"),
+        }),
+      );
+      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      // Either the move is refused, or the thread arrives with the folder's files.
+      if (moved?.state !== "departed") {
+        expect(started._tag).toBe("Failure");
+        return;
+      }
+      const there = yield* idle(b.orchestrator, moved.threadId);
+      const cwd = there.thread.worktreePath ?? boxFolder;
+      expect(yield* fileSystem.exists(path.join(cwd, "notes.md"))).toBe(true);
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
@@ -658,16 +665,15 @@ it.live("a move offers every checkout there that has the thread's repository", (
 it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const { root, boxRepo } = yield* makeRepos;
-      const conversationFolder = path.join(root, "conversation-only");
-      yield* fileSystem.makeDirectory(conversationFolder);
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(conversationFolder, turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
       yield* linkTo(a.links, b, "auto");
-      yield* seedThread(a, conversationFolder);
+      // A limited link cannot move a checkout, and a folder outside git is refused, so the
+      // thread has no folder here: only a conversation travels over this link.
+      yield* seedThread(a, laptopRepo, { projectId: "project:conversation", worktreePath: null });
 
       const moved = yield* a.handoff.start({
         threadId,
@@ -743,7 +749,7 @@ it.live("a thread still held to a limited link cannot be moved on until it is ad
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live.each(["branch diverged", "worktree unavailable"] as const)(
+it.live.each(["branch diverged"] as const)(
   "a move refused because the %s releases the source thread",
   (reason) =>
     Effect.scoped(

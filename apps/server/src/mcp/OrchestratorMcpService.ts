@@ -68,6 +68,7 @@ import {
 } from "../jones/mcp/threadContentEvidence.ts";
 import {
   CommandId,
+  ProviderDriverKind,
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
@@ -233,7 +234,12 @@ import {
   type CapabilitiesResult,
   type DelegateTaskInput,
 } from "../jones/mcp/accountRouting.ts";
-import { assertTargetWithinLimits, isLiveCallerShell, threadNotFound } from "./threadAccess.ts";
+import {
+  assertTargetWithinLimits,
+  isLiveCallerShell,
+  readableDelegatedTaskId,
+  threadNotFound,
+} from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -259,12 +265,28 @@ const THREAD_LIST_ROSTER_LIMIT = 20;
 const DEFAULT_THREAD_READ_LIMIT = 10;
 const DEFAULT_THREAD_RUN_LIMIT = 10;
 const DEFAULT_THREAD_ITEM_MAX_CHARS = 500;
+const THREAD_READ_TRUNCATED_NOTE =
+  "Some items are cut off (`textTruncated`). For the rest, raise `maxCharsPerItem`, or read again with that `itemId` and `textOffset=nextTextOffset`.";
 const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_READ_RESULT_MAX_BYTES = 30_000;
 // Leave room for the item's text and evidence even when the page budget reaches its floor.
 const THREAD_READ_ITEM_ATTACHMENT_MAX_BYTES = THREAD_READ_RESULT_MAX_BYTES / 4;
+
+const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function promptTitle(prompt: string): string {
+  const line = firstLineTitle(prompt) ?? "";
+  if (line.length <= 80) return line;
+  // Cut between grapheme clusters so a flag or joined emoji is never left half drawn.
+  let title = "";
+  for (const { segment } of titleGraphemes.segment(line)) {
+    if (title.length + segment.length > 80) break;
+    title += segment;
+  }
+  return title;
+}
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
@@ -442,7 +464,7 @@ function scheduledTaskSummary(
  * get a short list by default and search for the rest. These providers have
  * small official catalogs, so all their current models are listed.
  */
-const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse", "grok"]);
+const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
 const LISTED_MODEL_LIMIT = 8;
 
 /**
@@ -525,6 +547,8 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
   };
 }
 
+const ACP_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
+
 const advertisedModel = (provider: ServerProvider, model: string) =>
   provider.models.find((candidate) => candidate.slug === model) ??
   provider.models.find((candidate) =>
@@ -563,6 +587,39 @@ export const withWorkspaceModels = (
       });
 
 const withV = (version: string) => (version.startsWith("v") ? version : `v${version}`);
+
+/**
+ * On the generic ACP driver an unlisted model can belong to the catalog another picked option
+ * switches to (an agent's provider choice). Returns the listed model whose descriptors offer that
+ * switch; the ACP session checks the model against the catalog the agent advertises after applying
+ * it. Other drivers hand an unknown slug straight to their CLI, so they keep the up-front refusal.
+ */
+export const modelCatalogSwitchedByOptions = (
+  provider: ServerProvider,
+  model: string,
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+) => {
+  if (
+    provider.driver !== ACP_DRIVER_KIND ||
+    options === undefined ||
+    advertisedModel(provider, model) !== undefined
+  ) {
+    return undefined;
+  }
+  return provider.models.find((candidate) =>
+    options.some((selection) => {
+      const descriptor = candidate.capabilities?.optionDescriptors?.find(
+        (entry) => entry.id === selection.id,
+      );
+      return (
+        descriptor?.type === "select" &&
+        descriptor.role === undefined &&
+        descriptor.currentValue !== selection.value &&
+        descriptor.options.some((choice) => choice.id === selection.value)
+      );
+    }),
+  );
+};
 
 /** A provider that lists no models accepts any slug. */
 export const requireAdvertisedModel = (provider: ServerProvider, model: string) => {
@@ -659,8 +716,9 @@ export const validateModelOptions = (
   provider: ServerProvider,
   model: string,
   options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  descriptorModel: ServerProviderModel | undefined = advertisedModel(provider, model),
 ): Effect.Effect<ReadonlyArray<ProviderOptionSelection> | undefined, OrchestratorMcpFailure> => {
-  const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
+  const descriptors = descriptorModel?.capabilities?.optionDescriptors;
   const normalized = withLegacyUltracodeEffort(descriptors, options);
   if (normalized === undefined) return Effect.undefined;
   const invalid = invalidOptionSelections(normalized, descriptors);
@@ -1809,9 +1867,16 @@ const make = Effect.gen(function* () {
     runLimit: number,
   ) {
     const { parent } = yield* loadCaller(scope, []);
-    const shell = yield* threadManagement
+    const exactShell = yield* threadManagement
       .getThreadShell(threadId)
       .pipe(Effect.mapError(threadManagementFailure));
+    const candidate = exactShell === null ? readableDelegatedTaskId(threadId) : null;
+    const shell =
+      candidate === null
+        ? exactShell
+        : yield* threadManagement
+            .getThreadShell(candidate)
+            .pipe(Effect.mapError(threadManagementFailure));
     if (shell === null || shell.deletedAt !== null) {
       return yield* threadNotFound(
         threadManagement,
@@ -1820,7 +1885,7 @@ const make = Effect.gen(function* () {
         `Thread ${threadId} is no longer available.`,
       );
     }
-    const input = { projectId: shell.projectId, threadId };
+    const input = { projectId: shell.projectId, threadId: shell.id };
     // Acknowledging a caller's child-task result matches it against every run and transfer.
     if (
       parent !== undefined &&
@@ -1844,7 +1909,7 @@ const make = Effect.gen(function* () {
         runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         runtimeRequestStatuses: ["pending"],
       }),
-      threadManagement.getRunCount(threadId),
+      threadManagement.getRunCount(shell.id),
     ]).pipe(Effect.mapError(threadManagementFailure));
     const { providerTurns } = yield* threadManagement
       .getProjectThreadRecords(input, ["providerTurns"], {
@@ -2020,10 +2085,21 @@ const make = Effect.gen(function* () {
         `Provider ${instanceId} has no model available for inheritance.`,
       );
     }
-    if (requestedModel !== undefined) yield* requireAdvertisedModel(provider, model);
+    const optionCatalogModel =
+      requestedModel === undefined
+        ? undefined
+        : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
+    if (requestedModel !== undefined && optionCatalogModel === undefined) {
+      yield* requireAdvertisedModel(provider, model);
+    }
     const advertised = advertisedModel(provider, model);
-    const descriptors = advertised?.capabilities?.optionDescriptors;
-    const requestedOptions = yield* validateModelOptions(provider, model, input.target?.options);
+    const descriptors = (advertised ?? optionCatalogModel)?.capabilities?.optionDescriptors;
+    const requestedOptions = yield* validateModelOptions(
+      provider,
+      model,
+      input.target?.options,
+      optionCatalogModel,
+    );
     yield* refuseAgentModePick({
       callerRuntimeMode: input.parent.thread.runtimeMode,
       picked: requestedOptions,
@@ -2224,6 +2300,16 @@ const make = Effect.gen(function* () {
     scope: McpThreadInvocationScope,
     taskId: NodeId,
   ): Effect.fn.Return<never, OrchestratorMcpFailure> {
+    const owner = yield* threadManagement
+      .findAppOwnedTaskThreadId(taskId)
+      .pipe(Effect.mapError(threadManagementFailure));
+    if (owner !== null && owner !== scope.thread.threadId) {
+      return yield* failure(
+        "task_not_found",
+        `Delegated task ${taskId} belongs to thread ${owner}, not thread ${scope.thread.threadId}. ` +
+          "Only the thread that delegated a task can check or cancel it.",
+      );
+    }
     const { subagents } = yield* loadThreadRecords(scope.thread.threadId, ["subagents"], {
       omitSettledSubagents: true,
     });
@@ -2959,10 +3045,7 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
-      // Never end on a lone high surrogate, which renders as a broken character.
-      const derivedTitle = (firstLineTitle(input.prompt) ?? "")
-        .slice(0, 80)
-        .replace(/[\uD800-\uDBFF]$/, "");
+      const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
       // Scope the idempotency key by provider session so two callers
@@ -3665,8 +3748,26 @@ const make = Effect.gen(function* () {
                     )
                 : null;
             if (recorded === null && (yield* threadLaunch.isNonGitProject(project.id))) {
-              // A plain project folder leaves each repository on its default branch.
-              workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
+              const repositories = yield* threadLaunch
+                .childWorktreeRepositories({
+                  projectId: parent.thread.projectId,
+                  parentWorktreePath: parent.thread.worktreePath,
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    failure(
+                      "invalid_request",
+                      `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                    ),
+                  ),
+                );
+              // A plain project folder has no commit of its own: each repository starts from the
+              // parent's branch where it has it, and `HEAD` leaves it on its default branch.
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: parent.thread.branch ?? "HEAD",
+                ...(repositories === undefined ? {} : { repositories }),
+              };
             } else {
               const base =
                 recorded === null
@@ -4449,7 +4550,7 @@ const make = Effect.gen(function* () {
         input.statuses === undefined || input.statuses.length === 0
           ? null
           : new Set(input.statuses);
-      const titleContains = input.titleContains?.toLocaleLowerCase();
+      const titleContains = input.titleContains?.normalize("NFC").toLocaleLowerCase();
       // A live status needs a source the index's mayBeLive covers, so a live-only filter
       // skips building shells for every thread that cannot match.
       const mayBeLiveIds =
@@ -4471,7 +4572,8 @@ const make = Effect.gen(function* () {
         )
         .filter(
           (thread) =>
-            titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains),
+            titleContains === undefined ||
+            thread.title.normalize("NFC").toLocaleLowerCase().includes(titleContains),
         )
         // Only a snooze that ends later can hold, so the rest skip building a shell.
         .filter(
@@ -4555,7 +4657,7 @@ const make = Effect.gen(function* () {
       const maxChars = input.maxCharsPerItem ?? DEFAULT_THREAD_ITEM_MAX_CHARS;
       const newestFirst = input.beforePosition !== undefined || input.afterPosition === undefined;
       const timeline = yield* threadManagement
-        .getTimelinePage(input.threadId, {
+        .getTimelinePage(shell.id, {
           ...(input.afterPosition === undefined ? {} : { afterPosition: input.afterPosition }),
           ...(newestFirst
             ? { beforePosition: input.beforePosition ?? Number.POSITIVE_INFINITY }
@@ -4634,6 +4736,7 @@ const make = Effect.gen(function* () {
                 nextPosition: null,
                 hasMore: false,
                 earlierPosition: null,
+                note: THREAD_READ_TRUNCATED_NOTE,
               }),
           ),
         });
@@ -4650,7 +4753,14 @@ const make = Effect.gen(function* () {
         items = prepared.success;
       } else {
         const ordinaryPage = timelineItemsWithinBudget(
-          { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
+          {
+            thread,
+            recentRuns,
+            nextPosition: null,
+            hasMore: false,
+            earlierPosition: null,
+            note: THREAD_READ_TRUNCATED_NOTE,
+          },
           rows.map((row) => ({
             ...row,
             maxChars,
@@ -4780,6 +4890,7 @@ const make = Effect.gen(function* () {
         nextPosition: items.at(-1)?.position ?? null,
         hasMore: timeline.hasMore || (!newestFirst && items.length < timeline.items.length),
         earlierPosition: timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null,
+        ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
     }),
     settleThread: Effect.fn("OrchestratorMcpService.settleThread")(function* (scope, input) {
@@ -5147,18 +5258,42 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        const stopped = yield* threadManagement
-          .dispatch({
+        const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
+        const stopped = yield* Effect.gen(function* () {
+          const stopped = yield* threadManagement.dispatch({
             type: "thread.stop",
             commandId,
             threadId: input.threadId,
+            // Descendants are stopped below, under the same mode limit, not by the orchestrator.
+            stopDelegatedTasks: false,
             reason,
-          })
-          .pipe(Effect.catch(stopFailed));
-        // Use the original Stop's acceptance when a retry repeats the fan-out.
-        yield* threadManagement
-          .stopDelegatedTasks({ acceptedStop: true, threadId: input.threadId, commandId, reason })
-          .pipe(Effect.catch(stopFailed));
+          });
+          // A retry with the same clientRequestId repeats only the stops that failed.
+          // Use the original Stop's acceptance when a retry repeats the fan-out.
+          yield* threadManagement.stopDelegatedTasks({
+            acceptedStop: true,
+            threadId: input.threadId,
+            commandId,
+            reason,
+          });
+          return stopped;
+        }).pipe(
+          Effect.provideService(DispatchModeLimit, { ...limits, refused }),
+          Effect.catch((error) =>
+            Effect.flatMap(Ref.get(refused), (refusal) =>
+              refusal === undefined
+                ? stopFailed(error)
+                : Effect.fail(
+                    failure(
+                      refusal.mode === "runtime"
+                        ? "runtime_mode_escalation_denied"
+                        : "interaction_mode_escalation_denied",
+                      `Thread ${refusal.threadId} now runs in ${refusal.runtimeMode}/${refusal.interactionMode} mode, above this caller's.`,
+                    ),
+                  ),
+            ),
+          ),
+        );
         // The run this stop interrupted, from its own events, so a retry
         // reports the same run even if another has started since. Stop also
         // holds queued runs and marks runs it could not interrupt, with no

@@ -11,14 +11,17 @@ const nextNodeTurn = Effect.callback<void>((resume) => {
 });
 
 // The caller's WorkspaceSearchIndex.searchContents span covers these per-page steps.
-export const collectContentSearchPages = Effect.fnUntraced(function* <E>(options: {
+export const collectContentSearchPages = Effect.fnUntraced(function* <E, P = undefined>(options: {
   readonly limit: number;
   readonly searchPage: (
     cursor: GrepCursor | null,
     budget: { readonly timeBudgetMs: number; readonly enforceTimeBudget: true },
   ) => Effect.Effect<GrepResult, E>;
+  /** Reads whatever `mapMatch` needs for one page of native hits before they are mapped. */
+  readonly preparePage?: (items: ReadonlyArray<GrepMatch>) => Effect.Effect<P, E>;
   readonly mapMatch: (
     match: GrepMatch,
+    page: P,
   ) => ProjectSearchContentsResult["matches"][number] | undefined;
 }): Effect.fn.Return<ProjectSearchContentsResult, E> {
   const deadline = performance.now() + CONTENT_SEARCH_TIME_BUDGET_MS;
@@ -35,8 +38,10 @@ export const collectContentSearchPages = Effect.fnUntraced(function* <E>(options
       enforceTimeBudget: true,
     });
     hasNativeMatch ||= result.items.length > 0;
+    const page =
+      options.preparePage === undefined ? undefined : yield* options.preparePage(result.items);
     for (const match of result.items) {
-      const mapped = options.mapMatch(match);
+      const mapped = options.mapMatch(match, page as P);
       if (mapped !== undefined) matches.push(mapped);
     }
     nextCursor = result.nextCursor;

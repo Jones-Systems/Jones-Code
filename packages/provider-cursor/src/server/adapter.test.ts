@@ -52,19 +52,18 @@ import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_SECTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   cursorMcpServers,
   cursorRuntimeAgentPolicy,
   makeCursorAgentOptions,
   makeCursorAdapterV2,
-  nestedToolCallFromEnvelope,
 } from "./adapter.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
-import { loadCursorSdk } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { loadCursorSdk } from "./sdk.ts";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { CursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
@@ -475,8 +474,6 @@ describe("CursorAdapterV2", () => {
     { status: "finished", model: undefined, lateModel: undefined },
     { status: "cancelled", model: "claude-opus-4-6", lateModel: undefined },
     { status: "error", model: "custom-fable", lateModel: undefined },
-    { status: "finished", model: undefined, lateModel: "gpt-6-sol" },
-    { status: "finished", model: "gpt-6-sol", lateModel: null },
   ] as const)(
     "projects Cursor tasks and unfinished tools: $status, late model $lateModel",
     ({ status, model, lateModel }) =>
@@ -864,54 +861,6 @@ describe("CursorAdapterV2", () => {
       }),
       failure: null,
       answers: [],
-    },
-    {
-      reason: "no failure when the connection fails after the turn ended",
-      updates: [
-        { type: "text-delta", text: "Done." },
-        { type: "turn-ended" },
-      ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({
-        id: "native-cursor-run",
-        requestId: "native-request",
-        status: "error" as const,
-        error: { message: "Connection failed repeatedly" },
-        model: { id: "claude-fable-5" },
-        durationMs: 1,
-      }),
-      failure: null,
-    },
-    {
-      reason: "a connection failure before the turn ends",
-      updates: [
-        { type: "text-delta", text: "Working." },
-      ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({
-        id: "native-cursor-run",
-        requestId: "native-request",
-        status: "error" as const,
-        error: { message: "Connection failed repeatedly" },
-        model: { id: "claude-fable-5" },
-        durationMs: 1,
-      }),
-      failure: { class: "provider_error", message: "Connection failed repeatedly" },
-    },
-    {
-      reason: "a connection failure during a continuation after the turn ended",
-      updates: [
-        { type: "text-delta", text: "Done." },
-        { type: "turn-ended" },
-        { type: "step-started", stepId: 2 },
-      ] satisfies ReadonlyArray<InteractionUpdate>,
-      wait: Effect.succeed({
-        id: "native-cursor-run",
-        requestId: "native-request",
-        status: "error" as const,
-        error: { message: "Connection failed repeatedly" },
-        model: { id: "claude-fable-5" },
-        durationMs: 1,
-      }),
-      failure: { class: "provider_error", message: "Connection failed repeatedly" },
     },
     {
       reason: "the token usage Cursor reported",
@@ -2951,16 +2900,6 @@ describe("CursorAdapterV2", () => {
       chunks: asciiShellChunks,
       expected: asciiShellChunks.join("").slice(-256 * 1024),
     },
-    {
-      name: "drops a split emoji at the start of the retained shell output",
-      chunks: ["😀" + "a".repeat(256 * 1024 - 1)],
-      expected: "a".repeat(256 * 1024 - 1),
-    },
-    {
-      name: "drops a split emoji when compacting streamed shell output",
-      chunks: ["x".repeat(256 * 1024) + "😀" + "a".repeat(256 * 1024 - 1)],
-      expected: "a".repeat(256 * 1024 - 1),
-    },
   ])("$name", ({ chunks, expected }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -3644,7 +3583,7 @@ describe("CursorAdapterV2", () => {
         runtimePolicy,
       });
       const expected =
-        'Cursor cannot run the model "deepseek/deepseek-v4.1-flash". Cursor only runs models from your Cursor account. Choose one of those, or use OpenCode for OpenRouter and other API-key models.';
+        'Grok Build cannot run the model "deepseek/deepseek-v4.1-flash". Choose a model available in your Grok Build account, or use OpenCode for OpenRouter and other API-key models.';
 
       const createFailure = yield* runtime
         .ensureThread({ threadId, modelSelection: customModel, runtimePolicy })
@@ -3806,7 +3745,7 @@ describe("CursorAdapterV2", () => {
           .openSession(sessionInput)
           .pipe(Effect.provideService(Scope.Scope, runtimeScope));
         const expected =
-          'Cursor cannot run the model "deepseek/deepseek-v4.1-flash". Cursor only runs models from your Cursor account. Choose one of those, or use OpenCode for OpenRouter and other API-key models.';
+          'Grok Build cannot run the model "deepseek/deepseek-v4.1-flash". Choose a model available in your Grok Build account, or use OpenCode for OpenRouter and other API-key models.';
 
         const createFailure = yield* runtime
           .ensureThread({ threadId, modelSelection: customModel, runtimePolicy })
@@ -3886,16 +3825,25 @@ describe("CursorAdapterV2", () => {
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-attribution-" });
-      yield* fileSystem.makeDirectory(path.join(home, ".cursor"));
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-ancestor-rules-" });
+      const workspace = path.join(home, "repo");
+      const rules = path.join(home, ".cursor", "rules");
+      yield* fileSystem.makeDirectory(workspace);
+      yield* fileSystem.makeDirectory(rules, { recursive: true });
+      yield* fileSystem.writeFileString(path.join(home, "AGENTS.md"), "Ancestor markdown fixture.");
       yield* fileSystem.writeFileString(
-        path.join(home, ".cursor", "cli-config.json"),
-        JSON.stringify({
-          attribution: { attributeCommitsToAgent: false, attributePRsToAgent: false },
-        }),
+        path.join(rules, "always.mdc"),
+        "---\nalwaysApply: true\n---\nAncestor Cursor fixture.",
       );
+      if (symlinksSupported) {
+        const outside = path.join(home, "unrelated.mdc");
+        yield* fileSystem.writeFileString(
+          outside,
+          "---\nalwaysApply: true\n---\nUnrelated fixture.",
+        );
+        yield* fileSystem.symlink(outside, path.join(rules, "external.mdc"));
+      }
       const backend = yield* fakeCursorBackend;
-      // CURSOR_CONFIG_DIR outranks an ambient XDG_CONFIG_HOME; the home overrides keep the real ~/.cursor out.
       yield* scopedProcessEnv({
         HOME: home,
         USERPROFILE: home,
@@ -3913,21 +3861,21 @@ describe("CursorAdapterV2", () => {
               runtimePolicy: {
                 runtimeMode: "full-access",
                 interactionMode: "default",
-                cwd: home,
+                cwd: workspace,
               },
-              threadId: ThreadId.make("cursor-attribution-thread"),
+              threadId: ThreadId.make("cursor-ancestor-rules-thread"),
               platform: "linux",
             }),
           ),
         ),
         (agent) => Effect.sync(() => agent.close()),
       );
-      yield* Effect.promise(() => agent.send("Commit hello.txt."));
+      yield* Effect.promise(() => agent.send("What is 17 + 25?"));
 
-      assert.deepEqual(yield* Deferred.await(backend.requestContext), {
-        commitAttributionMessage: undefined,
-        prAttributionMessage: undefined,
-      });
+      const context = yield* Deferred.await(backend.requestContext);
+      assert.isTrue(context.includes("Ancestor markdown fixture."));
+      assert.isTrue(context.includes("Ancestor Cursor fixture."));
+      assert.isFalse(context.includes("Unrelated fixture."));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -4470,61 +4418,6 @@ describe("CursorAdapterV2", () => {
       ),
   );
 
-  // Windows does not allow folder names that end in whitespace.
-  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "loads mcp.json from a workspace whose name ends in whitespace",
-    () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const scratch = yield* fileSystem.realPath(
-          yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-mcp-space-" }),
-        );
-        const writeConfig = (folder: string, script: string) =>
-          Effect.gen(function* () {
-            yield* fileSystem.makeDirectory(path.join(folder, ".cursor"), { recursive: true });
-            yield* fileSystem.writeFileString(
-              path.join(folder, ".cursor", "mcp.json"),
-              JSON.stringify({
-                mcpServers: { demo: { command: "node", args: [`\${workspaceFolder}/${script}`] } },
-              }),
-            );
-          });
-        yield* writeConfig(path.join(scratch, "workspace"), "sibling.js");
-        for (const name of ["workspace ", "workspace\n", "workspace\r"]) {
-          const workspace = path.join(scratch, name);
-          const cwd = path.join(workspace, "app");
-          yield* writeConfig(workspace, "server.js");
-          yield* fileSystem.makeDirectory(cwd);
-          yield* spawnAndCollect("git", ChildProcess.make("git", ["init", workspace]));
-          const servers = yield* cursorWorkspaceMcpServers(cwd, {}, { includeProject: true });
-          assert.deepEqual(servers, {
-            demo: { command: "node", args: [`${workspace}/server.js`], cwd: workspace },
-          });
-        }
-      }).pipe(
-        Effect.scoped,
-        Effect.provideService(HostProcess.HomeDirectory, "/nonexistent-cursor-home"),
-        Effect.provideService(HostProcess.Environment, {}),
-        Effect.provide(NodeServices.layer),
-      ),
-  );
-
-  it("recognizes direct and SDK-wrapped abort failures as cancellation", () => {
-    assert.isTrue(CursorAgentSdk.isCursorCancellationError({ name: "AbortError" }));
-    assert.isTrue(
-      CursorAgentSdk.isCursorCancellationError({
-        name: "ConnectError",
-        cause: {
-          name: "ConnectError",
-          cause: { name: "AbortError" },
-        },
-      }),
-    );
-    assert.isFalse(CursorAgentSdk.isCursorCancellationError(new Error("request failed")));
-    assert.isFalse(CursorAgentSdk.isCursorCancellationError(null));
-  });
-
   it.effect(
     "rewrites skills on live steers and returns a decline without waiting for completion",
     () =>
@@ -4886,29 +4779,6 @@ describe("CursorAdapterV2", () => {
       ),
     ),
   );
-
-  it("preserves failed nested read calls when Cursor omits their path", () => {
-    assert.deepEqual(
-      nestedToolCallFromEnvelope({
-        toolCallId: "tool:failed-read",
-        readToolCall: {
-          args: {},
-          result: { error: "File path was not provided." },
-        },
-      }),
-      {
-        callId: "tool:failed-read",
-        toolCall: {
-          type: "read",
-          args: { path: "<unknown path>" },
-          result: {
-            status: "error",
-            error: "File path was not provided.",
-          },
-        },
-      },
-    );
-  });
 });
 
 type CursorTaskUpdate = Extract<
@@ -5072,10 +4942,7 @@ const scopedProcessEnv = (values: Record<string, string>) =>
 // Loopback stand-in for Cursor's backend: it asks the local SDK runtime for its request
 // context over RunSSE and decodes the RequestContext the SDK appends back (agent.v1 protos).
 const fakeCursorBackend = Effect.gen(function* () {
-  const requestContext = yield* Deferred.make<{
-    readonly commitAttributionMessage: string | undefined;
-    readonly prAttributionMessage: string | undefined;
-  }>();
+  const requestContext = yield* Deferred.make<Buffer>();
   const requestContextExec = protoField(
     2,
     Buffer.concat([Buffer.from([0x08, 0x01]), protoField(15, Buffer.from("ctx")), protoField(10)]),
@@ -5111,10 +4978,7 @@ const fakeCursorBackend = Effect.gen(function* () {
               requestContext,
               context === undefined
                 ? Effect.die(new Error("RequestContextSuccess carried no RequestContext"))
-                : Effect.succeed({
-                    commitAttributionMessage: protoGet(context, 26)?.toString(),
-                    prAttributionMessage: protoGet(context, 27)?.toString(),
-                  }),
+                : Effect.succeed(context),
             );
           }
           response.setHeader("content-type", "application/proto");

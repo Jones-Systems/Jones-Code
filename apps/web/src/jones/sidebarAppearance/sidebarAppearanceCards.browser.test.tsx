@@ -50,6 +50,7 @@ function rowProps(
     settlementSupported: false,
     snoozeSupported: false,
     pinningSupported: false,
+    multiplePullRequestsSupported: false,
     isPinned: false,
     dropVerb: null,
     dragOverPinned: false,

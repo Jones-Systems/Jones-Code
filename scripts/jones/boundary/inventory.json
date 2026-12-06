@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "102d382c006be39f89d5c6d0aa66c8b09c0ac528"
+    "commit": "72d473b6e10d29d7fa96e45a23af687f78b4867d"
   },
-  "baseline": "102d382c006be39f89d5c6d0aa66c8b09c0ac528",
+  "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
     "scripts/jones/boundary/fragments/scheduled-task-timing-reliability.json": "jones-owned",
     "apps/server/src/jones/scheduledTasks/dueDispatch.ts": "jones-owned",
@@ -541,6 +541,11 @@
     "apps/mobile/src/state/use-thread-outbox-drain.test.ts": "upstream-deleted",
     "apps/mobile/src/state/use-thread-outbox-drain.ts": "upstream-deleted",
     "apps/mobile/vite.config.ts": "accepted-shared",
+    "apps/mobile-nitro/vite.config.ts": "hook",
+    "apps/mobile-nitro/src/connection/storage.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/settings/ScheduledTasksScreen.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/settings/scheduledTaskDraft.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx": "accepted-shared",
     "apps/server/integration/TransferBudgetReport.integration.ts": "accepted-shared",
     "apps/server/integration/TransferBudgetV2Fixture.integration.ts": "accepted-shared",
     "apps/server/integration/jones-e2e/cross-server-message.integration.test.ts": "jones-owned",
@@ -2335,7 +2340,6 @@
     "docs/user/project-settings.md": "accepted-shared",
     "docs/user/providers-codex.md": "policy",
     "docs/user/question-attachments.md": "accepted-shared",
-    "docs/user/remote-access.md": "accepted-shared",
     "docs/user/thread-sidebar.md": "policy",
     "docs/user/updating.md": "accepted-shared",
     "docs/user/work-mode.md": "jones-owned",
@@ -2724,6 +2728,7 @@
     "packages/provider-grok/vite.config.ts": "hook",
     "packages/provider-kiro/src/server/driver.ts": "accepted-shared",
     "packages/provider-kiro/vite.config.ts": "hook",
+    "packages/provider-muse/src/server/MuseUsageHome.ts": "accepted-shared",
     "packages/provider-muse/src/server/adapter.ts": "accepted-shared",
     "packages/provider-muse/src/server/textGeneration.test.ts": "jones-tests-in-upstream",
     "packages/provider-muse/src/server/textGeneration.ts": "accepted-shared",
@@ -3023,6 +3028,7 @@
     "scripts/jones/serverParallelism/calibration.mjs": "jones-owned",
     "scripts/jones/serverParallelism/calibration.node-test.mjs": "jones-owned",
     "scripts/jones/serverParallelism/qualify.mjs": "jones-owned",
+    "scripts/jones/serverParallelism/seaAssets.ts": "jones-owned",
     "scripts/jones/serverParallelism/snapshot.mjs": "jones-owned",
     "scripts/jones/serverParallelism/snapshotDecision.mjs": "jones-owned",
     "scripts/jones/serverParallelism/snapshotDecision.node-test.mjs": "jones-owned",
@@ -4054,6 +4060,7 @@
     "apps/web/src/jones/storageCleanupResults/runStatus.ts": "jones-owned",
     "apps/web/src/jones/storageCleanupResults/runStatus.testkit.ts": "jones-owned",
     "apps/web/src/jones/storageCleanupResults/runStatus.node-test.mjs": "jones-owned",
+    "apps/web/src/jones/storageCleanupResults/standaloneFormattingLocale.mjs": "jones-owned",
     "packages/contracts/src/jones/storageCleanupReportStatus.test.ts": "jones-owned",
     "apps/server/src/orchestration-v2/Orchestrator.test.ts": "jones-owned",
     "apps/server/src/jones/ws/retainedHandlers.ts": "jones-owned",
@@ -4162,7 +4169,34 @@
     "packages/shared/src/jones/installPlanStore.ts": "jones-owned",
     "packages/shared/src/jones/privateJournal.ts": "jones-owned",
     "apps/server/src/jones/updates/installCloseoutCli.ts": "jones-owned",
-    "apps/server/src/jones/updates/installCloseoutCli.test.ts": "jones-owned"
+    "apps/server/src/jones/updates/installCloseoutCli.test.ts": "jones-owned",
+    ".github/workflows/mobile-nitro-cd.yml": "upstream-deleted",
+    "apps/desktop/src/i18n/translations/de.json": "generated",
+    "apps/desktop/src/i18n/translations/en.json": "generated",
+    "apps/desktop/src/i18n/translations/es.json": "generated",
+    "apps/desktop/src/i18n/translations/fr.json": "generated",
+    "apps/desktop/src/i18n/translations/ja.json": "generated",
+    "apps/desktop/src/i18n/translations/ko.json": "generated",
+    "apps/desktop/src/i18n/translations/pl.json": "generated",
+    "apps/desktop/src/i18n/translations/pt-BR.json": "generated",
+    "apps/desktop/src/i18n/translations/ru.json": "generated",
+    "apps/desktop/src/i18n/translations/sv.json": "generated",
+    "apps/desktop/src/i18n/translations/zh.json": "generated",
+    "apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/features/settings/SettingsThreadRowsRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/state/thread-row-permissions.ts": "accepted-shared",
+    "packages/client-runtime/src/providerSkills.ts": "accepted-shared",
+    "packages/client-runtime/src/state/resumeThread.ts": "accepted-shared",
+    "packages/client-runtime/src/state/threadFamilies.ts": "accepted-shared",
+    "patches/@cursor__sdk@1.5.5.patch": "accepted-shared",
+    "patches/effect@4.2.0.patch": "accepted-shared",
+    "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx": "jones-tests-in-upstream",
+    "packages/client-runtime/src/work-log/threadFeed.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/htmlRender/HtmlRender.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/mcp/McpGateway.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/peer/handoff/HandoffImport.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts": "jones-tests-in-upstream",
+    "apps/mobile/src/state/thread-row-permissions.test.ts": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",
@@ -4271,6 +4305,10 @@
     },
     {
       "from": "packages/issue-tracker-jira/vite.config.ts",
+      "to": "scripts/jones/tsrs/task-cache.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/vite.config.ts",
       "to": "scripts/jones/tsrs/task-cache.ts"
     },
     {

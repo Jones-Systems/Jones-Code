@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   formatComposerContextReference,
@@ -995,6 +995,42 @@ it("keeps the send shortcut from the composer while Stop blocks the queued messa
   expect(state.promote).not.toHaveBeenCalled();
 });
 
+it("keeps the send shortcut without sending while editing the first queued message", async () => {
+  setup();
+  const firstRunId = RunId.make("run:first");
+  const secondRunId = RunId.make("run:second");
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: firstRunId, userMessageId: "message:first" },
+        text: "First follow up",
+        attachments: [],
+        stopBlocksPromotion: false,
+      },
+      {
+        run: { id: secondRunId, userMessageId: "message:second" },
+        text: "Second follow up",
+        attachments: [],
+        stopBlocksPromotion: false,
+      },
+    ],
+  };
+  const ref = createRef<QueuedRunsControlHandle>();
+  await using screen = await renderQueue({ ref, editingRunId: firstRunId });
+
+  await expect.element(page.getByText("First follow up", { exact: true })).toBeVisible();
+  expect(ref.current?.steerNext(false)).toBe(true);
+  expect(state.promote).not.toHaveBeenCalled();
+
+  await screen.rerender(<QueuedRunsControl {...baseProps} ref={ref} editingRunId={secondRunId} />);
+  await act(async () => {
+    expect(ref.current?.steerNext(false)).toBe(true);
+  });
+  expect(state.promote).toHaveBeenCalledTimes(1);
+});
+
 it("shares the hover tooltip between Remove and Edit and keeps it when Edit is disabled", async () => {
   setup();
   const reason = "Answer the question to edit queued messages";
@@ -1025,7 +1061,8 @@ it("shares the hover tooltip between Remove and Edit and keeps it when Edit is d
   expect(page.getByText(reason).element()).toBeVisible();
 
   await userEvent.hover(removeButton);
-  await act(() => vi.advanceTimersByTime(1));
+  // Moving between triggers waits out the safe-polygon idle window before the tooltip follows.
+  await act(() => vi.advanceTimersByTime(100));
   expect(page.getByText("Remove from queue").element()).toBeVisible();
   expect(page.getByText(reason).query()).toBeNull();
 
@@ -1035,7 +1072,7 @@ it("shares the hover tooltip between Remove and Edit and keeps it when Edit is d
     </SharedTooltipProvider>,
   );
   await userEvent.hover(editButton);
-  await act(() => vi.advanceTimersByTime(1));
+  await act(() => vi.advanceTimersByTime(100));
   expect(page.getByText("Edit in the composer").element()).toBeVisible();
   expect(page.getByText("Remove from queue").query()).toBeNull();
 });

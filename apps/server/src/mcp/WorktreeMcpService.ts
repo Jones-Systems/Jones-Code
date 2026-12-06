@@ -266,6 +266,9 @@ export const make = Effect.gen(function* () {
     const taskPlan = yield* taskFolders
       .plan({ projectId: project.id })
       .pipe(asOperationFailed("Unable to read the project's repositories"));
+    yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
+      Effect.mapError((error) => failure("invalid_request", error.detail)),
+    );
     if (taskPlan !== null && input.continuationPrompt !== undefined)
       return yield* failure(
         "operation_failed",
@@ -538,16 +541,18 @@ export const make = Effect.gen(function* () {
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
         // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupWaitsForFullAccess =
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsForCurrentThread) !== "permitted";
-        if ((input.runSetupScript ?? true) && !setupWaitsForFullAccess) {
+        const setupPermission =
+          input.runSetupScript === false ? null : yield* projectCommandsForCurrentThread;
+        if (setupPermission === "permitted") {
           setupScript = yield* setupScriptRunner
             .runForThread({
               threadId: scope.thread.threadId,
               projectId: projection.thread.projectId,
               projectCwd,
               worktreePath,
+              canWriteCommand: projectCommandsNow.pipe(
+                Effect.map((policy) => policy === "permitted"),
+              ),
               project: {
                 id: project.id,
                 workspaceRoot: project.workspaceRoot,
@@ -592,7 +597,7 @@ export const make = Effect.gen(function* () {
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
               : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
           }${
-            setupWaitsForFullAccess
+            setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
               : ""
           }`,

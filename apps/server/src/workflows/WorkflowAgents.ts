@@ -14,7 +14,7 @@ import type { IssueAddress } from "./WorkflowForge.ts";
 
 export class WorkflowAgentError extends Schema.TaggedError<WorkflowAgentError>()(
   "WorkflowAgentError",
-  { reason: Schema.String },
+  { reason: Schema.String, final: Schema.optional(Schema.Boolean) },
 ) {
   override get message(): string {
     return this.reason;
@@ -129,13 +129,16 @@ export class WorkflowAgents extends Context.Service<
      * Stop whatever the thread is doing, when its run is cancelled. `ended` when there was nothing
      * to stop: the turn had already ended.
      */
-    readonly interrupt: (thread: {
-      readonly threadId: string;
-      readonly environment?: string | undefined;
-      /** The step's own turn. With it, a turn of someone else's on the same thread is left alone. */
-      readonly turnId?: string | undefined;
-      /** The origin run owning the durable interrupt intent for a linked turn. */
-      readonly workflowRunId?: string | undefined;
-    }) => Effect.Effect<"stopped" | "ended", WorkflowAgentError | WorkflowAgentMutationUncertain>;
+    readonly interrupt: (
+      thread: {
+        readonly threadId: string;
+        readonly environment?: string | undefined;
+        /** The step's own turn. With it, a turn of someone else's on the same thread is left alone. */
+        readonly turnId?: string | undefined;
+        /** The origin run owning the durable interrupt intent for a linked turn. */
+        readonly workflowRunId?: string | undefined;
+      },
+      options?: { readonly once?: boolean },
+    ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError | WorkflowAgentMutationUncertain>;
   }
 >()("t3/workflows/WorkflowAgents") {}

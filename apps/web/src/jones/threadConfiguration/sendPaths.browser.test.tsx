@@ -228,6 +228,7 @@ it.each(explicitCases)(
       const [, setMessages] = usePendingMessages(ENVIRONMENT_ID, fixture.id);
       const standalone = useThreadLifecycle({
         environmentId: ENVIRONMENT_ID,
+        threadDriver: null,
         routeThreadKey,
         currentRouteThreadKeyRef: { current: routeThreadKey },
         canOperateThread: true,

@@ -148,11 +148,11 @@ it.each([
                 released++;
               }),
           );
+          const exited = ChildProcessSpawner.ExitCode(scenario === "leader-failure" ? 7 : 0);
           return ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(123),
-            exitCode: Effect.succeed(
-              ChildProcessSpawner.ExitCode(scenario === "leader-failure" ? 7 : 0),
-            ),
+            exitCode: Effect.succeed(exited),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: exited }),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             stdin: Sink.drain,

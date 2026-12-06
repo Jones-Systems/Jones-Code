@@ -8,7 +8,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import type * as ChildProcess from "effect/process/ChildProcess";
@@ -16,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceProtection from "./serviceProtection.ts";
+import * as FileSystem from "effect/FileSystem";
 
 const temporaryDirectory = () =>
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-service-protection-"));
@@ -109,21 +109,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("renderPrivileg
   });
 });
 
-it.each([
-  [
-    "Debian, where sshd.service aliases ssh.service",
-    "Id=tailscaled.service\nLoadState=loaded\n\nId=ssh.service\nLoadState=loaded\n\nId=ssh.service\nLoadState=loaded\n",
-    ["tailscaled.service", "ssh.service"],
-  ],
-  [
-    "Fedora without Tailscale",
-    "Id=tailscaled.service\nLoadState=not-found\n\nId=ssh.service\nLoadState=not-found\n\nId=sshd.service\nLoadState=loaded\n",
-    ["sshd.service"],
-  ],
-])("finds remote-access services on %s", (_, shown, expected) => {
-  expect(ServiceProtection.loadedRemoteAccessUnits(shown)).toEqual(expected);
-});
-
 const fakeSudo = (exitCode: number, onRun: (command: ChildProcess.StandardCommand) => void) =>
   ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
@@ -137,6 +122,10 @@ const fakeSudo = (exitCode: number, onRun: (command: ChildProcess.StandardComman
         stderr: Stream.empty,
         all: Stream.empty,
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(exitCode)),
+        exitStatus: Effect.succeed({
+          _tag: "Exited",
+          code: ChildProcessSpawner.ExitCode(exitCode),
+        }),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,

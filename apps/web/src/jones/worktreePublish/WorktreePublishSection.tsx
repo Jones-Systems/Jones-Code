@@ -45,7 +45,7 @@ export function WorktreePublishSection({
       setData(next);
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : gt("Could not load worktree publish requests."),
+        cause instanceof Error ? cause.message : gt`Could not load worktree publish requests.`,
       );
     }
     setLoading(false);
@@ -71,9 +71,7 @@ export function WorktreePublishSection({
         } catch (cause) {
           if (controller.signal.aborted) return;
           setError(
-            cause instanceof Error
-              ? cause.message
-              : gt("Could not load worktree publish requests."),
+            cause instanceof Error ? cause.message : gt`Could not load worktree publish requests.`,
           );
           await new Promise((resolve) => setTimeout(resolve, 4_000));
         }
@@ -98,7 +96,7 @@ export function WorktreePublishSection({
   return (
     <section
       className="space-y-3 rounded-lg border border-border bg-card/40 p-4"
-      aria-label={gt("Worktree publish requests on {label}", { label })}
+      aria-label={gt`Worktree publish requests on ${{ label }}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -190,9 +188,7 @@ function ActiveTakeoverRow({
       if (res.warning) setMessage(res.warning);
       await onChanged();
     } catch (cause) {
-      setMessage(
-        cause instanceof Error ? cause.message : gt("Could not reclaim branch ownership."),
-      );
+      setMessage(cause instanceof Error ? cause.message : gt`Could not reclaim branch ownership.`);
     }
     setBusy(false);
   };
@@ -217,7 +213,7 @@ function ActiveTakeoverRow({
           <T>
             Handoff SHA:{" "}
             <Var>
-              <span className="font-mono">{fence.handoffSha?.slice(0, 8) ?? gt("pending")}</span>
+              <span className="font-mono">{fence.handoffSha?.slice(0, 8) ?? gt`pending`}</span>
             </Var>
           </T>
           {fence.releaseSha ? (
@@ -295,7 +291,7 @@ function WorktreePublishRequestCard({
       });
       setOverrideItem(detailed);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt("Could not inspect worktree."));
+      setError(cause instanceof Error ? cause.message : gt`Could not inspect worktree.`);
     }
     setInspecting(false);
   };
@@ -320,7 +316,7 @@ function WorktreePublishRequestCard({
       })
       .catch((cause) => {
         if (!controller.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : gt("Could not inspect worktree."));
+          setError(cause instanceof Error ? cause.message : gt`Could not inspect worktree.`);
         }
       });
     return () => {
@@ -352,7 +348,7 @@ function WorktreePublishRequestCard({
         await onUpdated();
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt("Could not complete publish decision."));
+      setError(cause instanceof Error ? cause.message : gt`Could not complete publish decision.`);
     }
     setDeciding(false);
   };
@@ -408,7 +404,7 @@ function WorktreePublishRequestCard({
           </div>
           <p className="text-xs text-muted-foreground">
             <T>
-              Reason (peer-supplied, unverified): <Var>{item.reason || gt("None provided")}</Var>
+              Reason (peer-supplied, unverified): <Var>{item.reason || gt`None provided`}</Var>
             </T>
           </p>
           {item.requesterThreadId ? (
@@ -475,7 +471,7 @@ function WorktreePublishRequestCard({
               <T>
                 Branch:{" "}
                 <Var>
-                  <strong className="font-mono">{preflight.branch ?? gt("detached")}</strong>
+                  <strong className="font-mono">{preflight.branch ?? gt`detached`}</strong>
                 </Var>
               </T>
             </span>
@@ -483,7 +479,7 @@ function WorktreePublishRequestCard({
               <T>
                 HEAD:{" "}
                 <Var>
-                  <span className="font-mono">{preflight.headSha?.slice(0, 8) ?? gt("none")}</span>
+                  <span className="font-mono">{preflight.headSha?.slice(0, 8) ?? gt`none`}</span>
                 </Var>
               </T>
             </span>
@@ -492,7 +488,7 @@ function WorktreePublishRequestCard({
                 Remote:{" "}
                 <Var>
                   <span className="font-mono">
-                    {preflight.remoteDisplay ?? preflight.remoteName ?? gt("unconfigured")}
+                    {preflight.remoteDisplay ?? preflight.remoteName ?? gt`unconfigured`}
                   </span>
                 </Var>
               </T>
@@ -682,7 +678,7 @@ function WorktreePublishRequestCard({
           <p className="font-medium">
             <T>
               Published (
-              <Var>{item.result.mode === "wip_snapshot" ? gt("WIP snapshot") : gt("branch")}</Var>)
+              <Var>{item.result.mode === "wip_snapshot" ? gt`WIP snapshot` : gt`branch`}</Var>)
               {" · "}Ownership: <Var>{item.result.ownership}</Var>
             </T>
           </p>
@@ -730,7 +726,7 @@ function WorktreePublishRequestCard({
           <div className="flex min-w-44 flex-1 items-center gap-2">
             <Input
               size="sm"
-              placeholder={gt("Optional deny reason")}
+              placeholder={gt`Optional deny reason`}
               value={denyReason}
               disabled={deciding}
               onChange={(event) => setDenyReason(event.target.value)}

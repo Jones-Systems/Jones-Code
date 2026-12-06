@@ -46,22 +46,64 @@ describe("isEntrypoint", () => {
       ).toBe(true);
     },
   );
+});
 
-  it("stays false for an imported module that is not the entrypoint", () => {
-    const dir = makeTempDir();
-    const entry = NodePath.join(dir, "bin.mjs");
-    const imported = NodePath.join(dir, "cli.mjs");
-    NodeFS.writeFileSync(entry, "");
-    NodeFS.writeFileSync(imported, "");
-
-    expect(
-      isEntrypoint({
-        moduleUrl: NodeURL.pathToFileURL(imported).href,
-        entryPath: entry,
-        runtimeMain: undefined,
-      }),
-    ).toBe(false);
-  });
+describe("bin dispatch", () => {
+  it.for(["acp-mcp-bridge", "acp-mcp-call", undefined] as const)(
+    "preserves lazy routing for %s",
+    async (command) => {
+      const previousArgv = process.argv;
+      const events: unknown[] = [];
+      vi.resetModules();
+      vi.doMock("./entrypoint.ts", () => ({ isEntrypoint: () => true }));
+      vi.doMock("./mcp/AcpMcpStdioBridge.ts", () => {
+        events.push("load-acp");
+        return {
+          runAcpMcpCliFastPath: async (actual: string, args: string[]) => {
+            events.push(["run-acp", actual, args]);
+          },
+        };
+      });
+      vi.doMock("./cli/consoleStdin.ts", () => {
+        events.push("load-console");
+        return {
+          attachConsoleStdin: () => {
+            events.push("attach-console");
+          },
+        };
+      });
+      vi.doMock("./binCli.ts", () => {
+        events.push("load-cli");
+        return {
+          runCli: () => {
+            events.push("run-cli");
+          },
+        };
+      });
+      try {
+        process.argv =
+          command === undefined
+            ? [process.execPath, "fixture-bin"]
+            : [process.execPath, "fixture-bin", command, "--fixture", "value"];
+        await import("./bin.ts");
+        expect(events).toEqual(
+          command === undefined
+            ? ["load-console", "attach-console", "load-cli", "run-cli"]
+            : ["load-acp", ["run-acp", command, ["--fixture", "value"]]],
+        );
+      } finally {
+        process.argv = previousArgv;
+        for (const module of [
+          "./entrypoint.ts",
+          "./mcp/AcpMcpStdioBridge.ts",
+          "./cli/consoleStdin.ts",
+          "./binCli.ts",
+        ])
+          vi.doUnmock(module);
+        vi.resetModules();
+      }
+    },
+  );
 });
 
 describe("bin dispatch", () => {

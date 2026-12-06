@@ -446,7 +446,10 @@ it("keeps routed arrivals on title double-click rename and dismisses them on com
     async ({ publishRouted, rows, acknowledgeRouted }) => {
       await publishRouted("a1");
       using _timers = fakeTimers();
-      const title = page.getByText("alpha", { exact: true });
+      // The header's tooltip names the workstream too, so the title is the one in the Threads list.
+      const title = page
+        .getByRole("navigation", { name: "Threads" })
+        .getByText("alpha", { exact: true });
       await userEvent.dblClick(title);
       const editor = page.getByRole("textbox", { name: "Workstream name", exact: true });
       expect(editor.element()).toBeTruthy();

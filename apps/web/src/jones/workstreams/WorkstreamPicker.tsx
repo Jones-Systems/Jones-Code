@@ -99,8 +99,8 @@ export function WorkstreamPicker({
         <DialogHeader>
           <DialogTitle>
             {bulk
-              ? gt("Move {count} threads to Workstream", { count: threads.length })
-              : gt("Move to Workstream")}
+              ? gt`Move ${{ count: threads.length }} threads to Workstream`
+              : gt`Move to Workstream`}
           </DialogTitle>
           {!bulk && historicalWorkstream ? (
             <DialogDescription>

@@ -9,8 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as MobileStorage from "../persistence/mobile-storage";
-import { layerReporter } from "./background-activity";
-import { observeMobileBackgroundActivitySubscription } from "./background-activity-scopes";
+import { layerReporter, observeMobileBackgroundActivitySubscription } from "./background-activity";
 
 const native = vi.hoisted(() => ({
   listeners: new Set<(state: string) => void>(),

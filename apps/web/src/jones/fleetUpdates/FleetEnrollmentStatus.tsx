@@ -68,9 +68,9 @@ export function FleetEnrollmentStatus({
   const state = enrolled
     ? "On"
     : disabling
-      ? gt("Turning off")
+      ? gt`Turning off`
       : differentEnrollment
-        ? gt("Host on")
+        ? gt`Host on`
         : "Off";
   return (
     <Popover>
@@ -91,7 +91,7 @@ export function FleetEnrollmentStatus({
             <div className="min-w-0">
               <p className="text-sm font-medium text-foreground">Automatic updates</p>
               <p className="text-muted-foreground">
-                {hint === null ? gt("Follow verified builds reported by this laptop.") : hint}
+                {hint === null ? gt`Follow verified builds reported by this laptop.` : hint}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">

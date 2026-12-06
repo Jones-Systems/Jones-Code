@@ -513,7 +513,7 @@ export function ExactSourceUpdateAction({
               : working === "download"
                 ? "Downloading…"
                 : working === "plan"
-                  ? gt("Opening plan…")
+                  ? gt`Opening plan…`
                   : (buttonLabel ??
                     (decision.status === "ready" && decision.step.kind === "install"
                       ? `Install ${short}`

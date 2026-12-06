@@ -195,7 +195,7 @@ function SettlementRow({
                 <button
                   type="button"
                   className="ml-auto flex max-w-44 shrink-0 items-center gap-1.5 pt-0.5 text-xs font-medium text-muted-foreground hover:text-foreground max-sm:max-w-28"
-                  aria-label={gt("Focus workstream {name} in sidebar", { name: workstream.name })}
+                  aria-label={gt`Focus workstream ${{ name: workstream.name }} in sidebar`}
                   onClick={(event) => {
                     event.stopPropagation();
                     requestWorkstreamSidebarFocus(workstream.id);
@@ -211,7 +211,7 @@ function SettlementRow({
               <span className="truncate">{workstream.name}</span>
             </TooltipTrigger>
             <TooltipPopup>
-              {gt("Focus workstream {name} in sidebar", { name: workstream.name })}
+              {gt`Focus workstream ${{ name: workstream.name }} in sidebar`}
             </TooltipPopup>
           </Tooltip>
         ) : null}
@@ -225,8 +225,8 @@ function SettlementRow({
             aria-expanded={!collapsed}
             aria-label={
               collapsed
-                ? gt("Show remaining work for {title}", { title })
-                : gt("Hide remaining work for {title}", { title })
+                ? gt`Show remaining work for ${{ title }}`
+                : gt`Hide remaining work for ${{ title }}`
             }
             onClick={(event) => {
               event.stopPropagation();

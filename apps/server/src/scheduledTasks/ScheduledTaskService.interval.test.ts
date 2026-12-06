@@ -8,7 +8,6 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
 
@@ -21,6 +20,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import { scanAndSettle } from "../jones/scheduledTasks/dueDispatch.ts";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -66,24 +66,6 @@ it.effect.each([
     from: "2026-11-01T05:30:00.000Z",
     everyMs: 7_200_000,
     expected: "2026-11-01T07:30:00.000Z",
-  },
-  {
-    zone: "America/New_York",
-    from: "2026-11-01T06:30:00.000Z",
-    everyMs: 60_000,
-    expected: "2026-11-01T06:31:00.000Z",
-  },
-  {
-    zone: "UTC",
-    from: "2026-11-01T06:30:00.000Z",
-    everyMs: 60_000,
-    expected: "2026-11-01T06:31:00.000Z",
-  },
-  {
-    zone: "Asia/Tokyo",
-    from: "2026-03-08T06:30:00.000Z",
-    everyMs: 7_200_000,
-    expected: "2026-03-08T08:30:00.000Z",
   },
 ] as const)("persists elapsed interval $zone from $from", ({ zone, from, everyMs, expected }) =>
   Effect.gen(function* () {

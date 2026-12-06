@@ -36,7 +36,7 @@
     },
     {
       "from": "apps/mobile/src/features/devices/DeviceStreamWebView.tsx",
-      "sourceSha256": "fc3e6596e934d9e420c87c20249fe175ff33d11284eddd10015b7fe224618048",
+      "sourceSha256": "2245eca224bb1db81a110342497d48d6d3d175d66a3449990e8491268eafc9f1",
       "expression": "\"@t3tools/mobile-device-stream\"",
       "reason": "Metro supplies this generated browser-script module from the pinned generator; generated output is not read or claimed verified.",
       "anchors": [
@@ -66,7 +66,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "77e2ca080513711b71cad45000070dbdb98258898f4216749f70ae449f0af372"
+          "sha256": "4d697d176699c72b3ea15038352d564b34a6eb8ee6f2a67e6c1e4753721e3671"
         }
       ],
       "targets": []
@@ -86,7 +86,7 @@
     },
     {
       "from": "apps/mobile/src/features/browser/PreviewStreamWebView.tsx",
-      "sourceSha256": "4d885066690498889945b6aeb1b008a53d5a28df8661f227046a65f132dfc512",
+      "sourceSha256": "39d0d31a1f26755134bfe99ccb2f73017fbe08758dd3fd2fb939dc57129ca9aa",
       "expression": "\"@t3tools/mobile-preview-stream\"",
       "reason": "Metro supplies this generated browser-script module from the pinned generator; generated output is not read or claimed verified.",
       "anchors": [
@@ -110,13 +110,13 @@
     },
     {
       "from": "apps/mobile/src/features/files/SourceFileSurface.tsx",
-      "sourceSha256": "0d35e5930c8965f6618265c99fc4a85d6b1727659fb4ea731d640aabdda70c8e",
+      "sourceSha256": "3d120c49111782af60ee7233e3348a10f1b3dc792ffc6c9764284f6b5554934f",
       "expression": "\"@t3tools/mobile-source-text\"",
       "reason": "Metro resolves this checked-in native package through the mobile manifest file dependency and the package main/types/react-native index.ts entry. The boundary resolver supports exports maps only; exact source and manifest hashes bind this entry, which still receives boundary checking.",
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "9b3c7ca512cc9372e3d4e8b7cd943799410f5cf77cff10df077d4d3b954abe2d"
+          "sha256": "74a3f769817dc7b1351a443038bb8c9461db4746cdbdadb088bc76676e7b9598"
         },
         {
           "path": "apps/mobile/metro.config.js",
@@ -144,13 +144,13 @@
     },
     {
       "from": "apps/mobile/scripts/sync-context-chip-icons.mjs",
-      "sourceSha256": "87ebf89de9e06de35cca1648e9f68a34eb7274ae48f8e6c4eb9711665836d055",
+      "sourceSha256": "20e3b4d3ffcb3bdd24a842aec1a7dd9c05878255e7ffc35a7b660b3d5c59cb9f",
       "expression": "NodeURL.pathToFileURL(NodePath.join(lucideIconsDirectory, `${name}.js`)).href",
       "reason": "The upstream icon generator loads the finite checked-in lucideIcons name list from the lucide-react external dependency resolved through the web manifest. Dependency-internal file-URL loading is unsupported; exact source and manifest hashes bind the loader and icon list. Generated assets are not read or claimed verified.",
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "3739e39fb332d1909220857f00b7eff2dc917b829ec183d9fd5f3f6f1b270a88"
+          "sha256": "e27665b658cf29632e82cef20e7e8d0e4c12c72b4097e6e860f4159bcede8b88"
         },
         {
           "path": "scripts/package.json",
@@ -167,11 +167,11 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "9b3c7ca512cc9372e3d4e8b7cd943799410f5cf77cff10df077d4d3b954abe2d"
+          "sha256": "74a3f769817dc7b1351a443038bb8c9461db4746cdbdadb088bc76676e7b9598"
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "9753d9726cddcba71fe4b95f97b066e3d6826d0e92fde8dc79157b922f6c3b66"
+          "sha256": "346bb7727475d18313f9acbbc7b5bd4d4fb76ac34c1d3bee9bc46b9ab330a7a0"
         }
       ],
       "targets": []
@@ -184,7 +184,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "f25253b0f67ebc44f4a00bc846fb1e9cf0d34ef88e92102c28bfec0c6ba56a2a"
+          "sha256": "02389ef1dbdc7525d066cd684c71f79bd08899671cc265837e5892747d35cc2d"
         },
         {
           "path": "apps/server/src/binCli.ts",
@@ -199,14 +199,13 @@
     },
     {
       "from": "apps/mobile/scripts/sync-context-chip-icons.mjs",
-      "sourceSha256": "87ebf89de9e06de35cca1648e9f68a34eb7274ae48f8e6c4eb9711665836d055",
+      "sourceSha256": "20e3b4d3ffcb3bdd24a842aec1a7dd9c05878255e7ffc35a7b660b3d5c59cb9f",
       "expression": "NodeURL.pathToFileURL(\n        NodePath.join(repositoryRoot, `packages/provider-${name}/src/client.ts`),\n      ).href",
       "reason": "The upstream icon generator loads each provider client module from a finite checked-in provider name list. File-URL loading is unsupported; exact source bytes bind the list and the targets name every loaded client source. Generated assets are not read or claimed verified.",
       "anchors": [],
       "targets": [
         "packages/provider-cursor/src/client.ts",
         "packages/provider-fx/src/client.ts",
-        "packages/provider-grok/src/client.ts",
         "packages/provider-kiro/src/client.ts",
         "packages/provider-muse/src/client.ts",
         "packages/provider-opencode/src/client.ts",
@@ -221,11 +220,11 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "f25253b0f67ebc44f4a00bc846fb1e9cf0d34ef88e92102c28bfec0c6ba56a2a"
+          "sha256": "02389ef1dbdc7525d066cd684c71f79bd08899671cc265837e5892747d35cc2d"
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "0a7b168b338e2d7397f75b28d3ef4d8dd2c1506f4e345333df492c2024ce1a6c"
+          "sha256": "30c97713b2de733bdd38d22408fd751ca0b366a86b9b1cd8222fd03911cbe6c0"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -236,21 +235,21 @@
     },
     {
       "from": "apps/server/src/bin.ts",
-      "sourceSha256": "fcad4e4eca18a9b2ea2011d0c73cfeda17910d1e95261d8166f352ddde0a0103",
+      "sourceSha256": "54e8bb81d47b51a6fe586031935e3c326a24847be9aeb346d9a8c2d006a54828",
       "expression": "process.execPath",
       "reason": "Single-executable launch loads one of two embedded entries through require(process.execPath). The private compute command selects the compute asset, and ordinary CLI dispatch selects the CLI asset. Exact launcher and packager hashes bind this computed require to both entry sources. Runtime verification exercises the generated executable separately.",
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "f25253b0f67ebc44f4a00bc846fb1e9cf0d34ef88e92102c28bfec0c6ba56a2a"
+          "sha256": "02389ef1dbdc7525d066cd684c71f79bd08899671cc265837e5892747d35cc2d"
         },
         {
           "path": "apps/server/scripts/cli.ts",
-          "sha256": "9f8d620b216c9c080c76fc8346ce056912946368ac70a878c76bf38af3e278bc"
+          "sha256": "3cf711486d8e69c2487745056ac83b767aaa583f08dba414cf0ac43a8e822f47"
         },
         {
           "path": "scripts/lib/linux-arm64-sea.ts",
-          "sha256": "347904499b3ea458bc89e4d9653f033735a094a53b494d569d1ae277fedbc5c6"
+          "sha256": "cbfd1b5b551ac1053cd63c259bae5a2e857936eedf79fefe674bddd6e519e026"
         }
       ],
       "targets": ["apps/server/src/binMain.ts", "apps/server/src/jones/serverCompute/worker.ts"]
@@ -263,7 +262,7 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "9b3c7ca512cc9372e3d4e8b7cd943799410f5cf77cff10df077d4d3b954abe2d"
+          "sha256": "74a3f769817dc7b1351a443038bb8c9461db4746cdbdadb088bc76676e7b9598"
         },
         {
           "path": "apps/mobile/modules/t3-highlights/package.json",
@@ -274,7 +273,7 @@
     },
     {
       "from": "apps/web/src/i18n/initializeI18n.ts",
-      "sourceSha256": "c67e266f478507185dfda97bcb3fdd45b1ef89be95e83b18bccac21392c9cdec",
+      "sourceSha256": "f51c08f0a3c4faf18bf48f45a04573c052be5daf98c634fa542b647a74c307bd",
       "expression": "`./translations/${locale}.json`",
       "reason": "The pinned upstream GT translation loader uses a computed local JSON import. Exact loader, locale configuration, and each supported catalog bind this disposition. Runtime locale and generated bundle behavior require separate verification.",
       "anchors": [
@@ -288,47 +287,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "02c41c5e17b277dd96cd3b9792818b9eef8d7804744a8049daed90e2125206f4"
+          "sha256": "4cf69d1c3d13b2abe1171a9517a1a3f2575d00859dfa3ecf9106500390f235cd"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "376891e50fe8b37223a488f2216b1b55d34e63685b9c054baae211b40b78c610"
+          "sha256": "daccc05b03fee357abf7eb06703d5d5321437fead19fa663a5f9005283f75379"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "ec153cb1e05505ba2b24a05e6b9eace51a847a09196333af010be0fa13c81722"
+          "sha256": "07e0b4151277b247b87bd094bb9964d3588e84c3c2e61e0e886c3ab510f3ccd5"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "502b8fde2dc69c2fd971760673a2fdf0e3cdc1454c229c02e8300cc5581b449c"
+          "sha256": "aa97bdb55f2f9481d0c0ca23d929209071f4042f60930a29f5f268bbc81e139a"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "65459b6daaa77cd955ae361008db51f9fcff202884652563dc08e3b054b87113"
+          "sha256": "47c176742b1a284a3c0ee2ada0733a40d51c124ac63c0b77689e65ef86396083"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "35be2ea5a99a6d61c7f6df36e8f93add62cfd3d257db4d5799b9d74802da20a5"
+          "sha256": "f033195732a78af7427d393c2b7677592ecfedc2debff336ee5324bc5699dfcd"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "efce088a4465bbf167baa78e7357a2f9f5698c312590e6f8b62a8511b27b1a68"
+          "sha256": "a51676d9728e8f79dc820f481c798c5212738a40f2f1ee930a578ccdeec1c516"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "a81f05f9532ece894a37f0193ccc0d44fb32b488cbde56158581e59399dfd457"
+          "sha256": "edee44d1758428c672e656f4e0a2de200d10941d1f3c459f213cf1b3e5d512e2"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "550a82744f262e23416b0394d8b490cd942ab0419b25493b9ad155ed24b7bc57"
+          "sha256": "d92551c4ba44c3d878ef075d33b53f9f374586331d7b37933a07d2172c6ddb43"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "3f72410525b2ce4a40cd81c270dbb07b8466a59479e3c9e84277ae08abd34d72"
+          "sha256": "4f551c631b8b0f809442b1ae4688416cbbc582896c5763a743023da55e157fc6"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "a12948e867e7e451720096cf9a8d70b28bb8b45939c7dbf5f8f85515cd621d1e"
+          "sha256": "0b6cb66166ee19c1e4f459a5882b54a9658731a3420f17578ff93ce7de498cb6"
         }
       ],
       "targets": [
@@ -348,12 +347,12 @@
     {
       "from": "apps/mobile/src/features/layout/workspace/workspace-selection-store.test.ts",
       "expression": "expoLinking.createURL",
-      "sourceSha256": "923d49616202a2ffe31ac86c29c647b6c011b4cc921601d218ca8d7f0154ceea",
+      "sourceSha256": "bce999009665231b37b9b8bc02f62d2ca6345d9c0cf94aa692e7702c4a6640ef",
       "reason": "The navigation test resolves the installed Expo Linking package and loads its createURL implementation. The dependency entry is outside the source tree.",
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "9b3c7ca512cc9372e3d4e8b7cd943799410f5cf77cff10df077d4d3b954abe2d"
+          "sha256": "74a3f769817dc7b1351a443038bb8c9461db4746cdbdadb088bc76676e7b9598"
         }
       ],
       "targets": []
@@ -361,7 +360,7 @@
     {
       "from": "apps/server/src/workflows/WorkflowRuntime.ts",
       "expression": "url",
-      "sourceSha256": "6ca3f1c3637efae575c52b5fffbe495651076747e21d7bf582f14396903b684e",
+      "sourceSha256": "3ff069857ec4e40304c0dab5a0d78b24272171d7606f97a9d9fd23025f11fae1",
       "reason": "The workflow definition loader imports local files from the configured workflows directory with a reload query. Runtime workflow definitions are outside the source tree. The boundary check does not evaluate the definition, permission, or loader behavior.",
       "anchors": [
         {
@@ -374,7 +373,7 @@
     {
       "from": "apps/web/src/browserHistoryStore.browser.test.ts",
       "expression": "source.href",
-      "sourceSha256": "8a0fdf16cde6a5f2e2375329b6c1fd57f045b127911c556e72599bd68920d8b3",
+      "sourceSha256": "d1140cdd14d05d8fa36d83c2054d805423bcb01a1489b06e542b1a922b14dac3",
       "reason": "The browser test adds a document query to load a fresh copy of the statically named history store. The resolver does not evaluate the computed URL.",
       "anchors": [],
       "targets": ["apps/web/src/browserHistoryStore.ts"]
@@ -403,7 +402,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "3739e39fb332d1909220857f00b7eff2dc917b829ec183d9fd5f3f6f1b270a88"
+          "sha256": "e27665b658cf29632e82cef20e7e8d0e4c12c72b4097e6e860f4159bcede8b88"
         }
       ],
       "targets": []
@@ -440,10 +439,274 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "3739e39fb332d1909220857f00b7eff2dc917b829ec183d9fd5f3f6f1b270a88"
+          "sha256": "e27665b658cf29632e82cef20e7e8d0e4c12c72b4097e6e860f4159bcede8b88"
         }
       ],
       "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Clerk/src/T3Clerk.nitro.ts",
+      "sourceSha256": "32ba2b22cd8d562ddaaade1633f290dcd721442cd154c665eed448c677abace5",
+      "expression": "\"#nitro/T3Clerk\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Highlights/src/T3Highlights.nitro.ts",
+      "sourceSha256": "d0f51dc53e59780ac11c4e2dc7acec47794cad09fad56aa93ed47ade30a669ca",
+      "expression": "\"#nitro/T3Highlights\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Markdown/src/T3MarkdownView.nitro.ts",
+      "sourceSha256": "37c141a1484d5a2ddb8a85a4ede84b32a21173472e300fd8ea6e8bb995a3147c",
+      "expression": "\"#nitro/T3MarkdownView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts",
+      "sourceSha256": "17149286bf72b57b8523c791cfff7e22f264eda2dd55c2c39cceb3fe2a8ae9c6",
+      "expression": "\"#nitro/T3Platform\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Platform/src/T3WebSocket.nitro.ts",
+      "sourceSha256": "6c02364faa0b8e3bb8276d48ba4f4f72d3f43ecd4fe6e957862687361e0f1d4e",
+      "expression": "\"#nitro/T3WebSocket\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3ReviewDiff/src/T3ReviewDiffView.nitro.ts",
+      "sourceSha256": "56a2455070c0cebb2492086389d11ad72143df691547348210b1444297173b18",
+      "expression": "\"#nitro/T3ReviewDiffView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Terminal/src/T3TerminalView.nitro.ts",
+      "sourceSha256": "ea831f3ffbda1fd4468bd578b80278d735155ee1f8fec24d668ce898d0e6c4dd",
+      "expression": "\"#nitro/T3TerminalView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/ActivityIndicatorView.nitro.ts",
+      "sourceSha256": "13417e2393a613f139e72ea44a6371bd8c700a9d4550bcb16ff48ba00c759dd8",
+      "expression": "\"#nitro/ActivityIndicatorView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/AudioPlayer.nitro.ts",
+      "sourceSha256": "0ef457c3b5a1d1473345ba30135f36a2fc30804c5f0af590bca5cc6a1c1bda45",
+      "expression": "\"#nitro/AudioPlayer\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/ComposerEditorView.nitro.ts",
+      "sourceSha256": "0cbee77dc34f19298914c5e1c82e93f3faf70276c565ebffb6318f77c401f8fa",
+      "expression": "\"#nitro/ComposerEditorView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/ContextMenuView.nitro.ts",
+      "sourceSha256": "93f6bd0a5296b4e08d6b1baf1ffa84f018e47f9040dc7d2db4a196c14600e262",
+      "expression": "\"#nitro/ContextMenuView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/ImageGalleryView.nitro.ts",
+      "sourceSha256": "f053c5837cce1a2f431617ae6101fefbf21370673ee455e40694dc683bb1ea67",
+      "expression": "\"#nitro/ImageGalleryView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/KeyboardInsetView.nitro.ts",
+      "sourceSha256": "7f78232a39d17b5cbd91719070cb419ec6ac87243e89fbe8b21c16a21fdb3e6b",
+      "expression": "\"#nitro/KeyboardInsetView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/MenuButton.nitro.ts",
+      "sourceSha256": "c7aae637983c7536a9751bee53ad13053e4b47ef61edb9e6cc0a50a097486954",
+      "expression": "\"#nitro/MenuButton\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/ModalScreen.nitro.ts",
+      "sourceSha256": "ee5baa174b0ca276b8aced9ff424a876a77abca52c6ec94ca90c0874787f775d",
+      "expression": "\"#nitro/ModalScreen\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/NavigationBarItems.nitro.ts",
+      "sourceSha256": "a765619ba4cb199f4ac050bfda54170c9c38d1c4740f12630913d2300687a67c",
+      "expression": "\"#nitro/NavigationBarItems\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/PdfView.nitro.ts",
+      "sourceSha256": "34dff0d28f327707e8104eb3832bbad2bd07772b0cc1d4b7dbebc09895882dd9",
+      "expression": "\"#nitro/PdfView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/QrScannerView.nitro.ts",
+      "sourceSha256": "d760fb0361f7dbb777db02d89608a6d1d2fb711e4b47f413c866608918e9163e",
+      "expression": "\"#nitro/QrScannerView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/SegmentedControlView.nitro.ts",
+      "sourceSha256": "2a114bd106e7b72989fd6add6661d81329e04d0a1c5a619d4710cd15fc505aac",
+      "expression": "\"#nitro/SegmentedControlView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/SwipeActionsView.nitro.ts",
+      "sourceSha256": "5309371c51fd7d5408b6a5579c32a03431ff2e480fc8317c137ce3421c4870ba",
+      "expression": "\"#nitro/SwipeActionsView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/SymbolIconView.nitro.ts",
+      "sourceSha256": "180cfcf5f3de546e80a0296bd829d247713428f7f83a53ed548aeb9f89ffa823",
+      "expression": "\"#nitro/SymbolIconView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/T3UIKit.nitro.ts",
+      "sourceSha256": "d26a9dc9f9396db1e4cea1dcc20bb2b26a20b2166946a77d2c2f542c39b44618",
+      "expression": "\"#nitro/T3UIKit\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/TunnelWebView.nitro.ts",
+      "sourceSha256": "05c219d51a106935ac532871a5422ad90e5c6199455228e8f084992eeb620f78",
+      "expression": "\"#nitro/TunnelWebView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/UsageChartView.nitro.ts",
+      "sourceSha256": "20fb4813221564c247ff98606e38b5c49591adb25485b53144169cae3af8006e",
+      "expression": "\"#nitro/UsageChartView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/VideoPlayerView.nitro.ts",
+      "sourceSha256": "38a2a72ce8369bd6f5d1983ee622713096d5391f7fd5010ec158f7db37ff7469",
+      "expression": "\"#nitro/VideoPlayerView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/WebView.nitro.ts",
+      "sourceSha256": "6b590c0c32fd4b7b2971cbeebb57a777d77e6f049ccac1354605dcfca4ef3856",
+      "expression": "\"#nitro/WebView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3Voice/src/T3Voice.nitro.ts",
+      "sourceSha256": "dac1f54a23af6bbe31badadbc4d10b1991622346298c4fc90ba4b3b9310f2c14",
+      "expression": "\"#nitro/T3Voice\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/browser/PreviewStream.tsx",
+      "sourceSha256": "77a31b3369dc92dd0c9c0a7d4e6e65c8729a891a546d34ac4cd41354a73818fc",
+      "expression": "\"./previewStream.generated.ts\"",
+      "reason": "The mobile-nitro preview-stream script writes this module before start, prepare and bundle; it is gitignored build output, not tracked source, and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/devices/DeviceStreamWebView.tsx",
+      "sourceSha256": "4f3782956f648246dab85f1ab0cbb9155809cd29482195ad6034aeeffc9a3059",
+      "expression": "\"./deviceStream.generated.ts\"",
+      "reason": "The mobile-nitro preview-stream script writes this module before start, prepare and bundle; it is gitignored build output, not tracked source, and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/scripts/app-icons.ts",
+      "sourceSha256": "2e846f513f41b2db312b43da4529a01d2b53460a7390da07e142a52a94104c19",
+      "expression": "NodeURL.pathToFileURL(NodePath.join(mobile, \"node_modules/@pierre/trees/dist/index.js\")).href",
+      "reason": "The icon generator loads the installed @pierre/trees package by file URL to read its built-in sprite sheet. File-URL loading is unsupported; the target is an installed dependency rather than tracked source, and generated assets are not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile/src/lib/parseEnrichedMarkdown.test-support.ts",
+      "sourceSha256": "99c09173db5db28a9e13e34c0b77b66751d972cb54508a12ce66dc2c6f3c21ba",
+      "expression": "parserModuleUrl",
+      "reason": "Tests load the installed react-native-enriched-markdown web WASM parser by file URL from its package root. File-URL loading is unsupported; exact source bytes bind the resolved package path, and the target is an installed dependency rather than tracked source.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/web/src/lib/heicDecoder.ts",
+      "sourceSha256": "e92c43332670c4ee3c0f354e17ba8602b0c4981fa385205985a3574715056bf2",
+      "expression": "decoderUrl",
+      "reason": "The decoder URL is the Vite-emitted asset URL of the installed heic-to/csp package, loaded dynamically so one decoder serves each session. Dynamic import of an asset URL is unsupported; the target is an installed dependency rather than tracked source.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "scripts/scenarios/pr-video-url-inside-inline-code.e2e.ts",
+      "sourceSha256": "32105a2e455dfe52de8f8c1095630e141ba77921cc12f95b3306b16c13717136",
+      "expression": "String(\"/src/components/pullRequest/pullRequestDetail.logic.ts\")",
+      "reason": "The browser scenario loads the application test input at this fixed Vite development URL. The browser-relative path is indexed by its checked-in source file; the resolver does not evaluate references within the browser callback.",
+      "anchors": [],
+      "targets": ["apps/web/src/components/pullRequest/pullRequestDetail.logic.ts"]
     }
   ]
 }

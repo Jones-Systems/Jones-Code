@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, select } from "gt-react";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import type {
@@ -251,10 +251,9 @@ async function routeLaptop(
           );
           if (device === undefined) return [];
           return [
-            m(msg("Skipped {label}. {reason}"), {
-              label: device.label,
-              reason: reason ?? m(msg("An earlier plan still needs recovery on this device.")),
-            }),
+            m(
+              msg`Skipped ${{ label: device.label }}. ${{ reason: reason ?? m(msg("An earlier plan still needs recovery on this device.")) }}`,
+            ),
           ];
         })
       : [];
@@ -262,10 +261,7 @@ async function routeLaptop(
     skipped.length === 0
       ? null
       : m(
-          msg(
-            "{action, select, download {Laptop download started.} other {Laptop installation started.}} {skipped} Review Recovery history for the skipped devices.",
-          ),
-          { action, skipped: skipped.join(" ") },
+          msg`${select({ action }, { download: "Laptop download started.", other: "Laptop installation started." })} ${{ skipped: skipped.join(" ") }} Review Recovery history for the skipped devices.`,
         );
   store.update({
     native: result.state,

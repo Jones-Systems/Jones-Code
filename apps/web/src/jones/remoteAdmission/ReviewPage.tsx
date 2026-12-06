@@ -276,8 +276,8 @@ export function ReviewPage({
     }
     if (parts.length > 0) return `${parts.join(" · ")}.`;
     return verb === "Approved"
-      ? gt("No eligible requests to approve.")
-      : gt("No eligible requests to deny.");
+      ? gt`No eligible requests to approve.`
+      : gt`No eligible requests to deny.`;
   };
   const runBulkDecision = async (
     targets: readonly Item[],
@@ -301,7 +301,7 @@ export function ReviewPage({
     setSelectedKeys(new Set());
     setSelectionAnchorKey(null);
     if (result.matched === 0) {
-      setBulkStatus(gt("No held requests older than {ageLabel}.", { ageLabel }));
+      setBulkStatus(gt`No held requests older than ${{ ageLabel }}.`);
     } else {
       setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
     }
@@ -598,8 +598,8 @@ export function ReviewPage({
                 >
                   <span>
                     {selection?.fromLink
-                      ? gt("Listed under {view}", { view: viewTitle(movedTo) })
-                      : gt("Moved to {view}", { view: viewTitle(movedTo) })}
+                      ? gt`Listed under ${{ view: viewTitle(movedTo) }}`
+                      : gt`Moved to ${{ view: viewTitle(movedTo) }}`}
                   </span>
                   <Button
                     size="compact"
@@ -607,7 +607,7 @@ export function ReviewPage({
                     disabled={busy}
                     onClick={() => showView(movedTo)}
                   >
-                    {gt("Show {view}", { view: viewTitle(movedTo) })}
+                    {gt`Show ${{ view: viewTitle(movedTo) }}`}
                   </Button>
                 </div>
               ) : null}
@@ -640,7 +640,7 @@ export function ReviewPage({
                   </p>
                 ) : null
               ) : (
-                <section className="mb-4 space-y-1 text-xs" aria-label={gt("Request outcome")}>
+                <section className="mb-4 space-y-1 text-xs" aria-label={gt`Request outcome`}>
                   <p>
                     <span className="text-muted-foreground">
                       <T>Request outcome:</T>{" "}
@@ -659,7 +659,7 @@ export function ReviewPage({
               <RequestThreadStatus
                 environmentId={environmentId}
                 threadId={item.threadId}
-                label={gt("Target thread now")}
+                label={gt`Target thread now`}
               />
               {item.blocked && !reviewBlocked ? (
                 <div className="mt-auto flex flex-wrap justify-between gap-2">
@@ -1247,7 +1247,7 @@ function LaunchEvidence({ item }: { item: Item }) {
   if (!result) return null;
   // Preparation and provider progress are not observed again after the launch receipt, so they
   // can differ from the thread now. Only an unrecorded value is called "not observed".
-  const stage = (value: string) => (value === "unknown" ? gt("Not observed") : value);
+  const stage = (value: string) => (value === "unknown" ? gt`Not observed` : value);
   return (
     <div className="mt-3 space-y-2 text-xs">
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="Recorded launch stages">
@@ -1266,12 +1266,8 @@ function LaunchEvidence({ item }: { item: Item }) {
       </dl>
       <p className="text-muted-foreground">
         {item.threadId
-          ? gt(
-              "These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again; see Target thread now for the live state.",
-            )
-          : gt(
-              "These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again.",
-            )}
+          ? gt`These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again; see Target thread now for the live state.`
+          : gt`These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again.`}
       </p>
       {result.outcome === "not_created" ? (
         <p className="text-muted-foreground">Preparatory work may have occurred.</p>
@@ -1286,12 +1282,12 @@ function DispatchEvidence({ item }: { item: Item }) {
   return (
     <dl
       className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-xs"
-      aria-label={gt("Recorded dispatch result")}
+      aria-label={gt`Recorded dispatch result`}
     >
       <dt>
         <T>Result</T>
       </dt>
-      <dd>{result.outcome === "failure" ? gt("Failed") : gt("Unknown")}</dd>
+      <dd>{result.outcome === "failure" ? gt`Failed` : gt`Unknown`}</dd>
       <dt>
         <T>Reason code</T>
       </dt>
@@ -1316,7 +1312,7 @@ function WhyUnresolved({ item, notice }: { item: Item; notice: RecheckNotice | n
   if (lines.length === 0 && !notice) return null;
   return (
     <section
-      aria-label={gt("Why unresolved")}
+      aria-label={gt`Why unresolved`}
       className="mt-3 space-y-1 rounded-lg border border-dashed p-3 text-xs"
     >
       <p className="font-medium">
@@ -1324,9 +1320,7 @@ function WhyUnresolved({ item, notice }: { item: Item; notice: RecheckNotice | n
       </p>
       {notice ? (
         <p role="status">
-          {gt(
-            "Recheck read the current evidence and it is still not conclusive. Nothing was sent, created or changed, and you can recheck again.",
-          )}
+          {gt`Recheck read the current evidence and it is still not conclusive. Nothing was sent, created or changed, and you can recheck again.`}
         </p>
       ) : null}
       {lines.length ? (
