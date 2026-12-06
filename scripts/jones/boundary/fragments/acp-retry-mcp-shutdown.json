@@ -9,9 +9,7 @@
     "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.ts",
     "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts"
   ],
-  "hookPaths": [
-    "apps/server/src/mcp/AcpMcpStdioBridge.ts"
-  ],
+  "hookPaths": ["apps/server/src/mcp/AcpMcpStdioBridge.ts"],
   "tombstones": [],
   "allowedImports": [
     {
