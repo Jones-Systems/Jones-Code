@@ -5,8 +5,9 @@ import {
   type McpServerProjectOverride,
   ModelSelection,
   ProjectScript,
+  PROVIDER_DISPLAY_NAMES,
   ProjectSettingsOverrides,
-  type ProjectId,
+  ProjectId,
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
@@ -47,6 +48,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as ServerConfig from "./config.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
@@ -101,7 +103,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 // Conflicting flags resolve to false to preserve user disables.
-const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSettings => {
+const normalizeProviderInstances = (settings: ServerSettings): ServerSettings => {
   let changed = false;
   const providerInstances: Record<string, ProviderInstanceConfig> = {};
   for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
@@ -139,12 +141,31 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
   };
 };
 
+// Older builds named these providers "Cursor" and "Grok". The flag is saved with the next write,
+// so the rename happens once and users can pick those names again.
+function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
+  if (settings.providerDisplayNamesMigrated) return settings;
+  const providerInstances = Object.fromEntries(
+    Object.entries(settings.providerInstances).map(([instanceId, instance]) => [
+      instanceId,
+      (instance.driver === "cursor" && instance.displayName === "Cursor") ||
+      (instance.driver === "grok" && instance.displayName === "Grok")
+        ? {
+            ...instance,
+            displayName: PROVIDER_DISPLAY_NAMES[instance.driver] ?? instance.displayName,
+          }
+        : instance,
+    ]),
+  );
+  return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
+}
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
   encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
-    Effect.map(foldProviderInstanceEnabledFlags),
+    Effect.map(normalizeProviderInstances),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -179,6 +200,7 @@ export function redactServerSettingsForClient(
       );
   return redactMcpServerSecrets({
     ...shaped,
+    observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
     usageLimitSources: client.httpUsageLimitSources
@@ -189,6 +211,29 @@ export function redactServerSettingsForClient(
           ),
         ),
   });
+}
+
+const mapObservabilityUrls = (
+  observability: ServerSettings["observability"],
+  f: (url: string, key: keyof ServerSettings["observability"]) => string,
+): ServerSettings["observability"] => ({
+  otlpTracesUrl: f(observability.otlpTracesUrl, "otlpTracesUrl"),
+  otlpMetricsUrl: f(observability.otlpMetricsUrl, "otlpMetricsUrl"),
+  otlpLogsUrl: f(observability.otlpLogsUrl, "otlpLogsUrl"),
+});
+
+/** A client shown a saved OTLP URL redacted can send that form back; it keeps the saved URL. */
+function withEchoedObservabilityUrls(
+  current: ServerSettings,
+  next: ServerSettings,
+): ServerSettings {
+  return {
+    ...next,
+    observability: mapObservabilityUrls(next.observability, (url, key) => {
+      const saved = current.observability[key];
+      return url !== saved && url === redactConfiguredUrl(saved) ? saved : url;
+    }),
+  };
 }
 
 /** A client shown a reference as a saved secret sends that marker back; it keeps the reference. */
@@ -224,10 +269,22 @@ export function applyProviderInstanceMutation(
   const providerInstances = { ...settings.providerInstances };
   if (mutation.operation === "upsert" || mutation.operation === "create") {
     providerInstances[mutation.instanceId] = mutation.instance;
-  } else {
-    delete providerInstances[mutation.instanceId];
+    return { ...settings, providerInstances };
   }
-  return { ...settings, providerInstances };
+  const driver = providerInstances[mutation.instanceId]?.driver;
+  delete providerInstances[mutation.instanceId];
+  // Resetting a built-in default keeps its per-project switches; a custom id may be reused.
+  if (driver === undefined || mutation.instanceId === defaultInstanceIdForDriver(driver)) {
+    return { ...settings, providerInstances };
+  }
+  // A new instance given the same id must not inherit the removed one's per-project switch.
+  const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
+  for (const [projectId, entry] of Object.entries(settings.projectSettingsOverrides)) {
+    if (entry?.providerInstances?.[mutation.instanceId] === undefined) continue;
+    const { [mutation.instanceId]: _removed, ...others } = entry.providerInstances;
+    projectSettingsOverrides[ProjectId.make(projectId)] = { ...entry, providerInstances: others };
+  }
+  return { ...settings, providerInstances, projectSettingsOverrides };
 }
 
 /** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
@@ -531,7 +588,7 @@ function migrateLegacySourceControlSettings(
 }
 
 const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "grok", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
+  ["cursor", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
 );
 
 function migrateLegacyProviderSettings(
@@ -570,9 +627,20 @@ function migrateLegacyProviderSettings(
     if (Array.isArray(blob)) continue;
     const driver = kind;
     const instanceId = defaultInstanceIdForDriver(driver);
-    if (Object.hasOwn(providerInstances, instanceId)) continue;
-
     const { enabled: rawEnabled, ...config } = blob as Record<string, unknown>;
+    const existing = providerInstances[instanceId];
+    if (existing !== undefined) {
+      // Older builds saved enabled-only default instances and still read config from the legacy blob.
+      if (
+        existing.config === undefined &&
+        existing.driver === driver &&
+        Object.keys(config).length > 0
+      ) {
+        providerInstances[instanceId] = { ...existing, config };
+      }
+      continue;
+    }
+
     const explicitEnabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
     const enabled =
       explicitEnabled ??
@@ -993,13 +1061,13 @@ const make = Effect.gen(function* () {
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM projection_thread_sessions
-      WHERE provider_name IN ('cursor', 'grok', 'opencode')
+      WHERE provider_name IN ('cursor', 'opencode')
       UNION
       SELECT DISTINCT
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM provider_session_runtime
-      WHERE provider_name IN ('cursor', 'grok', 'opencode')
+      WHERE provider_name IN ('cursor', 'opencode')
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(
@@ -1036,10 +1104,12 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = foldProviderInstanceEnabledFlags(
-      legacyProviders === undefined
-        ? settings
-        : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+    const loaded = migrateProviderDisplayNames(
+      normalizeProviderInstances(
+        legacyProviders === undefined
+          ? settings
+          : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+      ),
     );
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
@@ -1422,7 +1492,10 @@ const make = Effect.gen(function* () {
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
           current,
-          withEchoedSecretReferences(current, yield* update(current)),
+          withEchoedObservabilityUrls(
+            current,
+            withEchoedSecretReferences(current, yield* update(current)),
+          ),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
         const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);

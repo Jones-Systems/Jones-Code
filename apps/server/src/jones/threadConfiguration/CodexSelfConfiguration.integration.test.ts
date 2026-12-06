@@ -172,10 +172,29 @@ it.live.each(["save_only", "confirmed", "unsupported", "unconfirmed"] as const)(
                   cwd,
                   model: selection.model,
                   serviceTier,
+                  // A resume carries the thread's MCP session and the effort it loads at.
                   config: {
                     "tools.update_plan.enabled": true,
                     mcp_optional_startup_grace_ms: 10000,
                     "features.concurrent_reasoning_summaries": true,
+                    ...(effort === undefined ? {} : { model_reasoning_effort: effort }),
+                    "shell_environment_policy.set.T3CODE_THREAD_ID": threadId,
+                    "mcp_servers.t3-code": {
+                      url: "http://127.0.0.1/mcp",
+                      tool_timeout_sec: 3900,
+                      http_headers: { Authorization: `Bearer mcp-test:${threadId}` },
+                      disabled_tools: ["t3_thread_wait", "delegate_task"],
+                    },
+                    "mcp_servers.t3-code-direct": {
+                      url: "http://127.0.0.1/mcp",
+                      tool_timeout_sec: 3900,
+                      http_headers: {
+                        Authorization: `Bearer mcp-test:${threadId}`,
+                        "t3-direct-tools": "1",
+                      },
+                      enabled_tools: ["t3_thread_wait", "delegate_task"],
+                      omit_tools_from: ["code_mode", "deferred"],
+                    },
                   },
                 },
               },

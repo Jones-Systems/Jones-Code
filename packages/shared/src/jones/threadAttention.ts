@@ -15,6 +15,7 @@ import type {
   ThreadAttentionStatus,
   ThreadAttentionPill,
 } from "@t3tools/contracts/jones/threadAttention";
+import type { Msg } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
 import { backgroundWorkHoldsCompletion as upstreamBackgroundWorkHoldsCompletion } from "../orchestrationV2PendingBackgroundWork.ts";
 
@@ -46,7 +47,7 @@ export interface ThreadRunSummary {
     readonly driver: ProviderDriverKind;
   };
   readonly providerStartingLabel?: string;
-  readonly providerStartingLabelMsg?: string;
+  readonly providerStartingLabelMsg?: string | Msg;
   readonly sourcePlanRef?: {
     readonly threadId: ThreadId;
     readonly planId: PlanId;
@@ -89,7 +90,7 @@ function terminalRunStatus(status: OrchestrationV2RunStatus): boolean {
 // commands present the run's own status. The server suppresses the
 // roster while an interruptible activity run exists, so a remaining roster is
 // stronger than checkpoint-oriented waiting.
-function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
+export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
   const parkAtIdle =
     backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
     thread.status !== "failed";

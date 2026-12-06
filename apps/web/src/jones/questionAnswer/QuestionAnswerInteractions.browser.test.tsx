@@ -174,7 +174,7 @@ function Harness({
           questionIndex={index}
           onSelectQuestion={setIndex}
           {...cardCallbacks}
-          onToggleOption={(id, value) =>
+          onToggleOption={(id, value) => {
             setAnswers((existing) => ({
               ...existing,
               [id]: togglePendingUserInputOptionSelection(
@@ -183,8 +183,9 @@ function Harness({
                 value,
                 { notes: capability === "message" },
               ),
-            }))
-          }
+            }));
+            return true;
+          }}
           onAdvance={() => {
             if (index < questions.length - 1) setIndex(index + 1);
             else {

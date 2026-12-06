@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import * as Scope from "effect/Scope";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
@@ -1126,6 +1127,34 @@ describe("terminal work admission", () => {
       assert.isTrue(yield* ticket.handOff);
       yield* ticket.accept;
       assert.strictEqual(yield* terminalRefusal(fence), "accepted");
+    }),
+  );
+});
+
+describe("scheduled dispatch refusal policy", () => {
+  it.effect("fails a timed run at once and holds any other dispatch until admission reopens", () =>
+    Effect.gen(function* () {
+      const fence = yield* Fence.make;
+      const ticket = yield* fence.raise("automatic");
+      assert.isTrue(yield* ticket.handOff);
+      const dispatch = fence.admit(start);
+
+      // A timed run is found again by the next scan, so it must not park a worker.
+      const refused = yield* Effect.exit(
+        Fence.holdScheduledDispatch(Option.some(fence), dispatch).pipe(
+          Effect.provideService(Fence.ScheduledDispatchRefusal, "refuse"),
+        ),
+      );
+      assert.isTrue(Fence.isUpdateAdmissionRefusal(failure(refused)));
+
+      // A webhook delivery or manual run has no retry loop of its own, so it waits.
+      const waiting = yield* Fence.holdScheduledDispatch(Option.some(fence), dispatch).pipe(
+        Effect.forkChild,
+      );
+      yield* Effect.forEach(Array.from({ length: 50 }), () => Effect.yieldNow, { discard: true });
+      assert.isUndefined(waiting.pollUnsafe());
+      assert.isTrue(yield* ticket.release);
+      yield* Fiber.join(waiting);
     }),
   );
 });

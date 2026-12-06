@@ -138,6 +138,23 @@ function press(
   buttons = type === "pointerup" ? 0 : 1,
 ) {
   const bounds = element.getBoundingClientRect();
+  return pressAt(
+    target,
+    type,
+    {
+      clientX: bounds.left + bounds.width / 2,
+      clientY: bounds.top + bounds.height * fraction,
+    },
+    buttons,
+  );
+}
+
+function pressAt(
+  target: EventTarget,
+  type: string,
+  { clientX, clientY }: Pick<PointerEvent, "clientX" | "clientY">,
+  buttons = type === "pointerup" ? 0 : 1,
+) {
   const event = new PointerEvent(type, {
     bubbles: true,
     cancelable: true,
@@ -146,8 +163,8 @@ function press(
     isPrimary: true,
     button: 0,
     buttons,
-    clientX: bounds.left + bounds.width / 2,
-    clientY: bounds.top + bounds.height * fraction,
+    clientX,
+    clientY,
   });
   target.dispatchEvent(event);
   return event;
@@ -201,19 +218,34 @@ function leaveShelfDrag(boundary: (typeof shelfBoundaries)[number], source: HTML
 }
 
 async function previewDropAt(from: HTMLElement, neighbor: HTMLElement, after = false) {
-  const fraction = after ? 0.8 : 0.2;
-  await beginDrag(from);
+  let fraction = after ? 0.8 : 0.2;
+  if (from.dataset.personalThread !== undefined) {
+    const source = from.getBoundingClientRect();
+    const target = neighbor.getBoundingClientRect();
+    const sourceBeforeNeighbor =
+      from.parentElement === neighbor.parentElement && source.top < target.top;
+    const packedTop = target.top - (sourceBeforeNeighbor ? source.height : 0);
+    const ghostTop = packedTop + target.height * (after ? 0.75 : 0.25);
+    const grab = sourceBeforeNeighbor ? 0.9 : 0.15;
+    fraction = (ghostTop + source.height * grab - target.top) / target.height;
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(press(from, "pointerdown", from, grab).defaultPrevented).toBe(false),
+      );
+    });
+  } else await beginDrag(from);
+  let landing!: PointerEvent;
   await act(() => {
-    press(document, "pointermove", neighbor, fraction);
+    landing = press(document, "pointermove", neighbor, fraction);
   });
   const gap = insertion();
   if (gap) expect(after ? gap.previousElementSibling : gap.nextElementSibling).toBe(neighbor);
-  return gap;
+  return { gap, landing };
 }
 
 async function dropAt(from: HTMLElement, neighbor: HTMLElement, after = false) {
-  const gap = await previewDropAt(from, neighbor, after);
-  await act(() => press(document, "pointerup", gap ?? neighbor, gap ? 0.5 : after ? 0.8 : 0.2));
+  const { gap, landing } = await previewDropAt(from, neighbor, after);
+  await act(() => pressAt(document, "pointerup", landing));
   return gap !== null;
 }
 
@@ -932,7 +964,7 @@ it.each([
         await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a2", "a3", "a4"]));
         await selectProject("render");
         await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3", "a4"]));
-        const gap = await previewDropAt(row("a4"), row("a1"));
+        const { gap } = await previewDropAt(row("a4"), row("a1"));
         expect(gap).not.toBeNull();
         expect(positionNotice().elements()).toHaveLength(0);
         await act(() => press(document, "pointerup", gap!, 0.5));
@@ -974,7 +1006,7 @@ it.each([null, "t"])(
         await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
         await selectProject("render");
         await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1"]));
-        const gap = await previewDropAt(row("a2"), row("a1"), true);
+        const { gap } = await previewDropAt(row("a2"), row("a1"), true);
         expect(gap).not.toBeNull();
         expect(positionNotice().elements()).toHaveLength(0);
         await act(() => press(document, "pointerup", gap!, 0.5));
@@ -1020,7 +1052,7 @@ it.each(shelfBoundaries)(
         await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
         const pin = row("a2");
         const anchor = row("a1");
-        expect(await previewDropAt(pin, anchor, true)).not.toBeNull();
+        expect((await previewDropAt(pin, anchor, true)).gap).not.toBeNull();
         await leaveShelfDrag(boundary, pin);
         const gapCleared = insertion() === null;
         await act(() => {
@@ -1037,7 +1069,7 @@ it.each(shelfBoundaries)(
         }).toEqual({ gapCleared: true, assignments: 0, unpins: 0, writes: 0, notices: 0 });
 
         // Before a1 is not a2's natural slot, so only an honored release writes its key.
-        const gap = await previewDropAt(pin, anchor);
+        const { gap } = await previewDropAt(pin, anchor);
         expect(gap?.nextElementSibling).toBe(anchor);
         const release = boundary === "outside viewport" ? "pointerup" : "pointermove";
         await act(() => {
@@ -1408,6 +1440,46 @@ it.each([
     );
   },
 );
+
+it("unpins the last Unassigned pin when released inside the gap before the first active thread", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("pin-a", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "c" }),
+        makeThread("pin-b", {
+          pinnedAt: DateTime.makeUnsafe(at),
+          pinOrderKey: "m",
+          activeOrderKey: "z",
+        }),
+        makeThread("a1", { activeOrderKey: "m" }),
+        makeThread("a2", { activeOrderKey: "t" }),
+      ],
+      assignments: {},
+    },
+    async ({ assign, finishDrop, replaySavedOrder }) => {
+      await vi.waitFor(() => expect(rows(null)).toEqual(["pin-a", "pin-b", "a1", "a2"]));
+      const { gap } = await previewDropAt(row("pin-b"), row("a1"));
+      if (!gap) throw new Error("Missing insertion gap before the first active thread");
+
+      let landing!: PointerEvent;
+      await act(() => {
+        landing = press(document, "pointermove", gap, 0.5);
+      });
+      expect(insertion()).toBe(gap);
+      expect(document.elementFromPoint(landing.clientX, landing.clientY)).toBe(gap);
+      await act(() => pressAt(document, "pointerup", landing));
+
+      expect(await finishDrop()).toBe(true);
+      expect(assign).not.toHaveBeenCalled();
+      expect(unpins().map(({ threadId }) => threadId)).toEqual(["pin-b"]);
+      await replaySavedOrder();
+      await vi.waitFor(() => {
+        expect(readThreadShells().find(({ id }) => id === "pin-b")?.pinnedAt).toBeNull();
+        expect(rows(null)).toEqual(["pin-a", "pin-b", "a1", "a2"]);
+      });
+    },
+  );
+});
 
 it("keeps the hidden tail behind a window-edge drop and assigns through the collapsed header", async () => {
   const initial = ["a1", "a2", "a3", "a4", "a5", "a6"];

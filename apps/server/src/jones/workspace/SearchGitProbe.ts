@@ -187,7 +187,8 @@ export function probeCommand(
               "-n",
               "-z",
               "-m",
-              "100",
+              // One past the per-file cap, so a file with more hits than it reports truncation.
+              "101",
               ...(input.onlyMatching ? ["-o", "--column"] : []),
               ...(input.ignoreCase ? ["-i"] : []),
               ...(wholeWord &&

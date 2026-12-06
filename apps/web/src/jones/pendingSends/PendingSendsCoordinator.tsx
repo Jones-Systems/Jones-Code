@@ -49,7 +49,7 @@ function useRecoverAutoLaunches() {
         const entryKey = pendingSends.admit(environmentId, threadId, {
           id: messageId,
           role: "user",
-          text: saved?.message.text ?? gt("Auto launch"),
+          text: saved?.message.text ?? gt`Auto launch`,
           ...(saved?.message.context ? { context: saved.message.context } : {}),
           createdAt,
           updatedAt: createdAt,

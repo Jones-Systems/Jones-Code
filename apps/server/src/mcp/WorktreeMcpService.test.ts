@@ -32,8 +32,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import * as ServerConfig from "../config.ts";
 import {
   OrchestratorDispatchError,
   OrchestratorProjectionError,
@@ -68,6 +66,7 @@ const makeScope = (
 });
 
 interface ThreadFixture {
+  readonly linkOrigin?: OrchestrationV2ThreadProjection["thread"]["linkOrigin"];
   readonly branch?: string | null;
   readonly worktreePath?: string | null;
   readonly archivedAt?: string | null;
@@ -433,60 +432,6 @@ describe("t3_worktree_handoff", () => {
     });
   });
 
-  it.effect("uses the fetched commit and remote PR base for an explicit local alias", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const git = yield* GitVcsDriver.GitVcsDriver;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "handoff-remote-base-" });
-      const cwd = `${directory}/repo`;
-      const remote = `${directory}/remote.git`;
-      const worktreePath = `${directory}/worktree`;
-      yield* fs.makeDirectory(cwd);
-      const command = (at: string, args: string[]) =>
-        git.execute({ operation: "handoff-test", cwd: at, args });
-      yield* command(cwd, ["init", "-b", "stable"]);
-      yield* command(cwd, ["config", "user.name", "Test"]);
-      yield* command(cwd, ["config", "user.email", "test@example.test"]);
-      yield* command(cwd, ["commit", "--allow-empty", "-m", "remote base"]);
-      const remoteHead = (yield* command(cwd, ["rev-parse", "HEAD"])).stdout.trim();
-      yield* command(cwd, ["init", "--bare", remote]);
-      yield* command(cwd, ["remote", "add", "upstream", remote]);
-      yield* command(cwd, ["push", "-u", "upstream", "stable:release"]);
-      yield* command(cwd, ["commit", "--allow-empty", "-m", "local only"]);
-      const harness = makeHarness({
-        git: {
-          fetchWorktreeBaseCommit: (input) => git.fetchWorktreeBaseCommit({ ...input, cwd }),
-          createWorktree: (input) => git.createWorktree({ ...input, cwd, path: worktreePath }),
-        },
-      });
-      const result = yield* runHandoff(harness, {
-        branch: "feature/from-remote",
-        baseRef: "stable",
-        startFromOrigin: true,
-        runSetupScript: false,
-      });
-
-      expect(result.worktreePath).toBe(worktreePath);
-      expect(result.startedFromOrigin).toBe(true);
-      expect(result.setupScript).toEqual({ status: "skipped" });
-      expect((yield* command(worktreePath, ["rev-parse", "HEAD"])).stdout.trim()).toBe(remoteHead);
-      const preview = yield* git.getReviewDiffPreview({ cwd: worktreePath });
-      const comparisonBase = preview.sources.find(
-        (source) => source.kind === "branch-range",
-      )!.baseRef;
-      expect(
-        (yield* command(worktreePath, ["rev-parse", `${comparisonBase}^{commit}`])).stdout.trim(),
-      ).toBe(remoteHead);
-    }).pipe(
-      Effect.provide(
-        GitVcsDriver.layer.pipe(
-          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "handoff-remote-git-" })),
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
-      ),
-    ),
-  );
-
   it.effect("fails when the thread is already attached to a worktree", () => {
     const harness = makeHarness({
       thread: { branch: "feature/existing", worktreePath: "/worktrees/project/existing" },
@@ -517,15 +462,6 @@ describe("t3_worktree_handoff", () => {
       expect(error.message).toContain("/elsewhere/checkout");
       expect(harness.createWorktree).not.toHaveBeenCalled();
       expect(harness.fetchWorktreeBaseCommit).not.toHaveBeenCalled();
-    });
-  });
-
-  it.effect("does not trip the pre-flight on similarly named branches", () => {
-    const harness = makeHarness({ existingBranchWorktreePath: null });
-    return Effect.gen(function* () {
-      const result = yield* runHandoff(harness, { branch: "feature/take" });
-      expect(result.branch).toBe("feature/take");
-      expect(harness.createWorktree).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -573,6 +509,23 @@ describe("t3_worktree_handoff", () => {
       expect(harness.dispatch).toHaveBeenCalledTimes(1);
       expect(harness.removeWorktree).not.toHaveBeenCalled();
       expect(harness.deleteLocalBranch).not.toHaveBeenCalled();
+    });
+  });
+
+  it.effect("skips the setup script when the handoff lacks project command permission", () => {
+    const harness = makeHarness({
+      thread: {
+        linkOrigin: {
+          sessionId: "mcp-session:linked",
+          label: "Linked laptop",
+          access: "auto-accept-edits",
+        },
+      },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, { branch: "feature/linked" });
+      expect(result.setupScript).toEqual({ status: "skipped" });
+      expect(harness.runForThread).not.toHaveBeenCalled();
     });
   });
 

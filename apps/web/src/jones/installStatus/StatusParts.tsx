@@ -70,7 +70,7 @@ function CopyIconButton({ label, value }: { readonly label: string; readonly val
             ref={ref}
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={gt("Copy {label}", { label })}
+            aria-label={gt`Copy ${{ label }}`}
             data-copied={isCopied || undefined}
             onClick={() => copyToClipboard(value, undefined)}
           />
@@ -78,9 +78,7 @@ function CopyIconButton({ label, value }: { readonly label: string; readonly val
       >
         {isCopied ? <CheckIcon className="size-3 text-success" /> : <CopyIcon className="size-3" />}
       </TooltipTrigger>
-      <TooltipPopup side="top">
-        {isCopied ? gt("Copied") : gt("Copy {label}", { label })}
-      </TooltipPopup>
+      <TooltipPopup side="top">{isCopied ? gt`Copied` : gt`Copy ${{ label }}`}</TooltipPopup>
     </Tooltip>
   );
 }

@@ -2,8 +2,8 @@
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
-  type AssetCreateUrlResult,
   AuthStandardClientScopes,
+  type AssetCreateUrlResult,
   OrchestrationDispatchCommandError,
   EnvironmentId,
   EventId,
@@ -15,8 +15,8 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
-  RunId,
   RuntimeRequestId,
+  RunId,
   ServerConfig,
   ThreadId,
   TurnItemId,
@@ -64,6 +64,8 @@ export const PROJECT_ID = ProjectId.make("project-render");
 const CODEX = ProviderInstanceId.make("codex");
 const MODEL = { instanceId: CODEX, model: "gpt-5.4" };
 const AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+// After the last visit, so the wake is unseen.
+const WOKE_AT = DateTime.makeUnsafe("2026-03-17T20:12:28.000Z");
 
 const descriptor = {
   environmentId: ENVIRONMENT_ID,
@@ -119,6 +121,7 @@ const makeServerConfig = (
   providers: ReadonlyArray<unknown>,
   supportsIssues = false,
   settings: unknown = {},
+  scratchWorkspaceRoot?: string,
 ): ServerConfig => ({
   ...decodeServerConfig({
     environment: {
@@ -127,6 +130,7 @@ const makeServerConfig = (
     },
     auth,
     cwd: "/workspace/render",
+    ...(scratchWorkspaceRoot !== undefined ? { scratchWorkspaceRoot } : {}),
     keybindingsConfigPath: "/workspace/.t3/keybindings.json",
     keybindings: [],
     issues: [],
@@ -253,6 +257,8 @@ export interface FakeThread {
   readonly providerSubagentOf?: ThreadId;
   /** Makes this an older settled thread the shell leaves out; only its family read returns it. */
   readonly olderSettled?: true;
+  /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
+  readonly woke?: true;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -385,6 +391,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: settled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }
 
@@ -465,6 +472,7 @@ let pendingDispatches: Array<{
 }> = [];
 let pendingAssetUrls: Array<Deferred.Deferred<AssetCreateUrlResult>> = [];
 let sequence = 1;
+
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -670,18 +678,22 @@ export const fakeDriver = {
   ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> => {
     const secondary =
       secondaryFixture?.environmentId === entry.target.environmentId ? secondaryFixture : undefined;
-    return Effect.succeed({
-      prepared: {
-        environmentId: secondary?.environmentId ?? ENVIRONMENT_ID,
-        label: secondary?.label ?? descriptor.label,
-        httpBaseUrl: window.location.origin,
-        socketUrl: window.location.origin.replace(/^http/, "ws"),
-        httpAuthorization: null,
-        target: entry.target,
-      },
-      session: secondary ? secondarySession(secondary) : session,
-      refusedRouteIds: [],
-    });
+    const leased = secondary ? secondarySession(secondary) : session;
+    // Like the real driver, a connection is not up until its session is ready.
+    return leased.ready.pipe(
+      Effect.as({
+        prepared: {
+          environmentId: secondary?.environmentId ?? ENVIRONMENT_ID,
+          label: secondary?.label ?? descriptor.label,
+          httpBaseUrl: window.location.origin,
+          socketUrl: window.location.origin.replace(/^http/, "ws"),
+          httpAuthorization: null,
+          target: entry.target,
+        },
+        session: leased,
+        refusedRouteIds: [],
+      }),
+    );
   },
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
@@ -689,6 +701,15 @@ export const fakeDriver = {
 export type FakeDriver = typeof fakeDriver;
 
 const realFetch = globalThis.fetch;
+// The app polls for its environment from import, before a test installs one. Hold that
+// first discovery until then, so it neither asks the dev server nor waits for the next poll.
+let releaseFirstDiscovery = () => {};
+const firstInstall = new Promise<void>((resolve) => (releaseFirstDiscovery = resolve));
+globalThis.fetch = (input, init) =>
+  new URL(input instanceof Request ? input.url : String(input), window.location.href).pathname ===
+  "/.well-known/t3/environment"
+    ? firstInstall.then(() => globalThis.fetch(input, init))
+    : realFetch(input, init);
 const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
   Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor)(descriptor),
 );
@@ -704,6 +725,7 @@ export function installFakeEnvironment(
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly settings?: unknown;
+    readonly scratchWorkspaceRoot?: string;
     readonly activeThreadReorder?: boolean;
     readonly guardedActiveThreadReorder?: boolean;
     readonly secondary?: SecondaryFixture;
@@ -717,6 +739,7 @@ export function installFakeEnvironment(
       options?.providers ?? [CODEX_PROVIDER],
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
       options?.settings,
+      options?.scratchWorkspaceRoot,
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
@@ -735,6 +758,10 @@ export function installFakeEnvironment(
         },
       },
     };
+  }
+  // A live config subscription follows the fixture being reinstalled.
+  for (const queue of configSubscribers) {
+    Effect.runSync(Queue.offer(queue, { version: 1, type: "snapshot", config: serverConfig() }));
   }
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
@@ -764,6 +791,7 @@ export function installFakeEnvironment(
     if (/^\/(api|oauth|\.well-known)\//.test(url.pathname)) return json({}, 404);
     return realFetch(input, init);
   };
+  releaseFirstDiscovery();
   return {
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;

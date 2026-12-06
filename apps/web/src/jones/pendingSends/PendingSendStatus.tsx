@@ -18,10 +18,10 @@ export function PendingSendStatus(props: {
   if (!entry || entry.delivery === "accepted") return null;
   const label =
     entry.delivery === "sending"
-      ? gt("Sending")
+      ? gt`Sending`
       : entry.delivery === "uncertain"
-        ? gt("Waiting for confirmation")
-        : gt("Couldn't send");
+        ? gt`Waiting for confirmation`
+        : gt`Couldn't send`;
   return (
     <div
       className="flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -37,15 +37,15 @@ export function PendingSendStatus(props: {
         <span>
           {entry.durable
             ? entry.retry
-              ? gt("Saved on this device")
-              : gt("Status saved. Retry is unavailable after reload.")
-            : gt("Kept in this window")}
+              ? gt`Saved on this device`
+              : gt`Status saved. Retry is unavailable after reload.`
+            : gt`Kept in this window`}
         </span>
       ) : null}
       {entry.retry && entry.delivery !== "sending" ? (
         <button
           type="button"
-          aria-label={gt("Retry sending this message")}
+          aria-label={gt`Retry sending this message`}
           disabled={entry.inFlight}
           className="underline"
           onClick={() => {
@@ -58,7 +58,7 @@ export function PendingSendStatus(props: {
       {entry.delivery !== "sending" && (!entry.durable || entry.delivery === "failed") ? (
         <button
           type="button"
-          aria-label={gt("Dismiss unsent message")}
+          aria-label={gt`Dismiss unsent message`}
           className="underline"
           onClick={() => pendingSends.dismiss(entry.key)}
         >

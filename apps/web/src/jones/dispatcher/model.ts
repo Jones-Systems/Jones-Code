@@ -1,4 +1,4 @@
-import { msg } from "gt-react";
+import { msg, type Msg } from "gt-react";
 import type { DispatcherSlotState, EnvironmentId } from "@t3tools/contracts";
 
 export interface DispatcherHost {
@@ -43,26 +43,26 @@ export function selectDispatcherHost(
 
 export function dispatcherPresentation(slot: DispatcherSlotState | undefined): {
   tone: "ready" | "routing" | "issue" | "unavailable";
-  label: string | null;
+  label: Msg | null;
 } {
   switch (slot?.status) {
     case "ready":
       return { tone: "ready", label: null };
     case "routing":
-      return { tone: "routing", label: msg("Routing…") };
+      return { tone: "routing", label: msg`Routing…` };
     case "unbound":
-      return { tone: "issue", label: msg("Set up") };
+      return { tone: "issue", label: msg`Set up` };
     case "needs_reset":
       return {
         tone: "issue",
         label:
           slot.issueReason === "checkout_unavailable"
-            ? msg("Needs checkout")
+            ? msg`Needs checkout`
             : slot.issueReason === "run_failed" || (!slot.issueReason && slot.modelSummary)
-              ? msg("Failure")
-              : msg("Needs reset"),
+              ? msg`Failure`
+              : msg`Needs reset`,
       };
     default:
-      return { tone: "unavailable", label: msg("Unavailable") };
+      return { tone: "unavailable", label: msg`Unavailable` };
   }
 }

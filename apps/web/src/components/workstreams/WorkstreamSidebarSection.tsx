@@ -188,10 +188,10 @@ function ThreadWindowFooter({
       aria-expanded={expanded}
       aria-label={
         expanded
-          ? gt("Show only {limit} threads in {name}", { limit, name })
+          ? gt`Show only ${{ limit }} threads in ${{ name }}`
           : showMoreCount === 1
-            ? gt("Show 1 more thread in {name}", { name })
-            : gt("Show {count} more threads in {name}", { count: showMoreCount, name })
+            ? gt`Show 1 more thread in ${{ name }}`
+            : gt`Show ${{ count: showMoreCount }} more threads in ${{ name }}`
       }
       onClick={() => setExpanded((value) => !value)}
     >
@@ -199,7 +199,7 @@ function ThreadWindowFooter({
         aria-hidden
         className={`size-2.5 shrink-0 ${expanded ? "rotate-180" : ""}`}
       />
-      {expanded ? gt("Show fewer") : gt("Show {count} more", { count: showMoreCount })}
+      {expanded ? gt`Show fewer` : gt`Show ${{ count: showMoreCount }} more`}
     </button>
   );
 }
@@ -520,7 +520,7 @@ function Group<T extends PersonalThreadRef>({
                   render={
                     <button
                       type="button"
-                      aria-label={gt("Snooze {name}", { name: item.name })}
+                      aria-label={gt`Snooze ${{ name: item.name }}`}
                       draggable={false}
                       data-workstream-header-control
                       data-snooze-open={snoozeOpen ? "" : undefined}
@@ -537,7 +537,7 @@ function Group<T extends PersonalThreadRef>({
                 >
                   <AlarmClockIcon aria-hidden="true" className="size-3.5" />
                 </MenuTrigger>
-                <MenuPopup aria-label={gt("Snooze {name}", { name: item.name })} align="end">
+                <MenuPopup aria-label={gt`Snooze ${{ name: item.name }}`} align="end">
                   {snoozeItems}
                 </MenuPopup>
               </Menu>
@@ -607,7 +607,7 @@ function Group<T extends PersonalThreadRef>({
                 <MenuItemDetail>{personalStatusFilterLabels[activeFilter]}</MenuItemDetail>
               ) : null}
             </MenuSubTrigger>
-            <MenuSubPopup aria-label={gt("Filter")}>
+            <MenuSubPopup aria-label={gt`Filter`}>
               <MenuRadioGroup value={activeFilter ?? "all"}>
                 <MenuRadioItem value="all" closeOnClick onClick={clearFilter}>
                   <span className="flex items-center gap-2">
@@ -1120,7 +1120,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
           </button>
           <Menu open={unassignedMenu.open} onOpenChange={unassignedMenu.onOpenChange}>
             <MenuPopup
-              aria-label={gt("Unassigned actions")}
+              aria-label={gt`Unassigned actions`}
               align="start"
               {...(unassignedMenu.anchor ? { anchor: unassignedMenu.anchor } : {})}
             >

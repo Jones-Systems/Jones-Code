@@ -63,7 +63,7 @@ export function useDispatcherSelection(
       }),
     });
     if (result._tag !== "Success") {
-      setError(gt("Could not save the dispatcher preference."));
+      setError(gt`Could not save the dispatcher preference.`);
       return;
     }
     if (draftKey === UNASSIGNED_ORCHESTRATOR_DRAFT) {
@@ -71,7 +71,7 @@ export function useDispatcherSelection(
       try {
         await flushComposerDrafts();
       } catch {
-        setError(gt("Dispatcher selected. Could not save the dispatcher draft."));
+        setError(gt`Dispatcher selected. Could not save the dispatcher draft.`);
         return;
       }
     }
@@ -86,7 +86,7 @@ export function useDispatcherSelection(
     setSaving(true);
     setError(null);
     await action()
-      .catch(() => setError(gt("Could not finish selecting the dispatcher. Try again.")))
+      .catch(() => setError(gt`Could not finish selecting the dispatcher. Try again.`))
       .finally(() => {
         inFlight.current = false;
         setSaving(false);
@@ -102,13 +102,13 @@ export function useDispatcherSelection(
     }
     const { environmentId } = request;
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
-      setError(gt("This environment cannot change the dispatcher right now."));
+      setError(gt`This environment cannot change the dispatcher right now.`);
       return;
     }
     if (request.kind === "create") {
       const result = await createThread({ environmentId, input: request.input });
       if (result._tag !== "Success") {
-        setError(gt("Could not confirm dispatcher creation. Retry to check the same thread."));
+        setError(gt`Could not confirm dispatcher creation. Retry to check the same thread.`);
         return;
       }
       const ref = { environmentId, threadId: request.input.threadId };
@@ -128,13 +128,13 @@ export function useDispatcherSelection(
         setPendingStage(null);
         setError(failure.message);
       } else {
-        setError(gt("The dispatcher change is unconfirmed. Retry on the same environment."));
+        setError(gt`The dispatcher change is unconfirmed. Retry on the same environment.`);
       }
       return;
     }
     const binding = result.value.binding;
     if (!binding) {
-      setError(gt("The dispatcher changed. Open the picker to check the slot."));
+      setError(gt`The dispatcher changed. Open the picker to check the slot.`);
       return;
     }
     const ref = { environmentId, threadId: binding.threadId };
@@ -146,12 +146,12 @@ export function useDispatcherSelection(
   const begin = (environmentId: EnvironmentId, prepare: (host: DispatcherHost) => Selection) =>
     run(async () => {
       if (pending.current) {
-        setError(gt("Retry the pending dispatcher change first."));
+        setError(gt`Retry the pending dispatcher change first.`);
         return;
       }
       const host = hosts.find((candidate) => candidate.environmentId === environmentId);
       if (!host?.reachable || host.supported === undefined || (host.supported && !host.slot)) {
-        setError(gt("This environment’s dispatcher is still connecting."));
+        setError(gt`This environment’s dispatcher is still connecting.`);
         return;
       }
       pending.current = prepare(host);
@@ -204,7 +204,7 @@ export function useDispatcherSelection(
             createdAt: metadata.createdAt,
             threadId: ThreadId.make(metadata.threadId),
             projectId: project.id,
-            title: gt("Dispatcher"),
+            title: gt`Dispatcher`,
             creationSource: "mobile",
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             branch: null,
@@ -228,8 +228,7 @@ export function useDispatcherSelection(
           optimistic: false,
           transform: () => ({ failoverEnvironmentIds: ids }),
         });
-        if (result._tag !== "Success")
-          setError(gt("Could not save the dispatcher failover order."));
+        if (result._tag !== "Success") setError(gt`Could not save the dispatcher failover order.`);
       }),
   };
 }

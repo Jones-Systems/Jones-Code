@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { BotIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
@@ -35,16 +35,23 @@ export function RunningAgentsPill({ summary }: { summary: RunningAgentsSummary }
   const gt = useGT();
   const known = summary.knownMachineCount > 0;
   const headline = known
-    ? gt("{count, plural, one {{count} agent running} other {{count} agents running}}", {
-        count: summary.total,
-      })
-    : gt("Running agents unavailable: no machine is connected");
+    ? gt`${plural(
+        { count: summary.total },
+        {
+          one: part`${{ count: summary.total }} agent running`,
+          other: part`${{ count: summary.total }} agents running`,
+        },
+      )}`
+    : gt`Running agents unavailable: no machine is connected`;
   const unknownNote =
     known && summary.unknownMachineCount > 0
-      ? gt(
-          "{count, plural, one {{count} machine is not connected, so its agents are not counted} other {{count} machines are not connected, so their agents are not counted}}",
+      ? gt`${plural(
           { count: summary.unknownMachineCount },
-        )
+          {
+            one: part`${{ count: summary.unknownMachineCount }} machine is not connected, so its agents are not counted`,
+            other: part`${{ count: summary.unknownMachineCount }} machines are not connected, so their agents are not counted`,
+          },
+        )}`
       : null;
   const tone = known && summary.total > 0 ? "text-info" : "text-muted-foreground/60";
   return (
@@ -95,26 +102,46 @@ function MachineDetail({ machine }: { machine: MachineRunningAgentsInput }) {
   if (counts === null) {
     return (
       <span className="shrink-0 text-muted-foreground">
-        {machine.enabled ? gt("Not connected") : gt("Connection disabled")}
+        {machine.enabled ? gt`Not connected` : gt`Connection disabled`}
       </span>
     );
   }
   const segments = [
     counts.agents > 0
-      ? gt("{count, plural, one {{count} agent} other {{count} agents}}", { count: counts.agents })
+      ? gt`${plural(
+          { count: counts.agents },
+          {
+            one: part`${{ count: counts.agents }} agent`,
+            other: part`${{ count: counts.agents }} agents`,
+          },
+        )}`
       : null,
     counts.subagents > 0
-      ? gt("{count, plural, one {{count} subagent} other {{count} subagents}}", {
-          count: counts.subagents,
-        })
+      ? gt`${plural(
+          { count: counts.subagents },
+          {
+            one: part`${{ count: counts.subagents }} subagent`,
+            other: part`${{ count: counts.subagents }} subagents`,
+          },
+        )}`
       : null,
     counts.needsInput > 0
-      ? gt("{count, plural, one {{count} needs you} other {{count} need you}}", {
-          count: counts.needsInput,
-        })
+      ? gt`${plural(
+          { count: counts.needsInput },
+          {
+            one: part`${{ count: counts.needsInput }} needs you`,
+            other: part`${{ count: counts.needsInput }} need you`,
+          },
+        )}`
       : null,
     counts.queued > 0
-      ? gt("{count, plural, one {{count} queued} other {{count} queued}}", { count: counts.queued })
+      ? gt`${plural(
+          { count: counts.queued },
+          {
+            one: part`${{ count: counts.queued }} queued`,
+            other: part`${{ count: counts.queued }} queued`,
+          },
+        )}`
       : null,
   ].filter((segment) => segment !== null);
   return (
@@ -124,7 +151,7 @@ function MachineDetail({ machine }: { machine: MachineRunningAgentsInput }) {
         runningTotal(counts) > 0 ? "text-foreground" : "text-muted-foreground",
       )}
     >
-      {segments.length === 0 ? gt("Idle", { $context: "no agents running" }) : segments.join(" · ")}
+      {segments.length === 0 ? gt({ context: "no agents running" })`Idle` : segments.join(" · ")}
     </span>
   );
 }

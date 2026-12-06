@@ -93,8 +93,8 @@ export function WorkstreamNameIconMenu({
             <>
               <MenuSeparator />
               <MenuSub>
-                <MenuSubTrigger aria-label={gt("More projects")}>
-                  <span>{gt("More projects…")}</span>
+                <MenuSubTrigger aria-label={gt`More projects`}>
+                  <span>{gt`More projects…`}</span>
                 </MenuSubTrigger>
                 <MenuSubPopup className="max-w-[min(20rem,var(--available-width))]">
                   {overflow.map((project) => (

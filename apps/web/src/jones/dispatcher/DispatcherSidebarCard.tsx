@@ -113,25 +113,23 @@ export function DispatcherSidebarCard({
     [model?.shortName ?? model?.name ?? summary.model, summary.effort].filter(Boolean).join(" ");
   const ultra = summary?.serviceTier === "ultrafast";
   const speed = ultra
-    ? gt("Ultrafast")
+    ? gt`Ultrafast`
     : summary?.serviceTier === "priority" || summary?.fastMode
-      ? gt("Fast")
+      ? gt`Fast`
       : null;
 
   async function attemptRotation(request: Rotation): Promise<ScopedThreadRef | undefined> {
     function markUnconfirmed() {
       setRetry(request);
       setError(
-        gt("Rotation on {host} is unconfirmed. Retry the same request.", {
-          host: request.hostLabel,
-        }),
+        gt`Rotation on ${{ host: request.hostLabel }} is unconfirmed. Retry the same request.`,
       );
     }
     try {
       const outcome = await rotate(request);
       if (outcome.kind === "unavailable") {
         setError(
-          gt("{host} is unavailable or cannot change its Dispatcher.", { host: request.hostLabel }),
+          gt`${{ host: request.hostLabel }} is unavailable or cannot change its Dispatcher.`,
         );
       } else if (outcome.result._tag === "Success" && outcome.result.value.binding) {
         setRetry(null);
@@ -266,7 +264,7 @@ export function DispatcherSidebarCard({
         >
           <PopoverTrigger
             render={<Button variant="ghost-muted" size="icon-sm-pill" />}
-            aria-label={gt("Start new dispatcher thread")}
+            aria-label={gt`Start new dispatcher thread`}
             disabled={!canRotate}
             onClick={healthy ? undefined : startRotation}
           >
@@ -292,7 +290,7 @@ export function DispatcherSidebarCard({
         <Popover>
           <PopoverTrigger
             render={<Button variant="ghost-muted" size="icon-xs" />}
-            aria-label={gt("Dispatcher hosts")}
+            aria-label={gt`Dispatcher hosts`}
             disabled={ordered.length === 0}
           >
             <EllipsisIcon />
@@ -323,7 +321,7 @@ export function DispatcherSidebarCard({
                     variant="ghost-muted"
                     size="icon-xs"
                     disabled={index === 0}
-                    aria-label={gt("Move {host} up", { host: item.label })}
+                    aria-label={gt`Move ${{ host: item.label }} up`}
                     onClick={() => moveHost(index, -1)}
                   >
                     <ArrowUpIcon />
@@ -332,7 +330,7 @@ export function DispatcherSidebarCard({
                     variant="ghost-muted"
                     size="icon-xs"
                     disabled={index === ordered.length - 1}
-                    aria-label={gt("Move {host} down", { host: item.label })}
+                    aria-label={gt`Move ${{ host: item.label }} down`}
                     onClick={() => moveHost(index, 1)}
                   >
                     <ArrowDownIcon />

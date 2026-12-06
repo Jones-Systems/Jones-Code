@@ -160,8 +160,8 @@ function SettlementRow({
             accessibilityRole="button"
             accessibilityLabel={
               collapsed
-                ? gt("Show remaining work for {title}", { title })
-                : gt("Hide remaining work for {title}", { title })
+                ? gt`Show remaining work for ${{ title }}`
+                : gt`Hide remaining work for ${{ title }}`
             }
             accessibilityState={{ expanded: !collapsed }}
             className={`min-h-11 min-w-11 shrink-0 items-center justify-center ${workstream ? "" : "ml-auto"}`}
@@ -196,7 +196,7 @@ function SettlementRow({
       ) : null}
       {entry.threadGone ? (
         <AppText textRole="label" className="text-foreground-muted">
-          {gt("Thread no longer available")}
+          {gt`Thread no longer available`}
         </AppText>
       ) : null}
     </View>

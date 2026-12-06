@@ -61,14 +61,14 @@ export function OrchestratorClarificationSheet(props: {
     : null;
   const error =
     status === "failed"
-      ? gt("Could not save the clarification. Your reply is still here.")
+      ? gt`Could not save the clarification. Your reply is still here.`
       : status === "too-long"
-        ? gt("This reply is too long. Shorten it and try again.")
+        ? gt`This reply is too long. Shorten it and try again.`
         : null;
   const replyNotice =
     error ??
     (props.waitReason
-      ? gt("Your reply will be saved on this device. {reason}", { reason: props.waitReason })
+      ? gt`Your reply will be saved on this device. ${{ reason: props.waitReason }}`
       : null);
 
   function close() {
@@ -89,10 +89,10 @@ export function OrchestratorClarificationSheet(props: {
         <SafeAreaView accessibilityViewIsModal className="flex-1 bg-screen">
           <View className="flex-row items-center justify-between gap-3 px-4 py-3">
             <Text accessibilityRole="header" className="min-w-0 flex-1 text-xl font-t3-semibold">
-              {gt("Clarification")}
+              {gt`Clarification`}
             </Text>
             <Button
-              label={gt("Close")}
+              label={gt`Close`}
               size="compact"
               disabled={props.structuredSubmitting}
               onPress={close}
@@ -110,13 +110,13 @@ export function OrchestratorClarificationSheet(props: {
             >
               <View className="gap-2 rounded-2xl bg-grouped-card p-4">
                 <Text accessibilityRole="header" className="font-t3-semibold">
-                  {gt("Original message")}
+                  {gt`Original message`}
                 </Text>
                 <Text selectable>{request.text}</Text>
               </View>
               <View className="gap-3">
                 <Text accessibilityRole="header" className="font-t3-semibold">
-                  {gt("Dispatcher question")}
+                  {gt`Dispatcher question`}
                 </Text>
                 {(structuredQuestions ?? request.questions).map((question) => (
                   <View key={question.id} className="gap-2">
@@ -203,8 +203,8 @@ export function OrchestratorClarificationSheet(props: {
                 {request.questionId && !props.structuredRetry ? (
                   <>
                     <AppTextInput
-                      accessibilityLabel={gt("Your reply")}
-                      placeholder={gt("Write your reply")}
+                      accessibilityLabel={gt`Your reply`}
+                      placeholder={gt`Write your reply`}
                       multiline
                       editable={props.draftsLoaded && !saving && !props.structuredSubmitting}
                       value={text}
@@ -216,7 +216,7 @@ export function OrchestratorClarificationSheet(props: {
                       <Notice message={replyNotice} tone={error ? "danger" : "default"} />
                     ) : null}
                     <Button
-                      label={gt("Send")}
+                      label={gt`Send`}
                       tone="contrast"
                       loading={saving}
                       disabled={
@@ -229,7 +229,7 @@ export function OrchestratorClarificationSheet(props: {
                   <>
                     {props.structuredRetry || !quickSelect ? (
                       <Button
-                        label={props.structuredRetry ? gt("Retry") : gt("Send")}
+                        label={props.structuredRetry ? gt`Retry` : gt`Send`}
                         tone="contrast"
                         loading={props.structuredSubmitting}
                         disabled={
@@ -242,11 +242,11 @@ export function OrchestratorClarificationSheet(props: {
                   </>
                 ) : (
                   <Text className="text-foreground-muted">
-                    {gt("This request needs to be handled in the dispatcher conversation.")}
+                    {gt`This request needs to be handled in the dispatcher conversation.`}
                   </Text>
                 )}
                 <Button
-                  label={gt("Open dispatcher")}
+                  label={gt`Open dispatcher`}
                   tone="text"
                   disabled={props.structuredSubmitting}
                   onPress={() => {

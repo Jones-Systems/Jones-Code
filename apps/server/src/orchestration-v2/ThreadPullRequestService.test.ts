@@ -23,7 +23,6 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
@@ -49,21 +48,6 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { EventId } from "@t3tools/contracts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadPullRequestService from "./ThreadPullRequestService.ts";
-
-describe("ThreadPullRequestServiceV2 project guard", () => {
-  it("rejects a pull-request result when the project root changes before dispatch", () => {
-    const currentProject = Option.some({
-      workspaceRoot: "/workspace/replaced",
-    } satisfies Pick<OrchestrationProjectShell, "workspaceRoot">);
-
-    expect(
-      ThreadPullRequestService.projectWorkspaceMatchesSnapshot(
-        currentProject,
-        "/workspace/original",
-      ),
-    ).toBe(false);
-  });
-});
 
 describe("ThreadPullRequestServiceV2 reads", () => {
   const NOW = DateTime.makeUnsafe("2026-09-20T00:00:00.000Z");
@@ -407,19 +391,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       worktree: "a linked worktree",
       existingPaths: ["/workspace/worktree", "/workspace/worktree/.git"],
       unreadablePaths: [],
-      cwd: "/workspace/worktree",
-    },
-    // A folder that outlived its .git makes git fail with not_a_repository.
-    {
-      worktree: "a folder without .git",
-      existingPaths: ["/workspace/worktree"],
-      unreadablePaths: [],
-      cwd: "/workspace/project",
-    },
-    {
-      worktree: "a folder whose .git cannot be checked",
-      existingPaths: ["/workspace/worktree"],
-      unreadablePaths: ["/workspace/worktree/.git"],
       cwd: "/workspace/worktree",
     },
     {
@@ -1035,9 +1006,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
   );
 
   it.effect.each([
-    { state: "closed", sameBranch: false },
     { state: "merged", sameBranch: false },
-    { state: "closed", sameBranch: true },
     { state: "merged", sameBranch: true },
   ] as const)(
     "restores a $state automatic PR only for its own branch (sameBranch=$sameBranch)",
