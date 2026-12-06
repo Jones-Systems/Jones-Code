@@ -48,7 +48,7 @@
         "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts",
         "apps/server/src/scheduling/Scheduler.test.ts"
       ],
-      "scope": "One-time dispatch attempts report deadline detection, serial batch wait and queue acceptance while retaining catch-up behavior. The scheduler and scheduled-task integration harnesses cover admitted scan gaps and persisted catch-up after restart."
+      "scope": "Timed dispatch attempts of every schedule type report deadline detection, dispatch-permit wait, queue acceptance, outcome and the stage a failure stopped in while retaining catch-up behavior. The scheduler and scheduled-task integration harnesses cover admitted scan gaps and persisted catch-up after restart."
     },
     {
       "id": "provider-usage-limits-mcp",
@@ -4555,6 +4555,29 @@
         "apps/server/src/provider/AgentContextBudget.test.ts"
       ],
       "scope": "MCP SEND copies the files named by authorized thread and message references, using ordinary attachment intake and send receipts. Linked peers negotiate v1 and stage a signed upload under the authenticated send key."
+    },
+    {
+      "id": "scheduled-task-timing-reliability",
+      "tests": [
+        "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
+        "apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts",
+        "apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts",
+        "apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts",
+        "apps/server/src/jones/scheduledTasks/dispatchTelemetry.test.ts",
+        "apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts",
+        "apps/server/src/jones/scheduledTasks/mcpDiagnostics.test.ts",
+        "apps/server/src/jones/scheduledTasks/queuedWake.test.ts",
+        "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "apps/server/src/jones/updates/UpdateAdmissionFence.test.ts",
+        "apps/server/src/jones/updates/UpdateAdmissionFence.webhook.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts",
+        "apps/server/src/scheduling/Scheduler.test.ts",
+        "packages/contracts/src/jones/scheduledTaskDiagnostics.test.ts",
+        "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts"
+      ],
+      "scope": "Timed scheduled tasks start on time and fail visibly. The poll scan only claims due tasks and dispatches them through a bounded, single-flight dispatcher, so one stalled task never delays another. A timed dispatch is bounded at 90 seconds with the stage it stopped in; a failure before dispatch is recorded with a retry time, and a run stuck running with no in-process owner is recovered. A timed run the update fence refuses is restored untouched and replays under its occurrence's command id, while webhook deliveries keep their durable hold. Fixed-time grace is judged when the dispatch starts. Scheduled wakes skip the worker batch cap but still honor a macOS swap hold, the scheduler reports busy sources and clock jumps, MCP summaries add run diagnostics, and the macOS desktop holds an App Nap guard while its local backend runs."
     }
   ]
 }

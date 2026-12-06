@@ -7039,6 +7039,33 @@
         "vp run --filter t3 --filter @t3tools/contracts --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-scheduled-task-timing-reliability",
+      "tests": [
+        "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
+        "apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts",
+        "apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts",
+        "apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts",
+        "apps/server/src/jones/scheduledTasks/dispatchTelemetry.test.ts",
+        "apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts",
+        "apps/server/src/jones/scheduledTasks/mcpDiagnostics.test.ts",
+        "apps/server/src/jones/scheduledTasks/queuedWake.test.ts",
+        "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "apps/server/src/jones/updates/UpdateAdmissionFence.test.ts",
+        "apps/server/src/jones/updates/UpdateAdmissionFence.webhook.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts",
+        "apps/server/src/scheduling/Scheduler.test.ts",
+        "packages/contracts/src/jones/scheduledTaskDiagnostics.test.ts",
+        "apps/desktop/src/jones/backendAppNap/backendAppNapGuard.test.ts",
+        "apps/desktop/src/backend/DesktopBackendManager.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/scheduledTasks/dueDispatch.test.ts apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts apps/server/src/jones/scheduledTasks/dispatchTelemetry.test.ts apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts apps/server/src/jones/scheduledTasks/mcpDiagnostics.test.ts apps/server/src/jones/scheduledTasks/queuedWake.test.ts apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts apps/server/src/jones/updates/UpdateAdmissionFence.test.ts apps/server/src/jones/updates/UpdateAdmissionFence.webhook.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.interval.test.ts apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts apps/server/src/scheduling/Scheduler.test.ts packages/contracts/src/jones/scheduledTaskDiagnostics.test.ts apps/desktop/src/jones/backendAppNap/backendAppNapGuard.test.ts apps/desktop/src/backend/DesktopBackendManager.test.ts",
+        "vp run --filter t3 --filter @t3tools/contracts --filter @t3tools/desktop --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

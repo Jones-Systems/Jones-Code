@@ -12,6 +12,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
 import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Net from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -47,6 +48,10 @@ import * as IdentityFixture from "../../../../scripts/jones/updates/native-fixtu
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
 import { refreshBackendPort } from "../jones/backendSupervision/backendPort.ts";
+import {
+  AppNapBlocker,
+  type PowerSaveBlockerPort,
+} from "../jones/backendAppNap/backendAppNapGuard.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
@@ -479,6 +484,61 @@ describe("DesktopBackendManager", () => {
       assert.isFalse(yield* instance.waitForReady(Duration.seconds(15)));
     }),
   );
+
+  it.effect("holds the macOS App Nap guard from backend start until it stops", () => {
+    const events: Array<string> = [];
+    const blocker: PowerSaveBlockerPort = {
+      start: (type) => {
+        events.push(`start:${type}`);
+        return 11;
+      },
+      stop: (id) => {
+        events.push(`stop:${id}`);
+      },
+      isStarted: () => true,
+    };
+    return Effect.gen(function* () {
+      const probe = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const instance = yield* makeTestInstance({
+        config: pollingConfig,
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.acquireRelease(
+              Effect.succeed(
+                makeProcess({
+                  exitCode: Deferred.await(exit),
+                  kill: () =>
+                    Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)).pipe(Effect.asVoid),
+                }),
+              ),
+              () => Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0)),
+            ),
+          ),
+        ),
+        httpClientLayer: Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Deferred.succeed(probe, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.as(HttpClientResponse.fromWeb(request, new Response("{}"))),
+            ),
+          ),
+        ),
+      });
+      assert.deepEqual(events, []);
+      yield* instance.start;
+      yield* Deferred.await(probe);
+      // The guard is held while the backend runs, before it is even ready.
+      assert.deepEqual(events, ["start:prevent-app-suspension"]);
+      yield* instance.stop();
+      assert.deepEqual(events, ["start:prevent-app-suspension", "stop:11"]);
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.provideService(AppNapBlocker, blocker),
+    );
+  });
 
   it.effect("a polled backend is ready only once its listener answers as this launch", () =>
     Effect.gen(function* () {

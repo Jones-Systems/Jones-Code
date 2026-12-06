@@ -12,7 +12,10 @@ export const readQueuedWake = Effect.fn("JonesScheduledTasks.readQueuedWake")(fu
   threadId: ThreadId,
 ) {
   const management = yield* ThreadManagementService.ThreadManagementService;
-  const { runs } = yield* management.getThreadRecords(threadId, ["runs"]);
+  // Only queued runs matter, so a long-lived task thread never loads its whole run history.
+  const { runs } = yield* management.getThreadRecords(threadId, ["runs"], {
+    runStatuses: ["queued"],
+  });
   const queued = runs.filter((run) => run.status === "queued");
   if (queued.length === 0) return null;
   const { messages } = yield* management.getThreadRecords(threadId, ["messages"], {
