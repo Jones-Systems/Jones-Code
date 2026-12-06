@@ -827,6 +827,14 @@
       "types": "./src/voice-review.ts",
       "default": "./src/voice-review.ts"
     },
+    "./state/server-config-projection": {
+      "types": "./src/state/serverConfigProjection.ts",
+      "default": "./src/state/serverConfigProjection.ts"
+    },
+    "./jones/settings-file-issues": {
+      "types": "./src/jones/settingsFileIssues.ts",
+      "default": "./src/jones/settingsFileIssues.ts"
+    },
     "./jones/remoteAdmission/controller": {
       "types": "./src/jones/remoteAdmission/controller.ts",
       "default": "./src/jones/remoteAdmission/controller.ts"
