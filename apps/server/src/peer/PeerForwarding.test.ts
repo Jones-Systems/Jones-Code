@@ -3,7 +3,20 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, managedPolicyDeniedMessage, MessageId, type OrchestrationV2Run, type OrchestrationV2ThreadShell, type SourceControlCloneRepositoryInput, ProjectId, ProviderInstanceId, type RemoteTaskSendProof, RunId, ThreadId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  managedPolicyDeniedMessage,
+  MessageId,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
+  type SourceControlCloneRepositoryInput,
+  ProjectId,
+  ProviderInstanceId,
+  type RemoteTaskSendProof,
+  RunId,
+  ThreadId,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -633,7 +646,13 @@ it.effect("a policy lock stops existing links from reading threads or probing pe
       }).pipe(
         Effect.provide(
           PeerForwarding.layer.pipe(
-            Layer.provide(Layer.mock(ThreadManagement.ThreadManagementService)({})),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(ThreadManagement.ThreadManagementService)({}),
+                // Jones forwarding looks projects up; a locked or unlinked read never reaches it.
+                Layer.mock(ProjectService.ProjectService)({}),
+              ),
+            ),
           ),
         ),
       );
