@@ -2816,19 +2816,7 @@ describe("orchestration v2 provider switching", () => {
                 (checkpoint.appRunOrdinal ?? 0) === keptOrdinal && checkpoint.status === "ready",
             );
             if (keptCheckpoint === undefined) {
-              return yield* Effect.die(
-                `Expected a checkpoint after the first turn. ${JSON.stringify({
-                  keptOrdinal,
-                  runs: beforeRollback.runs,
-                  checkpoints: beforeRollback.checkpoints.map((checkpoint) => ({
-                    ordinalWithinScope: checkpoint.ordinalWithinScope,
-                    appRunOrdinal: checkpoint.appRunOrdinal,
-                    status: checkpoint.status,
-                    scopeId: checkpoint.scopeId,
-                    runId: checkpoint.runId,
-                  })),
-                })}`,
-              );
+              return yield* Effect.die("Expected a checkpoint after the first turn.");
             }
             yield* orchestrator.dispatch({
               type: "checkpoint.rollback",
@@ -2883,28 +2871,8 @@ describe("orchestration v2 provider switching", () => {
             const delivered =
               (run3?.text ?? "") +
               (yield* encodeJson((yield* Ref.get(injectedHistory)).slice(historyBeforeRun3)));
-            const finalProjection = yield* orchestrator.getThreadProjection(threadId);
             for (const kept of scenario.delivers) {
-              assert.include(
-                delivered,
-                kept,
-                // Names what each run did, so a miss says whether the turn reached the provider.
-                `the agent's session lacks this kept turn: ${JSON.stringify({
-                  runs: finalProjection.runs.map((run) => ({
-                    ordinal: run.ordinal,
-                    status: run.status,
-                    started: run.startedAt !== null,
-                    providerThreadId: run.providerThreadId,
-                  })),
-                  providerThreads: finalProjection.providerThreads.map((thread) => ({
-                    id: thread.id,
-                    nativeId: thread.nativeThreadRef?.nativeId ?? null,
-                  })),
-                  errors: finalProjection.turnItems.flatMap((item) =>
-                    item.type === "error" ? [item.failure] : [],
-                  ),
-                })}`,
-              );
+              assert.include(delivered, kept, "the agent's session lacks this kept turn");
             }
             for (const withheld of scenario.withholds) {
               assert.notInclude(delivered, withheld, "the session holds it or it was rewound");

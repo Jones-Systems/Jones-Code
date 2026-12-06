@@ -14,13 +14,11 @@ import "~/components/ChatView";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
-import { readProjects } from "~/state/entities";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
   installFakeEnvironment,
-  requestedMethods,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
@@ -54,11 +52,9 @@ it("starting without a project moves focus to the newly mounted No project trigg
     extraProjects: [{ id: scratchProjectId, title: "scratch" }],
     scratchWorkspaceRoot: "/workspace/scratch",
   });
-  let ensureScratchCalls = 0;
-  using _scratchRpc = answerRpc(WS_METHODS.projectsEnsureScratch, () => {
-    ensureScratchCalls += 1;
-    return Effect.succeed({ projectId: scratchProjectId });
-  });
+  using _scratchRpc = answerRpc(WS_METHODS.projectsEnsureScratch, () =>
+    Effect.succeed({ projectId: scratchProjectId }),
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -78,45 +74,13 @@ it("starting without a project moves focus to the newly mounted No project trigg
 
   const startScratchButton = page.getByRole("button", { name: "or start without a project" });
   await expect.element(startScratchButton).toBeVisible();
-  const seen: string[] = [];
-  for (const type of ["keydown", "keyup", "click"] as const) {
-    window.addEventListener(type, (event) =>
-      seen.push(
-        `${type}:${event instanceof KeyboardEvent ? event.key : ""}:${event.defaultPrevented ? "prevented" : "open"}:${(event.target as HTMLElement | null)?.tagName ?? "?"}`,
-      ),
-    );
-  }
   // The draft composer claims focus as the route settles, so a key sent to a focused button can land
   // in the composer. A click activates the button whichever element holds focus.
   await userEvent.click(startScratchButton);
 
   await expect
     .element(page.getByRole("heading", { name: "What should we work on?" }), { timeout: 5_000 })
-    .toBeVisible()
-    .catch((error: unknown) => {
-      // Name what the draft route shows, so a failure here says where the start went instead of timing out.
-      console.log(
-        "DRAFT-HERO-DIAGNOSTIC",
-        JSON.stringify({
-          pathname: router.history.location.pathname,
-          ensureScratchCalls,
-          seen,
-          focused: document.activeElement?.outerHTML.slice(0, 200) ?? null,
-          rpcMethods: [...new Set(requestedMethods)],
-          projects: readProjects().map((project) => `${project.id}:${project.workspaceRoot}`),
-          sessions: Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey).map(
-            ([key, session]) => ({
-              key,
-              projectId: session.projectId,
-              envMode: session.envMode,
-              promotedTo: session.promotedTo ?? null,
-            }),
-          ),
-          text: document.body.innerText.slice(0, 1500),
-        }),
-      );
-      throw error;
-    });
+    .toBeVisible();
   await vi.waitFor(() => {
     const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
     expect(trigger?.textContent).toBe("No project");

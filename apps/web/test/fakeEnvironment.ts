@@ -609,21 +609,14 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WS_METHODS.subscribeServerConfig]: subscribeServerConfig,
 };
 
-/** Methods the app asked the fake server for, oldest first; lets a test say what never arrived. */
-export const requestedMethods: string[] = [];
-
 // Unanswered calls stay pending, like a server that has not replied yet.
 const client = new Proxy(handlers, {
-  get: (target, method: string) => {
-    requestedMethods.push(method);
-    return (
-      target[method] ??
-      (() => {
-        const rpc = WsRpcGroup.requests.get(method);
-        return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
-      })
-    );
-  },
+  get: (target, method: string) =>
+    target[method] ??
+    (() => {
+      const rpc = WsRpcGroup.requests.get(method);
+      return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
+    }),
 });
 
 const session: EnvironmentConnectionLease["session"] = {
