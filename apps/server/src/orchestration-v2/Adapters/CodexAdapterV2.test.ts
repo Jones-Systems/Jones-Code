@@ -631,7 +631,10 @@ describe("CodexAdapterV2 process spawning", () => {
           "mcp_servers.t3-code-direct": {
             url: "http://127.0.0.1:43123/mcp",
             tool_timeout_sec: 3_900,
-            http_headers: { Authorization: "Bearer secret-codex-token" },
+            http_headers: {
+              Authorization: "Bearer secret-codex-token",
+              "t3-direct-tools": "1",
+            },
             enabled_tools: ["t3_thread_wait", "delegate_task"],
             omit_tools_from: ["code_mode", "deferred"],
           },
@@ -5567,7 +5570,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             "mcp_servers.t3-code-direct": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,
-              http_headers: { Authorization: "Bearer secret-codex-token" },
+              http_headers: {
+                Authorization: "Bearer secret-codex-token",
+                "t3-direct-tools": "1",
+              },
               enabled_tools: ["t3_thread_wait", "delegate_task"],
               omit_tools_from: ["code_mode", "deferred"],
             },
@@ -6181,32 +6187,36 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ? Deferred.succeed(turnStartedHandled, undefined).pipe(Effect.asVoid)
             : Effect.void,
       );
-      const starting = yield* harness.runtime
-        .startTurn(
-          makeCodexTestTurnInput({
-            threadId: harness.threadId,
-            providerThread: harness.providerThread,
-            now: yield* DateTime.now,
-            attemptId: RunAttemptId.make("cancelled-start-attempt"),
-            text: prompt,
-          }),
-        )
-        .pipe(Effect.forkScoped);
+      const starting = yield* (
+        harness.runtime
+          .startTurn(
+            makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("cancelled-start-attempt"),
+              text: prompt,
+            }),
+          )
+          // The orchestrator tells the start that Stop committed, so the adapter owns stopping the
+          // turn Codex accepted: it interrupts it once the late start acknowledgement arrives.
+          .pipe(
+            Effect.provideService(CodexPendingStartStop, Effect.succeed(true)),
+            Effect.forkScoped,
+          )
+      );
       // Stop lands after Codex accepted turn/start but before its reply reaches T3.
       yield* Deferred.await(accepted);
       yield* Fiber.interrupt(starting);
       yield* Deferred.succeed(release, undefined);
       yield* Deferred.await(turnStartedHandled);
-      const providerTurnId = (yield* IdAllocator.IdAllocatorV2).derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
-        nativeTurnId,
-      });
-      const stopped = yield* harness.runtime
-        .interruptTurn({ providerThread: harness.providerThread, providerTurnId })
-        .pipe(Effect.exit);
-      assert.isTrue(Exit.isSuccess(stopped), "Stop must reach the turn Codex accepted");
-      yield* harness.firstTerminal;
-      assert.equal(harness.terminalEvents()[0]?.status, "interrupted");
+      yield* TestClock.adjust("1 second");
+      // The run was already stopped, so the late turn ends in the replay with no new terminal.
+      // The strict transcript holds its only turn/interrupt, so replay saw no other frame.
+      const replay = yield* Ref.get(harness.replayState);
+      assert.isNull(replay.failure);
+      assert.equal(replay.cursor, harness.replayLength, "Stop must interrupt the accepted turn");
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -11501,14 +11511,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  const rootInterruptIndex = interruptSubagentCommandTranscript.entries.findIndex(
-    (entry) => entry.type === "expect_outbound" && entry.label === "turn/interrupt/root",
+  // Jones: Stop reads the goal and interrupts the child before the root. A rollback sends none of
+  // that, so its transcript keeps only what precedes Stop.
+  const stopStartIndex = interruptSubagentCommandTranscript.entries.findIndex(
+    (entry) =>
+      entry.type === "expect_outbound" &&
+      (entry.frame as { readonly method?: unknown }).method === "thread/goal/get",
   );
   const rollbackWithRunningSubagentTranscript = () =>
     makeCodexReplayTranscript({
       scenario: "codex-rollback-running-subagent",
       entries: [
-        ...interruptSubagentCommandTranscript.entries.slice(0, rootInterruptIndex),
+        ...interruptSubagentCommandTranscript.entries.slice(0, stopStartIndex),
         {
           type: "emit_inbound",
           label: "turn/completed/root",
@@ -21431,6 +21445,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                 id: 4,
                 method: "turn/steer",
                 params: {
+                  clientUserMessageId: "late-steer",
                   expectedTurnId: nativeTurnId,
                   input: [{ type: "text", text: "Steer" }],
                   threadId: nativeThreadId,
@@ -21559,6 +21574,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                   id: 4,
                   method: "turn/steer",
                   params: {
+                    clientUserMessageId: "teardown-steer",
                     expectedTurnId: nativeTurnId,
                     input: [{ type: "text", text: "Steer" }],
                     threadId: nativeThreadId,
@@ -21940,6 +21956,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               id: 4,
               method: "turn/steer",
               params: {
+                clientUserMessageId: "steer-budget",
                 expectedTurnId: nativeTurnId,
                 input: [{ type: "text", text: "Steer" }],
                 threadId: nativeThreadId,
@@ -22018,6 +22035,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
               id: 4,
               method: "turn/steer",
               params: {
+                clientUserMessageId: "message-skill-sigil-steer",
                 expectedTurnId: nativeTurnId,
                 input: [{ type: "text", text: "then $ship it" }],
                 threadId: nativeThreadId,
@@ -28635,6 +28653,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
                       4,
                       "turn/steer",
                       {
+                        clientUserMessageId: "goal-notification-held",
                         expectedTurnId: "goal-next",
                         input: [{ type: "text", text: "PR ready" }],
                         threadId: nativeThreadId,

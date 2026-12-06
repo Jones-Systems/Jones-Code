@@ -60,10 +60,7 @@ import { ServerActivation } from "./serverActivation.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-import {
-  storageCleanupPullRequestMerged,
-  storageCleanupThreadIdle,
-} from "./storageCleanup.ts";
+import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
 import { NativeObservations } from "./jones/workspaceRetirement/NativeObservations.ts";
 import { LifecycleRegistry } from "./jones/workspaceLifecycle/RegistryCli.ts";
 import * as Result from "effect/Result";
@@ -1271,21 +1268,22 @@ it.live(
     ),
 );
 
+// Upstream removes a merged task folder here. Jones keeps every registered task folder until the
+// retirement path holds preservation and removal proof for each checkout, so a merged pull request
+// alone, with or without an unpushed tracked commit, never lets storage cleanup remove it.
 it.live.each([
   {
-    name: "removes a task folder whose thread's pull request was merged",
+    name: "keeps a task folder whose thread's pull request was merged until retirement proof",
     trackedCommit: false,
-    outcome: "removed",
   },
   {
     name: "keeps a merged task folder whose tracked checkout has an unpushed commit",
     trackedCommit: true,
-    outcome: "kept",
   },
-] as const)("$name", ({ trackedCommit, outcome }) =>
+] as const)("$name", ({ trackedCommit }) =>
   runCleanupTest(
     Effect.gen(function* () {
-      const { service, fs, repo, command, setTaskFolders, setThreads, setBranchPullRequests } =
+      const { service, fs, repo, command, setTaskFolderLookup, setThreads, setBranchPullRequests } =
         yield* cleanupFixture({
           ...DEFAULT_SERVER_SETTINGS.storageCleanup,
           worktreeOnMerge: true,
@@ -1347,7 +1345,7 @@ it.live.each([
           updatedAt: "2026-06-08T12:00:00.000Z",
         } as GitManager.GitBranchPullRequest,
       });
-      setTaskFolders(taskFolders);
+      setTaskFolderLookup((target) => taskFolders.find(target));
       setThreads([
         shell({
           branch: "task",
@@ -1361,8 +1359,11 @@ it.live.each([
 
       const report = yield* service.runNow;
 
-      expect(report.entries.find((entry) => entry.path === root)).toMatchObject({ outcome });
-      expect(yield* fs.exists(root)).toBe(outcome === "kept");
+      expect(report.entries.find((entry) => entry.path === root)).toMatchObject({
+        outcome: "kept",
+        reason: "Task folder retirement requires preservation and removal proof for every checkout",
+      });
+      expect(yield* fs.exists(root)).toBe(true);
     }),
   ),
 );
