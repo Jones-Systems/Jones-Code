@@ -386,6 +386,7 @@ function startWithMissingWorktree(
             native === undefined ? Effect.succeed(false) : native.fileSystem.exists(target),
           readDirectory: (target: string) =>
             native === undefined ? Effect.succeed([]) : native.fileSystem.readDirectory(target),
+          ...(native === undefined ? {} : { lstat: native.fileSystem.lstat }),
           realPath: (target: string) =>
             normalize(target) in realPaths
               ? Effect.succeed(realPaths[normalize(target)])
@@ -524,14 +525,21 @@ function startWithMissingWorktree(
   };
 }
 
+const conversationCheckoutName = "conversation-12345678-abcd-4abc-8def-123456789abc";
+
 effectIt.effect.each([
   { branch: "feature/restore", choices: ["conversation", "branch", "default"] },
   { branch: null, choices: ["conversation", "default"] },
   { branch: "feature/restore", failedRestore: true, choices: ["conversation", "default"] },
+  {
+    worktree: conversationCheckoutName,
+    branch: "feature/restore",
+    choices: ["conversation", "branch", "default"],
+  },
 ])("offers native recovery for a missing worktree: %j", (scenario) =>
   Effect.gen(function* () {
     const f = yield* startRecreationFixture;
-    const path = `${f.root}/managed/project/removed`;
+    const path = `${f.root}/managed/${scenario.worktree ?? "project/removed"}`;
     const harness = startWithMissingWorktree(
       path,
       {
@@ -552,6 +560,9 @@ effectIt.effect.each([
     expect(messages[0]?.text).toBe("Continue");
     expect(thread.branch).toBe(scenario.branch);
     const request = turnItems.find((item) => item.type === "user_input_request");
+    expect(turnItems).toContainEqual(
+      expect.objectContaining({ type: "error", title: "Checkout unavailable" }),
+    );
     expect(request?.questions[0]?.options.map((option) => option.value)).toEqual(scenario.choices);
     expect(runtimeRequests).toMatchObject([
       { status: "pending", responseCapability: { type: "message" } },
@@ -563,9 +574,9 @@ effectIt.effect.each([
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-effectIt.effect(
-  "a provider startup retry keeps the recovered binding and does not restore twice",
-  () =>
+effectIt.effect.each(["project/removed", conversationCheckoutName])(
+  "a provider startup retry keeps the recovered binding for %s and does not restore twice",
+  (worktree) =>
     Effect.gen(function* () {
       const f = yield* startRecreationFixture;
       const managed = `${f.root}/managed`;
@@ -573,7 +584,7 @@ effectIt.effect(
       yield* f.fs.makeDirectory(parent, { recursive: true });
       yield* nativeFixtureOperation(() => nativeGit(f.repo, ["worktree", "remove", f.checkout]));
       const harness = startWithMissingWorktree(
-        `${parent}/removed`,
+        `${managed}/${worktree}`,
         { [managed]: managed, [parent]: parent },
         {
           projectRoot: f.repo,
@@ -588,7 +599,15 @@ effectIt.effect(
         cause: { cause: "simulated inherited-background projection failure" },
       });
       const { thread, runs, runtimeRequests } = harness.projection();
-      expect(thread.worktreePath).toMatch(/recovered-/);
+      const recoveryParent = worktree === conversationCheckoutName ? `${managed}/repo` : parent;
+      expect(thread.worktreePath).toContain(`${recoveryParent}/recovered-`);
+      expect(
+        (yield* nativeFixtureOperation(() =>
+          nativeGit(thread.worktreePath!, ["branch", "--show-current"]),
+        ))
+          .toString()
+          .trim(),
+      ).toBe("feature/restore");
       expect(runtimeRequests).toMatchObject([
         {
           status: "resolved",
@@ -619,6 +638,11 @@ effectIt.effect.each([
   {
     label: "<managed>/<repo>/<branch>",
     worktreePath: `${managedWorktreesDir}/project/feature-restore`,
+    recreated: true,
+  },
+  {
+    label: "<managed>/conversation-<uuid>",
+    worktreePath: `${managedWorktreesDir}/${conversationCheckoutName}`,
     recreated: true,
   },
   {
@@ -4682,7 +4706,7 @@ for (const [reason, code] of [
         title: "Provider session failed to open",
         failure: {
           class: "provider_error",
-          message: "Failed to open provider instance codex-personal session new-provider-session.",
+          message: `A runtime safety check blocked provider startup (${code}).`,
           code,
         },
       });

@@ -157,7 +157,7 @@ export interface AttachedImage {
 }
 
 /** Native DMG attachments, read through `hdiutil info -plist`; undefined when unavailable. */
-async function readAttachedImages(): Promise<ReadonlyArray<AttachedImage> | undefined> {
+export async function readAttachedImages(): Promise<ReadonlyArray<AttachedImage> | undefined> {
   const run = (command: string, args: readonly string[], input?: string) =>
     new Promise<string>((resolve, reject) => {
       const child = NodeChildProcess.execFile(

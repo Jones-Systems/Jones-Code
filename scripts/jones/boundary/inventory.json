@@ -1611,6 +1611,7 @@
     "apps/server/src/workspace/WorkspaceSearchIndex.ts": "hook",
     "apps/server/src/workspace/restoreMissingWorktree.ts": "accepted-shared",
     "apps/server/src/workspace/workspaceLease.ts": "hook",
+    "apps/server/src/worktreesDirectory.ts": "hook",
     "apps/server/src/workstreams/ControlPlaneWorkstreamTransport.test.ts": "jones-owned",
     "apps/server/src/workstreams/ControlPlaneWorkstreamTransport.ts": "jones-owned",
     "apps/server/src/workstreams/SyntheticWorkstreamTransport.ts": "jones-owned",

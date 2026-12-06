@@ -181,6 +181,37 @@ function installPlanJournalDirectory(home: string, profile: string | undefined):
   );
 }
 
+export type PlanDocumentReading =
+  | { readonly kind: "absent" }
+  | { readonly kind: "document"; readonly document: PlanDocument }
+  | { readonly kind: "unreadable"; readonly message: string };
+
+/**
+ * Reads the plan document without taking the journal lock or creating anything. Writers replace
+ * the file atomically, so a read sees one complete revision. Used by read-only diagnostics.
+ */
+export async function readInstallPlanDocument(options: {
+  readonly home: string;
+  readonly profile: string | undefined;
+}): Promise<PlanDocumentReading> {
+  const file = NodePath.join(
+    installPlanJournalDirectory(options.home, options.profile),
+    "plan.json",
+  );
+  let value: unknown;
+  try {
+    value = await readDocument(file);
+  } catch {
+    return { kind: "unreadable", message: "The plan journal is unreadable or not private." };
+  }
+  if (value === null) return { kind: "absent" };
+  if (schemaAbove(value, 3))
+    return { kind: "unreadable", message: "A newer desktop owns this plan journal." };
+  return validDocument(value)
+    ? { kind: "document", document: value }
+    : { kind: "unreadable", message: "The plan journal is invalid." };
+}
+
 export const documentRevision = (document: PlanDocument) =>
   document.schema === 1 ? 0 : document.documentRevision;
 

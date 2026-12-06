@@ -1,6 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Fixture helpers are hashed and checked for the system interpreter.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import type * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -23,6 +27,7 @@ import {
   type InstallDoctorReport,
 } from "./installDoctorCli.ts";
 import { doctorFindings, type RetentionInspection } from "./installDoctorFindings.ts";
+import { FleetNativeReaders } from "./installDoctorFleet.ts";
 
 const sha256 = (content: string) => NodeCrypto.createHash("sha256").update(content).digest("hex");
 const helperContent = (body: string, retention = true) =>
@@ -401,5 +406,378 @@ it.layer(Layer.mergeAll(NodeServices.layer, TestConsole.layer))("install doctor 
       expect(process.exitCode).toBe(3);
       expect((yield* TestConsole.errorLines).join("\n")).toContain("run it on that Mac");
     }),
+  );
+});
+
+const FOLLOWER_TOKEN = "t3s_fleet_read_7a6b5c4d3e2f1a0b";
+const SHA40 = (char: string) => char.repeat(40);
+const fleetDescriptor = (environmentId: string, label: string) => ({
+  environmentId,
+  label,
+  platform: { os: "darwin", arch: "arm64" },
+  serverVersion: "0.1.12-preview.20261022.1",
+  capabilities: {},
+});
+const fleetStatus = (
+  environmentId: string,
+  { recoveryPolicy = true, phase = "no-new", operation = null as object | null } = {},
+) => ({
+  operationProtocol: 1,
+  environmentId,
+  enrollment: {
+    enrollmentId: "a1111111-1111-4111-8111-111111111111",
+    environmentId,
+    enabled: true,
+    continueRunningThreads: true,
+  },
+  operation,
+  update: {
+    source: "jones-actions",
+    channel: "jones-main",
+    phase,
+    capability: {
+      check: true,
+      download: true,
+      install: true,
+      operations: 1,
+      ...(recoveryPolicy ? { recoveryPolicy: 1 } : {}),
+    },
+    currentVersion: "0.1.12-preview.20261022.1",
+    installedSource: { repository: "Jones-Systems/Jones-Code", sha: SHA40("a"), tree: SHA40("b") },
+  },
+});
+
+interface FakeFollower {
+  readonly environmentId: string;
+  readonly label: string;
+  /** undefined: nothing listens at its address. */
+  readonly status?: object;
+}
+
+const serveFollower = (follower: FakeFollower) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const requests: Array<{ readonly method: string; readonly url: string }> = [];
+      const server = NodeHttp.createServer((request, response) => {
+        requests.push({ method: request.method ?? "", url: request.url ?? "" });
+        const send = (code: number, body: unknown) => {
+          response.writeHead(code, { "content-type": "application/json" });
+          response.end(JSON.stringify(body));
+        };
+        if (request.url === "/.well-known/t3/environment")
+          return send(200, fleetDescriptor(follower.environmentId, follower.label));
+        if (request.url === "/api/jones-fleet-updates" && request.method === "GET")
+          return request.headers.authorization === `Bearer ${FOLLOWER_TOKEN}`
+            ? send(200, follower.status)
+            : send(401, {});
+        send(404, {});
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const origin = `http://127.0.0.1:${(server.address() as NodeNet.AddressInfo).port}`;
+      if (follower.status === undefined)
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      return { server, origin, requests };
+    }),
+    ({ server }) =>
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            server.closeAllConnections();
+            if (!server.listening) return resolve();
+            server.close(() => resolve());
+          }),
+      ),
+  );
+
+const syntheticReaders = Effect.provideService(FleetNativeReaders, {
+  attachedImages: async () => [],
+  availableBytes: async () => 200 * 1024 ** 3,
+});
+
+const runFleet = (args: ReadonlyArray<string>) =>
+  Command.runWith(installDoctorCommand, { version: "0.0.0" })(["doctor", ...args]).pipe(
+    Effect.provideService(HostProcess.Platform, "darwin"),
+    syntheticReaders,
+  );
+
+interface PrintedFleet {
+  readonly verdict: string;
+  readonly exitCode: number;
+  readonly hosts: ReadonlyArray<{
+    readonly label: string;
+    readonly verdict: string;
+    readonly reachability: string;
+    readonly capability: { readonly status: string };
+    readonly findings: ReadonlyArray<{ readonly severity: string; readonly reason: string }>;
+  }>;
+}
+
+it.layer(Layer.mergeAll(NodeServices.layer, TestConsole.layer))("install doctor --fleet", (it) => {
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  const fleetFixture = Effect.fn(function* (
+    followers: ReadonlyArray<FakeFollower>,
+    scenario: Scenario = { doctor: { status: "clean", transactions: [] }, retention: proposal },
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fleet-doctor-" });
+    const runtime = path.join(baseDir, "runtime");
+    const updates = path.join(runtime, "jones-updates");
+    yield* fs.makeDirectory(updates, { recursive: true });
+    yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
+    const manifest = path.join(runtime, "jones-active-install.json");
+    yield* fs.writeFileString(
+      manifest,
+      JSON.stringify({
+        environmentId: "env-laptop",
+        version: "0.1.13",
+        sourceSha: SHA40("c"),
+        sourceTree: SHA40("d"),
+        profile: path.join(baseDir, "profile"),
+      }),
+      { mode: 0o600 },
+    );
+    yield* fs.chmod(manifest, 0o600);
+    const helper = helperContent(FAKE_HELPER);
+    const helperPath = path.join(updates, `activate-v1-${sha256(helper)}.py`);
+    yield* fs.writeFileString(helperPath, helper, { mode: 0o600 });
+    yield* fs.chmod(helperPath, 0o600);
+    yield* fs.writeFileString(`${helperPath}.scenario`, JSON.stringify(scenario));
+    const served = yield* Effect.forEach(followers, serveFollower);
+    const database = new NodeSqlite.DatabaseSync(path.join(baseDir, "userdata", "statev2.sqlite"));
+    database.exec(
+      "CREATE TABLE jones_peer_environment_links (environment_id TEXT PRIMARY KEY, secret_name TEXT, label TEXT, urls_json TEXT)",
+    );
+    followers.forEach((follower, index) =>
+      database
+        .prepare("INSERT INTO jones_peer_environment_links VALUES (?, ?, ?, ?)")
+        .run(
+          follower.environmentId,
+          "peer-link-x",
+          follower.label,
+          JSON.stringify([served[index]!.origin]),
+        ),
+    );
+    database.close();
+    const credentials = path.join(baseDir, "fleet-credentials.json");
+    yield* fs.writeFileString(
+      credentials,
+      JSON.stringify(Object.fromEntries(followers.map((f) => [f.environmentId, FOLLOWER_TOKEN]))),
+      { mode: 0o600 },
+    );
+    yield* fs.chmod(credentials, 0o600);
+    return { baseDir, credentials, helperPath, served };
+  });
+
+  const printedFleet = Effect.gen(function* () {
+    return JSON.parse(String((yield* TestConsole.logLines).at(-1))) as PrintedFleet;
+  });
+
+  it.effect.skipIf(!hasSystemPython)("reports GO and exits 0 when every host is healthy", () =>
+    Effect.gen(function* () {
+      const { baseDir, credentials, served } = yield* fleetFixture([
+        { environmentId: "env-mini", label: "Mini", status: fleetStatus("env-mini") },
+        { environmentId: "env-vps", label: "VPS", status: fleetStatus("env-vps") },
+      ]);
+      yield* runFleet([
+        "--base-dir",
+        baseDir,
+        "--fleet",
+        "--fleet-credentials",
+        credentials,
+        "--json",
+      ]);
+      expect(process.exitCode).toBeUndefined();
+      const report = yield* printedFleet;
+      expect(report.verdict).toBe("GO");
+      expect(report.exitCode).toBe(0);
+      expect(report.hosts.map((host) => [host.label, host.verdict, host.reachability])).toEqual([
+        ["Laptop", "GO", "local"],
+        ["Mini", "GO", "reachable"],
+        ["VPS", "GO", "reachable"],
+      ]);
+      // Followers only ever see GETs of their descriptor and fleet status.
+      for (const follower of served)
+        expect(follower.requests).toEqual([
+          { method: "GET", url: "/.well-known/t3/environment" },
+          { method: "GET", url: "/api/jones-fleet-updates" },
+        ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(!hasSystemPython)(
+    "reports a retention hold and a legacy Oct-22 follower as CLEANUP-ONLY and DEGRADED",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir, credentials } = yield* fleetFixture(
+          [
+            {
+              environmentId: "env-mini",
+              label: "Mini",
+              status: fleetStatus("env-mini", { recoveryPolicy: false }),
+            },
+            { environmentId: "env-vps", label: "VPS", status: fleetStatus("env-vps") },
+          ],
+          { doctor: { status: "clean", transactions: [] }, retention: retentionHeld },
+        );
+        yield* runFleet(["--base-dir", baseDir, "--fleet", "--fleet-credentials", credentials]);
+        expect(process.exitCode).toBeUndefined();
+        const text = String((yield* TestConsole.logLines).at(-1));
+        expect(text).toContain("Fleet install preflight: DEGRADED (exit 0)");
+        expect(text).toMatch(/Laptop\s+CLEANUP-ONLY\s+local/);
+        expect(text).toMatch(/Mini\s+DEGRADED\s+reachable\s+.*degraded-legacy-fallback/);
+        expect(text).toMatch(/VPS\s+GO\s+reachable/);
+        expect(text).not.toContain("Blocks install");
+        expect(text).toContain(
+          "Result: nothing blocks an install on any host; degraded hosts use their legacy recovery fallback; cleanup is held.",
+        );
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(!hasSystemPython)("holds with exit 2 on a blocked follower", () =>
+    Effect.gen(function* () {
+      const { baseDir, credentials } = yield* fleetFixture([
+        {
+          environmentId: "env-test",
+          label: "Test",
+          status: fleetStatus("env-test", { phase: "blocked" }),
+        },
+      ]);
+      yield* runFleet([
+        "--base-dir",
+        baseDir,
+        "--fleet",
+        "--fleet-credentials",
+        credentials,
+        "--json",
+      ]);
+      expect(process.exitCode).toBe(2);
+      const report = yield* printedFleet;
+      expect(report.verdict).toBe("HOLD");
+      expect(report.hosts[1]?.findings).toEqual([
+        expect.objectContaining({ severity: "blocks-install", reason: "update-blocked" }),
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(!hasSystemPython)(
+    "exits 3 when a follower is unreachable or no read credential is given",
+    () =>
+      Effect.gen(function* () {
+        const { baseDir, credentials } = yield* fleetFixture([
+          { environmentId: "env-vps", label: "VPS" },
+          { environmentId: "env-mini", label: "Mini", status: fleetStatus("env-mini") },
+        ]);
+        yield* runFleet([
+          "--base-dir",
+          baseDir,
+          "--fleet",
+          "--fleet-credentials",
+          credentials,
+          "--json",
+        ]);
+        expect(process.exitCode).toBe(3);
+        const report = yield* printedFleet;
+        expect(report.verdict).toBe("COULD-NOT-INSPECT");
+        expect(report.hosts.find((host) => host.label === "VPS")).toMatchObject({
+          verdict: "COULD-NOT-INSPECT",
+          reachability: "unreachable",
+        });
+
+        process.exitCode = undefined;
+        yield* runFleet(["--base-dir", baseDir, "--fleet", "--json"]);
+        expect(process.exitCode).toBe(3);
+        expect((yield* printedFleet).hosts.find((host) => host.label === "Mini")).toMatchObject({
+          reachability: "auth-unavailable",
+          capability: { status: "unknown" },
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("refuses --fleet with --fix before running anything", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { baseDir, helperPath } = yield* fleetFixture([]);
+      yield* runFleet(["--base-dir", baseDir, "--fleet", "--fix"]);
+      expect(process.exitCode).toBe(3);
+      expect((yield* TestConsole.errorLines).join("\n")).toContain(
+        "--fleet is read-only and never changes a follower, so it cannot be combined with --fix",
+      );
+      expect(yield* fs.exists(`${helperPath}.args`)).toBe(false);
+
+      process.exitCode = undefined;
+      yield* runFleet(["--base-dir", baseDir, "--export-fixture", `${baseDir}/f.json`, "--fix"]);
+      expect(process.exitCode).toBe(3);
+      expect(yield* fs.exists(`${baseDir}/f.json`)).toBe(false);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("refuses --fleet-credentials without --fleet", () =>
+    Effect.gen(function* () {
+      const { baseDir, credentials } = yield* fleetFixture([]);
+      yield* runFleet(["--base-dir", baseDir, "--fleet-credentials", credentials]);
+      expect(process.exitCode).toBe(3);
+      expect((yield* TestConsole.errorLines).join("\n")).toContain(
+        "--fleet-credentials applies only to --fleet",
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.skipIf(!hasSystemPython)(
+    "--export-fixture writes owner-only sanitized JSON without tokens, URLs, usernames or paths",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { baseDir, credentials, served } = yield* fleetFixture([
+          {
+            environmentId: "env-mini-7f3a",
+            label: "Mini",
+            status: fleetStatus("env-mini-7f3a", { recoveryPolicy: false }),
+          },
+          { environmentId: "env-vps-91c2", label: "VPS", status: fleetStatus("env-vps-91c2") },
+        ]);
+        const output = `${baseDir}/fleet-fixture.json`;
+        yield* runFleet([
+          "--base-dir",
+          baseDir,
+          "--export-fixture",
+          output,
+          "--fleet-credentials",
+          credentials,
+        ]);
+        expect(process.exitCode).toBeUndefined();
+        expect((yield* TestConsole.errorLines).join("\n")).toContain(
+          "sanitized fleet fixture written",
+        );
+        expect((NodeFS.statSync(output).mode & 0o777).toString(8)).toBe("600");
+        const text = yield* fs.readFileString(output);
+        const fixture = JSON.parse(text) as {
+          readonly sanitized: boolean;
+          readonly hosts: ReadonlyArray<{ readonly host: string; readonly verdict: string }>;
+        };
+        expect(fixture.sanitized).toBe(true);
+        expect(fixture.hosts.map((host) => [host.host, host.verdict])).toEqual([
+          ["host-laptop", "GO"],
+          ["host-mini", "DEGRADED"],
+          ["host-vps", "GO"],
+        ]);
+        for (const forbidden of [
+          FOLLOWER_TOKEN,
+          baseDir,
+          NodeOS.homedir(),
+          NodeOS.userInfo().username,
+          "127.0.0.1",
+          "http://",
+          ...served.map((follower) => follower.origin),
+          "env-mini-7f3a",
+          "env-vps-91c2",
+          "env-laptop",
+          "activate-v1-",
+        ])
+          expect(text).not.toContain(forbidden);
+      }).pipe(Effect.scoped),
   );
 });

@@ -22,6 +22,8 @@
     "apps/server/src/jones/updates/installDoctorCli.ts",
     "apps/server/src/jones/updates/installDoctorFindings.test.ts",
     "apps/server/src/jones/updates/installDoctorFindings.ts",
+    "apps/server/src/jones/updates/installDoctorFleet.test.ts",
+    "apps/server/src/jones/updates/installDoctorFleet.ts",
     "apps/server/src/jones/updates/installRecoveryCli.test.ts",
     "apps/server/src/jones/updates/installRecoveryCli.ts",
     "apps/server/src/jones/updates/installRecoveryClient.ts",

@@ -1,7 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Hashes a bounded helper file to bind it to its published name.
+// @effect-diagnostics nodeBuiltinImport:off -- Hashes a bounded helper file; the fleet preflight reads private install evidence.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { readInstallPlanDocument } from "@t3tools/shared/jones/installPlanStore";
+import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -10,12 +14,28 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/cli";
+import { FetchHttpClient } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { baseDirFlag } from "../../cli/config.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
-import { installCloseoutCommand } from "./installCloseoutCli.ts";
+import { installCloseoutCommand, readVerifiedManualInstall } from "./installCloseoutCli.ts";
+import {
+  buildFleetReport,
+  type FleetObservations,
+  FleetNativeReaders,
+  followerTargets,
+  formatFleetReport,
+  type LocalDoctorOutcome,
+  type LocalEvidence,
+  planEvidence,
+  probeFollower,
+  readFleetCredentials,
+  readLinkedEnvironments,
+  readStorage,
+  sanitizeFleetFixture,
+} from "./installDoctorFleet.ts";
 import {
   DOCTOR_NOT_INSPECTED,
   doctorExitCode,
@@ -84,6 +104,7 @@ export type InstallDoctorReport = typeof InstallDoctorReport.Type;
 const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(InstallDoctorReport));
 const decodeRetention = Schema.decodeUnknownEffect(Schema.fromJsonString(InstallRetentionReport));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeFixture = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
 
 export interface HelperCandidate {
   readonly path: string;
@@ -310,6 +331,137 @@ export const runInstallDoctor = Effect.fn("InstallDoctor.run")(function* (
   return { report, helper, retention, findings: doctorFindings(report, retention) };
 });
 
+export interface FleetDoctorInput {
+  readonly baseDir: string;
+  readonly helper: string | undefined;
+  readonly userId: number | undefined;
+  readonly python?: string;
+  /** Read-scope bearer tokens by environment ID; never printed or exported. */
+  readonly credentials: ReadonlyMap<string, string>;
+}
+
+const LAPTOP_LABEL = "Laptop";
+
+/**
+ * The read-only fleet preflight: the Laptop's own doctor (inspect mode only), its plan journal,
+ * attached DMGs and recovery storage, then every plan device and linked environment through
+ * GET-only probes. A host that cannot be read is reported, never assumed healthy.
+ */
+export const runFleetDoctor = Effect.fn("InstallDoctor.runFleet")(function* (
+  input: FleetDoctorInput,
+) {
+  const path = yield* Path.Path;
+  const readers = yield* FleetNativeReaders;
+  const home = path.resolve(input.baseDir);
+  const runtime = path.join(home, "runtime");
+  const doctor: LocalDoctorOutcome = yield* runInstallDoctor({ ...input, fix: false }).pipe(
+    Effect.map((result): LocalDoctorOutcome => ({
+      kind: "inspected",
+      findings: result.findings,
+      retention: result.retention,
+      transactions: result.report.transactions as ReadonlyArray<Record<string, unknown>>,
+    })),
+    Effect.catchTags({
+      InstallDoctorError: (error) =>
+        Effect.succeed<LocalDoctorOutcome>({ kind: "failed", reason: error.detail }),
+    }),
+  );
+  const local = yield* Effect.tryPromise({
+    try: async (): Promise<LocalEvidence> => {
+      const reading = await readVerifiedManualInstall(home);
+      const manifest = (await readPrivateJson(
+        path.join(runtime, "jones-active-install.json"),
+        1 << 20,
+      ).catch(() => null)) as Record<string, unknown> | null;
+      const databasePath =
+        typeof manifest?.databasePath === "string"
+          ? manifest.databasePath
+          : path.join(home, "userdata", "statev2.sqlite");
+      return {
+        label: LAPTOP_LABEL,
+        ...(reading.build?.environmentId === undefined
+          ? {}
+          : { environmentId: reading.build.environmentId }),
+        ...(reading.build === undefined
+          ? {}
+          : {
+              build: {
+                ...(reading.build.version === undefined ? {} : { version: reading.build.version }),
+                ...(reading.build.sourceSha === undefined
+                  ? {}
+                  : { sourceSha: reading.build.sourceSha }),
+                ...(reading.build.sourceTree === undefined
+                  ? {}
+                  : { sourceTree: reading.build.sourceTree }),
+              },
+            }),
+        doctor,
+        plan:
+          reading.profile === undefined
+            ? {
+                kind: "unlocated",
+                message:
+                  "The plan journal cannot be located without the desktop profile in the active install manifest.",
+              }
+            : await readInstallPlanDocument({ home, profile: reading.profile }),
+        images: await readers.attachedImages(),
+        runtimeRoots: [runtime, await NodeFSP.realpath(runtime).catch(() => runtime)],
+        storage: await readStorage(databasePath, readers.availableBytes),
+      };
+    },
+    catch: (cause) =>
+      new InstallDoctorError({
+        detail: `The Laptop's install evidence could not be read: ${String(cause)}`,
+      }),
+  });
+  const links = readLinkedEnvironments(path.join(home, "userdata", "statev2.sqlite"));
+  const targets = followerTargets(
+    local.plan.kind === "document" ? planEvidence(local.plan.document).devices : [],
+    links.kind === "links" ? links.links : [],
+    local.environmentId,
+  );
+  const probes = yield* Effect.forEach(
+    targets,
+    (target) =>
+      probeFollower(target, input.credentials.get(target.environmentId)).pipe(
+        Effect.map((probe) => ({ target, probe })),
+      ),
+    { concurrency: 4 },
+  ).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    // A redirect could carry the read credential to another origin.
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+  );
+  const report = buildFleetReport(
+    local,
+    probes,
+    links.kind === "unreadable" ? links.reason : undefined,
+  );
+  const observations: FleetObservations = {
+    ...(doctor.kind === "inspected"
+      ? { local: { transactions: doctor.transactions, retention: doctor.retention } }
+      : {}),
+    followers: new Map(
+      probes.flatMap(({ target, probe }) =>
+        probe.kind === "failed"
+          ? []
+          : [
+              [
+                target.environmentId,
+                probe.kind === "status"
+                  ? { descriptor: probe.descriptor, status: probe.status }
+                  : { descriptor: probe.descriptor },
+              ] as const,
+            ],
+      ),
+    ),
+  };
+  return { report, observations, home };
+});
+
+const fleetOnly = (flag: string) =>
+  new InstallDoctorError({ detail: `${flag} applies only to --fleet or --export-fixture.` });
+
 const doctor = Command.make("doctor", {
   baseDir: baseDirFlag,
   json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
@@ -325,9 +477,27 @@ const doctor = Command.make("doctor", {
     ),
     Flag.optional,
   ),
+  fleet: Flag.Boolean("fleet").pipe(
+    Flag.withDescription(
+      "Read-only preflight of the Laptop and every plan device and linked follower: build, capability, holds, plan, fences, DMGs and storage. Never changes a follower.",
+    ),
+    Flag.withDefault(false),
+  ),
+  fleetCredentials: Flag.String("fleet-credentials").pipe(
+    Flag.withDescription(
+      'Owner-only JSON file {"<environment-id>": "<token>"} of read-scope tokens issued on each follower (`t3 auth session issue --scopes orchestration:read`). Without one, follower state is reported as could-not-inspect.',
+    ),
+    Flag.optional,
+  ),
+  exportFixture: Flag.String("export-fixture").pipe(
+    Flag.withDescription(
+      "Run the fleet preflight and write a sanitized, secret-free JSON snapshot of the observed host shapes to this path for fleet rehearsal tests.",
+    ),
+    Flag.optional,
+  ),
 }).pipe(
   Command.withDescription(
-    "Classify native install transactions and install retention headlessly. Only --fix settles proven entries; holds and retention are never changed. Exit 0 nothing blocks an install (cleanup holds are still listed), 1 only fixable blockers, 2 held, 3 not inspected.",
+    "Classify native install transactions and install retention headlessly. Only --fix settles proven entries; holds and retention are never changed. --fleet adds a read-only GO/HOLD/CLEANUP-ONLY/DEGRADED preflight of every follower. Exit 0 nothing blocks an install (cleanup holds and degraded legacy hosts are still listed), 1 only fixable local blockers, 2 held, 3 not inspected.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -336,10 +506,65 @@ const doctor = Command.make("doctor", {
         return yield* new InstallDoctorError({
           detail: "The install doctor reads the macOS desktop install; run it on that Mac.",
         });
+      const exportPath = Option.getOrUndefined(flags.exportFixture);
+      const credentialsPath = Option.getOrUndefined(flags.fleetCredentials);
+      const fleet = flags.fleet || exportPath !== undefined;
+      if (fleet && flags.fix)
+        return yield* new InstallDoctorError({
+          detail:
+            "--fleet is read-only and never changes a follower, so it cannot be combined with --fix. Run `t3 jones install doctor --fix` without --fleet to settle proven Laptop entries, then rerun --fleet.",
+        });
+      if (!fleet && credentialsPath !== undefined) return yield* fleetOnly("--fleet-credentials");
       const configured = yield* Config.String("T3CODE_HOME").pipe(Config.option);
       const baseDir = yield* resolveBaseDir(
         Option.getOrUndefined(flags.baseDir) ?? Option.getOrUndefined(configured),
       );
+      if (fleet) {
+        const credentials =
+          credentialsPath === undefined
+            ? new Map<string, string>()
+            : yield* Effect.tryPromise({
+                try: () => readFleetCredentials(credentialsPath),
+                catch: (cause) =>
+                  new InstallDoctorError({
+                    detail: cause instanceof Error ? cause.message : String(cause),
+                  }),
+              });
+        const { report, observations, home } = yield* runFleetDoctor({
+          baseDir,
+          helper: Option.getOrUndefined(flags.helper),
+          userId: yield* HostProcess.UserId,
+          credentials,
+        });
+        if (exportPath !== undefined) {
+          const fs = yield* FileSystem.FileSystem;
+          const fixture = yield* Effect.try({
+            try: () =>
+              sanitizeFleetFixture(report, observations, {
+                secrets: [...credentials.values()],
+                homes: [home, NodeOS.homedir()],
+                usernames: [NodeOS.userInfo().username],
+              }),
+            catch: (cause) =>
+              new InstallDoctorError({
+                detail: cause instanceof Error ? cause.message : String(cause),
+              }),
+          });
+          const text = yield* encodeFixture(fixture).pipe(Effect.orDie);
+          yield* fs
+            .writeFileString(exportPath, `${text}\n`, { mode: 0o600 })
+            .pipe(
+              Effect.mapError(
+                () => new InstallDoctorError({ detail: `Could not write ${exportPath}.` }),
+              ),
+            );
+          yield* Console.error(`Install doctor: sanitized fleet fixture written to ${exportPath}.`);
+        }
+        yield* Console.log(
+          flags.json ? yield* encodeJson(report).pipe(Effect.orDie) : formatFleetReport(report),
+        );
+        return report.exitCode;
+      }
       const { report, helper, retention, findings } = yield* runInstallDoctor({
         baseDir,
         fix: flags.fix,

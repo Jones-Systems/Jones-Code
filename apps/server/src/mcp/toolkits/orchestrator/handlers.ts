@@ -52,12 +52,14 @@ export const handlers = {
   t3_thread_link: threadLinkHandler,
   t3_thread_handoff: threadHandoffHandler,
   t3_thread_goal: threadGoalHandler,
-  t3_thread_settle: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.settleThread(scope, input);
-    }),
+  t3_thread_settle: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.settleThread(scope, input);
+      }),
+    { allowUnattachedConversation: true },
   ),
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
