@@ -2966,13 +2966,15 @@ const make = Effect.gen(function* () {
       } finally {
         tab.capturing -= 1;
 
+        // The recording's submitted commands stay owned until answered, but one that stays
+        // unanswered past the settle window does not hold the tab: its late answer is inert.
         await settleScreencasts([
           ...[...tab.viewers].map((viewer) => viewer.resume()),
           recording && tab.recording === recording
             ? setRecordingScreencast(tab, recording, false)
             : undefined,
+          recording?.attempt.commands.drain(),
         ]);
-        if (recording) await recording.attempt.commands.drain();
       }
     });
 
@@ -2988,6 +2990,18 @@ const make = Effect.gen(function* () {
       const attempt = recording.attempt;
       attempt.phase = "stopping";
       attempt.revoke();
+      // An earlier pause or resume the session never answered means its screencast cannot be
+      // stopped in time. Discard the recording instead of holding the tab behind that answer:
+      // retire it first so a late queued restart cannot revive it, and fire its cleanup.
+      if (!(await settleScreencasts([recording.screencastParams]))) {
+        if (tab.recording === recording) tab.recording = null;
+        recordingAttempts.clear(tabKey(tab.threadId, tab.tabId), attempt);
+        fireRecordingCleanup(recording.encoder, recording.session);
+        throw new ServerBrowserPage.ServerBrowserOperationError({
+          tag: "PreviewAutomationExecutionError",
+          message: "The recording's screencast stop timed out; the recording was discarded.",
+        });
+      }
       const stoppedNative = recordingCommand(tab, attempt, recording.session, () =>
         recording.session.send("Page.stopScreencast"),
       ).then(() => {
