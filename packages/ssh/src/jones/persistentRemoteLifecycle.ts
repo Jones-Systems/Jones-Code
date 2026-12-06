@@ -12,12 +12,10 @@ export const PERSISTENT_REMOTE_ADOPTION_SCRIPT = `      # Attaching to the home'
       printf '%s\\n' "$REMOTE_PORT" >"$PORT_FILE"
       printf 'external\\n' >"$MANAGED_FILE"`;
 
-// Runs after adoption and launch-identity transfer. Requires REMOTE_PID,
-// REMOTE_PORT, REMOTE_MANAGED, ADOPTED_PID, FOREIGN_LAUNCHER, wait_ready() and
-// managed_server_running(). The enclosing launch script replaces the reuse
-// timeout. A cleared record continues to the update and home-owner waits. A
-// recorded external port is reused only through the adopted runtime record:
-// probing the port alone could answer for another OS account's server.
+// Runs after adoption and launch-identity transfer; needs REMOTE_PID, REMOTE_PORT, REMOTE_MANAGED,
+// ADOPTED_PID, FOREIGN_LAUNCHER, wait_ready() and managed_server_running(). A recorded external
+// port is reused only through the adopted runtime record; probing it alone could answer for
+// another OS account's server.
 export const PERSISTENT_REMOTE_REUSE_SCRIPT = `# A client attaches to the host owner; readiness failure never grants replacement.
 # A changed runner takes effect at the next launch, never by stopping a server.
 if [ "$REMOTE_MANAGED" = "external" ]; then

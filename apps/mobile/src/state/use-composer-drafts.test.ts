@@ -11,7 +11,6 @@ import {
   type ConnectionCatalogEntry,
 } from "@t3tools/client-runtime/connection";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
 import {
   applyShellStreamEvent,
@@ -250,12 +249,8 @@ import type { DraftComposerAttachment } from "../lib/composerImages";
 import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
 import { preserveCloudDraftsAndRemoveEnvironments } from "../features/cloud/cloud-drafts";
 import { scopedThreadKey } from "../lib/scopedEntities";
-import {
-  collectComposerContextReferences,
-  formatComposerContextReference,
-} from "@t3tools/shared/composerContextReferences";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 import { appAtomRegistry } from "./atom-registry";
-import { startComposerDraftOperation } from "./composerDraftOperations";
 import { questionAttachmentDraftKey } from "./question-attachments";
 import {
   moveQuestionAttachmentsToThread,

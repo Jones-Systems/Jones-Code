@@ -18420,30 +18420,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
 
     // Settling reads only the stopped attempt's nodes and messages, not the whole thread's.
-    const settleInterruptedTurn = (
+    const settleInterruptedTurn = Effect.fn("Orchestrator.settleInterruptedTurn")(function* (
       turn: OrchestrationV2ProviderTurn,
       waitingEvidence?: WaitingRunStopEvidence,
-    ) =>
-      Effect.gen(function* () {
-        const settlementRun = projection.attempts.find(
-          (candidate) => candidate.id === turn.runAttemptId,
-        );
-        if (settlementRun === undefined) return;
-        const settlement = yield* loadProjectionForCommand(command, ["nodes", "messages"], {
-          nodeRunId: settlementRun.runId,
-          messageRunIds: [settlementRun.runId],
-          omitSettledLeafNodes: true,
-        });
-        yield* settleInterruptedRun({
-          command,
-          projection: { ...projection, nodes: settlement.nodes, messages: settlement.messages },
-          providerTurn: turn,
-          events,
-          effects,
-          now,
-          ...(waitingEvidence === undefined ? {} : { waitingEvidence }),
-        });
+    ) {
+      const settlementRun = projection.attempts.find(
+        (candidate) => candidate.id === turn.runAttemptId,
+      );
+      if (settlementRun === undefined) return;
+      const settlement = yield* loadProjectionForCommand(command, ["nodes", "messages"], {
+        nodeRunId: settlementRun.runId,
+        messageRunIds: [settlementRun.runId],
+        omitSettledLeafNodes: true,
       });
+      yield* settleInterruptedRun({
+        command,
+        projection: { ...projection, nodes: settlement.nodes, messages: settlement.messages },
+        providerTurn: turn,
+        events,
+        effects,
+        now,
+        ...(waitingEvidence === undefined ? {} : { waitingEvidence }),
+      });
+    });
 
     const emitEvent = emit(events, command);
     const interruptRequestItem: OrchestrationV2TurnItem = {

@@ -198,7 +198,6 @@ import {
   buildQueuedThreadCreationStartTurnInput,
   completeQueuedMessageDelivery,
   prepareQueuedMessageAttachments,
-  recoverEditedCreationAfterDelivery,
   restoreRejectedQueuedMessage,
 } from "./threadOutboxDelivery";
 

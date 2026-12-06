@@ -877,8 +877,8 @@ it.effect.each([
           );
           assert.isEmpty(sends);
         }
-        // A Stop before provider start queues a capture of each stopped run's files (upstream
-        // #49276). The worker runs those before the recovered start, which runs once.
+        // A Stop before provider start queues a capture of each stopped run's files. The worker
+        // runs those before the recovered start, which runs once.
         const sqlPending = yield* SqlClient.SqlClient;
         const [pendingCaptures] = yield* sqlPending<{ captures: number }>`
           SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox
@@ -1199,9 +1199,9 @@ it.effect.each([
             ),
           ),
         );
-        // A Stop before provider start queues a capture of the stopped child run's files
-        // (upstream #49276). The worker runs it ahead of the stale candidate, which must not run.
-        // The parent's own capture waits behind its parked Stop.
+        // A Stop before provider start queues a capture of the stopped child run's files. The
+        // worker runs it ahead of the stale candidate, which must not run. The parent's own
+        // capture waits behind its parked Stop.
         const sqlCaptures = yield* SqlClient.SqlClient;
         const [childCaptures] = yield* sqlCaptures<{ captures: number }>`
           SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox

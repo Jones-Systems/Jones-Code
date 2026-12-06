@@ -1,4 +1,4 @@
-import { registerHooks } from "node:module";
+import * as NodeModule from "node:module";
 
 // formatBytes reads the app's formatting locale from the web i18n runtime, whose imports reach
 // the browser settings store and cannot load on plain Node. These suites run without installed
@@ -7,7 +7,7 @@ import { registerHooks } from "node:module";
 export const getFormattingLocale = () => "en-US";
 
 export function pinStandaloneFormattingLocale() {
-  registerHooks({
+  NodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
         specifier === "../i18n/runtime" &&

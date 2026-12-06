@@ -83,7 +83,9 @@ const make = Effect.gen(function* () {
     readonly binaryPath: string;
     readonly environment: Record<string, string>;
   }) => {
-    if (persistence === undefined) return Effect.succeed<string | undefined>(undefined);
+    // This repository's pinned Effect language service reads `Effect.succeed(undefined)` as
+    // `Effect.void`, which would change the returned type to void.
+    if (persistence === undefined) return Effect.sync((): string | undefined => undefined);
     const canonical = JSON.stringify([
       key.binaryPath,
       Object.entries(key.environment).sort(([a], [b]) => a.localeCompare(b)),

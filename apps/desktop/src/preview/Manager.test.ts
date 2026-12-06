@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
+import * as FiberSet from "effect/FiberSet";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
@@ -598,7 +599,7 @@ describe("PreviewManager", () => {
         yield* fs.writeFileString(sources[1]!, "second download");
         const checked = yield* Deferred.make<void>();
         const finished = makeChangeSignal();
-        const runForkDownload = Effect.runForkWith(yield* Effect.context<never>());
+        const runForkDownload = yield* FiberSet.makeRuntime();
         let probes = 0;
         let completions = 0;
         using _reveal = vi.spyOn(shell, "showItemInFolder").mockImplementation(() => {
