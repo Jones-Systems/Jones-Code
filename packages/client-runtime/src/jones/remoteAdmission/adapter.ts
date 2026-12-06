@@ -1,5 +1,5 @@
 import type * as Wire from "@t3tools/contracts/jones/remoteAdmissionReview";
-import type { Access, Item, ReviewClient } from "./controller.ts";
+import { itemHomeView, type Access, type Item, type ReviewClient } from "./controller.ts";
 
 export interface ReviewTransport {
   capabilities(): Promise<Wire.RemoteAdmissionReviewCapabilities>;
@@ -21,13 +21,27 @@ export interface ReviewTransport {
     signal?: AbortSignal,
   ): Promise<Wire.RemoteAdmissionChanges>;
 }
+/**
+ * A non-launch request reports its classified dispatch result; an older receiver reports none,
+ * which stays `null` ("dispatch recorded") rather than being read as success.
+ */
+const dispatchOutcome = (dispatch: Wire.RemoteAdmissionDispatchResult): Item["outcome"] =>
+  dispatch.outcome === "success"
+    ? "succeeded"
+    : dispatch.outcome === "failure"
+      ? "failed"
+      : "unknown";
+
 function reviewItem(item: Wire.RemoteAdmissionReviewItem): Item {
   const x = item.extension;
   const result = x.recoveredResult?.result ?? x.result;
+  const dispatch = x.dispatch ?? null;
   return {
     record: item.record,
     launchResult: result,
     originalLaunchResult: x.result,
+    dispatchResult: dispatch,
+    launchDiagnosis: x.launchDiagnosis ?? null,
     attempt: x.recoveredResult
       ? `recovered:${x.recoveredResult.revision}`
       : (x.attemptId ?? "original"),
@@ -38,13 +52,18 @@ function reviewItem(item: Wire.RemoteAdmissionReviewItem): Item {
       ? result.outcome === "refused"
         ? "failed"
         : result.outcome
-      : ["approved", "passed", "dispatching"].includes(item.record.status)
-        ? "awaiting"
-        : null,
+      : dispatch
+        ? dispatchOutcome(dispatch)
+        : ["approved", "passed", "dispatching"].includes(item.record.status)
+          ? "awaiting"
+          : null,
     availability: result?.stages.availability ?? "unknown",
     threadId: result?.threadId ?? item.record.envelope.target.threadId ?? null,
     messageStage: result ? `Initial message ${result.stages.initialMessage}` : null,
-    reason: result?.reasonCode ?? x.blocked?.reason ?? x.grantUnavailableReason,
+    // A grant-eligibility reason such as `operation_not_covered` describes the Access offer, not
+    // this request's outcome, so it never becomes the displayed outcome reason.
+    reason:
+      result?.reasonCode ?? dispatch?.message ?? dispatch?.reasonCode ?? x.blocked?.reason ?? null,
     canRetry: x.retryEligible,
     canRecheck: x.recheckEligible,
   };
@@ -132,12 +151,21 @@ export function createCanonicalReviewClient(transport: ReviewTransport): ReviewC
           );
           return { item: reviewItem(await transport.item({ id: input.input.id })) };
         }
-        if (input.action === "recheck")
-          return {
-            item: reviewItem(
-              (await transport.recheck({ id: input.id, bindingDigest: input.bindingDigest })).item,
-            ),
-          };
+        if (input.action === "recheck") {
+          const rechecked = await transport.recheck({
+            id: input.id,
+            bindingDigest: input.bindingDigest,
+          });
+          const refreshed = reviewItem(rechecked.item);
+          const diagnosis = rechecked.diagnosis ?? refreshed.launchDiagnosis ?? null;
+          // An inconclusive recheck is a normal answer: it records nothing and explains why. A
+          // settled non-launch request also reports no recovered launch result, so only a
+          // diagnosis, or a request that is still unresolved, marks the answer inconclusive.
+          return rechecked.recoveredResult === null &&
+            (diagnosis !== null || itemHomeView(refreshed) === "unresolved")
+            ? { item: refreshed, inconclusiveRecheck: { diagnosis } }
+            : { item: refreshed };
+        }
         if (input.action === "retry") {
           await transport.retry({
             id: input.id,
