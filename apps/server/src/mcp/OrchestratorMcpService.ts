@@ -141,6 +141,7 @@ import {
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
   SECRET_REQUEST_UNSAVED_NOTE,
+  scheduledTaskOverdueMs,
 } from "@t3tools/contracts";
 import {
   getProviderOptionCurrentValue,
@@ -403,7 +404,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): OrchestratorMcpScheduledTask {
+function scheduledTaskSummary(
+  task: ScheduledTask,
+  mayRun: boolean,
+  nowMs: number,
+): OrchestratorMcpScheduledTask {
+  const overdueMs = scheduledTaskOverdueMs(task, nowMs);
   return {
     scheduledTaskId: task.id,
     title: task.title,
@@ -417,6 +423,10 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
+    lastRunAt: task.lastRunAt,
+    lastRunError: task.lastRunError,
+    runCount: task.runCount,
+    ...(overdueMs === undefined ? {} : { overdueMs }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2883,6 +2893,7 @@ const make = Effect.gen(function* () {
         live &&
           Option.isSome(modes) &&
           modes.value.every((mode) => withinLimits(caller.limits, mode)),
+        yield* Clock.currentTimeMillis,
       );
     },
   );
@@ -3018,6 +3029,7 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not list scheduled tasks: ${error.message}`),
             ),
           );
+        const nowMs = yield* Clock.currentTimeMillis;
         return {
           tasks: tasks
             .filter(
@@ -3025,7 +3037,7 @@ const make = Effect.gen(function* () {
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
-            .map((task) => scheduledTaskSummary(task, false)),
+            .map((task) => scheduledTaskSummary(task, false, nowMs)),
         };
       },
     ),
@@ -3085,7 +3097,7 @@ const make = Effect.gen(function* () {
           const task = yield* scheduledTasks
             .setModelSelection(existing, selection)
             .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
-          return scheduledTaskSummary(task, false);
+          return scheduledTaskSummary(task, false, yield* Clock.currentTimeMillis);
         }
         if (
           input.bindToCurrentThread === true &&
@@ -3157,7 +3169,7 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
             ),
           );
-        return scheduledTaskSummary(task, false);
+        return scheduledTaskSummary(task, false, yield* Clock.currentTimeMillis);
       },
     ),
     deleteScheduledTask: Effect.fn("OrchestratorMcpService.deleteScheduledTask")(

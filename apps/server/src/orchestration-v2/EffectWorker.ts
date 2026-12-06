@@ -1716,12 +1716,16 @@ export const layerWithOptions = (
                     effect,
                     projectionStore,
                   );
-                  if (classification.kind === "check" && classification.lane === "worker_launch") {
+                  if (
+                    classification.kind === "check" &&
+                    (classification.lane === "worker_launch" ||
+                      classification.lane === "scheduled_wake")
+                  ) {
                     const decision = yield* hostAdmission.tryAdmit({
                       key: classification.key,
                       threadId: effect.threadId,
                       runId: classification.runId,
-                      lane: "worker_launch",
+                      lane: classification.lane,
                       trackInFlight: true,
                       maxConcurrentWorkerStarts,
                     });
