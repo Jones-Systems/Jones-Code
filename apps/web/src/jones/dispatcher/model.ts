@@ -43,7 +43,7 @@ export function selectDispatcherHost(
 
 export function dispatcherPresentation(slot: DispatcherSlotState | undefined): {
   tone: "ready" | "routing" | "issue" | "unavailable";
-  label: Msg | null;
+  label: string | Msg | null;
 } {
   switch (slot?.status) {
     case "ready":
