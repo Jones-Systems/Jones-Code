@@ -44,6 +44,7 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { WorkstreamCreateForm } from "./workstreams/WorkstreamSidebarSection";
+import { DispatcherSidebarCard } from "../jones/dispatcher/DispatcherSidebarCard";
 import {
   dropPinnedThreadOnWorkstream,
   isWorkstreamDropLane,
@@ -4516,6 +4517,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onDraftContextMenu={handleDraftContextMenu}
                             />
                           ) : null;
+                        const dispatcherCard = (
+                          <DispatcherSidebarCard
+                            activeThread={routeThreadRef}
+                            onOpenThread={navigateToThread}
+                          />
+                        );
                         const items: ReactNode[] = [
                           workstreamsEnabled ? (
                             <li key="native-workstream-groups" className="list-none">
@@ -4526,6 +4533,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 nameIconProjects={nameIconProjects}
                                 newThreadAction={newWorkstreamThreadAction}
                                 drafts={drafts}
+                                afterHeader={dispatcherCard}
                                 externalDropRef={workstreamExternalDropRef}
                                 readDragSelection={readDragSelection}
                                 unpinSelectionThread={unpinWorkstreamSelectionThread}
@@ -4574,7 +4582,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
                             continue;
                           }
-                          if (item.marker === "active-placeholder" && workstreamsEnabled) continue;
+                          if (item.marker === "active-placeholder") {
+                            if (workstreamsEnabled) continue;
+                            items.push(
+                              <li key="dispatcher" className="list-none">
+                                {dispatcherCard}
+                              </li>,
+                            );
+                          }
                           if (projectFolders !== null && item.marker === "active-placeholder") {
                             for (const folder of projectFolders) {
                               items.push(

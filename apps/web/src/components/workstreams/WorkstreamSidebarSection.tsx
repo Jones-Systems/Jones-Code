@@ -739,6 +739,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   nameIconProjects = [],
   newThreadAction,
   drafts,
+  afterHeader,
   renderMembers,
   onOpenHistoryThread,
   summaries,
@@ -754,6 +755,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
+  afterHeader?: ReactNode;
   dropTargetId?: string | null | undefined;
   snoozedIds?: ReadonlySet<string>;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
@@ -1073,6 +1075,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
           controlsId={namedGroupsId}
         />
       ) : null}
+      {afterHeader}
       {drafts ? (
         <ul role="presentation" className="flex flex-col gap-px">
           {drafts}
