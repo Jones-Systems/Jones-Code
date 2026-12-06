@@ -1,13 +1,24 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderInstanceId, type ProviderAuthState } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+  type OrchestrationV2ProviderSession,
+  type ProviderAuthState,
+} from "@t3tools/contracts";
+import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -15,6 +26,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderAuthService from "../../provider/ProviderAuthService.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
+import { makeProviderSessionClosures } from "./providerSessionClosures.ts";
 
 const providerA = ProviderInstanceId.make("provider-a");
 const providerB = ProviderInstanceId.make("provider-b");
@@ -22,9 +34,17 @@ const sharedPeer = ProviderInstanceId.make("shared-peer");
 const owner = "test-client";
 type Controller = ProviderAuthService.ProviderAuthController;
 
-function makeService(controllers: ReadonlyArray<readonly [ProviderInstanceId, Controller]>) {
+const threadId = ThreadId.make("sign-out-thread");
+
+function makeService(
+  controllers: ReadonlyArray<readonly [ProviderInstanceId, Controller]>,
+  session?: {
+    record: OrchestrationV2ProviderSession;
+    release: ProviderSessionManager.ProviderSessionManagerV2["Service"]["release"];
+  },
+) {
   const driverKind = ProviderDriverKind.make("test");
-  const instances = controllers.map(([instanceId, auth]): ProviderInstance => ({
+  const makeInstance = (instanceId: ProviderInstanceId, auth: Controller): ProviderInstance => ({
     instanceId,
     auth,
     driverKind,
@@ -40,9 +60,10 @@ function makeService(controllers: ReadonlyArray<readonly [ProviderInstanceId, Co
     get textGeneration(): never {
       throw new Error("No provider text generation is required");
     },
-  }));
+  });
+  const instances = controllers.map(([instanceId, auth]) => makeInstance(instanceId, auth));
   const lookup = (id: ProviderInstanceId) => instances.find(({ instanceId }) => instanceId === id);
-  return ProviderAuthService.makeProviderAuthService.pipe(
+  const service = ProviderAuthService.makeProviderAuthService.pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
@@ -51,11 +72,24 @@ function makeService(controllers: ReadonlyArray<readonly [ProviderInstanceId, Co
           listInstances: Effect.succeed(instances),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getRecoveryThreadIds: () => Effect.succeed([]),
+          getRecoveryThreadIds: () => Effect.succeed(session ? [threadId] : []),
+          getThreadRecords: () =>
+            Effect.succeed({ providerSessions: session ? [session.record] : [] } as never),
         }),
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+          ...(session ? { release: session.release } : {}),
+        }),
       ),
     ),
+  );
+  return service.pipe(
+    Effect.map((service) => ({
+      service,
+      replaceAuth: (instanceId: ProviderInstanceId, auth: Controller) => {
+        const index = instances.findIndex((instance) => instance.instanceId === instanceId);
+        instances[index] = makeInstance(instanceId, auth);
+      },
+    })),
   );
 }
 
@@ -89,7 +123,7 @@ it.effect(
       const release = yield* Deferred.make<void>();
       const binding = { owner: "provider", key: "shared" } as const;
       const a = stubController(providerA, binding);
-      const service = yield* makeService([
+      const { service } = yield* makeService([
         [
           providerA,
           {
@@ -157,7 +191,7 @@ it.effect.each(["auth fiber", "owned scope"] as const)(
           if (!pending) Deferred.doneUnsafe(reopened, Effect.void);
         },
       });
-      const service = yield* makeService([[providerA, controller]]);
+      const { service } = yield* makeService([[providerA, controller]]);
       if (stuck === "auth fiber") {
         yield* service.start({ instanceId: providerA }, owner);
         yield* Deferred.await(admitted);
@@ -194,4 +228,105 @@ it.effect.each(["auth fiber", "owned scope"] as const)(
       assert.equal((yield* service.logout({ instanceId: providerA })).phase, "idle");
       assert.equal(nativeLogoutCalls, 1);
     }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("sign-out waits past the session manager's 30-second close budget", () =>
+  Effect.gen(function* () {
+    const sessionScope = yield* Scope.make();
+    const closing = yield* Deferred.make<void>();
+    const finishClose = yield* Deferred.make<void>();
+    const closures = makeProviderSessionClosures(Effect.void);
+    const now = yield* DateTime.now;
+    const id = ProviderSessionId.make("closing-session");
+    let nativeLogoutCalls = 0;
+    const controller = yield* ProviderAuthFlow.make({
+      instanceId: providerA,
+      credentialBinding: { owner: "provider", key: "acp:test-agent" },
+      methods: Effect.succeed([]),
+      authenticate: () => Effect.void,
+      logout: Effect.sync(() => {
+        nativeLogoutCalls++;
+      }),
+    });
+    yield* controller.withAccess!(
+      Effect.addFinalizer(() =>
+        Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(finishClose))),
+      ),
+    ).pipe(Effect.provideService(Scope.Scope, sessionScope));
+    const { service } = yield* makeService([[providerA, controller]], {
+      record: {
+        id,
+        driver: ProviderDriverKind.make("test"),
+        providerInstanceId: providerA,
+        status: "ready",
+        cwd: "/workspace",
+        model: null,
+        capabilities: AcpProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+      release: ({ providerSessionId, reason, awaitRetirement }) =>
+        closures
+          .closeWithin(
+            sessionScope,
+            Scope.close(sessionScope, Exit.void),
+            { providerSessionId, reason },
+            awaitRetirement,
+          )
+          .pipe(Effect.asVoid),
+    });
+
+    const signOut = yield* service.logout({ instanceId: providerA }).pipe(Effect.forkChild);
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(closing);
+      yield* TestClock.adjust("30 seconds");
+      assert.isUndefined(signOut.pollUnsafe());
+      assert.equal(nativeLogoutCalls, 0);
+    }).pipe(Effect.ensuring(Deferred.succeed(finishClose, undefined)));
+    assert.equal((yield* Fiber.join(signOut)).phase, "idle");
+    assert.equal(nativeLogoutCalls, 1);
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("timed-out native sign-out fences the original binding across controller rebuilds", () =>
+  Effect.gen(function* () {
+    const controllerScope = yield* Scope.make();
+    const enteredLogout = yield* Deferred.make<void>();
+    const finishLogout = yield* Deferred.make<void>();
+    const binding = { owner: "provider", key: "acp:test-agent" } as const;
+    const controller = yield* ProviderAuthFlow.make({
+      instanceId: providerA,
+      credentialBinding: binding,
+      methods: Effect.succeed([]),
+      authenticate: () => Effect.void,
+      logout: Deferred.succeed(enteredLogout, undefined).pipe(
+        Effect.andThen(Deferred.await(finishLogout)),
+      ),
+    }).pipe(Effect.provideService(Scope.Scope, controllerScope));
+    const { service, replaceAuth } = yield* makeService([
+      [providerA, controller],
+      [sharedPeer, stubController(sharedPeer, binding)],
+    ]);
+    const signOut = yield* service
+      .logout({ instanceId: providerA })
+      .pipe(Effect.flip, Effect.forkChild);
+    yield* Effect.gen(function* () {
+      yield* Deferred.await(enteredLogout);
+      yield* TestClock.adjust("75 seconds");
+      assert.include((yield* Fiber.join(signOut)).detail, "Sign-out timed out");
+
+      const startPeer = service.start({ instanceId: sharedPeer }, owner);
+      assert.include((yield* Effect.flip(startPeer)).detail, "shared sign-in");
+      replaceAuth(providerA, stubController(providerA, { ...binding, key: "acp:replacement" }));
+      yield* Scope.close(controllerScope, Exit.void);
+      assert.include((yield* Effect.flip(startPeer)).detail, "shared sign-in");
+      const sameInstance = yield* Effect.flip(service.start({ instanceId: providerA }, owner));
+      assert.include(sameInstance.detail, "cleanup is still in progress");
+    }).pipe(Effect.ensuring(Deferred.succeed(finishLogout, undefined)));
+
+    yield* TestClock.adjust(0);
+    assert.equal((yield* service.start({ instanceId: sharedPeer }, owner)).phase, "starting");
+    assert.equal((yield* service.start({ instanceId: providerA }, owner)).phase, "starting");
+  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );

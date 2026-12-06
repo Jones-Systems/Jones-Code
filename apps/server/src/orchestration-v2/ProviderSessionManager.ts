@@ -1,4 +1,5 @@
 import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.ts";
+import { makeProviderSessionClosures } from "../jones/provider/providerSessionClosures.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as DecisionSnapshotAccess from "../jones/mcp/decisionSnapshot/access.ts";
@@ -165,8 +166,6 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // Releasing a provider without native resume forces a portable conversation on return.
 const NO_NATIVE_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
-// Jones: the shared shutdown budget derives the server child grace from this bound.
-const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = PROVIDER_SCOPE_CLOSE_TIMEOUT_MS;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 export const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
 
@@ -413,6 +412,8 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
     readonly detail?: string;
+    /** The caller owns a deadline and must prove the original scope finished closing. */
+    readonly awaitRetirement?: boolean;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly detach: (input: {
     readonly providerSessionId: ProviderSessionId;
@@ -1515,7 +1516,6 @@ export const layerWithOptions = (
             );
 
       const drainingRuntimes = new WeakSet<ProviderAdapterV2SessionRuntime>();
-      const scopeClosures = new WeakMap<Scope.Closeable, Deferred.Deferred<Exit.Exit<void>>>();
       const subscriberReleaseCleanup = new WeakMap<
         Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
         Effect.Effect<void>
@@ -2370,62 +2370,35 @@ export const layerWithOptions = (
 
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
+      const scopeClosures = makeProviderSessionClosures(dutyRelease.retry);
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
         scope: Scope.Closeable,
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
+        awaitRetirement?: boolean,
       ) {
         const owner = lifecycleOwners.get(scope);
         if (owner !== undefined) owner.active = false;
-        const closeCompletion = yield* Effect.uninterruptible(
-          Effect.gen(function* () {
-            const existing = scopeClosures.get(scope);
-            if (existing !== undefined) return existing;
-            const completion = Deferred.makeUnsafe<Exit.Exit<void>>();
+        return yield* scopeClosures.closeWithin(
+          scope,
+          Effect.suspend(() => {
             const closed = scope === sessionScopes ? [...workspaceDuties.keys()] : [scope];
             const ownedHandles = closed.filter((owned) => workspaceDuties.has(owned));
-            scopeClosures.set(scope, completion);
-            yield* Scope.close(scope, Exit.void).pipe(
+            return Scope.close(scope, Exit.void).pipe(
               Effect.tap(() => retirements.completeScope(scope)),
               // Late successful native completion drains the captured handles only.
               Effect.tap(() => dutyRelease.drained(ownedHandles)),
-              Effect.exit,
-              Effect.flatMap((exit) => Deferred.succeed(completion, exit)),
-              Effect.forkDetach({ startImmediately: true }),
             );
-            return completion;
           }),
+          annotations,
+          awaitRetirement,
         );
-        yield* dutyRelease.retry;
-        const closeExit = yield* Deferred.await(closeCompletion).pipe(
-          Effect.timeoutOption(RELEASE_SCOPE_CLOSE_TIMEOUT_MS),
-        );
-        if (Option.isNone(closeExit)) {
-          yield* Effect.logWarning("orchestration-v2.provider-session-scope-close-timeout", {
-            ...annotations,
-            timeoutMs: RELEASE_SCOPE_CLOSE_TIMEOUT_MS,
-          });
-          yield* Deferred.await(closeCompletion).pipe(
-            Effect.flatMap((exit) =>
-              Exit.isFailure(exit)
-                ? Effect.logWarning("orchestration-v2.provider-session-scope-close-failed", {
-                    ...annotations,
-                    cause: exit.cause,
-                  })
-                : Effect.logInfo(
-                    "orchestration-v2.provider-session-scope-close-completed-late",
-                    annotations,
-                  ),
-            ),
-            Effect.forkDetach,
-          );
-        }
-        return closeExit;
       });
 
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
+        readonly awaitRetirement?: boolean;
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
@@ -2444,17 +2417,20 @@ export const layerWithOptions = (
           }),
           ([entry, releasedAt]) =>
             Effect.gen(function* () {
-              // Jones: a release that finds no live entry still waits, within the
-              // shared scope-close budget, for a pending session or opening retirement.
+              // A concurrent release can find a session or opening retirement in progress.
               if (Option.isNone(entry)) {
                 const pending =
                   retirements.find(input.providerSessionId, undefined, "session") ??
                   retirements.find(input.providerSessionId, undefined, "opening");
-                if (pending !== undefined)
+                if (pending !== undefined) {
+                  if (input.awaitRetirement) {
+                    return yield* scopeClosures.awaitClosed(pending.scope);
+                  }
                   yield* Deferred.await(pending.completion).pipe(
                     Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS),
                     Effect.asVoid,
                   );
+                }
                 return;
               }
               return yield* Option.match(entry, {
@@ -2497,10 +2473,11 @@ export const layerWithOptions = (
                         input.reason === "runtime_error" && input.eventStreamCause !== undefined,
                       );
                     }
-                    const closeExit = yield* closeScopeWithin(entry.scope, {
-                      providerSessionId: input.providerSessionId,
-                      reason: input.reason,
-                    });
+                    const closeExit = yield* closeScopeWithin(
+                      entry.scope,
+                      { providerSessionId: input.providerSessionId, reason: input.reason },
+                      input.awaitRetirement,
+                    );
                     const records = {
                       entry,
                       reason: input.reason,

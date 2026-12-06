@@ -92,12 +92,13 @@ export const makeProviderAuthService = Effect.gen(function* () {
     }
     return instance.auth;
   });
-  const withCredentialChange = makeCredentialChangeLanes(getController);
+  const { withCredentialChange, trackCleanup } = makeCredentialChangeLanes(getController);
 
   // Invalidate credentials using session bindings; model selection may already point to another provider.
   const stopSessions = Effect.fn("ProviderAuthService.stopSessions")(function* (
     instanceId: ProviderInstanceId,
     binding: ProviderAuthController["credentialBinding"],
+    awaitRetirement = false,
   ) {
     const failure = (detail: string) =>
       new ProviderSetupError({ instanceId, operation: "stopSessions", detail });
@@ -148,6 +149,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
                       providerSessionId: session.id,
                       reason: "manual_shutdown",
                       detail: "Provider sign-in changed.",
+                      ...(awaitRetirement ? { awaitRetirement } : {}),
                     })
                     .pipe(Effect.tap(() => Effect.sync(() => released.add(session.id))));
                 }),
@@ -174,6 +176,14 @@ export const makeProviderAuthService = Effect.gen(function* () {
       );
     }
   });
+
+  const signOut = (instanceId: ProviderInstanceId, auth: ProviderAuthController) => {
+    const binding = auth.credentialBinding;
+    return auth.logout(stopSessions(instanceId, binding), {
+      stopSessionsAndAwaitRetirement: stopSessions(instanceId, binding, true),
+      trackCleanup: (worker) => trackCleanup(instanceId, binding, worker),
+    });
+  };
 
   const checkSharedBinding = Effect.fnUntraced(function* (
     instanceId: ProviderInstanceId,
@@ -280,7 +290,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
       return yield* withCredentialChange(input.instanceId, "logout", (auth) =>
         Effect.gen(function* () {
           yield* checkSharedBinding(input.instanceId, "logout", auth);
-          return yield* auth.logout(stopSessions(input.instanceId, auth.credentialBinding));
+          return yield* signOut(input.instanceId, auth);
         }),
       );
     }),
@@ -317,7 +327,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
           Effect.gen(function* () {
             if (!auth.isLogoutPrompt?.(input.text, input.hasAttachments)) return false;
             yield* checkSharedBinding(input.instanceId, "logout", auth);
-            yield* auth.logout(stopSessions(input.instanceId, auth.credentialBinding));
+            yield* signOut(input.instanceId, auth);
             return true;
           }),
         );

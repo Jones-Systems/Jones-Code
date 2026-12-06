@@ -3,12 +3,20 @@
   "feature": "provider-sign-out-isolation",
   "jonesOwnedPaths": [
     "apps/server/src/jones/provider/credentialChangeLanes.ts",
+    "apps/server/src/jones/provider/providerSessionClosures.ts",
     "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
     "packages/provider-core/src/server/jones/providerSignOutDeadline.ts"
   ],
-  "hookPaths": ["apps/server/src/provider/ProviderAuthService.ts"],
+  "hookPaths": [
+    "apps/server/src/provider/ProviderAuthService.ts",
+    "packages/provider-core/src/server/auth.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "apps/server/src/jones/provider/providerSessionClosures.ts"
+    },
     {
       "from": "apps/server/src/provider/ProviderAuthService.ts",
       "to": "apps/server/src/jones/provider/credentialChangeLanes.ts"

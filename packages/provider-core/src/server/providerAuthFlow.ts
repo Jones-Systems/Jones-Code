@@ -479,7 +479,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
       setOperation("idle");
       return snapshot.value.state;
     }, Effect.uninterruptible),
-    logout: Effect.fn("providerAuthFlow.logout")(function* (stopSessions) {
+    logout: Effect.fn("providerAuthFlow.logout")(function* (stopSessions, cleanup) {
       let admitted = false;
       const { result, worker } = yield* runProviderSignOut(options.instanceId, (checkDeadline) =>
         Effect.gen(function* () {
@@ -502,7 +502,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
           if (flow?.responseFiber) yield* Fiber.interrupt(flow.responseFiber);
           if (flow?.fiber) yield* Fiber.interrupt(flow.fiber);
           yield* checkDeadline.pipe(
-            Effect.andThen(stopSessions),
+            Effect.andThen(cleanup?.stopSessionsAndAwaitRetirement ?? stopSessions),
             Effect.ensuring(stopOwnedSessions),
           );
           yield* checkDeadline;
@@ -530,6 +530,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
       worker.addObserver(() => {
         if (operation === "stopping") setOperation("idle");
       });
+      if (worker.pollUnsafe() === undefined) cleanup?.trackCleanup(worker);
       if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
       return state;
     }, Effect.uninterruptible),

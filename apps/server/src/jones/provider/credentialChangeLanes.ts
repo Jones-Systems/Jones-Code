@@ -1,6 +1,7 @@
 import { ProviderSetupError, type ProviderInstanceId } from "@t3tools/contracts";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
 import * as Semaphore from "effect/Semaphore";
 
 export function makeCredentialChangeLanes(
@@ -10,6 +11,18 @@ export function makeCredentialChangeLanes(
   ) => Effect.Effect<ProviderAuthController, ProviderSetupError>,
 ) {
   const lanes = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
+  const pendingSignOuts = new Map<
+    ProviderInstanceId,
+    ProviderAuthController["credentialBinding"]
+  >();
+  const trackCleanup = (
+    instanceId: ProviderInstanceId,
+    binding: ProviderAuthController["credentialBinding"],
+    worker: Fiber.Fiber<unknown, unknown>,
+  ) => {
+    pendingSignOuts.set(instanceId, binding);
+    worker.addObserver(() => pendingSignOuts.delete(instanceId));
+  };
   const withLane = <A, E, R>(key: string, task: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -25,7 +38,7 @@ export function makeCredentialChangeLanes(
         }),
     );
 
-  return <A, E, R>(
+  const withCredentialChange = <A, E, R>(
     instanceId: ProviderInstanceId,
     operation: string,
     run: (auth: ProviderAuthController) => Effect.Effect<A, E, R>,
@@ -34,6 +47,16 @@ export function makeCredentialChangeLanes(
       `instance:${instanceId}`,
       getController(instanceId, operation).pipe(
         Effect.flatMap((auth) => {
+          if (pendingSignOuts.has(instanceId)) {
+            return Effect.fail(
+              new ProviderSetupError({
+                instanceId,
+                operation,
+                detail:
+                  "Provider setup is already stopping. Sign-out cleanup is still in progress.",
+              }),
+            );
+          }
           const binding = auth.credentialBinding;
           if (!binding) return run(auth);
           return withLane(
@@ -51,10 +74,23 @@ export function makeCredentialChangeLanes(
                   detail: "The provider's credential binding changed while waiting. Try again.",
                 });
               }
+              // The original binding stays fenced even if its instance is rebuilt or removed.
+              for (const pending of pendingSignOuts.values()) {
+                if (pending?.owner === binding.owner && pending.key === binding.key) {
+                  return yield* new ProviderSetupError({
+                    instanceId,
+                    operation,
+                    detail:
+                      "Another provider instance is still signing out of this shared sign-in.",
+                  });
+                }
+              }
               return yield* run(current);
             }),
           );
         }),
       ),
     );
+
+  return { withCredentialChange, trackCleanup };
 }

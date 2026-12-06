@@ -134,7 +134,7 @@
         "packages/provider-acp-registry/src/server/auth.test.ts",
         "packages/provider-core/src/server/providerAuthFlow.test.ts"
       ],
-      "scope": "Provider credential changes serialize by instance and shared credential binding. The generic auth flow bounds sign-out and reports an unconfirmed outcome when cleanup is still running. The affected controller fences credential changes until the original cleanup settles. Integration tests exercise ordinary admission, unrelated providers and stuck auth fibers and session finalizers."
+      "scope": "Provider credential changes serialize by instance and shared credential binding. Generic sign-out waits for the original session retirement within its deadline. Cleanup that outlives the request keeps the instance and original credential binding fenced across controller rebuilds. Tests cover unrelated providers, stuck auth fibers, late session finalizers and controller replacement during native logout."
     },
     {
       "id": "source-handoff-custody",
