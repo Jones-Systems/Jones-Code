@@ -221,6 +221,10 @@ import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { buildAppIdentityInstructions } from "../../jones/runtimeIdentity/AppIdentity.ts";
+import {
+  codexThreadSettings,
+  makeCodexObservability,
+} from "../../jones/threadConfiguration/CodexObservability.ts";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
@@ -1685,6 +1689,7 @@ interface ActiveCodexTurnContext {
   readonly nativeTurnId: string;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
+  readonly reportedModel?: (() => string | undefined) | undefined;
   readonly providerTurnOrdinal: number;
   readonly providerNodeId: OrchestrationV2ExecutionNode["id"];
   readonly providerNodeStartedAt: DateTime.Utc | null;
@@ -2556,6 +2561,7 @@ interface CodexRuntimeProducer {
   readonly bindings: Map<string, OrchestrationV2ProviderThread>;
   readonly unloadedThreads: Set<string>;
   readonly pendingReroutes: Map<string, ReadonlyArray<string>>;
+  readonly observability: ReturnType<typeof makeCodexObservability>;
   readonly termination: Deferred.Deferred<
     CodexErrors.CodexAppServerError | CodexAppServerUnresponsiveError
   >;
@@ -2586,11 +2592,15 @@ class CodexTerminatingProducer extends Context.Reference<CodexRuntimeProducer | 
   { defaultValue: () => undefined },
 ) {}
 
-function codexObservedRuntimeIdentity(response: {
-  readonly model?: string | null | undefined;
-  readonly modelProvider?: string | null | undefined;
-  readonly serviceTier?: string | null | undefined;
-}) {
+function codexObservedRuntimeIdentity(
+  source: "thread/start" | "thread/resume" | "thread/fork",
+  response: {
+    readonly model?: string | null | undefined;
+    readonly modelProvider?: string | null | undefined;
+    readonly reasoningEffort?: string | null | undefined;
+    readonly serviceTier?: string | null | undefined;
+  },
+) {
   const reported = (value: string | null | undefined, dimension: string) =>
     value?.trim()
       ? { status: "observed" as const, value: value.trim(), sourceEvent: "codex.thread/open" }
@@ -2606,6 +2616,7 @@ function codexObservedRuntimeIdentity(response: {
       reason: "The thread-open response does not bind an account to this runtime.",
     },
     serviceTier: reported(response.serviceTier, "a service tier"),
+    threadSettings: codexThreadSettings(source, response.model, response.reasoningEffort),
   };
 }
 const isProviderAdapterTurnStartError = Schema.is(ProviderAdapterTurnStartError);
@@ -2867,6 +2878,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     bindings: new Map<string, OrchestrationV2ProviderThread>(),
                     unloadedThreads: new Set<string>(),
                     pendingReroutes: new Map<string, ReadonlyArray<string>>(),
+                    observability: makeCodexObservability(),
                     active: true,
                   } satisfies CodexRuntimeProducer;
                 }).pipe(Effect.provideService(Scope.Scope, producerScope)),
@@ -2981,6 +2993,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                         (owned) =>
                           Effect.gen(function* () {
                             producer.unloadedThreads.add(nativeId);
+                            producer.observability.close(nativeId);
                             // Release exact native ownership before a detach or transfer waiter wakes.
                             if (!owned) return;
                             lateStarts.retireThread({
@@ -3866,17 +3879,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const turnWaiters = yield* Ref.make(new Map<string, Deferred.Deferred<void, never>>());
         const subagentThreads = yield* Ref.make(new Map<string, CodexSubagentThreadContext>());
         const subagentSelections = new Map<string, Omit<ModelSelection, "instanceId">>();
-        // A reroute names one turn; until new settings arrive, the thread's model is unknown.
-        const reroutedTurnModels = new Map<string, string>();
-        const reroutedThreads = new Set<string>();
-        const reportedTurnModel = (nativeThreadId: string, nativeTurnId: string) => {
-          const rerouted = reroutedTurnModels.get(nativeTurnId);
-          reroutedTurnModels.delete(nativeTurnId);
-          if (rerouted !== undefined) return rerouted;
-          return reroutedThreads.has(nativeThreadId)
-            ? undefined
-            : subagentSelections.get(nativeThreadId)?.model;
-        };
         const pendingSubagentTurns = yield* Ref.make(
           new Map<string, ReadonlyArray<PendingCodexSubagentTurnStarted>>(),
         );
@@ -4335,7 +4337,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           producer: CodexRuntimeProducer,
           thread: OrchestrationV2ProviderThread,
           selection: ModelSelection,
-          observed: ReturnType<typeof unobservedRuntimeIdentity>,
+          reported: ReturnType<typeof unobservedRuntimeIdentity>,
         ) {
           if (!producer.active || producer !== currentProducer)
             return yield* toProtocolError(
@@ -4345,6 +4347,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const threadId = thread.appThreadId ?? input.threadId;
           const recovered = yield* recoverPublication(threadId, nativeId);
           if (recovered !== null) return recovered;
+          const previous = producer.bindings.get(nativeId);
+          const observed = producer.observability.open(
+            nativeId,
+            reported,
+            previous !== undefined && !producer.unloadedThreads.has(nativeId),
+            previous?.runtimeIdentity?.requested.model !== selection.model,
+          );
           const requested = requestedRuntimeIdentity(selection, CODEX_PROVIDER);
           const hold = yield* startup.retainValidated(
             admissionTarget(threadId, nativeId, producer),
@@ -4465,6 +4474,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                           { producer: producer.eventProducer.origin },
                         ),
                       );
+                    const latest = producer.observability.withSettings(nativeId, observed);
+                    if (latest.threadSettings !== observed.threadSettings)
+                      yield* Queue.offer(
+                        events,
+                        ProviderEventOrigin.stampProviderEvent(
+                          {
+                            type: "runtime_identity.observed",
+                            driver: CODEX_PROVIDER,
+                            binding,
+                            requested,
+                            observed: latest,
+                          },
+                          { producer: producer.eventProducer.origin },
+                        ),
+                      );
                     for (const model of reroutes)
                       yield* Queue.offer(
                         events,
@@ -4475,7 +4499,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                             binding,
                             requested,
                             observed: {
-                              ...observed,
+                              ...latest,
                               model: {
                                 status: "observed",
                                 value: model,
@@ -4536,6 +4560,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Effect.gen(function* () {
               const producer = (yield* CodexProducerContext) ?? currentProducer;
               if (!(yield* canEmitFor(producer))) return;
+              if (event.type === "runtime_identity.observed") {
+                const thread = producer.bindings.get(event.binding.nativeThreadId);
+                if (
+                  thread?.id === event.binding.providerThreadId &&
+                  thread.runtimeIdentity?.runtimeGeneration === event.binding.runtimeGeneration
+                ) {
+                  producer.bindings.set(event.binding.nativeThreadId, {
+                    ...thread,
+                    runtimeIdentity: { ...thread.runtimeIdentity, observed: event.observed },
+                  });
+                }
+              }
               let queuedEvent = event;
               if (
                 event.type === "provider_thread.updated" ||
@@ -4871,6 +4907,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return existing;
           }
           const replayDispatch = yield* CodexStartReplayDispatch;
+          const producer = (yield* CodexProducerContext) ?? currentProducer;
           const openingNativeThreadId = input.turnInput.providerThread.nativeThreadRef?.nativeId;
           if (openingNativeThreadId != null && startingMcpServers.delete(openingNativeThreadId)) {
             yield* reportStartupPhase();
@@ -4889,6 +4926,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeTurnId: input.nativeTurnId,
             providerThread: input.turnInput.providerThread,
             providerTurnId,
+            reportedModel:
+              openingNativeThreadId != null &&
+              ownsNativeBinding(producer, openingNativeThreadId, input.turnInput.providerThread.id)
+                ? producer.observability.captureTurn(openingNativeThreadId, input.nativeTurnId)
+                : undefined,
             providerTurnOrdinal: input.turnInput.providerTurnOrdinal,
             providerNodeId: input.turnInput.rootNodeId,
             providerNodeStartedAt: input.startedAt,
@@ -5613,6 +5655,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeTurnId: turn.nativeTurnId,
               providerThread: subagent.providerThread,
               providerTurnId,
+              reportedModel: (
+                (yield* CodexProducerContext) ?? currentProducer
+              ).observability.captureTurn(
+                yield* getNativeThreadId(subagent.providerThread),
+                turn.nativeTurnId,
+              ),
               providerTurnOrdinal,
               providerNodeId,
               providerNodeStartedAt: turn.startedAt,
@@ -6045,11 +6093,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     metadataProducer.active &&
                     metadataProducer === currentProducer &&
                     !subagentSelections.has(input.nativeThreadId)
-                      ? updateSubagentSelection(
-                          input.nativeThreadId,
-                          response.model,
-                          response.reasoningEffort,
-                          response.serviceTier,
+                      ? Effect.sync(() =>
+                          metadataProducer.observability.refresh(
+                            input.nativeThreadId,
+                            codexThreadSettings(
+                              "thread/resume",
+                              response.model,
+                              response.reasoningEffort,
+                            ),
+                          ),
+                        ).pipe(
+                          Effect.andThen(
+                            updateSubagentSelection(
+                              input.nativeThreadId,
+                              response.model,
+                              response.reasoningEffort,
+                              response.serviceTier,
+                            ),
+                          ),
                         )
                       : Effect.void,
                   ),
@@ -7602,41 +7663,53 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         >();
         yield* client.handleServerNotification("thread/settings/updated", (payload) =>
           Effect.gen(function* () {
+            const producer = yield* CodexProducerContext;
+            if (producer === undefined) return;
+            const { model, effort, serviceTier } = payload.threadSettings;
+            const updated = producer.observability.refresh(
+              payload.threadId,
+              codexThreadSettings("thread/settings/updated", model, effort),
+            );
             const pending = tierObservations.get(payload.threadId);
-            if (pending !== undefined && pending.producer === (yield* CodexProducerContext)) {
-              pending.observed = payload.threadSettings.serviceTier ?? null;
+            yield* updateSubagentSelection(payload.threadId, model, effort, serviceTier);
+            const thread = producer.bindings.get(payload.threadId);
+            if (updated && thread?.runtimeIdentity !== undefined) {
+              const binding = runtimeBinding(thread, producer.generation);
+              if (binding !== undefined)
+                yield* emitProviderEvent({
+                  type: "runtime_identity.observed",
+                  driver: CODEX_PROVIDER,
+                  binding,
+                  requested: thread.runtimeIdentity.requested,
+                  observed: producer.observability.withSettings(
+                    payload.threadId,
+                    thread.runtimeIdentity.observed,
+                  ),
+                });
+            }
+            if (pending !== undefined && pending.producer === producer) {
+              pending.observed = serviceTier ?? null;
               if (pending.tier === pending.observed)
                 yield* Deferred.succeed(pending.reported, undefined);
             }
-            reroutedThreads.delete(payload.threadId);
-            yield* updateSubagentSelection(
-              payload.threadId,
-              payload.threadSettings.model,
-              payload.threadSettings.effort,
-              payload.threadSettings.serviceTier,
-            );
           }),
         );
         yield* client.handleServerNotification("model/rerouted", (payload) =>
           Effect.gen(function* () {
-            reroutedTurnModels.set(payload.turnId, payload.toModel);
-            reroutedThreads.add(payload.threadId);
-            yield* updateSubagentSelection(payload.threadId, payload.toModel);
             const producer = yield* CodexProducerContext;
-            const thread = producer?.bindings.get(payload.threadId);
+            if (producer === undefined) return;
+            producer.observability.reroute(payload.threadId, payload.turnId, payload.toModel);
+            yield* updateSubagentSelection(payload.threadId, payload.toModel);
+            const thread = producer.bindings.get(payload.threadId);
             const binding =
-              producer === undefined || thread === undefined
-                ? undefined
-                : runtimeBinding(thread, producer.generation);
+              thread === undefined ? undefined : runtimeBinding(thread, producer.generation);
             if (binding === undefined || thread?.runtimeIdentity === undefined) {
-              if (producer !== undefined)
-                producer.pendingReroutes.set(
-                  payload.threadId,
-                  [
-                    ...(producer.pendingReroutes.get(payload.threadId) ?? []),
-                    payload.toModel,
-                  ].slice(-32),
-                );
+              producer.pendingReroutes.set(
+                payload.threadId,
+                [...(producer.pendingReroutes.get(payload.threadId) ?? []), payload.toModel].slice(
+                  -32,
+                ),
+              );
               return;
             }
             yield* emitProviderEvent({
@@ -7645,7 +7718,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               binding,
               requested: thread.runtimeIdentity.requested,
               observed: {
-                ...thread.runtimeIdentity.observed,
+                ...producer.observability.withSettings(
+                  payload.threadId,
+                  thread.runtimeIdentity.observed,
+                ),
                 model: {
                   status: "observed",
                   value: payload.toModel,
@@ -9562,6 +9638,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             readonly failureCode?: string | null;
             readonly failureErrorInfo?: CodexErrorInfo;
             readonly providerRetry?: ActiveCodexProviderRetry;
+            readonly executedModel?: string | undefined;
             readonly evidenceKind?: "provider_result" | "attributed_abort" | "local_failure";
             readonly goalHoldTurn?: OrchestrationV2ProviderTurn;
           }) {
@@ -9586,6 +9663,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: input.status,
                 startedAt: input.context.startedAt,
                 completedAt: input.completedAt,
+                ...(input.executedModel === undefined ? {} : { model: input.executedModel }),
               },
             });
             // Jones failover: upstream's retry chain marked this exact turn exhausted.
@@ -9972,7 +10050,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   !input.continueRun &&
                   !holdsForGoal,
               );
-              const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
+              const executedModel = input.context.reportedModel?.();
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
                 providerThreadId: input.context.providerThread.id,
@@ -10150,6 +10228,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (input.context.subagent === null && !input.continueRun) {
                 yield* emitOrDeferRootTerminal({
                   ...input,
+                  executedModel,
                   ...(providerRetry === undefined ? {} : { providerRetry }),
                   ...(holdsForGoal ? { goalHoldTurn: completedTurn } : {}),
                 });
@@ -12372,7 +12451,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 producer,
                 thread,
                 threadInput.modelSelection,
-                codexObservedRuntimeIdentity(response),
+                codexObservedRuntimeIdentity("thread/start", response),
               );
               yield* reportStartupPhase();
               return bound;
@@ -12495,7 +12574,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 producer,
                 resumed,
                 threadInput.modelSelection ?? input.modelSelection,
-                codexObservedRuntimeIdentity(response),
+                codexObservedRuntimeIdentity("thread/resume", response),
               );
             },
             (effect, threadInput) =>
@@ -12943,7 +13022,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     binding,
                     requested: identity.requested,
                     observed: {
-                      ...identity.observed,
+                      ...producer.observability.withSettings(nativeId, identity.observed),
                       serviceTier: {
                         status: "observed",
                         value: serviceTier,
@@ -13038,6 +13117,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }
               if (!unloaded) return;
               producer.unloadedThreads.add(nativeThreadId);
+              producer.observability.close(nativeThreadId);
               sourceHandoffs.forget(nativeThreadId);
               // No turn/completed arrives for an unloaded thread, so a Stop Codex never
               // confirmed would otherwise keep its turn open for the life of the session.
@@ -14210,7 +14290,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       "Codex rollback resumed another native conversation; its effect is unconfirmed.",
                   });
                 }
-                observed = codexObservedRuntimeIdentity(resumed);
+                observed = codexObservedRuntimeIdentity("thread/resume", resumed);
               }
               if (existingBinding === undefined || !loaded) {
                 yield* bindRuntimeThread(
@@ -14449,7 +14529,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     : { providerTurnId: threadInput.providerTurnId }),
                 },
               });
-              const observed = codexObservedRuntimeIdentity(response);
+              const observed = codexObservedRuntimeIdentity("thread/fork", response);
               const retainFork = () => {
                 pendingForkBindings.set(forkedThread.id, {
                   producer: issuer,

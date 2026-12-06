@@ -434,6 +434,54 @@ function scenario<E>(
   );
 }
 
+it.live(
+  "reports provider thread-settings effort separately from requested and executed effort",
+  () =>
+    scenario("self-configure-native-settings", false, ({ threadId, call }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* Sink.EventSinkV2;
+        const provider = (yield* orchestrator.getThreadProjection(threadId)).providerThreads[0]!;
+        const baseline = yield* decodeEvidence(
+          (yield* call("t3_thread_configure")).structuredContent,
+        );
+        assert.isUndefined(baseline.currentExecution?.providerObservation?.observed.threadSettings);
+        const threadSettings = {
+          sourceEvent: "thread/settings/updated",
+          model: "native-model",
+          effort: "low",
+        } as const;
+        const identity = provider.runtimeIdentity!;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("self-configure-reported-settings"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...provider,
+                runtimeIdentity: {
+                  ...identity,
+                  observed: { ...identity.observed, threadSettings },
+                },
+              },
+            },
+          ],
+        });
+        const evidence = yield* decodeEvidence(
+          (yield* call("t3_thread_configure")).structuredContent,
+        );
+        assert.deepEqual(
+          evidence.currentExecution?.providerObservation?.observed.threadSettings,
+          threadSettings,
+        );
+        assert.deepEqual(evidence.currentExecution?.requestedSelection, initialSelection);
+        assert.equal(evidence.currentExecution?.reasoningEffortObservation, "unavailable");
+      }),
+    ),
+);
+
 it.live.each([false, true])(
   "registered tool protects same run and applies next admission; restart=%s",
   (restartRequired) =>

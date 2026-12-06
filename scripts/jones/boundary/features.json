@@ -4,6 +4,25 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "codex-model-observability",
+      "tests": [
+        "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/jones/provider/codex/CodexPendingStartReplay.test.ts",
+        "apps/server/src/jones/threadConfiguration/CodexSelfConfiguration.integration.test.ts",
+        "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
+      ],
+      "scope": "Turn model evidence is tied to the native Codex producer, thread and turn. Start and resume settings can seed later turns, a reroute invalidates the thread model until refreshed, and optional thread-settings effort has its own native source. The upstream adapter replay harness covers turn association and generation changes."
+    },
+    {
+      "id": "once-dispatch-telemetry",
+      "tests": [
+        "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts",
+        "apps/server/src/scheduling/Scheduler.test.ts"
+      ],
+      "scope": "One-time dispatch attempts report deadline detection, serial batch wait and queue acceptance while retaining catch-up behavior. The scheduler and scheduled-task integration harnesses cover admitted scan gaps and persisted catch-up after restart."
+    },
+    {
       "id": "provider-usage-limits-mcp",
       "tests": [
         "apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts",

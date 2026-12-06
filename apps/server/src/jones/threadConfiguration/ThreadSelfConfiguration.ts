@@ -177,6 +177,7 @@ const make = Effect.gen(function* () {
               attemptId: run.activeAttemptId,
               requestedSelection: run.modelSelection,
               providerObservation: provider?.runtimeIdentity ?? null,
+              // Codex reports thread settings in providerObservation. Its turn result has no effort.
               reasoningEffortObservation: "unavailable",
             },
     };
