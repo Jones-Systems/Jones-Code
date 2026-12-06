@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { ImageIcon } from "lucide-react";
 import { useId } from "react";
 import { ProjectFavicon, type ProjectFaviconProject } from "../../components/ProjectFavicon";
@@ -47,6 +48,7 @@ export function WorkstreamNameIconMenu({
   onChange: (value: string | null) => void;
   unavailableReason?: string | undefined;
 }) {
+  const gt = useGT();
   const { primary, overflow } = partitionWorkstreamNameIconProjects(projects, value);
   return (
     <MenuSub>
@@ -91,8 +93,8 @@ export function WorkstreamNameIconMenu({
             <>
               <MenuSeparator />
               <MenuSub>
-                <MenuSubTrigger aria-label="More projects">
-                  <span>More projects…</span>
+                <MenuSubTrigger aria-label={gt("More projects")}>
+                  <span>{gt("More projects…")}</span>
                 </MenuSubTrigger>
                 <MenuSubPopup className="max-w-[min(20rem,var(--available-width))]">
                   {overflow.map((project) => (

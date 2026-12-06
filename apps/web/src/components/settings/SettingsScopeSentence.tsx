@@ -193,6 +193,7 @@ function ScopeMenu({
   searchLabel: string;
   onChange: (next: string) => void;
 }) {
+  const gt = useGT();
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const activeOptions = options.filter((option) => !option.archived);
@@ -283,8 +284,8 @@ function ScopeMenu({
                 )}
                 <span>
                   {archivedExpanded
-                    ? `Hide hidden projects (${archivedOptions.length})`
-                    : `Hidden projects (${archivedOptions.length})`}
+                    ? gt("Hide hidden projects ({count})", { count: archivedOptions.length })
+                    : gt("Hidden projects ({count})", { count: archivedOptions.length })}
                 </span>
               </button>
             </div>
@@ -340,8 +341,8 @@ function ScopeMenu({
                 )}
                 <span>
                   {archivedExpanded
-                    ? `Hide hidden projects (${archivedOptions.length})`
-                    : `Hidden projects (${archivedOptions.length})`}
+                    ? gt("Hide hidden projects ({count})", { count: archivedOptions.length })
+                    : gt("Hidden projects ({count})", { count: archivedOptions.length })}
                 </span>
               </button>
             </div>

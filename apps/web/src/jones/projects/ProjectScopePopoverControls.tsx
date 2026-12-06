@@ -14,6 +14,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useGT } from "gt-react";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -83,6 +84,7 @@ export function SortablePinnedProjectRow({
   readonly enabled: boolean;
   readonly children: (dragHandle: ReactNode) => ReactNode;
 }) {
+  const gt = useGT();
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id,
     disabled: !enabled,
@@ -95,8 +97,7 @@ export function SortablePinnedProjectRow({
   const dragHandle = (
     <button
       type="button"
-      aria-label={`Drag to reorder ${name}`}
-      title={`Drag to reorder ${name}`}
+      aria-label={gt("Drag to reorder {name}", { name })}
       className={cn(
         "inline-flex size-6 shrink-0 cursor-grab items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground active:cursor-grabbing",
       )}
@@ -134,6 +135,7 @@ export function ProjectHideButton({
   readonly name: string;
   readonly onHide: () => void;
 }) {
+  const gt = useGT();
   return (
     <span className="flex opacity-0 in-data-highlighted:opacity-100 pointer-coarse:opacity-100">
       <Button
@@ -141,7 +143,7 @@ export function ProjectHideButton({
         variant="ghost-muted"
         tabIndex={-1}
         aria-hidden="true"
-        title={`Hide ${name} (keeps threads)`}
+        title={gt("Hide {name} (keeps threads)", { name })}
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
@@ -169,6 +171,7 @@ export function HiddenProjectsSection({
   readonly onUnhide: (project: SidebarProjectSnapshot) => void;
   readonly onOpenSettings: (project: SidebarProjectSnapshot) => void;
 }) {
+  const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const needle = query.trim().toLowerCase();
   const matchingProjects = needle
@@ -197,7 +200,9 @@ export function HiddenProjectsSection({
         ) : (
           <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
         )}
-        <span className="truncate">Hidden projects ({matchingProjects.length})</span>
+        <span className="truncate">
+          {gt("Hidden projects ({count})", { count: matchingProjects.length })}
+        </span>
       </button>
       {isExpanded ? (
         <div className="mt-0.5 max-h-40 space-y-0.5 overflow-y-auto">
@@ -213,8 +218,8 @@ export function HiddenProjectsSection({
                   <Button
                     size="icon-xs"
                     variant="ghost-muted"
-                    title={`Unhide ${project.displayName}`}
-                    aria-label={`Unhide ${project.displayName}`}
+                    title={gt("Unhide {name}", { name: project.displayName })}
+                    aria-label={gt("Unhide {name}", { name: project.displayName })}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={(event) => {
                       event.preventDefault();
@@ -228,8 +233,8 @@ export function HiddenProjectsSection({
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"
-                  title={`Project settings for ${project.displayName}`}
-                  aria-label={`Project settings for ${project.displayName}`}
+                  title={gt("Project settings for {name}", { name: project.displayName })}
+                  aria-label={gt("Project settings for {name}", { name: project.displayName })}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
                     event.preventDefault();
