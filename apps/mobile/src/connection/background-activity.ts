@@ -93,7 +93,10 @@ export const layerReporter = Layer.effectDiscard(
             focused: foreground,
             recentlyInteracted: foreground,
             appState: normalizeAppState(appState),
-            scopes: [...BASELINE_SCOPES, ...activity.retainedScopes(environmentId as EnvironmentId)],
+            scopes: [
+              ...BASELINE_SCOPES,
+              ...activity.retainedScopes(environmentId as EnvironmentId),
+            ],
             ttlMs: LEASE_TTL_MS,
             observedAt: DateTime.makeUnsafe(observedAtMs),
           }),

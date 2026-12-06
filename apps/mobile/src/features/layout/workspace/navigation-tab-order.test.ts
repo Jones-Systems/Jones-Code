@@ -76,8 +76,9 @@ describe("navigation tab order", () => {
       "issues",
       "orchestrator",
     ]);
-    expect(
-      effectiveHiddenNavigationTabs(["orchestrator", "usage"], "threads", "issues"),
-    ).toEqual(["usage", "pullRequests"]);
+    expect(effectiveHiddenNavigationTabs(["orchestrator", "usage"], "threads", "issues")).toEqual([
+      "usage",
+      "pullRequests",
+    ]);
   });
 });
