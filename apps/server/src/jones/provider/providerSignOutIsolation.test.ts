@@ -76,9 +76,11 @@ function makeService(
           getThreadRecords: () =>
             Effect.succeed({ providerSessions: session ? [session.record] : [] } as never),
         }),
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-          ...(session ? { release: session.release } : {}),
-        }),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
+          session
+            ? { release: session.release, closeInstance: () => Effect.void }
+            : { closeInstance: () => Effect.void },
+        ),
       ),
     ),
   );

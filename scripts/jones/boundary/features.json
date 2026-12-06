@@ -129,12 +129,13 @@
       "id": "provider-sign-out-isolation",
       "tests": [
         "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/provider/CodexChatGptAuth.test.ts",
         "apps/server/src/provider/ProviderAuthService.test.ts",
         "packages/provider-acp-registry/src/server/auth.test.ts",
         "packages/provider-core/src/server/providerAuthFlow.test.ts"
       ],
-      "scope": "Provider credential changes serialize by instance and shared credential binding. Generic sign-out waits for the original session retirement within its deadline. Cleanup that outlives the request keeps the instance and original credential binding fenced across controller rebuilds. Tests cover unrelated providers, stuck auth fibers, late session finalizers and controller replacement during native logout."
+      "scope": "Provider credential changes serialize by instance and shared credential binding. Generic sign-out waits for the original session retirement within its deadline, including an idle release already recorded as stopped. The session manager integration harness also verifies that a release interrupted before scope close leaves a usable sign-out path. Cleanup that outlives the request keeps the instance and original credential binding fenced across controller rebuilds."
     },
     {
       "id": "source-handoff-custody",

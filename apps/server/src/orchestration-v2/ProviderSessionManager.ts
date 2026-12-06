@@ -407,6 +407,7 @@ export interface ProviderSessionManagerV2Shape {
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly closeInstance: (
     instanceId: ProviderInstanceId,
+    options?: { readonly awaitRetirement?: boolean },
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly release: (input: {
     readonly providerSessionId: ProviderSessionId;
@@ -754,7 +755,10 @@ export const layerWithOptions = (
             }
           | undefined;
       };
-      const lifecycleOwners = new WeakMap<Scope.Closeable, { active: boolean }>();
+      const lifecycleOwners = new WeakMap<
+        Scope.Closeable,
+        { readonly instanceId: ProviderInstanceId; active: boolean }
+      >();
       // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
       const writerPresence = makeWriterPresence();
       const originalThreadLoads = new WeakMap<
@@ -2371,24 +2375,26 @@ export const layerWithOptions = (
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
       const scopeClosures = makeProviderSessionClosures(dutyRelease.retry);
+      const closeManagedScope = (scope: Scope.Closeable) =>
+        Effect.suspend(() => {
+          const owner = lifecycleOwners.get(scope);
+          if (owner !== undefined) owner.active = false;
+          const closed = scope === sessionScopes ? [...workspaceDuties.keys()] : [scope];
+          const ownedHandles = closed.filter((owned) => workspaceDuties.has(owned));
+          return Scope.close(scope, Exit.void).pipe(
+            Effect.tap(() => retirements.completeScope(scope)),
+            // Late successful native completion drains the captured handles only.
+            Effect.tap(() => dutyRelease.drained(ownedHandles)),
+          );
+        });
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
         scope: Scope.Closeable,
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
         awaitRetirement?: boolean,
       ) {
-        const owner = lifecycleOwners.get(scope);
-        if (owner !== undefined) owner.active = false;
         return yield* scopeClosures.closeWithin(
           scope,
-          Effect.suspend(() => {
-            const closed = scope === sessionScopes ? [...workspaceDuties.keys()] : [scope];
-            const ownedHandles = closed.filter((owned) => workspaceDuties.has(owned));
-            return Scope.close(scope, Exit.void).pipe(
-              Effect.tap(() => retirements.completeScope(scope)),
-              // Late successful native completion drains the captured handles only.
-              Effect.tap(() => dutyRelease.drained(ownedHandles)),
-            );
-          }),
+          closeManagedScope(scope),
           annotations,
           awaitRetirement,
         );
@@ -2495,7 +2501,6 @@ export const layerWithOptions = (
                       return yield* Effect.failCause(closeExit.value.cause);
                     }
                   }).pipe(
-                    Effect.ensuring(Effect.sync(() => drainingRuntimes.delete(entry.runtime))),
                     withMetrics({
                       counter: providerSessionsTotal,
                       attributes: {
@@ -2511,29 +2516,39 @@ export const layerWithOptions = (
             Option.match(entry, {
               onNone: () => Effect.void,
               onSome: (entry) =>
-                // Revoke recorded credentials after process death, except those held by live replacements.
-                Ref.get(sessions).pipe(
-                  Effect.flatMap((current) =>
-                    Effect.forEach(
-                      entry.mcpCredentialIdByThread,
-                      ([threadId, mcpCredentialId]) => {
-                        // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
-                        const heldElsewhere =
-                          isMcpCredentialReserved(threadId, mcpCredentialId) ||
-                          Array.from(current.values()).some(
-                            (other) =>
-                              other !== entry &&
-                              (other.attachedThreadIds.has(threadId) ||
-                                other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
-                          );
-                        return heldElsewhere
-                          ? Effect.void
-                          : clearMcpSession(threadId, mcpCredentialId);
-                      },
-                      { discard: true },
+                // An interrupted release can own the retirement before it starts closing.
+                // Start the same close here if the release failed before reaching it.
+                scopeClosures
+                  .start(
+                    entry.scope,
+                    interruptSubscribers(entry).pipe(
+                      Effect.ensuring(closeManagedScope(entry.scope)),
+                    ),
+                  )
+                  .pipe(
+                    Effect.andThen(Effect.sync(() => drainingRuntimes.delete(entry.runtime))),
+                    Effect.andThen(Ref.get(sessions)),
+                    Effect.flatMap((current) =>
+                      Effect.forEach(
+                        entry.mcpCredentialIdByThread,
+                        ([threadId, mcpCredentialId]) => {
+                          // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
+                          const heldElsewhere =
+                            isMcpCredentialReserved(threadId, mcpCredentialId) ||
+                            Array.from(current.values()).some(
+                              (other) =>
+                                other !== entry &&
+                                (other.attachedThreadIds.has(threadId) ||
+                                  other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
+                            );
+                          return heldElsewhere
+                            ? Effect.void
+                            : clearMcpSession(threadId, mcpCredentialId);
+                        },
+                        { discard: true },
+                      ),
                     ),
                   ),
-                ),
             }),
         ).pipe(
           Effect.catchCause((cause) =>
@@ -6398,9 +6413,11 @@ export const layerWithOptions = (
                 yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
                 const runtimeOwner: {
                   runtime: ProviderAdapterV2SessionRuntime | undefined;
+                  readonly instanceId: ProviderInstanceId;
                   active: boolean;
                 } = {
                   runtime: undefined,
+                  instanceId: input.modelSelection.instanceId,
                   active: true,
                 };
                 lifecycleOwners.set(sessionScope, runtimeOwner);
@@ -6730,7 +6747,7 @@ export const layerWithOptions = (
             ),
           ),
         closeInstance: Effect.fn("ProviderSessionManager.closeInstance")(
-          function* (instanceId) {
+          function* (instanceId, options) {
             const active = [...(yield* Ref.get(sessions)).values()].filter(
               (entry) => entry.runtime.instanceId === instanceId,
             );
@@ -6742,6 +6759,7 @@ export const layerWithOptions = (
                   onlyIfRuntime: entry.runtime,
                   reason: "manual_shutdown",
                   detail: `Provider instance ${instanceId} logged out.`,
+                  ...(options?.awaitRetirement ? { awaitRetirement: true } : {}),
                 }).pipe(Effect.exit),
               { concurrency: "unbounded" },
             );
@@ -6749,17 +6767,27 @@ export const layerWithOptions = (
             if (failure !== undefined && Exit.isFailure(failure)) {
               return yield* Effect.failCause(failure.cause);
             }
+            if (options?.awaitRetirement) {
+              yield* Effect.forEach(
+                retirements
+                  .pendingScopeClosures()
+                  .filter(({ scope }) => lifecycleOwners.get(scope)?.instanceId === instanceId),
+                ({ scope }) => scopeClosures.awaitClosed(scope),
+                { concurrency: "unbounded", discard: true },
+              );
+            }
           },
           (effect, instanceId) =>
             effect.pipe(
-              Effect.mapError(
-                (cause) =>
+              Effect.catchCause((cause) =>
+                Effect.fail(
                   new ProviderSessionCloseError({
                     providerSessionId: ProviderSessionId.make(
                       `provider-session:provider-instance:${instanceId}`,
                     ),
                     cause,
                   }),
+                ),
               ),
             ),
         ),

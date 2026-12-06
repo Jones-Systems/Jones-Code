@@ -102,16 +102,14 @@ export const makeProviderAuthService = Effect.gen(function* () {
   ) {
     const failure = (detail: string) =>
       new ProviderSetupError({ instanceId, operation: "stopSessions", detail });
+    const sharesBinding = (candidate: ProviderAuthController["credentialBinding"]) =>
+      binding !== undefined && candidate?.key === binding.key && candidate.owner === binding.owner;
     const affectedIds = new Set([
       instanceId,
       ...(binding === undefined
         ? []
         : (yield* registry.listInstances)
-            .filter(
-              (instance) =>
-                instance.auth?.credentialBinding?.key === binding.key &&
-                instance.auth.credentialBinding.owner === binding.owner,
-            )
+            .filter((instance) => sharesBinding(instance.auth?.credentialBinding))
             .map((instance) => instance.instanceId)),
     ]);
     const threadIds = yield* projections
@@ -137,12 +135,7 @@ export const makeProviderAuthService = Effect.gen(function* () {
                 Effect.gen(function* () {
                   if (session.providerInstanceId !== instanceId) {
                     const current = yield* registry.getInstance(session.providerInstanceId);
-                    if (
-                      !binding ||
-                      current?.auth?.credentialBinding?.key !== binding.key ||
-                      current.auth.credentialBinding.owner !== binding.owner
-                    )
-                      return;
+                    if (!sharesBinding(current?.auth?.credentialBinding)) return;
                   }
                   yield* providerSessions
                     .release({
@@ -162,14 +155,32 @@ export const makeProviderAuthService = Effect.gen(function* () {
         ),
       { discard: true },
     );
+    if (awaitRetirement) {
+      // Recovery projections omit stopped sessions even when their original close is pending.
+      yield* Effect.forEach(
+        affectedIds,
+        (id) =>
+          Effect.gen(function* () {
+            if (id !== instanceId) {
+              const current = yield* registry.getInstance(id);
+              if (!sharesBinding(current?.auth?.credentialBinding)) return;
+            }
+            yield* providerSessions.closeInstance(id, { awaitRetirement });
+          }).pipe(
+            Effect.mapError(() =>
+              failure("Could not stop all sessions for this provider. Try again."),
+            ),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
+    }
     if (binding) {
       yield* Effect.forEach(
         (yield* registry.listInstances).filter(
           (instance) =>
             instance.instanceId !== instanceId &&
             affectedIds.has(instance.instanceId) &&
-            instance.auth?.credentialBinding?.key === binding.key &&
-            instance.auth.credentialBinding.owner === binding.owner,
+            sharesBinding(instance.auth?.credentialBinding),
         ),
         (instance) => instance.auth?.invalidate ?? Effect.void,
         { discard: true },

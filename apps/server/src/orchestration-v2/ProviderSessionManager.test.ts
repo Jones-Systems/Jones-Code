@@ -58,6 +58,7 @@ import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 import type * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "@t3tools/shared/jones/shutdownBudget";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
@@ -85,6 +86,7 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -938,6 +940,7 @@ function layerTest(input: {
   readonly scopeCloseGate?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
   readonly releaseRecorded?: Deferred.Deferred<void>;
+  readonly beforeReleaseRosterRead?: Effect.Effect<void>;
   readonly pauseReleaseStatusWrite?: {
     readonly paused: Deferred.Deferred<void>;
     readonly resume: Deferred.Deferred<void>;
@@ -949,6 +952,23 @@ function layerTest(input: {
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
 }) {
+  const beforeReleaseRosterRead = input.beforeReleaseRosterRead;
+  const layerSessionProjections =
+    beforeReleaseRosterRead === undefined
+      ? layerTestStores
+      : Layer.effect(
+          ProjectionStore.ProjectionStoreV2,
+          Effect.map(ProjectionStore.ProjectionStoreV2, (store) =>
+            ProjectionStore.ProjectionStoreV2.of({
+              ...store,
+              getThreadRecords: (threadId, keys, filter) =>
+                (keys.length === 1 && keys[0] === "providerThreads"
+                  ? beforeReleaseRosterRead
+                  : Effect.void
+                ).pipe(Effect.andThen(store.getThreadRecords(threadId, keys, filter))),
+            }),
+          ),
+        ).pipe(Layer.provideMerge(layerTestStores));
   const layerConfiguredEventSink =
     input.publicationFault !== undefined
       ? layerPublicationFaultSink(input.publicationFault)
@@ -1134,7 +1154,7 @@ function layerTest(input: {
           providerEventIngestorTestLayer,
           layerTestDatabase,
           layerConfiguredMcpRegistry,
-          layerTestStores,
+          layerSessionProjections,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
@@ -6165,17 +6185,57 @@ it.effect(
     }),
 );
 
-it.effect("idle release persists stopped status while native scope close is still pending", () =>
+const makeSignOutTestService = Effect.fnUntraced(function* (logout: Effect.Effect<void>) {
+  const instanceId = modelSelection.instanceId;
+  const auth = yield* ProviderAuthFlow.make({
+    instanceId,
+    credentialBinding: { owner: "provider", key: "test-codex" },
+    methods: Effect.succeed([]),
+    authenticate: () => Effect.void,
+    logout,
+  });
+  const instance = {
+    instanceId,
+    auth,
+    driverKind: CODEX_DRIVER,
+    enabled: true,
+    displayName: undefined,
+    continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: instanceId },
+    get snapshot(): never {
+      throw new Error("Sign-out does not refresh provider snapshots");
+    },
+    get orchestrationAdapter(): never {
+      throw new Error("Sign-out does not need an adapter");
+    },
+    get textGeneration(): never {
+      throw new Error("Sign-out does not need text generation");
+    },
+  };
+  const lookup = (id: ProviderInstanceId) => (id === instanceId ? instance : undefined);
+  return yield* ProviderAuthService.makeProviderAuthService.pipe(
+    Effect.provide(
+      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+        getCatalogSource: lookup,
+        getInstance: (id) => Effect.succeed(lookup(id)),
+        listInstances: Effect.succeed([instance]),
+      }),
+    ),
+  );
+}, Effect.provide(NodeCrypto.layer));
+
+it.effect("sign-out waits for an idle release that already recorded a stopped session", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const closing = yield* Deferred.make<void>();
     const finishClose = yield* Deferred.make<void>();
     const releaseRecorded = yield* Deferred.make<void>();
+    const logoutCalls = yield* Ref.make(0);
     yield* Effect.gen(function* () {
       const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const sink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const auth = yield* makeSignOutTestService(Ref.update(logoutCalls, (count) => count + 1));
       const now = yield* DateTime.now;
       const threadId = ThreadId.make("idle-release-hung-close");
       const providerSessionId = yield* idAllocator.allocate.providerSession({
@@ -6203,6 +6263,18 @@ it.effect("idle release persists stopped status while native scope close is stil
         "stopped",
       );
       assert.equal((yield* Ref.get(state)).closeCount, 0);
+      assert.notInclude(yield* projections.getRecoveryThreadIds("runtime"), threadId);
+
+      const signOut = yield* auth
+        .logout({ instanceId: modelSelection.instanceId })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("74 seconds");
+      assert.isUndefined(signOut.pollUnsafe());
+      assert.equal(yield* Ref.get(logoutCalls), 0);
+      yield* Deferred.succeed(finishClose, undefined);
+      assert.equal((yield* Fiber.join(signOut)).phase, "idle");
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+      assert.equal(yield* Ref.get(logoutCalls), 1);
     }).pipe(
       Effect.ensuring(Deferred.succeed(finishClose, undefined)),
       Effect.provide(
@@ -6213,6 +6285,65 @@ it.effect("idle release persists stopped status while native scope close is stil
           scopeCloseReached: closing,
           scopeCloseGate: finishClose,
           releaseRecorded,
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("sign-out can finish after a release is interrupted before scope close starts", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const releaseReached = yield* Deferred.make<void>();
+    const pauseRelease = yield* Ref.make(false);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const auth = yield* makeSignOutTestService(Effect.void);
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("interrupted-release-before-scope-close");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* sink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      yield* manager.open({
+        ...makeTestAdmission().input,
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+      });
+
+      yield* Ref.set(pauseRelease, true);
+      const release = yield* manager.close(providerSessionId).pipe(Effect.forkChild);
+      yield* Deferred.await(releaseReached);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.equal((yield* Ref.get(state)).closeCount, 0);
+      yield* Fiber.interrupt(release);
+
+      const signOut = yield* auth
+        .logout({ instanceId: modelSelection.instanceId })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("75 seconds");
+      assert.equal((yield* Fiber.join(signOut)).phase, "idle");
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60_000,
+          backgroundTasksEndWithProcess: true,
+          beforeReleaseRosterRead: Ref.get(pauseRelease).pipe(
+            Effect.flatMap((pause) =>
+              pause
+                ? Deferred.succeed(releaseReached, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.void,
+            ),
+          ),
         }),
       ),
     );

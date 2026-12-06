@@ -19,8 +19,24 @@ export function makeProviderSessionClosures(beforeWait: Effect.Effect<void>) {
     closures.set(scope, closure);
     return closure;
   };
+  const start = (scope: Scope.Closeable, close: Effect.Effect<void>) =>
+    Effect.uninterruptible(
+      Effect.gen(function* () {
+        const closure = getClosure(scope);
+        if (!closure.started) {
+          closure.started = true;
+          yield* close.pipe(
+            Effect.exit,
+            Effect.flatMap((exit) => Deferred.succeed(closure.completion, exit)),
+            Effect.forkDetach({ startImmediately: true }),
+          );
+        }
+        return closure.completion;
+      }),
+    );
 
   return {
+    start,
     awaitClosed: (scope: Scope.Closeable) =>
       Effect.suspend(() => Deferred.await(getClosure(scope).completion)).pipe(Effect.flatten),
     closeWithin: Effect.fnUntraced(function* (
@@ -29,20 +45,7 @@ export function makeProviderSessionClosures(beforeWait: Effect.Effect<void>) {
       annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
       awaitRetirement?: boolean,
     ) {
-      const completion = yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          const closure = getClosure(scope);
-          if (!closure.started) {
-            closure.started = true;
-            yield* close.pipe(
-              Effect.exit,
-              Effect.flatMap((exit) => Deferred.succeed(closure.completion, exit)),
-              Effect.forkDetach({ startImmediately: true }),
-            );
-          }
-          return closure.completion;
-        }),
-      );
+      const completion = yield* start(scope, close);
       yield* beforeWait;
       const result = yield* Deferred.await(completion).pipe(
         Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS),
