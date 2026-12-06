@@ -4,6 +4,7 @@ import {
   SourceControlProviderKind,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
+import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildSidebarProjectSnapshots,
@@ -180,14 +181,11 @@ describe("logical project presentation order", () => {
       project("C", "local", { updatedAt: "2026-01-10T00:00:00Z" }),
       project("D", "local", { updatedAt: "2026-02-10T00:00:00Z" }),
     ]);
-    expect(
-      names(
-        ordered(
-          items,
-          ["github.com/example/A", "github.com/example/B", "github.com/example/C"],
-          "updated_at",
-        ),
-      ),
-    ).toEqual(["A", "B", "D", "C"]);
+    const result = ordered(
+      items,
+      ["github.com/example/A", "github.com/example/B", "github.com/example/C"],
+      "updated_at",
+    );
+    expect(names(pickableProjectGroups(result))).toEqual(["A", "B", "D", "C"]);
   });
 });

@@ -23,7 +23,7 @@ export function useSettingsProjectGroups() {
   const labels = new Map(environments.map((entry) => [entry.environmentId, entry.label]));
   const ordered = orderProjectGroups({
     groups: buildSidebarProjectSnapshots({
-      projects,
+      projects: projects.filter((project) => typeof project.workspaceRoot === "string"),
       settings: { sidebarProjectGroupingMode, sidebarProjectGroupingOverrides },
       primaryEnvironmentId,
       resolveEnvironmentLabel: (id) => labels.get(id) ?? null,
