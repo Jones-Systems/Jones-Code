@@ -215,7 +215,7 @@ it("cancels rapid navigation and gives the same thread ID in another environment
 it("does not restart initial dwell for streaming updates and dispatches the newest watermark", async () => {
   await using _fixture = await setupTest();
   // An earlier open already sent this thread's open, so its visit is a plain watermark advance.
-  claimThreadOpen(thread.environmentId, thread.id, Date.now());
+  claimThreadOpen(thread.environmentId, thread.id, Date.parse(updatedAt));
   await render();
   await advance(1000);
   await render({ ...thread, updatedAt: "2026-10-17T12:00:01.000Z" });

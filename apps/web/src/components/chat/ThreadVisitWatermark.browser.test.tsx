@@ -99,7 +99,7 @@ it("records each thread after its own visible focused dwell when switching threa
 
     // A palette pick already sent B's open with its query, so B's visit is a plain watermark advance.
     // The open dedupe only covers the thread opened last, so the pick comes right before B shows.
-    claimThreadOpen(threadB.environmentId, threadB.threadId, Date.now());
+    claimThreadOpen(threadB.environmentId, threadB.threadId, NOW);
     await screen.rerender(
       <AppAtomRegistryProvider>
         <ThreadVisitWatermark threadRef={threadB} />
