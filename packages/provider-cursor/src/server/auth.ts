@@ -20,6 +20,11 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { isCursorSdkError, loadCursorSdk } from "./sdk.ts";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
+import {
+  makeCredentialAccessScope,
+  type CredentialAccessScope,
+} from "@t3tools/provider-core/server/jones/credentialAccessScope";
+import { awaitSignOutRetirement } from "@t3tools/provider-core/server/jones/providerSignOutDeadline";
 
 const AUTH_TIMEOUT_MS = 300_000;
 
@@ -79,7 +84,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
   const snapshot = yield* SubscriptionRef.make({ owner: null as string | null, state: emptyState });
   let active: AuthFlow | undefined;
   let operation: "idle" | "login" | "stopping" | "closed" = "idle";
-  const sessions = new Set<Scope.Closeable>();
+  const sessions = new Set<CredentialAccessScope>();
 
   const publish = (flow: AuthFlow, patch: Partial<ProviderAuthState>) =>
     SubscriptionRef.update(snapshot, (current) => ({
@@ -138,32 +143,30 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 operation: "session",
                 detail: "Cursor sign-in or sign-out is in progress. Try again after it finishes.",
               });
-            const child = yield* Scope.make();
+            // Jones: the parent joins this close, so a failed startup teardown stays failed.
+            const child = yield* makeCredentialAccessScope(parent);
             sessions.add(child);
             yield* Scope.addFinalizer(
-              child,
+              child.scope,
               Effect.sync(() => {
                 sessions.delete(child);
               }),
             );
-            yield* Scope.addFinalizer(parent, Scope.close(child, Exit.void));
             return child;
           }),
         );
         const fiber = yield* restore(task).pipe(
-          Effect.provideService(Scope.Scope, child),
-          Effect.forkIn(child),
+          Effect.provideService(Scope.Scope, child.scope),
+          Effect.forkIn(child.scope),
         );
         return yield* restore(Fiber.await(fiber)).pipe(
           Effect.flatten,
-          Effect.onExit((result) =>
-            Exit.isFailure(result) ? Scope.close(child, Exit.void) : Effect.void,
-          ),
+          Effect.onExit((result) => (Exit.isFailure(result) ? child.close : Effect.void)),
         );
       }),
     );
   const stopSessionsWithCredentials = Effect.suspend(() =>
-    Effect.forEach(Array.from(sessions), (session) => Scope.close(session, Exit.void), {
+    Effect.forEach(Array.from(sessions), (session) => session.close, {
       discard: true,
       concurrency: "unbounded",
     }),
@@ -416,7 +419,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
           return snapshot.value.state;
         }),
       ),
-    logout: (stopSessions) =>
+    logout: (stopSessions, cleanup) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const flow = yield* lock.withPermits(1)(
@@ -443,6 +446,8 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
           const result = yield* Effect.gen(function* () {
             if (flow?.fiber) yield* Fiber.interrupt(flow.fiber);
             yield* stopSessions.pipe(Effect.ensuring(stopSessionsWithCredentials));
+            // Jones: every matching session teardown must succeed before credentials are cleared.
+            yield* awaitSignOutRetirement(options.instanceId, cleanup);
             yield* Effect.tryPromise({
               try: () => options.store.clear(),
               catch: (cause) =>

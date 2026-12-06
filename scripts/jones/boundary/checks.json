@@ -162,6 +162,28 @@
       ]
     },
     {
+      "id": "jones-provider-sign-out-isolation",
+      "tests": [
+        "apps/server/src/jones/provider/providerSessionClosures.test.ts",
+        "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/provider/AntigravityAuth.test.ts",
+        "apps/server/src/provider/CodexChatGptAuth.test.ts",
+        "apps/server/src/provider/ProviderAuthService.test.ts",
+        "packages/provider-acp-registry/src/server/auth.test.ts",
+        "packages/provider-core/src/server/jones/credentialAccessScope.test.ts",
+        "packages/provider-core/src/server/providerAuthFlow.test.ts",
+        "packages/provider-cursor/src/jones/credentialSignOut.test.ts",
+        "packages/provider-cursor/src/server/auth.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/provider/providerSessionClosures.test.ts apps/server/src/jones/provider/providerSignOutIsolation.test.ts apps/server/src/provider/AntigravityAuth.test.ts apps/server/src/provider/CodexChatGptAuth.test.ts apps/server/src/provider/ProviderAuthService.test.ts packages/provider-acp-registry/src/server/auth.test.ts packages/provider-core/src/server/jones/credentialAccessScope.test.ts packages/provider-core/src/server/providerAuthFlow.test.ts packages/provider-cursor/src/jones/credentialSignOut.test.ts packages/provider-cursor/src/server/auth.test.ts",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/orchestration-v2/ProviderSessionManager.test.ts -t sign-out",
+        "vp run --filter t3 --filter @t3tools/provider-core --filter @t3tools/provider-cursor --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-source-handoff-custody",
       "tests": [
         "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",

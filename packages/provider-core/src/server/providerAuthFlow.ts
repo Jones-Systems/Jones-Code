@@ -22,6 +22,11 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type * as ProviderAuth from "./auth.ts";
+import {
+  makeCredentialAccessScope,
+  type CredentialAccessScope,
+} from "./jones/credentialAccessScope.ts";
+import { runProviderSignOut } from "./jones/providerSignOutDeadline.ts";
 
 export interface ProviderAuthFlowContext {
   readonly flowId: string;
@@ -38,11 +43,12 @@ export interface ProviderAuthFlowContext {
 
 const isSetupError = Schema.is(ProviderSetupError);
 
-const failureMessage = (cause: Cause.Cause<ProviderSetupError>) => {
+const failureMessage = (
+  cause: Cause.Cause<ProviderSetupError>,
+  fallback = "Sign-in failed. Start again.",
+) => {
   const error = Cause.findErrorOption(cause);
-  return Option.isSome(error) && isSetupError(error.value)
-    ? error.value.detail
-    : "Sign-in failed. Start again.";
+  return Option.isSome(error) && isSetupError(error.value) ? error.value.detail : fallback;
 };
 
 interface Flow {
@@ -97,9 +103,9 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
     operation = next;
     if (pending !== nextPending) options.onCredentialChange?.(nextPending);
   };
-  const sessions = new Set<Scope.Closeable>();
+  const sessions = new Set<CredentialAccessScope>();
   const stopOwnedSessions = Effect.suspend(() =>
-    Effect.forEach(Array.from(sessions), (session) => Scope.close(session, Exit.void), {
+    Effect.forEach(Array.from(sessions), (session) => session.close, {
       discard: true,
       concurrency: "unbounded",
     }),
@@ -234,27 +240,25 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                   operation: "session",
                   detail: "Provider sign-in is changing. Try again after it finishes.",
                 });
-              const child = yield* Scope.make();
+              // Jones: the parent joins this close, so a failed startup teardown stays failed.
+              const child = yield* makeCredentialAccessScope(parent);
               sessions.add(child);
               yield* Scope.addFinalizer(
-                child,
+                child.scope,
                 Effect.sync(() => {
                   sessions.delete(child);
                 }),
               );
-              yield* Scope.addFinalizer(parent, Scope.close(child, Exit.void));
               return child;
             }),
           );
           const fiber = yield* restore(task).pipe(
-            Effect.provideService(Scope.Scope, child),
-            Effect.forkIn(child),
+            Effect.provideService(Scope.Scope, child.scope),
+            Effect.forkIn(child.scope),
           );
           return yield* restore(Fiber.await(fiber)).pipe(
             Effect.flatten,
-            Effect.onExit((result) =>
-              Exit.isFailure(result) ? Scope.close(child, Exit.void) : Effect.void,
-            ),
+            Effect.onExit((result) => (Exit.isFailure(result) ? child.close : Effect.void)),
           );
         }),
       ),
@@ -477,43 +481,60 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
       setOperation("idle");
       return snapshot.value.state;
     }, Effect.uninterruptible),
-    logout: Effect.fn("providerAuthFlow.logout")(function* (stopSessions) {
-      const flow = yield* lock.withPermit(
+    logout: Effect.fn("providerAuthFlow.logout")(function* (stopSessions, cleanup) {
+      let admitted = false;
+      const { result, worker } = yield* runProviderSignOut(options.instanceId, (checkDeadline) =>
         Effect.gen(function* () {
-          if (operation !== "idle" && operation !== "auth")
-            return yield* new ProviderSetupError({
-              instanceId: options.instanceId,
-              operation: "logout",
-              detail: "Provider setup is already stopping.",
-            });
-          setOperation("stopping");
-          const flow = active;
-          active = undefined;
-          return flow;
+          const flow = yield* lock.withPermit(
+            Effect.gen(function* () {
+              yield* checkDeadline;
+              if (operation !== "idle" && operation !== "auth")
+                return yield* new ProviderSetupError({
+                  instanceId: options.instanceId,
+                  operation: "logout",
+                  detail: "Provider setup is already stopping.",
+                });
+              admitted = true;
+              setOperation("stopping");
+              const flow = active;
+              active = undefined;
+              return flow;
+            }),
+          );
+          if (flow?.responseFiber) yield* Fiber.interrupt(flow.responseFiber);
+          if (flow?.fiber) yield* Fiber.interrupt(flow.fiber);
+          yield* checkDeadline.pipe(
+            Effect.andThen(stopSessions),
+            Effect.ensuring(stopOwnedSessions),
+          );
+          // Owned startups stop first, so this joins their native teardown instead of waiting it out.
+          if (cleanup) yield* checkDeadline.pipe(Effect.andThen(cleanup.awaitRetirement));
+          yield* checkDeadline;
+          const message = yield* options.logout;
+          if (options.refreshMethodsAfterAuth) {
+            yield* checkDeadline.pipe(Effect.andThen(refreshMethods));
+          }
+          return message;
         }),
       );
-      const result = yield* Effect.gen(function* () {
-        if (flow?.responseFiber) yield* Fiber.interrupt(flow.responseFiber);
-        if (flow?.fiber) yield* Fiber.interrupt(flow.fiber);
-        yield* stopSessions.pipe(Effect.ensuring(stopOwnedSessions));
-        const message = yield* options.logout;
-        if (options.refreshMethodsAfterAuth) yield* refreshMethods;
-        return message;
-      }).pipe(Effect.exit);
+      if (!admitted && Exit.isFailure(result)) {
+        worker.interruptUnsafe();
+        return yield* Effect.failCause(result.cause);
+      }
       const state: ProviderAuthState = {
         ...empty,
         methods: snapshot.value.state.methods ?? [],
         phase: Exit.isSuccess(result) ? "idle" : "failed",
         message: Exit.isSuccess(result)
           ? (result.value ?? "Signed out.")
-          : "Could not sign out. Try again.",
+          : failureMessage(result.cause, "Could not sign out. Try again."),
       };
-      yield* lock.withPermit(
-        Effect.gen(function* () {
-          yield* SubscriptionRef.set(snapshot, { owner: null, state });
-          setOperation("idle");
-        }),
-      );
+      yield* SubscriptionRef.set(snapshot, { owner: null, state });
+      // A timed-out worker still owns cleanup. Release credential admission only when it settles.
+      worker.addObserver(() => {
+        if (operation === "stopping") setOperation("idle");
+      });
+      if (worker.pollUnsafe() === undefined) cleanup?.trackCleanup(worker);
       if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
       return state;
     }, Effect.uninterruptible),
