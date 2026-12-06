@@ -4371,9 +4371,9 @@ it.effect.each(["none", ...discoveryNames, "all"] as const)(
         ),
         settledTargets: Deferred.await(gates[1]!.completed).pipe(Effect.as(discoveryTargets)),
       });
-      yield* Deferred.await(gates[0]!.started);
+      // Nothing is released yet, so each probe starting is the proof that none waits on another.
+      for (const gate of gates) yield* Deferred.await(gate.started);
       yield* TestClock.adjust("0 millis");
-      for (const gate of gates) assert.isTrue(yield* Deferred.isDone(gate.started));
       assert.deepEqual(calls, [1, 1, 1, 1]);
       yield* TestClock.adjust("4 seconds");
       if (timeout !== "targets" && timeout !== "all") {
@@ -4494,9 +4494,8 @@ it.effect(
         available: discover(2),
         endpoints: discover(3),
       });
-      yield* Deferred.await(probes[0]!.started);
+      for (const probe of probes) yield* Deferred.await(probe.started);
       yield* TestClock.adjust("0 millis");
-      for (const probe of probes) assert.isTrue(yield* Deferred.isDone(probe.started));
       yield* rpc.interrupt;
       yield* TestClock.adjust("0 millis");
       for (const probe of probes) assert.isTrue(yield* Deferred.isDone(probe.interrupted));
@@ -4561,6 +4560,11 @@ it.effect(
       const settings = yield* ServerSettings.ServerSettingsService;
       const keybindingsSubscribed = yield* Deferred.make<void>();
       const settingsSubscribed = yield* Deferred.make<void>();
+      // The snapshot reads settings concurrently with discovery starting, so the update that must
+      // land after that read waits for it rather than racing the fibers' scheduling.
+      const settingsRead = yield* Deferred.make<void>();
+      const observeSettingsRead = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+        read.pipe(Effect.tap(() => Deferred.succeed(settingsRead, undefined)));
       const keybindingsChanges = keybindings.subscribeChanges.pipe(
         Effect.tap(() => Deferred.succeed(keybindingsSubscribed, undefined)),
       );
@@ -4634,6 +4638,9 @@ it.effect(
         }),
         Layer.succeed(ServerSettings.ServerSettingsService, {
           ...settings,
+          ...(settings.getSettingsForClients === undefined
+            ? { getSettings: observeSettingsRead(settings.getSettings) }
+            : { getSettingsForClients: observeSettingsRead(settings.getSettingsForClients) }),
           streamChanges: Stream.unwrap(settingsChanges),
           subscribeChanges: settingsChanges,
         }),
@@ -4675,6 +4682,7 @@ it.effect(
         headers: Headers.empty,
       });
       yield* Deferred.await(discoveryStarted);
+      yield* Deferred.await(settingsRead);
 
       const duringDiscovery = yield* settings.updateSettings({ defaultAutoPull: true });
       yield* Deferred.succeed(finishDiscovery, undefined);
