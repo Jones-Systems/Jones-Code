@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderSetupError,
   ThreadId,
   type OrchestrationV2ProviderSession,
   type ProviderAuthState,
@@ -11,6 +12,7 @@ import {
 import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -21,9 +23,14 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import type * as AcpSchema from "effect-acp/compat";
 
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
+import {
+  makeAntigravityAuth,
+  type AntigravityAuthRuntime,
+} from "../../provider/AntigravityAuth.ts";
 import * as ProviderAuthService from "../../provider/ProviderAuthService.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import { makeProviderSessionClosures } from "./providerSessionClosures.ts";
@@ -457,4 +464,65 @@ it.effect("a failed parent finalizer rejects concurrent closes and subsequent si
     assert.equal((yield* Effect.flip(logout)).operation, "stopSessions");
     assert.equal(nativeLogoutCalls, 0);
   }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect.each(["completes", "fails"] as const)(
+  "Antigravity native sign-out waits until owned-session retirement %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const retiring = yield* Deferred.make<void>();
+      const finishRetirement = yield* Deferred.make<void>();
+      const nativeRequests: string[] = [];
+      const retirementFailure = new ProviderSetupError({
+        instanceId: providerA,
+        operation: "stopSessions",
+        detail: "Could not stop all sessions for this provider. Try again.",
+      });
+      const { controller } = yield* makeAntigravityAuth({
+        instanceId: providerA,
+        makeRuntime: () =>
+          Effect.succeed({
+            initialize: () =>
+              Effect.succeed({
+                protocolVersion: 1,
+                agentCapabilities: { auth: { logout: {} } },
+              } satisfies AcpSchema.InitializeResponse),
+            start: () => Effect.die("Sign-out does not start a provider session"),
+            request: (method) =>
+              Effect.sync(() => {
+                nativeRequests.push(method);
+                return {};
+              }),
+          } satisfies AntigravityAuthRuntime),
+        onAuthenticated: () => Effect.void,
+        onSignedOut: Effect.void,
+      });
+      const signOut = yield* controller
+        .logout(Effect.void, {
+          awaitRetirement: Deferred.succeed(retiring, undefined).pipe(
+            Effect.andThen(Deferred.await(finishRetirement)),
+            Effect.andThen(outcome === "fails" ? Effect.fail(retirementFailure) : Effect.void),
+          ),
+          trackCleanup: () => undefined,
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+
+      yield* Deferred.await(retiring);
+      yield* TestClock.adjust("60 seconds");
+      assert.isUndefined(signOut.pollUnsafe());
+      assert.deepEqual(nativeRequests, []);
+
+      yield* Deferred.succeed(finishRetirement, undefined);
+      const exit = yield* Fiber.join(signOut);
+      if (outcome === "completes") {
+        assert.isTrue(Exit.isSuccess(exit));
+        assert.deepEqual(nativeRequests, ["logout"]);
+      } else {
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          assert.deepEqual(Cause.findErrorOption(exit.cause), Option.some(retirementFailure));
+        }
+        assert.deepEqual(nativeRequests, []);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
 );

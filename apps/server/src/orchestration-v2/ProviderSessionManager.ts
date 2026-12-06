@@ -2400,6 +2400,10 @@ export const layerWithOptions = (
       ) {
         return yield* scopeClosures.closeWithin(scope, closeManagedScope(scope), annotations);
       });
+      const isLiveScope = (scope: Scope.Closeable) =>
+        Ref.get(sessions).pipe(
+          Effect.map((current) => [...current.values()].some((entry) => entry.scope === scope)),
+        );
 
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
@@ -2427,8 +2431,13 @@ export const layerWithOptions = (
               // Jones: a release that finds no live entry still waits, within the
               // shared scope-close budget, for a pending session or opening retirement.
               if (Option.isNone(entry)) {
-                // Credential retirement joins only matching pending scopes in its ledger.
-                if (input.credentialOwner !== undefined) return;
+                // Credential retirement joins a matching close that a concurrent release owns,
+                // within the same budget as that release. A failed close fails this release.
+                if (input.credentialOwner !== undefined) {
+                  return yield* scopeClosures
+                    .joinReleased(input.providerSessionId, input.credentialOwner, isLiveScope)
+                    .pipe(Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS), Effect.asVoid);
+                }
                 const pending =
                   retirements.find(input.providerSessionId, undefined, "session") ??
                   retirements.find(input.providerSessionId, undefined, "opening");
@@ -6499,7 +6508,7 @@ export const layerWithOptions = (
                 // Jones: owned before native startup, so sign-out can join every teardown of it.
                 opening.scope = sessionScope;
                 yield* scopeClosures
-                  .register(sessionScope, credentialOwner)
+                  .register(sessionScope, credentialOwner, input.providerSessionId)
                   .pipe(Effect.onError(() => clearPreparedMcp));
                 // Signal after the adapter's finalizers so the pump can ingest shutdown events.
                 const sessionClosed = yield* Deferred.make<void>();
@@ -6871,13 +6880,7 @@ export const layerWithOptions = (
             });
             if (!options?.awaitRetirement) return yield* releaseLive;
             // Jones: joins closes by the owner captured before native startup, not the live registry.
-            yield* scopeClosures.retire(match, releaseLive, (scope) =>
-              Ref.get(sessions).pipe(
-                Effect.map((current) =>
-                  [...current.values()].some((entry) => entry.scope === scope),
-                ),
-              ),
-            );
+            yield* scopeClosures.retire(match, releaseLive, isLiveScope);
           },
           (effect, instanceId) =>
             effect.pipe(

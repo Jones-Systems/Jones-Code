@@ -22,6 +22,10 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type * as ProviderAuth from "./auth.ts";
+import {
+  makeCredentialAccessScope,
+  type CredentialAccessScope,
+} from "./jones/credentialAccessScope.ts";
 import { runProviderSignOut } from "./jones/providerSignOutDeadline.ts";
 
 export interface ProviderAuthFlowContext {
@@ -99,9 +103,9 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
     operation = next;
     if (pending !== nextPending) options.onCredentialChange?.(nextPending);
   };
-  const sessions = new Set<Scope.Closeable>();
+  const sessions = new Set<CredentialAccessScope>();
   const stopOwnedSessions = Effect.suspend(() =>
-    Effect.forEach(Array.from(sessions), (session) => Scope.close(session, Exit.void), {
+    Effect.forEach(Array.from(sessions), (session) => session.close, {
       discard: true,
       concurrency: "unbounded",
     }),
@@ -236,27 +240,25 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                   operation: "session",
                   detail: "Provider sign-in is changing. Try again after it finishes.",
                 });
-              const child = yield* Scope.make();
+              // Jones: the parent joins this close, so a failed startup teardown stays failed.
+              const child = yield* makeCredentialAccessScope(parent);
               sessions.add(child);
               yield* Scope.addFinalizer(
-                child,
+                child.scope,
                 Effect.sync(() => {
                   sessions.delete(child);
                 }),
               );
-              yield* Scope.addFinalizer(parent, Scope.close(child, Exit.void));
               return child;
             }),
           );
           const fiber = yield* restore(task).pipe(
-            Effect.provideService(Scope.Scope, child),
-            Effect.forkIn(child),
+            Effect.provideService(Scope.Scope, child.scope),
+            Effect.forkIn(child.scope),
           );
           return yield* restore(Fiber.await(fiber)).pipe(
             Effect.flatten,
-            Effect.onExit((result) =>
-              Exit.isFailure(result) ? Scope.close(child, Exit.void) : Effect.void,
-            ),
+            Effect.onExit((result) => (Exit.isFailure(result) ? child.close : Effect.void)),
           );
         }),
       ),

@@ -8,6 +8,33 @@ import * as Option from "effect/Option";
 
 const signOutTimeoutNanos = 75n * 1_000_000_000n;
 
+const signOutTimeout = (instanceId: ProviderInstanceId) =>
+  new ProviderSetupError({
+    instanceId,
+    operation: "logout",
+    detail:
+      "Sign-out timed out. Completion could not be confirmed. Try again after cleanup finishes. If it stays stuck, restart this environment's server.",
+  });
+
+/**
+ * Joins owned-session retirement before a controller's native sign-out, for controllers that do
+ * not run the shared sign-out worker. A failure or timeout aborts before native sign-out.
+ */
+export const awaitSignOutRetirement = (
+  instanceId: ProviderInstanceId,
+  cleanup: { readonly awaitRetirement: Effect.Effect<void, ProviderSetupError> } | undefined,
+) =>
+  cleanup === undefined
+    ? Effect.void
+    : cleanup.awaitRetirement.pipe(
+        // The caller may hold its sign-out uninterruptible; the deadline must still apply.
+        Effect.interruptible,
+        Effect.timeoutOrElse({
+          duration: Duration.nanos(signOutTimeoutNanos),
+          orElse: () => Effect.fail(signOutTimeout(instanceId)),
+        }),
+      );
+
 export const runProviderSignOut = Effect.fnUntraced(function* <A>(
   instanceId: ProviderInstanceId,
   run: (
@@ -15,12 +42,7 @@ export const runProviderSignOut = Effect.fnUntraced(function* <A>(
   ) => Effect.Effect<A, ProviderSetupError>,
 ) {
   const deadline = (yield* Clock.monotonicTimeNanos) + signOutTimeoutNanos;
-  const timeout = new ProviderSetupError({
-    instanceId,
-    operation: "logout",
-    detail:
-      "Sign-out timed out. Completion could not be confirmed. Try again after cleanup finishes. If it stays stuck, restart this environment's server.",
-  });
+  const timeout = signOutTimeout(instanceId);
   let expired = false;
   const checkDeadline = Clock.monotonicTimeNanos.pipe(
     Effect.flatMap((now) => (expired || now >= deadline ? Effect.fail(timeout) : Effect.void)),

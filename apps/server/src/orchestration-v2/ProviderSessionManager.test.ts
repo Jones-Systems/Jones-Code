@@ -59,6 +59,7 @@ import * as Scope from "effect/Scope";
 import type * as RuntimeObservation from "../jones/provider/observations/ProviderThreadRuntimeObservation.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
+import type * as AcpSchema from "effect-acp/compat";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "@t3tools/shared/jones/shutdownBudget";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
@@ -87,6 +88,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import { makeAntigravityAuth, type AntigravityAuthRuntime } from "../provider/AntigravityAuth.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -6844,6 +6846,214 @@ it.effect("sign-out waits for the native teardown of a failed session open", () 
                 ),
               );
               yield* Scope.close(native, Exit.void);
+              return yield* Effect.die("native startup failed");
+            }),
+        }),
+      ),
+    );
+  }),
+);
+
+const makeSignOutServiceFor = Effect.fnUntraced(function* (
+  auth: ProviderAuthService.ProviderAuthController,
+  registry: ReturnType<typeof makeSignOutRegistry>,
+  instanceId: ProviderInstanceId,
+) {
+  registry.instances.set(instanceId, makeTestProviderInstance(instanceId, auth));
+  return yield* ProviderAuthService.makeProviderAuthService.pipe(Effect.provide(registry.layer));
+});
+
+/** The generic flow and a controller with its own native sign-out sequence. */
+const makeSignOutController = Effect.fnUntraced(function* (
+  kind: "generic" | "antigravity",
+  instanceId: ProviderInstanceId,
+  nativeSignOut: Effect.Effect<void>,
+) {
+  if (kind === "generic") {
+    return yield* ProviderAuthFlow.make({
+      instanceId,
+      credentialBinding: { owner: "provider", key: "test-codex" },
+      methods: Effect.succeed([]),
+      authenticate: () => Effect.void,
+      logout: nativeSignOut,
+    });
+  }
+  const antigravity = yield* makeAntigravityAuth({
+    instanceId,
+    makeRuntime: () =>
+      Effect.succeed({
+        initialize: () =>
+          Effect.succeed({
+            protocolVersion: 1,
+            agentCapabilities: { auth: { logout: {} } },
+          } satisfies AcpSchema.InitializeResponse),
+        start: () => Effect.die("Sign-out does not start a provider session"),
+        request: () => nativeSignOut.pipe(Effect.as({})),
+      } satisfies AntigravityAuthRuntime),
+    onAuthenticated: () => Effect.void,
+    onSignedOut: Effect.void,
+  });
+  return antigravity.controller;
+}, Effect.provide(NodeCrypto.layer));
+
+it.effect.each(["generic", "antigravity"] as const)(
+  "%s sign-out waits for a teardown that a concurrent release still owns",
+  (kind) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const closing = yield* Deferred.make<void>();
+      const finishClose = yield* Deferred.make<void>();
+      // Each native sign-out records how many session teardowns had finished.
+      const nativeSignOuts = yield* Ref.make<ReadonlyArray<number>>([]);
+      const registry = makeSignOutRegistry();
+      yield* Effect.gen(function* () {
+        const instanceId = modelSelection.instanceId;
+        const controller = yield* makeSignOutController(
+          kind,
+          instanceId,
+          Ref.get(state).pipe(
+            Effect.flatMap(({ closeCount }) =>
+              Ref.update(nativeSignOuts, (all) => [...all, closeCount]),
+            ),
+          ),
+        );
+        const auth = yield* makeSignOutServiceFor(controller, registry, instanceId);
+        const { manager, open, providerSessionId } = yield* openCredentialTestSession(
+          ThreadId.make(`concurrent-release-before-${kind}-sign-out`),
+        );
+        yield* open;
+        // Another release removes the live entry, then wedges in native teardown.
+        const releasing = yield* manager
+          .close(providerSessionId)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(closing);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        const signOut = yield* auth
+          .logout({ instanceId })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(signOut.pollUnsafe());
+        // Past the shared close budget, retirement still holds native sign-out.
+        yield* TestClock.adjust(`${PROVIDER_SCOPE_CLOSE_TIMEOUT_MS} millis`);
+        assert.isUndefined(signOut.pollUnsafe());
+        assert.deepEqual(yield* Ref.get(nativeSignOuts), []);
+
+        yield* Deferred.succeed(finishClose, undefined);
+        assert.equal((yield* Fiber.join(signOut)).phase, "idle");
+        yield* Fiber.join(releasing);
+        assert.deepEqual(yield* Ref.get(nativeSignOuts), [1]);
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(finishClose, undefined)),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            hangSessionScopeClose: true,
+            scopeCloseReached: closing,
+            scopeCloseGate: finishClose,
+            instanceRegistryLayer: registry.layerWithAdapter,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["succeeds", "fails"] as const)(
+  "sign-out's credential-scoped release joins a close another release owns when teardown %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const teardownStarted = yield* Deferred.make<void>();
+      const finishTeardown = yield* Deferred.make<void>();
+      const defect = new Error("Native teardown failed");
+      yield* Effect.gen(function* () {
+        const { manager, open, providerSessionId } = yield* openCredentialTestSession(
+          ThreadId.make(`credential-release-joins-teardown-that-${outcome}`),
+        );
+        yield* open;
+        const releasing = yield* manager
+          .close(providerSessionId)
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(teardownStarted);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+
+        const credentialRelease = yield* manager
+          .release({
+            providerSessionId,
+            reason: "manual_shutdown",
+            credentialOwner: { instanceId: modelSelection.instanceId },
+          })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(credentialRelease.pollUnsafe());
+
+        yield* Deferred.succeed(finishTeardown, undefined);
+        assert.equal(Exit.isSuccess(yield* Fiber.join(credentialRelease)), outcome === "succeeds");
+        assert.equal(Exit.isSuccess(yield* Fiber.join(releasing)), outcome === "succeeds");
+        // The failed close stays recorded, so a later credential release still fails.
+        const retry = yield* manager
+          .release({
+            providerSessionId,
+            reason: "manual_shutdown",
+            credentialOwner: { instanceId: modelSelection.instanceId },
+          })
+          .pipe(Effect.exit);
+        assert.equal(Exit.isSuccess(retry), outcome === "succeeds");
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(finishTeardown, undefined)),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            beforeOpen: () =>
+              Effect.gen(function* () {
+                yield* Scope.addFinalizer(
+                  yield* Scope.Scope,
+                  Deferred.succeed(teardownStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(finishTeardown)),
+                    Effect.andThen(outcome === "fails" ? Effect.die(defect) : Effect.void),
+                  ),
+                );
+              }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("a failed startup teardown inside credential access keeps sign-out blocked", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const nativeSignOuts = yield* Ref.make(0);
+    const registry = makeSignOutRegistry();
+    const defect = new Error("Native teardown failed");
+    yield* Effect.gen(function* () {
+      const auth = yield* makeSignOutTestService(
+        Ref.update(nativeSignOuts, (count) => count + 1),
+        { registry },
+      );
+      const { manager, open, providerSessionId } = yield* openCredentialTestSession(
+        ThreadId.make("failed-credential-access-startup-teardown"),
+      );
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(open)));
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+
+      for (const _attempt of [1, 2]) {
+        const failure = yield* Effect.flip(auth.logout({ instanceId: modelSelection.instanceId }));
+        assert.equal(failure.operation, "stopSessions");
+      }
+      assert.equal(yield* Ref.get(nativeSignOuts), 0);
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          instanceRegistryLayer: registry.layerWithAdapter,
+          beforeOpen: () =>
+            Effect.gen(function* () {
+              // Startup runs in the credential-access child scope: its teardown fails, then
+              // startup fails, so that child closes before the manager closes the session scope.
+              yield* Scope.addFinalizer(yield* Scope.Scope, Effect.die(defect));
               return yield* Effect.die("native startup failed");
             }),
         }),

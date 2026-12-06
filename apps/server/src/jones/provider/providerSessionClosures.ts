@@ -17,6 +17,7 @@ export interface ProviderSessionClosureMatch {
 
 interface Registration extends ProviderSessionClosureMatch {
   readonly scope: Scope.Closeable;
+  readonly providerSessionId: ProviderSessionId | undefined;
   /** Present once native startup may run; done when the session goes live or starts closing. */
   startup: Deferred.Deferred<void> | undefined;
 }
@@ -86,12 +87,22 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
     );
 
   return {
-    register: (scope: Scope.Closeable, owner: ProviderSessionClosureMatch) =>
+    register: (
+      scope: Scope.Closeable,
+      owner: ProviderSessionClosureMatch,
+      providerSessionId?: ProviderSessionId,
+    ) =>
       Effect.suspend(() => {
         if (closingAll) return Effect.interrupt;
         const closure: Closure = {
           completion: Deferred.makeUnsafe<void>(),
-          registration: { ...owner, scope, startup: undefined },
+          registration: {
+            instanceId: owner.instanceId,
+            credentialBinding: owner.credentialBinding,
+            scope,
+            providerSessionId,
+            startup: undefined,
+          },
           started: false,
         };
         closures.set(scope, closure);
@@ -163,6 +174,33 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         );
         if (!releaseAgain && !wentLive.includes(true)) return;
       }
+    }),
+    /**
+     * Joins the closes of one session whose captured owner matches, including a close that a
+     * concurrent release owns but has not started yet. A failed close fails the join. A startup
+     * that goes live instead is left to retirement.
+     */
+    joinReleased: Effect.fnUntraced(function* (
+      providerSessionId: ProviderSessionId,
+      match: ProviderSessionClosureMatch,
+      isLive: (scope: Scope.Closeable) => Effect.Effect<boolean>,
+    ) {
+      const pending = [...registered.values()].flatMap(({ registration, completion }) =>
+        registration?.providerSessionId === providerSessionId &&
+        registration.startup !== undefined &&
+        matchesProviderSessionCredentials(registration, match)
+          ? [{ scope: registration.scope, startup: registration.startup, completion }]
+          : [],
+      );
+      yield* Effect.forEach(
+        pending,
+        ({ scope, startup, completion }) =>
+          Deferred.await(startup).pipe(
+            Effect.andThen(isLive(scope)),
+            Effect.flatMap((live) => (live ? Effect.void : Deferred.await(completion))),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
     }),
     closeWithin: Effect.fnUntraced(function* (
       scope: Scope.Closeable,

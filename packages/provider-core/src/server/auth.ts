@@ -54,7 +54,10 @@ export interface ProviderAuthController {
   readonly logout: (
     stopSessions: Effect.Effect<void, ProviderSetupError>,
     options?: {
-      /** After owned sessions stop, waits within the controller's deadline for their closures. */
+      /**
+       * After owned sessions stop, joins every matching session teardown. Native sign-out runs
+       * only after it succeeds; a failure or the controller's deadline aborts the sign-out.
+       */
       readonly awaitRetirement: Effect.Effect<void, ProviderSetupError>;
       /** Keep credential admission fenced if cleanup outlives the request. */
       readonly trackCleanup: (worker: Fiber.Fiber<unknown, unknown>) => void;
