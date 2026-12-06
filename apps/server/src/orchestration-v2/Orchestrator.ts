@@ -194,6 +194,7 @@ import {
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import { DelegatedQuestionCleanup } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import {
   DependencyCommit,
@@ -20259,6 +20260,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: childThreadId,
           requestId: request.id,
         }).pipe(
+          Effect.provideService(DelegatedQuestionCleanup, request.id),
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to dismiss task question", {
               requestId: request.id,

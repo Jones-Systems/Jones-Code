@@ -56,6 +56,59 @@ describe("orchestrator MCP contracts", () => {
     archived: false,
   };
 
+  it("decodes old timeline items and retains only allowlisted attachment metadata", () => {
+    const decode = Schema.decodeUnknownSync(OrchestratorMcp.OrchestratorMcpThreadTimelineItem);
+    const old = {
+      position: 0,
+      visibility: "local",
+      sourceThreadId: threadDetail.threadId,
+      itemId: "item:question",
+      runId: null,
+      messageId: null,
+      createdBy: null,
+      creationSource: null,
+      type: "user_input_request",
+      status: "cancelled",
+      title: null,
+      text: null,
+      textTruncated: false,
+      updatedAt: threadDetail.updatedAt,
+    };
+    expect(decode(old)).toEqual(old);
+    expect(decode({ ...old, attachments: [] }).attachments).toEqual([]);
+    const cancellation = {
+      actorCategory: "system",
+      reason: "delegated_completion_cleanup",
+      recordedAt: threadDetail.updatedAt,
+    };
+    expect(decode({ ...old, cancellation }).cancellation).toEqual(cancellation);
+
+    const image = {
+      id: "image",
+      type: "image",
+      name: "grab.png",
+      mimeType: "image/png",
+      sizeBytes: 512,
+    };
+    const file = {
+      id: "file",
+      type: "file",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 20,
+    };
+    expect(
+      decode({
+        ...old,
+        type: "user_message",
+        attachments: [
+          { ...image, url: "https://example.invalid", source: { accessibleText: "private" } },
+          { ...file, path: "/tmp/private", bytes: [0, 1], base64: "AAE=" },
+        ],
+      }).attachments,
+    ).toEqual([image, file]);
+  });
+
   it("retains background work evidence on detail and paged list responses", () => {
     const backgroundWork = {
       pendingBackgroundTasks: [

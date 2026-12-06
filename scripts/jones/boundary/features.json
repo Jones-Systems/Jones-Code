@@ -419,6 +419,19 @@
       "scope": "Preserve the original browser Host for /api in the existing shared Vite development proxy policy. This accepted shared one-entry policy edit avoids a second proxy policy or backend authentication exception. Jones-owned disposable Vite proxy fixtures use production EnvironmentAuth, synthetic cookie sessions and in-memory persistence to cover preview/device upgrades, media/API HTTP, /ws, media tickets and missing/invalid credentials plus foreign-origin refusal. No Vite config, backend auth, browser lifecycle, wire or installed-runtime change; final live Browser verification is separately owned."
     },
     {
+      "id": "mcp-timeline-metadata",
+      "tests": [
+        "packages/contracts/src/orchestratorMcp.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/jones/mcp/userResponseRequest/UserResponseRequestMcpService.test.ts",
+        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ],
+      "scope": "MCP timeline reads expose allowlisted attachment metadata within the page budget. Clarification cancellation records use a sparse Jones table and the normal command commit transaction, with a server-only marker for delegated cleanup. Shared MCP schema, renderer and event sink edits provide the extension seams. The contract and ThreadStop fixtures use their existing integration harnesses to exercise backward decoding and actual delegated cleanup."
+    },
+    {
       "id": "thread-content-evidence",
       "tests": [
         "packages/contracts/src/jones/threadContentEvidence.test.ts",
