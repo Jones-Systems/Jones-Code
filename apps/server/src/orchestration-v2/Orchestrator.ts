@@ -9529,17 +9529,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.deliveryIntent === undefined || command.deliveryIntent === "auto") &&
       command.notification === undefined &&
       keepRunIds.length === 0;
-    const refreshMessageProjection = (options?: { readonly allRuns?: true }) =>
+    // A provider switch reads every run, and this command's later reads keep doing so.
+    let readsEveryRun = false;
+    const refreshMessageProjection = () =>
       getProjectionWithPendingEvents(
         command.threadId,
         events,
-        messageProjectionFilter === undefined
+        messageProjectionFilter === undefined || readsEveryRun
           ? undefined
           : {
               ...messageProjectionFilter,
-              ...(omitsOlderRuns && options?.allRuns === undefined
-                ? { omitOlderCompletedRuns: true as const }
-                : {}),
+              ...(omitsOlderRuns ? { omitOlderCompletedRuns: true as const } : {}),
             },
       );
     let projection = yield* refreshMessageProjection();
@@ -9625,7 +9625,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       activeProviderInstanceId !==
         (command.modelSelection ?? projection.thread.modelSelection).instanceId
     ) {
-      projection = yield* refreshMessageProjection({ allRuns: true });
+      readsEveryRun = true;
+      projection = yield* refreshMessageProjection();
     }
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
