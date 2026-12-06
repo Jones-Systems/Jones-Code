@@ -72,7 +72,8 @@ export function SettlementNotificationCoordinator() {
           onClose: () => controller.dismiss(shownIds),
           expandableContent: visible.length > 1 ? content : undefined,
           expandableDescriptionTrigger: true,
-          expandableFitWidth: visible.length > 1,
+          expandableFitWidth: visible.length > 1 || Boolean(visible[0]?.projectRemaining?.length),
+          expandableSize: "large" as const,
           expandableLabels: { expand: "Show settled threads", collapse: "Hide settled threads" },
         },
       };

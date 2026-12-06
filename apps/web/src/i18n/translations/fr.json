@@ -13410,5 +13410,8 @@
   "52c1f7d7f2b1ecbb": "Downloaded {build}",
   "e865b47b00cd5d4d": "Last update target {version}",
   "e1d17b63f0da7124": "Pending at preflight",
-  "523b46df31a51fe0": "{upstream} upstream, {jones} Jones"
+  "523b46df31a51fe0": "{upstream} upstream, {jones} Jones",
+  "6a5b090ef6206661": "Show remaining work for {title}",
+  "236d3628fbce010e": "Hide remaining work for {title}",
+  "c7fba74f0716c18d": "Focus workstream {name} in sidebar"
 }
